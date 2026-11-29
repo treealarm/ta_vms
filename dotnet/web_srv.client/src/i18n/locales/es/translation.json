@@ -23,7 +23,8 @@
     "deleted": "Eliminado",
     "undo": "Deshacer",
     "remove": "Quitar",
-    "retry": "Reintentar"
+    "retry": "Reintentar",
+    "language": "Idioma"
   },
   "nodes": {
     "title": "Árbol lógico",

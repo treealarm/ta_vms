@@ -23,7 +23,8 @@
     "deleted": "Deleted",
     "undo": "Undo",
     "remove": "Remove",
-    "retry": "Retry"
+    "retry": "Retry",
+    "language": "Language"
   },
   "nodes": {
     "title": "Logical tree",

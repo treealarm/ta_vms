@@ -1,7 +1,7 @@
 import { Button, Stack, ToggleButton, ToggleButtonGroup } from '@mui/material'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { LangToggle } from '../App'
+import { LangMenu } from '../App'
 import { useAppDispatch, useAppSelector } from '../store'
 import { decodeRoles, logout } from '../store/authSlice'
 import { usePendingEdits } from './settings/pendingEditsContext'
@@ -52,7 +52,7 @@ export default function ViewControls({ current }: Props) {
           <ToggleButton value="admin">{t('nav.goAdmin')}</ToggleButton>
         </ToggleButtonGroup>
       )}
-      <LangToggle />
+      <LangMenu />
       {token && (
         <Button
           size="small"

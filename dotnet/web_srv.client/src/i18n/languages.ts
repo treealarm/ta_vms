@@ -1,43 +1,57 @@
 /**
- * Which interface languages exist, and which of them this system may use.
+ * Which interface languages exist, and which one the interface starts in.
  *
- * Russian is translated but deliberately not offered to everyone: the product is sold to the USA,
- * so the language appears — in the toggle and as the start-up default — only when the system
- * itself prefers Russian.
+ * Every language is offered in the menu to everyone; the system's preferred languages only decide
+ * where a first visit starts.
  */
 
-export type Lang = 'en' | 'es' | 'ru'
+export type Lang = 'en' | 'es' | 'ru' | 'de' | 'zh'
 
-/** Languages every system gets. Russian joins them through {@link availableLanguages}. */
-export const BASE_LANGUAGES: readonly Lang[] = ['en', 'es']
+/** Every language the interface is translated into, in the order the menu lists them. */
+export const LANGUAGES: readonly Lang[] = ['en', 'es', 'ru', 'de', 'zh']
 
-/** The language a system without Russian starts in and the toggle falls back to. */
+/** The language a system that prefers none of {@link LANGUAGES} starts in. */
 export const DEFAULT_LANGUAGE: Lang = 'en'
 
-/** True when any preferred system language is Russian, region and case aside. */
-export function systemHasRussian(systemLanguages: readonly string[]): boolean {
-  return systemLanguages.some((language) => language.toLowerCase().startsWith('ru'))
+/**
+ * Native names for the language menu. A menu item is read by someone who may not read the current
+ * interface language yet, so it is never translated into the language being left.
+ */
+export const LANGUAGE_NAMES: Record<Lang, string> = {
+  en: 'English',
+  es: 'Español',
+  ru: 'Русский',
+  de: 'Deutsch',
+  zh: '中文',
 }
 
-/** The languages the toggle cycles through on this system. */
-export function availableLanguages(systemLanguages: readonly string[]): Lang[] {
-  return systemHasRussian(systemLanguages) ? [...BASE_LANGUAGES, 'ru'] : [...BASE_LANGUAGES]
+/** The dayjs locale that carries each language's month and weekday names. */
+export const DAYJS_LOCALES: Record<Lang, string> = {
+  en: 'en',
+  es: 'es',
+  ru: 'ru',
+  de: 'de',
+  zh: 'zh-cn',
+}
+
+/** The interface language a system language tag belongs to, region and case aside. */
+function languageOf(tag: string): Lang | null {
+  const prefix = tag.toLowerCase().split('-')[0]
+  return LANGUAGES.find((language) => language === prefix) ?? null
 }
 
 /**
- * The language to start in: the saved choice when this system still offers it, otherwise Russian
- * on a Russian system, otherwise English.
+ * The language to start in: the saved choice when it is one of the languages, otherwise the first
+ * preferred system language that is, otherwise English.
  */
 export function initialLanguage(saved: string | null, systemLanguages: readonly string[]): Lang {
-  const remembered = availableLanguages(systemLanguages).find((language) => language === saved)
+  const remembered = LANGUAGES.find((language) => language === saved)
   if (remembered) return remembered
-  return systemHasRussian(systemLanguages) ? 'ru' : DEFAULT_LANGUAGE
-}
-
-/** The next language in the toggle's cycle, wrapping around. */
-export function nextLanguage(current: Lang, available: readonly Lang[]): Lang {
-  const nextIndex = (available.indexOf(current) + 1) % available.length
-  return available[nextIndex]
+  for (const tag of systemLanguages) {
+    const language = languageOf(tag)
+    if (language) return language
+  }
+  return DEFAULT_LANGUAGE
 }
 
 /** The languages the OS/browser prefers, in order; `navigator.languages` is empty in some browsers. */
