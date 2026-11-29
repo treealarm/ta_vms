@@ -34,12 +34,21 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
+
+# Signals go through a pidfd, never through the bare number: once a fd is opened on a process, a
+# signal sent through it cannot reach a later process that the kernel gives the same pid. Both
+# halves of the API are required; falling back to os.kill() would silently give up that guarantee.
+if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+    sys.exit("dev_stack.py needs pidfd support: Linux 5.1+ and Python 3.9+")
 
 ROOT = Path(__file__).resolve().parent.parent
 PID_DIR = Path("/tmp/web_vms-dapr")
@@ -201,14 +210,62 @@ def _in_order(services: dict[str, dict]) -> list[str]:
     return known + [k for k in services if k not in known]
 
 
-def _pid(path: Path) -> int | None:
-    """Returns the pid recorded in `path` if that process is still alive."""
+def _read_pid(path: Path) -> tuple[int, int | None] | None:
+    """The pid and start time recorded in `path`, or None if it holds no usable record.
+
+    New files record both numbers; a file from before the start time was written next to the pid
+    holds the pid alone, and its start time comes back as None. A pid of zero or less is rejected
+    outright: `os.kill(0, ...)` and `os.kill(-1, ...)` signal a whole process group rather than
+    one process.
+    """
     try:
-        pid = int(path.read_text().strip())
-        os.kill(pid, 0)
-        return pid
-    except (OSError, ValueError):
+        fields = path.read_text().split()
+    except (OSError, ValueError):          # ValueError covers UnicodeDecodeError
         return None
+    if not fields or len(fields) > 2:
+        return None
+    try:
+        pid = int(fields[0])
+        started = int(fields[1]) if len(fields) > 1 else None
+    except ValueError:
+        return None
+    if pid <= 0:
+        return None
+    return pid, started
+
+
+def _write_pid(path: Path, identity: tuple[int, int]) -> None:
+    """Records the process together with its start time, atomically.
+
+    A pid alone cannot identify a process: once it exits, the kernel may hand the number to the
+    next one. The start time is written next to it instead. The temporary file plus
+    `os.replace()` keeps a concurrent reader from seeing half a record.
+    """
+    pid, started = identity
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(f"{pid} {started}\n")
+        os.replace(tmp, path)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _pid(path: Path) -> int | None:
+    """The pid recorded in `path`, if that very process is still alive.
+
+    A stored start time that no longer matches means the recorded process is gone and the number
+    now belongs to someone else: for `status()` and `start()` that is a dead entry, not a live
+    one.
+    """
+    record = _read_pid(path)
+    if record is None:
+        return None
+    pid, started = record
+    if started is None:
+        return None if _pid_dead(pid) else pid
+    return pid if _start_time(pid) == started else None
 
 
 def _listening(port: int) -> bool:
@@ -217,69 +274,137 @@ def _listening(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
-def _recorded_pid(path: Path) -> int | None:
-    """The number written in a pid file, whether or not that process is still alive."""
-    try:
-        return int(path.read_text().strip())
-    except (OSError, ValueError):
-        return None
+def _forget_pid(path: Path, record: tuple[int, int | None]) -> None:
+    """Removes a pid file only if it still holds exactly the record that was read.
+
+    The whole record matters, not just the number: a concurrent start can stop the old process,
+    the kernel can give its number to the new one, and the rewritten file would then hold the
+    same pid with a different start time. Unlinking that would orphan the new process.
+    """
+    if _read_pid(path) == record:
+        path.unlink(missing_ok=True)
+
+
+def _forget_stale_pid(path: Path) -> None:
+    """Removes a pid file whose record names a process that is no longer there.
+
+    A file that cannot be parsed is left alone: `stop` refuses it too, and a human should see
+    whatever is wrong with it. Only a well-formed record whose identity is gone is stale.
+    """
+    record = _read_pid(path)
+    if record is not None and _pid(path) is None:
+        _forget_pid(path, record)
 
 
 def _stop_pid_file(path: Path, expected: tuple[int, int] | None = None,
-                   timeout: float = 10.0) -> bool:
-    """Stops the process recorded in `path`; True if it was alive and stopped.
+                   timeout: float = 10.0,
+                   ours: Callable[[int], bool] | None = None) -> tuple[str, int | None]:
+    """Stops the process a pid file names; returns (outcome, recorded pid).
 
-    The file is removed only after the process is confirmed gone, and only if it still names that
-    process: a failed stop leaves the file in place, because it is the only pointer to a process
-    that is still running, and a concurrent `up` that rewrote the file keeps its own entry.
+    Outcomes: "stopped", "absent" (nothing it names is alive any more), "refused" (the file
+    cannot be shown to name our process, or it changed underneath us -- nothing is signalled)
+    and "failed" (our process survived SIGTERM and SIGKILL). The file is removed only after a
+    confirmed stop and only while it still holds the record that was read; a refusal or a failure
+    leaves it in place, because it is then the only pointer to a process, or to what a human must
+    look at.
 
-    `expected` is a process identity from `_identity()`. When given, the file must still name
-    that pid; the start time in the identity then guards the signal itself against a reused pid.
+    `expected` is a process identity from `_identity()`, for a caller that just observed or
+    spawned that very process: the file must still name it. `ours` proves ownership for a legacy
+    one-number file, which carries no start time to compare; the check runs inside
+    `_stop_process()` after the pidfd is opened, and the start time is compared again after it.
     """
-    pid = _pid(path)
-    if expected is not None and pid is not None and pid != expected[0]:
-        return False
-    if pid is None:
-        # Nothing to stop. The file is stale unless a concurrent start has rewritten it.
-        if expected is None or _recorded_pid(path) == expected[0]:
-            path.unlink(missing_ok=True)
-        return False
-    if not _stop_process(pid, expected, timeout):
-        return False
-    if _recorded_pid(path) == pid:
-        path.unlink(missing_ok=True)
-    return True
+    record = _read_pid(path)
+    if record is None:
+        return ("refused" if path.exists() else "absent"), None
+    pid, stored = record
+
+    if expected is not None:
+        if pid != expected[0] or (stored is not None and stored != expected[1]):
+            return "refused", pid       # a concurrent start rewrote the file; leave it alone
+        target = expected
+        check = None
+    elif stored is not None:
+        live = _start_time(pid)
+        if live is None:
+            _forget_pid(path, record)
+            return "absent", pid
+        if live != stored:
+            # The recorded process is gone and its number now belongs to someone else. Nothing
+            # may be signalled, and the file stays for a human to look at.
+            return "refused", pid
+        target = (pid, stored)
+        check = None
+    else:
+        # A legacy file names only a number: the owner is all there is to check, and the start
+        # time is taken here so that `_stop_process()` can prove it did not change before the
+        # signal.
+        live = _start_time(pid)
+        if live is None:
+            _forget_pid(path, record)
+            return "absent", pid
+        if ours is None:
+            return "refused", pid
+        target = (pid, live)
+        check = ours
+
+    if not _stop_process(pid, target, timeout, check=check):
+        live = _start_time(pid)
+        if live is None:
+            _forget_pid(path, record)   # it died while we were trying
+            return "absent", pid
+        if live != target[1] or (check is not None and not check(pid)):
+            return "refused", pid
+        return "failed", pid
+    _forget_pid(path, record)
+    return "stopped", pid
 
 
-def _stop_process(pid: int, expected: tuple[int, int] | None = None,
-                  timeout: float = 10.0) -> bool:
-    """SIGTERM, wait, then SIGKILL. Waiting matters: daprd holds its ports until it is really gone,
-    and the next start dies with "could not listen on any endpoint" if we do not."""
-    if expected is not None and not _same_process(expected):
+def _stop_process(pid: int, expected: tuple[int, int], timeout: float = 10.0,
+                  check: Callable[[int], bool] | None = None) -> bool:
+    """SIGTERM, wait, then SIGKILL -- through a pidfd, never through the bare number.
+
+    A pid alone does not name a process: between an identity check and `os.kill()` the process
+    can exit and the kernel can hand its number to another one. The pidfd is tied to the process
+    that held the number when it was opened, so a signal sent through it cannot reach a later
+    process. Readiness of that same fd ends the wait: the kernel makes it readable when the
+    process has terminated, whether or not it has been reaped yet.
+
+    `check` (a legacy pid file's ownership test) runs after the fd is opened, and the start time
+    is compared once more after it, so that the process which is signalled is the one checked.
+    """
+    if pid <= 0 or expected[0] != pid:
         return False
     try:
-        os.kill(pid, signal.SIGTERM)
+        pidfd = os.pidfd_open(pid)
     except OSError:
-        return False
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if _pid_dead(pid):
-            return True
-        time.sleep(0.1)
-    if expected is not None and not _same_process(expected):
         return False
     try:
-        os.kill(pid, signal.SIGKILL)
-    except OSError:
-        pass
-    # SIGKILL is not instant: the caller's next step reopens these ports, and a process that
-    # has not been reaped yet still holds them. Report failure if even that did not end it.
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if _pid_dead(pid):
+        if _start_time(pid) != expected[1]:
+            return False
+        if check is not None and not check(pid):
+            return False
+        if _start_time(pid) != expected[1]:
+            return False
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        except ProcessLookupError:
             return True
-        time.sleep(0.1)
-    return False
+        except OSError:
+            return False
+        if select.select([pidfd], [], [], timeout)[0]:
+            return True
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        # SIGKILL is not instant: a process not yet torn down still holds its ports, and the
+        # caller's next step reopens exactly those ports. Report failure if even that did not
+        # end it.
+        return bool(select.select([pidfd], [], [], timeout))
+    finally:
+        os.close(pidfd)
 
 
 def _start_time(pid: int) -> int | None:
@@ -338,12 +463,15 @@ def _daprd_bin() -> str:
     sys.exit("daprd not found in PATH or ~/.dapr/bin")
 
 
-def _stop_pair(service: dict) -> bool:
-    """Stops the application and the sidecar named by their pid files; True if either was alive."""
+def _stop_pair(service: dict) -> list[tuple[Path, str, int | None]]:
+    """Stops the application and the sidecar; returns (file, outcome, pid) for each, app first."""
     key = service["key"]
-    stopped = _stop_pid_file(PID_DIR / f"{key}.app.pid")
-    stopped |= _stop_pid_file(PID_DIR / f"{key}.pid")
-    return stopped
+    app = PID_DIR / f"{key}.app.pid"
+    dapr = PID_DIR / f"{key}.pid"
+    return [
+        (app, *_stop_pid_file(app, ours=lambda pid: _is_our_app(service, pid))),
+        (dapr, *_stop_pid_file(dapr, ours=lambda pid: _is_our_daprd_for(service, pid))),
+    ]
 
 
 def _require_free(key: str, ports: dict[str, int]) -> None:
@@ -377,24 +505,30 @@ def _await_free(ports: dict[str, int], timeout: float = 10.0) -> None:
         time.sleep(0.2)
 
 
-def _spawn_sidecar(service: dict, dapr_pid_file: Path) -> subprocess.Popen:
-    """Starts the sidecar and records its pid; a failure leaves no orphan behind."""
+def _spawn_sidecar(service: dict, dapr_pid_file: Path) -> tuple[int, int]:
+    """Starts the sidecar, records its identity and returns it; a failure leaves no orphan."""
     key = service["key"]
-    with (PID_DIR / f"{key}.log").open("wb") as log:
+    log_path = PID_DIR / f"{key}.log"
+    with log_path.open("wb") as log:
         try:
             proc = subprocess.Popen(
                 [_daprd_bin(), *service["dapr"]], stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True)
         except OSError as exc:
             sys.exit(f"{key}: could not start daprd: {exc}")
+    identity = _identity(proc.pid)
+    if identity is None:
+        # It is already gone: a pid file would name nothing, or, worse, a later process given
+        # its number. The log is the only useful thing to point at.
+        sys.exit(f"{key}: daprd (pid {proc.pid}) exited immediately; see {log_path}")
     try:
-        dapr_pid_file.write_text(str(proc.pid))
+        _write_pid(dapr_pid_file, identity)
     except OSError as exc:
         # The process is running but unrecorded; without this it would be a sidecar nobody owns.
-        _stop_process(proc.pid)
+        _stop_process(proc.pid, identity)
         sys.exit(f"{key}: started daprd (pid {proc.pid}) but could not write {dapr_pid_file}: "
                  f"{exc}")
-    return proc
+    return identity
 
 
 def _reuse_app(service: dict, app_identity: tuple[int, int],
@@ -428,7 +562,9 @@ def _reuse_app(service: dict, app_identity: tuple[int, int],
             sys.exit(f"{key}: sidecar did not answer within {wait:.0f}s and could not be "
                      f"stopped (pid {dapr_identity[0]}); the application was left running")
     else:
-        (PID_DIR / f"{key}.pid").unlink(missing_ok=True)
+        # The sidecar was healthy before the wait and predates this call; forget its file only
+        # if that process is gone -- a hung one still owns it.
+        _forget_stale_pid(PID_DIR / f"{key}.pid")
     sys.exit(f"{key}: sidecar did not answer within {wait:.0f}s; the application was left running")
 
 
@@ -483,7 +619,8 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
     if dapr_state == "down":
         identity = _identity(dapr_pid)
         if identity is None:
-            dapr_pid_file.unlink(missing_ok=True)   # it died on its own; only the file is left
+            # It died on its own; only a record whose process is gone is forgotten.
+            _forget_stale_pid(dapr_pid_file)
         elif not _same_process(identity) or not _is_our_daprd(dapr_pid):
             sys.exit(f"{key}: sidecar pid file names pid {dapr_pid}, which is not a daprd of "
                      f"this checkout ({_cmdline(dapr_pid)[:80] or 'not visible'}); not touching "
@@ -496,9 +633,9 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
                 sys.exit(f"{key}: could not stop the sidecar (pid {dapr_pid}); its pid file was "
                          f"left in place — check the process, then retry")
     elif dapr_state in ("dead", "-"):
-        # The process is already gone; only the stale file is removed. Calling `_stop_pid_file`
+        # The process is already gone; only a stale record is forgotten. Calling `_stop_pid_file`
         # here would re-read the number and could signal a process that has since been given it.
-        dapr_pid_file.unlink(missing_ok=True)
+        _forget_stale_pid(dapr_pid_file)
 
     if dapr_state != "up":
         # A sidecar of an earlier run keeps its ports until it is really gone, and a second daprd
@@ -510,8 +647,7 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
                  if not (app_identity and role == "app")}
         _await_free({role: port for role, port in ports.items() if role != "app"})
         _require_free(key, ports)
-        sidecar = _spawn_sidecar(service, dapr_pid_file)
-        sidecar_identity = _identity(sidecar.pid)
+        sidecar_identity = _spawn_sidecar(service, dapr_pid_file)
     else:
         sidecar_identity = None
         if app_identity is None:
@@ -527,7 +663,16 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
         proc = subprocess.Popen(
             service["command"], cwd=service["cwd"], env=env, stdout=log,
             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    app_pid_file.write_text(str(proc.pid))
+    app_identity = _identity(proc.pid)
+    if app_identity is not None:
+        try:
+            _write_pid(app_pid_file, app_identity)
+        except OSError as exc:
+            # Recorded or not, the process would be one nobody owns.
+            _stop_process(proc.pid, app_identity)
+            sys.exit(f"{key}: started the application (pid {proc.pid}) but could not write "
+                     f"{app_pid_file}: {exc}")
+    # When `app_identity` is None the process was already gone; the wait below reports its log.
 
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
@@ -546,9 +691,34 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
     sys.exit(f"{key} did not open port {service['app_port']} within {wait:.0f}s")
 
 
-def stop(service: dict) -> None:
+def _stop_problem(key: str, path: Path, outcome: str, pid: int | None) -> str:
+    role = "application" if path.name.endswith(".app.pid") else "sidecar"
+    if pid is None:
+        return f"    {path} holds no readable pid record; left it alone — inspect it by hand"
+    if outcome == "refused":
+        return (f"    {path} names pid {pid}, which cannot be shown to be this checkout's "
+                f"{role} (its start time does not match, or the file changed under us); "
+                f"nothing was signalled and the file was left in place — check "
+                f"'ps -p {pid}', then remove the file if it is stale")
+    return (f"    {role} pid {pid} recorded in {path} survived SIGTERM and SIGKILL; the file "
+            f"was left in place — check the process, then retry 'scripts/dev_stack.py down "
+            f"{key}'")
+
+
+def stop(service: dict) -> bool:
+    """Stops the pair; True when neither half was refused or failed."""
     key = service["key"]
-    print(f"  {key:16} {'stopped' if _stop_pair(service) else 'was not running'}")
+    results = _stop_pair(service)
+    problems = [(path, outcome, pid) for path, outcome, pid in results
+                if outcome in ("refused", "failed")]
+    stopped = any(outcome == "stopped" for _, outcome, _ in results)
+    if problems:
+        print(f"  {key:16} not stopped; {len(problems)} pid file(s) left in place")
+        for path, outcome, pid in problems:
+            print(_stop_problem(key, path, outcome, pid))
+        return False
+    print(f"  {key:16} {'stopped' if stopped else 'was not running'}")
+    return True
 
 
 def build(services: list[dict]) -> None:
@@ -688,12 +858,16 @@ def _pids_by_inode() -> dict[int, set[int]]:
     return holders
 
 
-def _cmdline(pid: int) -> str:
+def _cmdline_args(pid: int) -> list[str]:
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
     except OSError:
-        return ""
-    return " ".join(part for part in raw.split("\0") if part)
+        return []
+    return [part for part in raw.split("\0") if part]
+
+
+def _cmdline(pid: int) -> str:
+    return " ".join(_cmdline_args(pid))
 
 
 def _busy_ports(ports: dict[str, int]) -> list[tuple[str, int, list[int]]]:
@@ -737,6 +911,30 @@ def _is_our_daprd(pid: int) -> bool:
     except OSError:
         return False
     return _is_ours(pid)
+
+
+def _is_our_app(service: dict, pid: int) -> bool:
+    """Whether `pid` runs this service's application.
+
+    Only a legacy one-number pid file needs this: it records no start time, so the program on
+    the command line is what tells our process from the number's later owner.
+    """
+    return _is_ours(pid) and service["command"][-1] in _cmdline_args(pid)
+
+
+def _is_our_daprd_for(service: dict, pid: int) -> bool:
+    """Whether `pid` is this service's sidecar, for a legacy one-number pid file.
+
+    `_is_our_daprd()` alone is true for any daprd of this checkout, including another service's
+    or one started by F5; the app id on its command line pins it to this service.
+    """
+    if not _is_our_daprd(pid):
+        return False
+    args = _cmdline_args(pid)
+    try:
+        return args[args.index("-app-id") + 1] == service["key"]
+    except (ValueError, IndexError):
+        return False
 
 
 def _await_gone(busy: dict[int, int], wanted: dict[int, str], pids: list[int],
@@ -935,21 +1133,27 @@ def main() -> None:
             start(service, overrides=overrides)
     elif action == "down":
         print("stopping:")
-        for service in reversed(chosen):
-            stop(service)
+        failed = [s["key"] for s in reversed(chosen) if not stop(s)]
+        if failed:
+            sys.exit(f"down: could not stop: {', '.join(failed)}; everything else was stopped")
     elif action == "restart":
         if not names:
             sys.exit("restart needs at least one service name")
         print("stopping:")
-        for service in reversed(chosen):
-            stop(service)
+        failed = [s["key"] for s in reversed(chosen) if not stop(s)]
         if do_build:
             build(chosen)
         if overrides:
             print("demo configuration off (--no-demo)")
         print("starting:")
         for service in chosen:
+            if service["key"] in failed:
+                print(f"  {service['key']:16} not restarted: it was not stopped (see above)")
+                continue
             start(service, overrides=overrides)
+        if failed:
+            sys.exit(f"restart: could not stop: {', '.join(failed)}; those services were left "
+                     f"as they were")
     else:
         sys.exit(__doc__)
 
