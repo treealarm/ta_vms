@@ -46,8 +46,8 @@ Linux-ephemeral (32768–60999) и Windows-dynamic (49152–65535); защита
   тоже был в эфемерном диапазоне).
 - `scripts/dev_stack.py` — `status()` выводит `daprd=<pid|->:<state>` (`up`/`down`/`dead`/`stray`),
   проверяя pid-файл, процесс и metrics-порт; итог `sidecars: N/M answering`.
-- `docs/architecture/distributed.md` — политика портов; будущий план 26 удалён; найдённый дефект
-  `start()` при мёртвом сайдкаре записан в
+- `docs/architecture/distributed.md` — политика портов; будущий план 26 удалён; найденное
+  ограничение `start()` при мёртвом сайдкаре записано в
   [30-dev-stack-dead-sidecar-restart.md](../../future_plans/30-dev-stack-dead-sidecar-restart.md).
 
 **ta_install** (`88ba889`, `39e2e85`):

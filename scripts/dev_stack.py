@@ -347,8 +347,10 @@ def _sidecar_state(service: dict) -> tuple[int | None, str]:
     """The recorded sidecar pid and what it is actually doing.
 
     A pid file alone proves nothing: it is stale after a crash, and the number may belong to
-    another process by now. The metrics port is the sidecar's own (it serves it itself), but a
-    listener there does not prove it is *our* daprd either, so the state is the pair of the two.
+    another process by now -- including another daprd, one from another checkout that happens to
+    have taken the dead one's number. The metrics port is the sidecar's own (it serves it itself),
+    but a listener there does not prove it is *our* sidecar either, so `up` needs all three: the
+    recorded pid is alive, it is a daprd, and it belongs to this checkout.
     """
     pid = _pid(PID_DIR / f"{service['key']}.pid")
     recorded = (PID_DIR / f"{service['key']}.pid").exists()
@@ -358,9 +360,8 @@ def _sidecar_state(service: dict) -> tuple[int | None, str]:
         return None, "stray" if answering else "-"
     if pid is None:
         return None, "dead"
-    # Best effort: unreadable cmdline does not demote a live, answering sidecar.
     command = _cmdline(pid)
-    if answering and (not command or "daprd" in command):
+    if answering and "daprd" in command and _is_ours(pid):
         return pid, "up"
     return pid, "down"
 
@@ -380,9 +381,10 @@ def status(services: dict[str, dict]) -> None:
         if state == "stray":
             label += " (metrics listener without pid file)"
         port = "listening" if _listening(service["app_port"]) else "closed"
-        print(f"  {key:16} app={app or '-':<8} daprd={label:<16} "
+        print(f"  {key:16} pid={app or '-':<8} daprd={label:<16} "
+              f"http={service['ports'].get('sidecar http', '-'):<6} "
               f"grpc={service['ports'].get('sidecar grpc', '-'):<6} "
-              f"{service['app_port']} {port}")
+              f"app={service['app_port']} {port}")
     total = len(services)
     summary = f"sidecars: {answering}/{total} answering"
     print(summary + (f": {', '.join(missing)}" if missing else ""))
