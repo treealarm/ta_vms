@@ -221,12 +221,14 @@ def _stop_pid_file(path: Path, expected: tuple[int, int] | None = None,
                    timeout: float = 10.0) -> bool:
     """Stops the process recorded in `path`; True if it was alive.
 
-    `expected` is a process identity from `_identity()`. When given, the process is signalled
-    only while pid + start time still match it, so a number the kernel has handed to another
-    process is never killed. `None` means "no guard"; the pid read here is then signalled as is
-    (the callers that care pass an identity).
+    `expected` is a process identity from `_identity()`. When given, the file must still name
+    that pid: a concurrent `up` that rewrote the file, or a number the kernel has handed to
+    another process, is neither signalled nor have its file removed. The start time in the
+    identity then guards the signal itself against a reused pid.
     """
     pid = _pid(path)
+    if expected is not None and pid is not None and pid != expected[0]:
+        return False
     path.unlink(missing_ok=True)
     if pid is None:
         return False
@@ -254,7 +256,14 @@ def _stop_process(pid: int, expected: tuple[int, int] | None = None,
         os.kill(pid, signal.SIGKILL)
     except OSError:
         pass
-    return True
+    # SIGKILL is not instant: the caller's next step reopens these ports, and a process that
+    # has not been reaped yet still holds them. Report failure if even that did not end it.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _pid_dead(pid):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _start_time(pid: int) -> int | None:
@@ -399,6 +408,9 @@ def _reuse_app(service: dict, app_identity: tuple[int, int],
         time.sleep(0.3)
     if dapr_identity is not None:
         _stop_pid_file(PID_DIR / f"{key}.pid", expected=dapr_identity)
+        if _same_process(dapr_identity):
+            sys.exit(f"{key}: sidecar did not answer within {wait:.0f}s and could not be "
+                     f"stopped (pid {dapr_identity[0]}); the application was left running")
     else:
         (PID_DIR / f"{key}.pid").unlink(missing_ok=True)
     sys.exit(f"{key}: sidecar did not answer within {wait:.0f}s; the application was left running")
@@ -463,7 +475,9 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
         else:
             _stop_pid_file(dapr_pid_file, expected=identity)
     elif dapr_state in ("dead", "-"):
-        _stop_pid_file(dapr_pid_file)   # a stale file; nothing listenable is left
+        # The process is already gone; only the stale file is removed. Calling `_stop_pid_file`
+        # here would re-read the number and could signal a process that has since been given it.
+        dapr_pid_file.unlink(missing_ok=True)
 
     if dapr_state != "up":
         # A sidecar of an earlier run keeps its ports until it is really gone, and a second daprd
@@ -544,8 +558,7 @@ def _sidecar_state(service: dict) -> tuple[int | None, str]:
         return None, "stray" if answering else "-"
     if pid is None:
         return None, "dead"
-    command = _cmdline(pid)
-    if answering and "daprd" in command and _is_ours(pid):
+    if answering and _is_our_daprd(pid):
         return pid, "up"
     return pid, "down"
 
