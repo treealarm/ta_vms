@@ -2,15 +2,15 @@ import { useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { ConfirmProvider } from './components/settings/ConfirmDialog'
 import { PendingEditsProvider } from './components/settings/PendingEdits'
-import { Alert, Box, Button, CircularProgress, IconButton, Tab, Tabs, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Tab, Tabs, Typography } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
 import { useTranslation } from 'react-i18next'
 import { applyLanguage } from './i18n'
 import {
-  availableLanguages,
   browserLanguages,
   initialLanguage,
-  nextLanguage,
+  LANGUAGES,
+  LANGUAGE_NAMES,
   type Lang,
 } from './i18n/languages'
 
@@ -32,32 +32,50 @@ import FsActivityPanel from './components/FsActivityPanel'
 import EntityStatePanel from './components/EntityStatePanel'
 import AnalyticsActivityPanel from './components/AnalyticsActivityPanel'
 
-function LangToggle() {
-  // The button label is the language code itself, so nothing here needs translating — the i18n
-  // instance is driven through applyLanguage(). The cycle only covers what this system offers:
-  // Russian exists but is not shown where the system does not prefer it.
-  const [available] = useState(() => availableLanguages(browserLanguages()))
+function LangMenu() {
+  // The button shows the language code itself, and the menu items are native language names, so
+  // nothing here needs translating — the i18n instance is driven through applyLanguage(). Every
+  // language is listed for everyone; the system language only decides where a first visit starts.
+  const { t } = useTranslation()
   const [lang, setLang] = useState<Lang>(() =>
     initialLanguage(localStorage.getItem('lang'), browserLanguages())
   )
-  const toggle = () => {
-    const next = nextLanguage(lang, available)
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const choose = (next: Lang) => {
+    setAnchor(null)
+    if (next === lang) return
     setLang(next)
     applyLanguage(next)
   }
   return (
-    <Button
-      size="small"
-      variant="text"
-      onClick={toggle}
-      sx={{ minWidth: 0, px: 1, py: 0.5, fontSize: '0.7rem', color: 'text.secondary' }}
-    >
-      {nextLanguage(lang, available).toUpperCase()}
-    </Button>
+    <>
+      <Button
+        size="small"
+        variant="text"
+        aria-label={t('common.language')}
+        aria-haspopup="menu"
+        aria-expanded={anchor !== null}
+        onClick={(event) => setAnchor(event.currentTarget)}
+        sx={{ minWidth: 0, px: 1, py: 0.5, fontSize: '0.7rem', color: 'text.secondary' }}
+      >
+        {lang.toUpperCase()}
+      </Button>
+      <Menu anchorEl={anchor} open={anchor !== null} onClose={() => setAnchor(null)}>
+        {LANGUAGES.map((language) => (
+          <MenuItem
+            key={language}
+            selected={language === lang}
+            onClick={() => choose(language)}
+          >
+            {LANGUAGE_NAMES[language]}
+          </MenuItem>
+        ))}
+      </Menu>
+    </>
   )
 }
 
-export { LangToggle }
+export { LangMenu }
 
 /** Health poll interval; also the delay before a persistent outage is surfaced (see persistentlyBroken). */
 const HEALTH_POLL_MS = 15000
