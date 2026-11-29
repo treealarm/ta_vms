@@ -217,22 +217,38 @@ def _listening(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _recorded_pid(path: Path) -> int | None:
+    """The number written in a pid file, whether or not that process is still alive."""
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def _stop_pid_file(path: Path, expected: tuple[int, int] | None = None,
                    timeout: float = 10.0) -> bool:
-    """Stops the process recorded in `path`; True if it was alive.
+    """Stops the process recorded in `path`; True if it was alive and stopped.
+
+    The file is removed only after the process is confirmed gone, and only if it still names that
+    process: a failed stop leaves the file in place, because it is the only pointer to a process
+    that is still running, and a concurrent `up` that rewrote the file keeps its own entry.
 
     `expected` is a process identity from `_identity()`. When given, the file must still name
-    that pid: a concurrent `up` that rewrote the file, or a number the kernel has handed to
-    another process, is neither signalled nor have its file removed. The start time in the
-    identity then guards the signal itself against a reused pid.
+    that pid; the start time in the identity then guards the signal itself against a reused pid.
     """
     pid = _pid(path)
     if expected is not None and pid is not None and pid != expected[0]:
         return False
-    path.unlink(missing_ok=True)
     if pid is None:
+        # Nothing to stop. The file is stale unless a concurrent start has rewritten it.
+        if expected is None or _recorded_pid(path) == expected[0]:
+            path.unlink(missing_ok=True)
         return False
-    return _stop_process(pid, expected, timeout)
+    if not _stop_process(pid, expected, timeout):
+        return False
+    if _recorded_pid(path) == pid:
+        path.unlink(missing_ok=True)
+    return True
 
 
 def _stop_process(pid: int, expected: tuple[int, int] | None = None,
@@ -474,6 +490,11 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
                      f"it — remove {dapr_pid_file} if it is stale, then retry")
         else:
             _stop_pid_file(dapr_pid_file, expected=identity)
+            # A stop that failed leaves the process and its file; starting a second sidecar
+            # over a live one would only move the failure somewhere less visible.
+            if _same_process(identity):
+                sys.exit(f"{key}: could not stop the sidecar (pid {dapr_pid}); its pid file was "
+                         f"left in place — check the process, then retry")
     elif dapr_state in ("dead", "-"):
         # The process is already gone; only the stale file is removed. Calling `_stop_pid_file`
         # here would re-read the number and could signal a process that has since been given it.
