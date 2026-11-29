@@ -1,9 +1,11 @@
+import { useMemo } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Box, Stack } from '@mui/material'
 
 import ViewControls from './ViewControls'
 import GroupedNav from './GroupedNav'
-import { OPERATOR_NAV_GROUPS } from './navGroups'
+import { operatorNavGroups, operatorSelectedKey } from './navGroups'
+import { useAppSelector } from '../store'
 import MonitorsView from './MonitorsView'
 import EventsJournal from './events/EventsJournal'
 import ArchiveGapsTab from './ArchiveGapsTab'
@@ -17,6 +19,18 @@ export default function OperatorView() {
   const navigate = useNavigate()
   const location = useLocation()
   const current = location.pathname.split('/').pop() ?? ''
+  const allMonitors = useAppSelector((state) => state.monitors.monitors)
+  const walls = useMemo(() => allMonitors.filter((m) => m.kind === 'wall'), [allMonitors])
+  const boards = useMemo(() => allMonitors.filter((m) => m.kind === 'investigation'), [allMonitors])
+  const groups = useMemo(() => operatorNavGroups(walls, boards), [walls, boards])
+  const requestedMonitorId = useMemo(
+    () => new URLSearchParams(location.search).get('monitorId'),
+    [location.search],
+  )
+  const selectedKey = useMemo(
+    () => operatorSelectedKey(current, allMonitors, requestedMonitorId),
+    [current, allMonitors, requestedMonitorId],
+  )
 
   return (
     <Box sx={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
@@ -85,9 +99,12 @@ export default function OperatorView() {
         }}
       >
         <GroupedNav
-          groups={OPERATOR_NAV_GROUPS}
-          current={current}
-          onSelect={(slug) => navigate(`/operator/${slug}`)}
+          groups={groups}
+          selectedKey={selectedKey}
+          onSelect={(item) => navigate(item.target)}
+          onBranchTarget={(branch) => {
+            if (branch.target) navigate(branch.target)
+          }}
         />
 
         <Stack alignItems="center" sx={{ pb: 1, pt: 1 }}>

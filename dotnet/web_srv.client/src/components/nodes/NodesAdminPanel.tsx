@@ -196,6 +196,14 @@ export default function NodesAdminPanel(
   }
 
   const selected = selectedId ? markers[selectedId] : null
+  const ownerId = selected?.ownerId
+  const owner = ownerId ? markers[ownerId] : undefined
+
+  // A replica names its owner by id; the name is one read away, the same way the map's identity
+  // panel resolves it.
+  useEffect(() => {
+    if (ownerId && !markers[ownerId]) void dispatch(loadNodes([ownerId]))
+  }, [ownerId, markers, dispatch])
 
   // The row is a device like any other: the camera behind it is shown here as the map shows it,
   // and its states are the device's own, not the tree's.
@@ -355,7 +363,16 @@ export default function NodesAdminPanel(
                   <Chip size="small" variant="outlined" label={`camera ${selected.cameraId}`} />
                 )}
                 {selected.ownerId && (
-                  <Chip size="small" variant="outlined" color="info" label={t('nodes.replica')} />
+                  <Tooltip title={selected.ownerId}>
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      color="info"
+                      clickable
+                      label={t('nodes.replica', { name: owner?.name ?? selected.ownerId })}
+                      onClick={() => void openInTree(selected.ownerId!)}
+                    />
+                  </Tooltip>
                 )}
               </Stack>
 

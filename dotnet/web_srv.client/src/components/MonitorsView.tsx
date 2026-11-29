@@ -11,8 +11,6 @@ import {
   MenuItem,
   Snackbar,
   Stack,
-  Tab,
-  Tabs,
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
@@ -37,6 +35,7 @@ import type { RestoreMonitorResult } from '../store/monitorsSlice'
 import type { MonitorDto, MonitorKind, MonitorLayout } from '../dto/dtos'
 import { MONITOR_LAYOUTS } from '../dto/dtos'
 import { useConfirm } from './settings/confirmContext'
+import { resolveMonitorId } from './navGroups'
 import { errorText } from '../api/requestJson'
 import MonitorGrid from './MonitorGrid'
 import MonitorEditDialog from './MonitorEditDialog'
@@ -71,18 +70,33 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
   // and re-renders this view for changes that have nothing to do with it.
   const camerasById = useAppSelector((state) => state.live.cameraStatesById)
   const allCameras = useMemo(() => Object.values(camerasById), [camerasById])
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
 
   const investigation = kind === 'investigation'
   const monitors = useMemo(() => allMonitors.filter((m) => m.kind === kind), [allMonitors, kind])
 
-  // Seeded from ?monitorId=<id> when arriving from an event — falls back to the usual auto-select-first behavior below if the id doesn't
-  // match any monitor.
-  // What the operator asked for; what is actually shown is derived below. Keeping only the request
-  // in state means the list arriving, or the chosen monitor being deleted, needs no effect to
-  // correct it — the previous version wrote the fallback from an effect, which cost an extra render
-  // pass on every change and is the react-hooks/set-state-in-effect the linter flagged.
-  const [requestedMonitorId, setRequestedMonitorId] = useState<string | null>(() => searchParams.get('monitorId'))
+  // The selection lives in ?monitorId=, so the navigation tree and this page cannot disagree: a
+  // tree click changes the query only, and this view follows. An absent or unknown id falls back
+  // to the first monitor, which is also what the tree highlights.
+  const requestedMonitorId = searchParams.get('monitorId')
+  const selectedMonitorId = resolveMonitorId(monitors, requestedMonitorId)
+  const selectedMonitor = selectedMonitorId
+    ? monitors.find((m) => m.monitorId === selectedMonitorId) ?? null
+    : null
+
+  // Replaces the monitor in the URL without dropping the parameters of another route, and drops
+  // the event-arrival parameters: they belong to the monitor that was opened from the event.
+  const writeMonitorParam = (monitorId: string | null) => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous)
+      if (monitorId) next.set('monitorId', monitorId)
+      else next.delete('monitorId')
+      next.delete('cameraId')
+      next.delete('seekMs')
+      return next
+    }, { replace: true })
+  }
+
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingMonitorId, setEditingMonitorId] = useState<string | null>(null)
   const [addAnchor, setAddAnchor] = useState<HTMLElement | null>(null)
@@ -112,11 +126,6 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
       .catch(() => setUsers([]))
   }, [investigation])
 
-  // Falls back to the first monitor whenever the request names one that is not (or no longer) here:
-  // a deep link to a deleted board, or the very first render before the list has loaded.
-  const selectedMonitor =
-    monitors.find((m) => m.monitorId === requestedMonitorId) ?? monitors[0] ?? null
-  const selectedMonitorId = selectedMonitor?.monitorId ?? null
   const editingMonitor = editingMonitorId ? (monitors.find((m) => m.monitorId === editingMonitorId) ?? null) : null
 
   const handleOpenCreate = () => {
@@ -146,7 +155,7 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
 
     if (upsertMonitor.fulfilled.match(result)) {
       const savedId = result.payload.monitorId
-      setRequestedMonitorId(savedId)
+      writeMonitorParam(savedId)
       if (cameraIds.join(',') !== (existing?.cameraIds ?? []).join(',')) {
         await dispatch(setMonitorCameras({ monitorId: savedId, cameraIds }))
       }
@@ -169,6 +178,9 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
     // A refusal stays on the existing status Alert: the row is still there, and an Undo for a
     // deletion that did not happen would only confuse.
     if (!removeMonitor.fulfilled.match(result)) return
+    // The URL named the board that is gone; dropping the id lets the view fall to the next one,
+    // or to the empty state, and the tree highlights whatever is now shown.
+    if (requestedMonitorId === monitorId) writeMonitorParam(null)
     setRestoreNotice(null)
     if (investigation) setUndo(board)
   }
@@ -182,7 +194,7 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
       const result = await dispatch(restoreMonitor(board)).unwrap()
       if (!result.failedStep && result.monitorId) {
         setUndo(null)
-        setRequestedMonitorId(result.monitorId)
+        writeMonitorParam(result.monitorId)
         return
       }
       // The board exists in part. Take it out again, so the list does not keep a shell the
@@ -190,7 +202,7 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
       const cleaned = result.monitorId
         ? removeMonitor.fulfilled.match(await dispatch(removeMonitor(result.monitorId)))
         : true
-      if (!cleaned && result.monitorId) setRequestedMonitorId(result.monitorId)
+      if (!cleaned && result.monitorId) writeMonitorParam(result.monitorId)
       const step = result.failedStep ? t(RESTORE_STEP_LABELS[result.failedStep]) : ''
       setRestoreNotice(
         t(cleaned ? 'monitors.restoreFailed' : 'monitors.restorePartial', {
@@ -223,7 +235,7 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
     if (!upsertMonitor.fulfilled.match(result)) return
 
     const boardId = result.payload.monitorId
-    setRequestedMonitorId(boardId)
+    writeMonitorParam(boardId)
     await dispatch(setMonitorCameras({ monitorId: boardId, cameraIds: [cameraId] }))
     await dispatch(setMonitorSlot({ monitorId: boardId, slotIndex: 0, cameraId }))
   }
@@ -253,19 +265,11 @@ export default function MonitorsView({ readOnly = false, kind = 'wall' }: Props)
             '&:last-child': { pb: 2 },
           }}
         >
-          {/* Monitor tabs bar */}
-          <Box sx={{ display: 'flex', alignItems: 'center', borderBottom: 1, borderColor: 'divider', mb: 2, flexShrink: 0 }}>
-            <Tabs
-              value={selectedMonitorId ?? false}
-              onChange={(_, v: string) => setRequestedMonitorId(v)}
-              variant="scrollable"
-              scrollButtons="auto"
-              sx={{ flex: 1, minWidth: 0 }}
-            >
-              {monitors.map((m) => (
-                <Tab key={m.monitorId} value={m.monitorId} label={m.name} />
-              ))}
-            </Tabs>
+          {/* The monitor is chosen in the navigation tree; the header only names what is open. */}
+          <Box sx={{ display: 'flex', alignItems: 'center', borderBottom: 1, borderColor: 'divider', mb: 2, flexShrink: 0, minHeight: 40 }}>
+            <Typography variant="subtitle1" noWrap sx={{ flex: 1, minWidth: 0, fontWeight: 600 }}>
+              {selectedMonitor?.name ?? (investigation ? t('monitors.noBoards') : t('monitors.noMonitors'))}
+            </Typography>
 
             {/* Boards belong to the operator, so creating and deleting them is never read-only. */}
             {(!readOnly || investigation) && (

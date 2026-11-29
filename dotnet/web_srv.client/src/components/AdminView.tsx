@@ -4,7 +4,7 @@ import { Box, Stack } from '@mui/material'
 import { useRegisterPendingEdits } from './settings/pendingEditsContext'
 import ViewControls from './ViewControls'
 import GroupedNav from './GroupedNav'
-import { ADMIN_NAV_GROUPS } from './navGroups'
+import { ADMIN_NAV_GROUPS, slugKey } from './navGroups'
 
 import MonitorListPanel from './MonitorListPanel'
 import CameraControlPanel from './CameraControlPanel'
@@ -91,8 +91,10 @@ export default function AdminView() {
       >
         <GroupedNav
           groups={ADMIN_NAV_GROUPS}
-          current={current}
-          onSelect={(slug) => void selectTab(slug)}
+          selectedKey={slugKey(current)}
+          onSelect={(item) => {
+            if (item.slug) void selectTab(item.slug)
+          }}
         />
 
         <Stack alignItems="center" sx={{ pb: 1, pt: 1 }}>
