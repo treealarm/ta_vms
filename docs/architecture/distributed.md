@@ -126,6 +126,21 @@ that API invokes any service and reads and writes the state store without asking
 crosses machines is the sidecar's internal gRPC port, never an app port or the API, so do not open
 either to the network to make a call between machines work.
 
+**App-facing sidecar ports are one fixed table, below both dynamic ranges.** `-dapr-grpc-port` is
+19031–19043, one number per app, and the same numbers appear in `dotnet/dapr.yaml`,
+`windows/config/services.json` and `docker-compose.distributed.yml`. A single-machine compose runs
+each sidecar in its app's netns, so all of them share 19001 (internal gRPC 19002 in the same way).
+These are below the default Linux ephemeral port range (32768–60999) and the default Windows
+dynamic TCP port range (49152–65535), so an ordinarily allocated outgoing socket of the app, which
+shares the netns or the localhost, does not pick one of them as its local source port. A binding
+that names the port explicitly can still collide; the ranges are administrator-configurable and
+the values above are the defaults. In distributed deployments, only the internal gRPC ports
+(19011–19028) are opened in the firewall; app-facing gRPC ports remain loopback-only. A new
+service takes the next number from the table, in all three files. Core and node use the same
+numbers because each machine runs one instance of each corresponding service: the core runs its
+node services under standalone app ids, and further nodes run theirs under node-specific ids on
+separate machines.
+
 **Naming rule:** a service that cannot be replicated carries `Singleton` in its project name and Dapr
 app-id. A reader must be able to tell the scaling class from the name alone, without reading
 `Program.cs` to discover a background job hiding inside.
