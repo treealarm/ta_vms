@@ -343,14 +343,49 @@ def build(services: list[dict]) -> None:
                         "vms"], check=True)
 
 
+def _sidecar_state(service: dict) -> tuple[int | None, str]:
+    """The recorded sidecar pid and what it is actually doing.
+
+    A pid file alone proves nothing: it is stale after a crash, and the number may belong to
+    another process by now. The metrics port is the sidecar's own (it serves it itself), but a
+    listener there does not prove it is *our* daprd either, so the state is the pair of the two.
+    """
+    pid = _pid(PID_DIR / f"{service['key']}.pid")
+    recorded = (PID_DIR / f"{service['key']}.pid").exists()
+    metrics = service["ports"].get("sidecar metrics")
+    answering = metrics is not None and _listening(metrics)
+    if not recorded:
+        return None, "stray" if answering else "-"
+    if pid is None:
+        return None, "dead"
+    # Best effort: unreadable cmdline does not demote a live, answering sidecar.
+    command = _cmdline(pid)
+    if answering and (not command or "daprd" in command):
+        return pid, "up"
+    return pid, "down"
+
+
 def status(services: dict[str, dict]) -> None:
+    answering = 0
+    missing: list[str] = []
     for key in _in_order(services):
         service = services[key]
         app = _pid(PID_DIR / f"{key}.app.pid")
-        dapr = _pid(PID_DIR / f"{key}.pid")
+        dapr, state = _sidecar_state(service)
+        answering += state == "up"
+        if state != "up":
+            metrics = service["ports"].get("sidecar metrics")
+            missing.append(f"{key} (metrics {metrics} {state})")
+        label = f"{dapr}:{state}" if dapr is not None else f"-:{state}"
+        if state == "stray":
+            label += " (metrics listener without pid file)"
         port = "listening" if _listening(service["app_port"]) else "closed"
-        print(f"  {key:16} app={app or '-':<8} daprd={dapr or '-':<8} "
+        print(f"  {key:16} app={app or '-':<8} daprd={label:<16} "
+              f"grpc={service['ports'].get('sidecar grpc', '-'):<6} "
               f"{service['app_port']} {port}")
+    total = len(services)
+    summary = f"sidecars: {answering}/{total} answering"
+    print(summary + (f": {', '.join(missing)}" if missing else ""))
 
 
 def wait_sidecars(timeout: float = 120.0) -> None:
