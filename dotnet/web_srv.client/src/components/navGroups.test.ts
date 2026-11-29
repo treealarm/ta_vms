@@ -18,7 +18,10 @@ const leavesOf = (nodes: readonly NavNode[]): NavLeaf[] =>
   )
 
 const slugsOf = (groups: readonly NavGroup[]) =>
-  groups.flatMap((group) => leavesOf(group.items)).flatMap((leaf) => (leaf.slug ? [leaf.slug] : []))
+  groups.flatMap((group) => [
+    ...(group.slug ? [group.slug] : []),
+    ...leavesOf(group.items).flatMap((leaf) => (leaf.slug ? [leaf.slug] : [])),
+  ])
 
 const branchOf = (nodes: readonly NavNode[], key: string): NavBranch => {
   const branch = nodes.find((node): node is NavBranch => node.type === 'branch' && node.key === key)
@@ -57,7 +60,18 @@ describe('navigation groups', () => {
 
   it('names every group in the locale file', () => {
     const groups = [...ADMIN_NAV_GROUPS, ...OPERATOR_STATIC_NAV_GROUPS]
-    for (const group of groups) expect(group.titleKey.startsWith('nav.groups.')).toBe(true)
+    for (const group of groups) {
+      // A collapsible group is titled by its section; a single-page group borrows the page's label.
+      const prefix = group.target ? 'nav.' : 'nav.groups.'
+      expect(group.titleKey.startsWith(prefix)).toBe(true)
+    }
+  })
+
+  it('stands a group with a single page as that page', () => {
+    for (const group of [...ADMIN_NAV_GROUPS, ...OPERATOR_STATIC_NAV_GROUPS]) {
+      if (group.target) expect(group.items).toHaveLength(0)
+      else expect(group.items.length).toBeGreaterThan(1)
+    }
   })
 })
 

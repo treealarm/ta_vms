@@ -4,7 +4,7 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { useTranslation } from 'react-i18next'
 
-import { ancestorsOf } from './navGroups'
+import { ancestorsOf, slugKey } from './navGroups'
 import type { NavBranch, NavGroup, NavLeaf, NavNode } from './navGroups'
 
 type Props = {
@@ -142,6 +142,41 @@ export default function GroupedNav({ groups, selectedKey, onSelect, onBranchTarg
     <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 0.5, pt: 1 }}>
       <List dense disablePadding>
         {groups.map((group) => {
+          // A group that holds one page is that page: no chevron, no children, the header opens it.
+          if (group.target && group.slug) {
+            const target = group.target
+            const slug = group.slug
+            const selected = selectedKey === slugKey(slug)
+            return (
+              <ListItemButton
+                key={group.key}
+                selected={selected}
+                aria-current={selected ? 'page' : undefined}
+                onClick={() => onSelect({ type: 'leaf', key: slugKey(slug), slug, target })}
+                sx={{ minHeight: 32, px: 1, py: 0.25, borderRadius: 1, mb: 0.5 }}
+              >
+                <Box sx={{ width: ICON_COLUMN * 8, flexShrink: 0 }} />
+                <Typography
+                  variant="caption"
+                  noWrap
+                  title={t(group.titleKey)}
+                  sx={{
+                    flex: 1,
+                    minWidth: 0,
+                    ml: 0.5,
+                    fontWeight: 700,
+                    fontSize: '0.65rem',
+                    letterSpacing: 0.6,
+                    textTransform: 'uppercase',
+                    color: selected ? 'text.primary' : 'text.secondary',
+                  }}
+                >
+                  {t(group.titleKey)}
+                </Typography>
+              </ListItemButton>
+            )
+          }
+
           const open = isOpen(group.key)
           return (
             <Box key={group.key} sx={{ mb: 0.5 }}>

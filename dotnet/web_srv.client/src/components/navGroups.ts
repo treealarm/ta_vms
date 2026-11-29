@@ -33,7 +33,14 @@ export type NavPlaceholder = { type: 'placeholder'; key: string; labelKey: strin
 
 export type NavNode = NavLeaf | NavBranch | NavPlaceholder
 
-export type NavGroup = { key: string; titleKey: string; items: NavNode[] }
+export type NavGroup = {
+  key: string
+  titleKey: string
+  items: NavNode[]
+  /** A group whose only child is a page: its header is that page, with no chevron and no children. */
+  slug?: string
+  target?: string
+}
 
 export const slugKey = (slug: string) => `slug:${slug}`
 export const monitorKey = (id: string) => `monitor:${id}`
@@ -44,6 +51,15 @@ const leaf = (slug: string, labelKey: string, base: string): NavLeaf => ({
   slug,
   labelKey,
   target: `${base}/${slug}`,
+})
+
+/** A group that holds a single page: keeping a lone child under a header would only add a level. */
+const pageGroup = (key: string, slug: string, labelKey: string, base: string): NavGroup => ({
+  key,
+  titleKey: labelKey,
+  slug,
+  target: `${base}/${slug}`,
+  items: [],
 })
 
 export const ADMIN_NAV_GROUPS: NavGroup[] = [
@@ -64,11 +80,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
       leaf('nodes', 'nav.nodes', '/admin'),
     ],
   },
-  {
-    key: 'video',
-    titleKey: 'nav.groups.video',
-    items: [leaf('monitors', 'nav.videoWalls', '/admin')],
-  },
+  pageGroup('video', 'monitors', 'nav.monitors', '/admin'),
   {
     key: 'recording-storage',
     titleKey: 'nav.groups.recordingStorage',
@@ -88,11 +100,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
       leaf('analytics', 'nav.analytics', '/admin'),
     ],
   },
-  {
-    key: 'system',
-    titleKey: 'nav.groups.system',
-    items: [leaf('deployment', 'nav.deployment', '/admin')],
-  },
+  pageGroup('system', 'deployment', 'nav.deployment', '/admin'),
 ]
 
 /** The operator's groups that are plain pages; the Live group is built from the monitor list. */
