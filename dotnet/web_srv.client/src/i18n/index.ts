@@ -1,10 +1,18 @@
+import dayjs from 'dayjs'
+import 'dayjs/locale/es'
+import 'dayjs/locale/ru'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
+import { browserLanguages, initialLanguage, type Lang } from './languages'
 import en from './locales/en/translation.json'
 import es from './locales/es/translation.json'
+import ru from './locales/ru/translation.json'
 
-const saved = localStorage.getItem('lang')
-const initial = saved === 'es' ? 'es' : 'en'
+const initial = initialLanguage(localStorage.getItem('lang'), browserLanguages())
+
+// The MUI date pickers format through the global dayjs locale, not through i18next, so it has to
+// move together with the interface language (see applyLanguage).
+dayjs.locale(initial)
 
 void i18n.use(initReactI18next).init({
   lng: initial,
@@ -12,10 +20,21 @@ void i18n.use(initReactI18next).init({
   resources: {
     en: { translation: en },
     es: { translation: es },
+    ru: { translation: ru },
   },
   interpolation: {
     escapeValue: false,
   },
 })
+
+/**
+ * Switches the language everywhere it shows: the translations, the date pickers and the saved
+ * choice the next visit starts from.
+ */
+export function applyLanguage(language: Lang): void {
+  void i18n.changeLanguage(language)
+  dayjs.locale(language)
+  localStorage.setItem('lang', language)
+}
 
 export default i18n
