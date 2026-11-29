@@ -60,8 +60,8 @@ Follow-up по ревью PR #115:
 
 `docs/future_plans/`:
 
-- [31-restart-pid-identity-guard.md](../../future_plans/31-restart-pid-identity-guard.md) —
-  `stop`/`restart` по-прежнему сигналят по pid-файлу без проверки идентичности.
+- [dev-stack-pid-identity-guard.md](dev-stack-pid-identity-guard.md) — `stop`/`restart`
+  по-прежнему сигналили по pid-файлу без проверки идентичности; закрыто отдельной работой.
 - [32-sidecar-health-tcp-only.md](../../future_plans/32-sidecar-health-tcp-only.md) — health
   сайдкара проверяется TCP-коннектом; остановленный процесс всё равно выглядит `up`.
 - [33-concurrent-up-locking.md](../../future_plans/33-concurrent-up-locking.md) — одновременные
@@ -115,7 +115,6 @@ Follow-up проверен отдельно:
 
 ## Что осталось
 
-- `stop`/`restart` не защищены от переиспользования pid — future plan 31.
 - Health-check сайдкара — только TCP-коннект: `SIGSTOP`-зависший `daprd` выглядит `up`. Поэтому
   сценарий `down` проверялся настоящим `daprd` с другим metrics-портом, а не `kill -STOP`
   (первая попытка через SIGSTOP дала `already running` — см. future plan 32).
@@ -127,5 +126,6 @@ Follow-up проверен отдельно:
 [scripts/dev_stack.py](../../../scripts/dev_stack.py) — `start()`, `_stop_process()`,
 `_reuse_app()`, `_sidecar_state()`, `status()`;
 [dapr-ports-ephemeral.md](dapr-ports-ephemeral.md) — откуда найдено;
-[docs/future_plans/31-restart-pid-identity-guard.md](../../future_plans/31-restart-pid-identity-guard.md);
+[dev-stack-pid-identity-guard.md](dev-stack-pid-identity-guard.md) — `stop`/`restart` закрыты
+той же защитой идентичности;
 [docs/future_plans/32-sidecar-health-tcp-only.md](../../future_plans/32-sidecar-health-tcp-only.md).
