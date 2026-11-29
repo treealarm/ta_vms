@@ -23,7 +23,7 @@ apps:
     appProtocol: http
     appPort: 5134
     daprHTTPPort: 3600
-    daprGRPCPort: 51001
+    daprGRPCPort: 19031
     metricsPort: 9190
     daprInternalGRPCPort: 19011
     daprdLogDestination: fileAndConsole
@@ -33,7 +33,7 @@ apps:
     appProtocol: grpc
     appPort: 5135
     daprHTTPPort: 3601
-    daprGRPCPort: 51002
+    daprGRPCPort: 19032
     metricsPort: 9191
     daprInternalGRPCPort: 19012
     daprdLogDestination: fileAndConsole
@@ -43,7 +43,7 @@ apps:
     appProtocol: grpc
     appPort: 5151
     daprHTTPPort: 3617
-    daprGRPCPort: 51018
+    daprGRPCPort: 19043
     metricsPort: 9207
     daprInternalGRPCPort: 19028
     daprdLogDestination: fileAndConsole
@@ -53,7 +53,7 @@ apps:
     appProtocol: grpc
     appPort: 5139
     daprHTTPPort: 3606
-    daprGRPCPort: 51007
+    daprGRPCPort: 19037
     metricsPort: 9196
     daprInternalGRPCPort: 19017
     daprdLogDestination: fileAndConsole
@@ -63,7 +63,7 @@ apps:
     appProtocol: grpc
     appPort: 5136
     daprHTTPPort: 3602
-    daprGRPCPort: 51003
+    daprGRPCPort: 19033
     metricsPort: 9192
     daprInternalGRPCPort: 19013
     # Hostname without a port on purpose: the CLI appends the platform's own default — 6050 on
@@ -77,7 +77,7 @@ apps:
     appProtocol: http
     appPort: 5141
     daprHTTPPort: 3603
-    daprGRPCPort: 51004
+    daprGRPCPort: 19034
     metricsPort: 9193
     daprInternalGRPCPort: 19014
     # Hostname without a port on purpose: the CLI appends the platform's own default — 6050 on
@@ -91,7 +91,7 @@ apps:
     appProtocol: grpc
     appPort: 5137
     daprHTTPPort: 3604
-    daprGRPCPort: 51005
+    daprGRPCPort: 19035
     metricsPort: 9194
     daprInternalGRPCPort: 19015
     daprdLogDestination: fileAndConsole
@@ -101,7 +101,7 @@ apps:
     appProtocol: grpc
     appPort: 5140
     daprHTTPPort: 3610
-    daprGRPCPort: 51011
+    daprGRPCPort: 19040
     metricsPort: 9200
     daprInternalGRPCPort: 19021
     daprdLogDestination: fileAndConsole
@@ -111,7 +111,7 @@ apps:
     appProtocol: grpc
     appPort: 5138
     daprHTTPPort: 3605
-    daprGRPCPort: 51006
+    daprGRPCPort: 19036
     metricsPort: 9195
     daprInternalGRPCPort: 19016
     daprdLogDestination: fileAndConsole
@@ -121,7 +121,7 @@ apps:
     appProtocol: grpc
     appPort: 5145
     daprHTTPPort: 3613
-    daprGRPCPort: 51014
+    daprGRPCPort: 19041
     metricsPort: 9203
     daprInternalGRPCPort: 19024
     # Hostname without a port on purpose: the CLI appends the platform's own default — 6050 on
@@ -135,7 +135,7 @@ apps:
     appProtocol: grpc
     appPort: 5148
     daprHTTPPort: 3616
-    daprGRPCPort: 51017
+    daprGRPCPort: 19042
     metricsPort: 9206
     daprInternalGRPCPort: 19027
     daprdLogDestination: fileAndConsole
@@ -145,7 +145,7 @@ apps:
     appProtocol: grpc
     appPort: 50051
     daprHTTPPort: 3607
-    daprGRPCPort: 51008
+    daprGRPCPort: 19038
     metricsPort: 9197
     daprInternalGRPCPort: 19018
     daprdLogDestination: fileAndConsole
@@ -154,7 +154,7 @@ apps:
     appProtocol: grpc
     appPort: 5142
     daprHTTPPort: 3608
-    daprGRPCPort: 51009
+    daprGRPCPort: 19039
     metricsPort: 9198
     daprInternalGRPCPort: 19019
     daprdLogDestination: fileAndConsole

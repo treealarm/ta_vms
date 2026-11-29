@@ -14,7 +14,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "WEB_VMS_PORT": "5134",
                 "DAPR_HTTP_PORT": "3600",
-                "DAPR_GRPC_PORT": "51001",
+                "DAPR_GRPC_PORT": "19031",
                 "DAPR_LOGGER_APP_ID": "vmslogger",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "DAPR_MAP_APP_ID": "vmsmap",
@@ -51,7 +51,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "CFG_VMS_PORT": "5135",
                 "DAPR_HTTP_PORT": "3601",
-                "DAPR_GRPC_PORT": "51002",
+                "DAPR_GRPC_PORT": "19032",
                 "PUBSUB_NAME": "orderpubsub",
                 "POSTGRES_HOST": "localhost",
                 "POSTGRES_PORT": "5432",
@@ -86,7 +86,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "MAP_VMS_PORT": "5151",
                 "DAPR_HTTP_PORT": "3617",
-                "DAPR_GRPC_PORT": "51018",
+                "DAPR_GRPC_PORT": "19043",
                 "POSTGRES_HOST": "localhost",
                 "POSTGRES_PORT": "5432",
                 "POSTGRES_USER": "postgres",
@@ -113,7 +113,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "ONVIF_SRV_PORT": "5136",
                 "DAPR_HTTP_PORT": "3602",
-                "DAPR_GRPC_PORT": "51003",
+                "DAPR_GRPC_PORT": "19033",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "PUBSUB_NAME": "orderpubsub",
                 "DAPR_STATE_STORE_NAME": "statestore",
@@ -137,7 +137,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "ONVIF_ACTORS_PORT": "5141",
                 "DAPR_HTTP_PORT": "3603",
-                "DAPR_GRPC_PORT": "51004",
+                "DAPR_GRPC_PORT": "19034",
                 "APP_ID": "vmsonvif-actors",
                 "OWN_SERVER_ID": "vms",
                 "VMS_LOG_PATH": "${workspaceFolder}/../logs"
@@ -156,7 +156,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "FS_VMS_PORT": "5137",
                 "DAPR_HTTP_PORT": "3604",
-                "DAPR_GRPC_PORT": "51005",
+                "DAPR_GRPC_PORT": "19035",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "PUBSUB_NAME": "orderpubsub",
                 "APP_ID": "vmsfs",
@@ -199,7 +199,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "ANALYTICS_VMS_PORT": "5140",
                 "DAPR_HTTP_PORT": "3610",
-                "DAPR_GRPC_PORT": "51011",
+                "DAPR_GRPC_PORT": "19040",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "PUBSUB_NAME": "orderpubsub",
                 "APP_ID": "vmsanalyticssingleton",
@@ -231,7 +231,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "LOGGER_VMS_PORT": "5138",
                 "DAPR_HTTP_PORT": "3605",
-                "DAPR_GRPC_PORT": "51006",
+                "DAPR_GRPC_PORT": "19036",
                 "APP_ID": "vmslogger",
                 "VMS_LOG_PATH": "${workspaceFolder}/../logs"
             }
@@ -249,7 +249,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "SINGLETON_VMS_PORT": "5145",
                 "DAPR_HTTP_PORT": "3613",
-                "DAPR_GRPC_PORT": "51014",
+                "DAPR_GRPC_PORT": "19041",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "DAPR_MAP_APP_ID": "vmsmap",
                 "DAPR_STATE_STORE_NAME": "statestore",
@@ -274,7 +274,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "PTZ_TRACKING_VMS_PORT": "5148",
                 "DAPR_HTTP_PORT": "3616",
-                "DAPR_GRPC_PORT": "51017",
+                "DAPR_GRPC_PORT": "19042",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "DAPR_MAP_APP_ID": "vmsmap",
                 "DAPR_ANALYTICS_APP_ID": "vmsanalyticssingleton",
@@ -296,7 +296,7 @@
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "UTILS_VMS_PORT": "5139",
                 "DAPR_HTTP_PORT": "3606",
-                "DAPR_GRPC_PORT": "51007",
+                "DAPR_GRPC_PORT": "19037",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "PUBSUB_NAME": "orderpubsub",
                 "APP_ID": "vmsutils",
@@ -320,7 +320,7 @@
                 // VMS_EXPORT_BASE_PATH give the other services.
                 { "name": "ROI_ALLOWED_ROOTS", "value": "${workspaceFolder}/../media_storage:${workspaceFolder}/../exports:/tmp" },
                 // This service's own sidecar, per dotnet/dapr.yaml.
-                { "name": "DAPR_GRPC_PORT", "value": "51009" },
+                { "name": "DAPR_GRPC_PORT", "value": "19039" },
                 { "name": "PUBSUB_NAME", "value": "orderpubsub" },
                 // The system's Intel driver, as for video_srv below. Without it the
                 // encoder falls back to the CPU and still works.
@@ -390,7 +390,7 @@
                 },
                 {
                     "name": "DAPR_GRPC_PORT",
-                    "value": "51008"
+                    "value": "19038"
                 },
                 {
                     "name": "DAPR_CFG_APP_ID",
@@ -479,7 +479,7 @@
                 { "name": "GRPC_ROI_BIND", "value": "127.0.0.1" },
                 { "name": "GRPC_ROI_PORT", "value": "5142" },
                 { "name": "ROI_ALLOWED_ROOTS", "value": "${workspaceFolder}/../media_storage;${workspaceFolder}/../exports" },
-                { "name": "DAPR_GRPC_PORT", "value": "51009" },
+                { "name": "DAPR_GRPC_PORT", "value": "19039" },
                 { "name": "PUBSUB_NAME", "value": "orderpubsub" }
             ],
             "cwd": "${workspaceFolder}/roitrc",
@@ -516,7 +516,7 @@
                 },
                 {
                     "name": "DAPR_GRPC_PORT",
-                    "value": "51008"
+                    "value": "19038"
                 },
                 {
                     "name": "DAPR_CFG_APP_ID",
