@@ -1,81 +1,222 @@
-/** Navigation descriptors, kept apart from the views so the slugs can be checked without a DOM. */
-export type NavItem = { slug: string; labelKey: string }
-export type NavGroup = { key: string; titleKey: string; items: NavItem[] }
+/**
+ * Navigation descriptors, kept apart from the views so the tree can be checked without a DOM.
+ *
+ * A group is a collapsible branch; its items are leaves (a route), nested branches (a page that
+ * also has children) or placeholders (an empty list explained in place). Slugs are route segments
+ * and therefore deep links — grouping, labels and children change, these do not.
+ */
 
-// Slugs are route segments and therefore deep links — grouping and labels change, these do not.
+export type NavLeaf = {
+  type: 'leaf'
+  /** Selection identity: `slug:<slug>` for static pages, `monitor:<id>` for walls and boards. */
+  key: string
+  /** Route segment of a static page; dynamic leaves navigate by `target` alone. */
+  slug?: string
+  labelKey?: string
+  /** Literal name of a wall or a board; dynamic labels do not go through i18n. */
+  label?: string
+  /** Full router target, query included. */
+  target: string
+}
+
+export type NavBranch = {
+  type: 'branch'
+  key: string
+  labelKey?: string
+  label?: string
+  children: NavNode[]
+  /** A branch that is also a page: clicking the row opens it, the chevron only toggles. */
+  target?: string
+}
+
+export type NavPlaceholder = { type: 'placeholder'; key: string; labelKey: string }
+
+export type NavNode = NavLeaf | NavBranch | NavPlaceholder
+
+export type NavGroup = { key: string; titleKey: string; items: NavNode[] }
+
+export const slugKey = (slug: string) => `slug:${slug}`
+export const monitorKey = (id: string) => `monitor:${id}`
+
+const leaf = (slug: string, labelKey: string, base: string): NavLeaf => ({
+  type: 'leaf',
+  key: slugKey(slug),
+  slug,
+  labelKey,
+  target: `${base}/${slug}`,
+})
+
 export const ADMIN_NAV_GROUPS: NavGroup[] = [
   {
     key: 'devices',
     titleKey: 'nav.groups.devices',
     items: [
-      { slug: 'cameras', labelKey: 'nav.cameras' },
-      { slug: 'onvif-settings', labelKey: 'nav.onvifConfiguration' },
-      { slug: 'mediamtx', labelKey: 'nav.mediaMtx' },
+      leaf('cameras', 'nav.cameras', '/admin'),
+      leaf('onvif-settings', 'nav.onvifConfiguration', '/admin'),
+      leaf('mediamtx', 'nav.mediaMtx', '/admin'),
     ],
   },
   {
     key: 'space',
     titleKey: 'nav.groups.space',
     items: [
-      { slug: 'maps', labelKey: 'nav.maps' },
-      { slug: 'nodes', labelKey: 'nav.nodes' },
+      leaf('maps', 'nav.maps', '/admin'),
+      leaf('nodes', 'nav.nodes', '/admin'),
     ],
   },
   {
     key: 'video',
     titleKey: 'nav.groups.video',
-    items: [{ slug: 'monitors', labelKey: 'nav.videoWalls' }],
+    items: [leaf('monitors', 'nav.videoWalls', '/admin')],
   },
   {
     key: 'recording-storage',
     titleKey: 'nav.groups.recordingStorage',
     items: [
-      { slug: 'storages', labelKey: 'nav.storages' },
-      { slug: 'recording', labelKey: 'nav.recordingProfiles' },
-      { slug: 'schedules', labelKey: 'nav.recordingSchedules' },
-      { slug: 'edge-archive', labelKey: 'nav.edgeArchive' },
+      leaf('storages', 'nav.storages', '/admin'),
+      leaf('recording', 'nav.recordingProfiles', '/admin'),
+      leaf('schedules', 'nav.recordingSchedules', '/admin'),
+      leaf('edge-archive', 'nav.edgeArchive', '/admin'),
     ],
   },
   {
     key: 'events-analytics',
     titleKey: 'nav.groups.eventsAnalytics',
     items: [
-      { slug: 'onvif', labelKey: 'nav.onvif' },
-      { slug: 'event-routing', labelKey: 'nav.eventRouting' },
-      { slug: 'analytics', labelKey: 'nav.analytics' },
+      leaf('onvif', 'nav.onvif', '/admin'),
+      leaf('event-routing', 'nav.eventRouting', '/admin'),
+      leaf('analytics', 'nav.analytics', '/admin'),
     ],
   },
   {
     key: 'system',
     titleKey: 'nav.groups.system',
-    items: [{ slug: 'deployment', labelKey: 'nav.deployment' }],
+    items: [leaf('deployment', 'nav.deployment', '/admin')],
   },
 ]
 
-export const OPERATOR_NAV_GROUPS: NavGroup[] = [
-  {
-    key: 'live',
-    titleKey: 'nav.groups.live',
-    items: [
-      { slug: 'monitors', labelKey: 'nav.monitors' },
-      { slug: 'investigations', labelKey: 'nav.investigations' },
-    ],
-  },
+/** The operator's groups that are plain pages; the Live group is built from the monitor list. */
+export const OPERATOR_STATIC_NAV_GROUPS: NavGroup[] = [
   {
     key: 'map',
     titleKey: 'nav.groups.map',
     items: [
-      { slug: 'map', labelKey: 'nav.map' },
-      { slug: 'control', labelKey: 'nav.control' },
+      leaf('map', 'nav.map', '/operator'),
+      leaf('control', 'nav.control', '/operator'),
     ],
   },
   {
     key: 'events-archive',
     titleKey: 'nav.groups.eventsArchive',
     items: [
-      { slug: 'events', labelKey: 'nav.events' },
-      { slug: 'object-findings', labelKey: 'nav.objectFindings' },
-      { slug: 'gaps', labelKey: 'nav.gaps' },
+      leaf('events', 'nav.events', '/operator'),
+      leaf('object-findings', 'nav.objectFindings', '/operator'),
+      leaf('gaps', 'nav.gaps', '/operator'),
     ],
   },
 ]
+
+const monitorTarget = (page: string, monitorId: string) =>
+  `${page}?monitorId=${encodeURIComponent(monitorId)}`
+
+/**
+ * The operator tree: walls are leaves of Live, investigation boards hang under the Investigations
+ * branch. An empty list becomes a placeholder instead of hiding the group — a collapsed group with
+ * nothing inside would explain less than a row that says there is nothing yet.
+ */
+export function operatorNavGroups(
+  walls: readonly { monitorId: string; name: string }[],
+  boards: readonly { monitorId: string; name: string }[],
+): NavGroup[] {
+  const liveItems: NavNode[] = walls.length
+    ? walls.map((wall) => ({
+        type: 'leaf' as const,
+        key: monitorKey(wall.monitorId),
+        label: wall.name,
+        target: monitorTarget('/operator/monitors', wall.monitorId),
+      }))
+    : [{ type: 'placeholder', key: 'placeholder:walls', labelKey: 'monitors.noMonitors' }]
+
+  const boardItems: NavNode[] = boards.length
+    ? boards.map((board) => ({
+        type: 'leaf' as const,
+        key: monitorKey(board.monitorId),
+        label: board.name,
+        target: monitorTarget('/operator/investigations', board.monitorId),
+      }))
+    : [{ type: 'placeholder', key: 'placeholder:boards', labelKey: 'monitors.noBoards' }]
+
+  liveItems.push({
+    type: 'branch',
+    key: 'investigations',
+    labelKey: 'nav.investigations',
+    target: '/operator/investigations',
+    children: boardItems,
+  })
+
+  return [
+    { key: 'live', titleKey: 'nav.groups.live', items: liveItems },
+    ...OPERATOR_STATIC_NAV_GROUPS,
+  ]
+}
+
+/** The requested monitor when it is still there, otherwise the first one, otherwise none. */
+export function resolveMonitorId(
+  monitors: readonly { monitorId: string }[],
+  requestedId: string | null,
+): string | null {
+  if (requestedId && monitors.some((monitor) => monitor.monitorId === requestedId)) return requestedId
+  return monitors[0]?.monitorId ?? null
+}
+
+export function operatorSelectedKey(
+  route: string,
+  monitors: readonly { monitorId: string; kind: 'wall' | 'investigation' }[],
+  requestedMonitorId: string | null,
+): string {
+  if (route === 'monitors') {
+    const wallId = resolveMonitorId(
+      monitors.filter((monitor) => monitor.kind === 'wall'),
+      requestedMonitorId,
+    )
+    return wallId ? monitorKey(wallId) : slugKey('monitors')
+  }
+  if (route === 'investigations') {
+    const boards = monitors.filter((monitor) => monitor.kind === 'investigation')
+    // With no boards the branch itself is the page that is open, so it carries the selection.
+    if (boards.length === 0) return 'investigations'
+    const boardId = resolveMonitorId(boards, requestedMonitorId)
+    return boardId ? monitorKey(boardId) : 'investigations'
+  }
+  return slugKey(route)
+}
+
+/**
+ * Keys of the groups and branches on the path to the selected node, the node itself included when
+ * it is a branch. A leaf contributes no key of its own: only branches open.
+ */
+export function ancestorsOf(
+  groups: readonly NavGroup[],
+  selectedKey: string | null,
+): Set<string> {
+  const opening = new Set<string>()
+  if (!selectedKey) return opening
+
+  const walk = (nodes: readonly NavNode[], trail: readonly string[]): boolean => {
+    for (const node of nodes) {
+      const path = [...trail, node.key]
+      if (node.key === selectedKey) {
+        for (const key of trail) opening.add(key)
+        if (node.type === 'branch') opening.add(node.key)
+        return true
+      }
+      if (node.type === 'branch' && walk(node.children, path)) return true
+    }
+    return false
+  }
+
+  for (const group of groups) {
+    if (walk(group.items, [group.key])) break
+  }
+  return opening
+}
