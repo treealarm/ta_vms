@@ -5,7 +5,14 @@ import { PendingEditsProvider } from './components/settings/PendingEdits'
 import { Alert, Box, Button, CircularProgress, IconButton, Tab, Tabs, Typography } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
 import { useTranslation } from 'react-i18next'
-import i18n from './i18n'
+import { applyLanguage } from './i18n'
+import {
+  availableLanguages,
+  browserLanguages,
+  initialLanguage,
+  nextLanguage,
+  type Lang,
+} from './i18n/languages'
 
 import { loadCameras, loadServers } from './store/liveSlice'
 import { loadMonitors } from './store/monitorsSlice'
@@ -26,16 +33,17 @@ import EntityStatePanel from './components/EntityStatePanel'
 import AnalyticsActivityPanel from './components/AnalyticsActivityPanel'
 
 function LangToggle() {
-  // The button label is the language code itself, so nothing here needs translating — i18n is
-  // driven directly through the i18n instance below.
-  const [lang, setLang] = useState<'en' | 'es'>(
-    () => (localStorage.getItem('lang') === 'es' ? 'es' : 'en')
+  // The button label is the language code itself, so nothing here needs translating — the i18n
+  // instance is driven through applyLanguage(). The cycle only covers what this system offers:
+  // Russian exists but is not shown where the system does not prefer it.
+  const [available] = useState(() => availableLanguages(browserLanguages()))
+  const [lang, setLang] = useState<Lang>(() =>
+    initialLanguage(localStorage.getItem('lang'), browserLanguages())
   )
   const toggle = () => {
-    const next = lang === 'en' ? 'es' : 'en'
+    const next = nextLanguage(lang, available)
     setLang(next)
-    void i18n.changeLanguage(next)
-    localStorage.setItem('lang', next)
+    applyLanguage(next)
   }
   return (
     <Button
@@ -44,7 +52,7 @@ function LangToggle() {
       onClick={toggle}
       sx={{ minWidth: 0, px: 1, py: 0.5, fontSize: '0.7rem', color: 'text.secondary' }}
     >
-      {lang === 'en' ? 'ES' : 'EN'}
+      {nextLanguage(lang, available).toUpperCase()}
     </Button>
   )
 }
