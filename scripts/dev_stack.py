@@ -367,10 +367,11 @@ def _stop_pid_file(path: Path, expected: tuple[int, int, str | None] | None = No
     place, because it is then the only pointer to a process, or to what a human must look at.
 
     `expected` is a process identity from `_identity()`, for a caller that just observed or
-    spawned that very process: the file must still name it. `ours` proves ownership for a file
-    without a run id (the pid alone, or the pid and start time), where the start time may coincide
-    with a reincarnation in the same tick; the check runs inside `_stop_process()` after the pidfd
-    is opened, and the start time is compared again after it.
+    spawned that very process: the file must name the same pid, start time and run id. `ours`
+    proves ownership for a record without a run id (the pid alone, or the pid and start time),
+    where the start time may coincide with a reincarnation in the same tick; it is required for
+    those records on every path, including the `expected` one. The check runs inside
+    `_stop_process()` after the pidfd is opened, and the start time is compared again after it.
     """
     record = _read_pid(path)
     if record is None:
@@ -379,14 +380,21 @@ def _stop_pid_file(path: Path, expected: tuple[int, int, str | None] | None = No
 
     if expected is not None:
         expected_run_id = expected[2] if len(expected) > 2 else None
+        # The run id must match exactly on both sides: one present and the other missing means
+        # the caller and the file are talking about different records -- a concurrent start, or
+        # a caller that dropped the field -- and neither may be signalled.
         if (pid != expected[0]
                 or (stored is not None and stored != expected[1])
-                or (run_id is not None and expected_run_id is not None
-                    and run_id != expected_run_id)):
+                or run_id != expected_run_id):
             return "refused", pid       # a concurrent start rewrote the file; leave it alone
         target = expected
-        check = (None if expected_run_id is None
-                 else lambda candidate: _run_id_matches(candidate, expected_run_id) is True)
+        if expected_run_id is not None:
+            check = lambda candidate: _run_id_matches(candidate, expected_run_id) is True
+        else:
+            # A legacy record carries no run id, so the owner is the only identity there is.
+            if ours is None:
+                return "refused", pid
+            check = ours
     elif stored is not None:
         live = _start_time(pid)
         if live is _UNKNOWN:
@@ -542,11 +550,20 @@ def _recorded_identity(path: Path) -> tuple[int, int, str | None] | None:
     return _identity(pid) if started is None else (pid, started, run_id)
 
 
-def _same_process(identity: tuple[int, int, str | None]) -> bool:
+def _same_process(identity: tuple[int, int, str | None]) -> bool | None:
+    """True if that very process is alive, False if it is not, None if /proc cannot say.
+
+    `None` is deliberately not folded into either answer: callers must not read an unknown
+    process as confirmed alive or as confirmed dead. The signal path never relies on this check
+    alone -- `_stop_process()` requires a positive match.
+    """
     pid, started, run_id = identity
-    if _start_time(pid) != started:
+    live = _start_time(pid)
+    if live is _UNKNOWN:
+        return None
+    if live != started:
         return False
-    return run_id is None or _run_id_matches(pid, run_id) is not False
+    return True if run_id is None else _run_id_matches(pid, run_id)
 
 
 def _pid_dead(pid: int) -> bool:
@@ -665,7 +682,7 @@ def _reuse_app(service: dict, app_identity: tuple[int, int, str | None],
               f"binaries take effect after 'restart {key}'")
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
-        if not _same_process(app_identity):
+        if _same_process(app_identity) is False:
             sys.exit(f"{key}: the application (pid {app_identity[0]}) died while its sidecar was "
                      f"starting; run 'scripts/dev_stack.py restart {key}'")
         dapr_pid, state = _sidecar_state(service)
@@ -676,9 +693,9 @@ def _reuse_app(service: dict, app_identity: tuple[int, int, str | None],
         time.sleep(0.3)
     if dapr_identity is not None:
         _stop_pid_file(PID_DIR / f"{key}.pid", expected=dapr_identity)
-        if _same_process(dapr_identity):
+        if _same_process(dapr_identity) is not False:
             sys.exit(f"{key}: sidecar did not answer within {wait:.0f}s and could not be "
-                     f"stopped (pid {dapr_identity[0]}); the application was left running")
+                     f"proven stopped (pid {dapr_identity[0]}); the application was left running")
     else:
         # The sidecar was healthy before the wait and predates this call; forget its file only
         # if that process is gone -- a hung one still owns it.
@@ -710,7 +727,7 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
     if app_identity is not None and not _listening(service["app_port"]):
         # A live application that does not serve its port is a hung one: healing it means
         # restarting the pair, never starting a second copy.
-        if _same_process(app_identity) and _is_ours(app_pid):
+        if _same_process(app_identity) is not False and _is_ours(app_pid):
             sys.exit(f"{key}: application pid {app_pid} is alive but app port "
                      f"{service['app_port']} is closed; run 'scripts/dev_stack.py restart {key}'")
         sys.exit(f"{key}: application pid file names pid {app_pid}, which no longer belongs to "
@@ -739,15 +756,17 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
         if identity is None:
             # It died on its own; only a record whose process is gone is forgotten.
             _forget_stale_pid(dapr_pid_file)
-        elif not _same_process(identity) or not _is_our_daprd(identity[0]):
-            sys.exit(f"{key}: sidecar pid file names pid {identity[0]}, which is not a daprd of "
-                     f"this checkout ({_cmdline(identity[0])[:80] or 'not visible'}); not "
+        elif _same_process(identity) is False or not _is_our_daprd_for(service, identity[0]):
+            sys.exit(f"{key}: sidecar pid file names pid {identity[0]}, which is not this "
+                     f"service's daprd ({_cmdline(identity[0])[:80] or 'not visible'}); not "
                      f"touching it — remove {dapr_pid_file} if it is stale, then retry")
         else:
-            _stop_pid_file(dapr_pid_file, expected=identity)
+            # The expected identity alone is not enough for a legacy record: pass the owner too.
+            _stop_pid_file(dapr_pid_file, expected=identity,
+                           ours=lambda pid: _is_our_daprd_for(service, pid))
             # A stop that failed leaves the process and its file; starting a second sidecar
             # over a live one would only move the failure somewhere less visible.
-            if _same_process(identity):
+            if _same_process(identity) is not False:
                 sys.exit(f"{key}: could not stop the sidecar (pid {identity[0]}); its pid file "
                          f"was left in place — check the process, then retry")
     elif dapr_state in ("dead", "-"):
