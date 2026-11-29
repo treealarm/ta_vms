@@ -217,24 +217,75 @@ def _listening(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
-def _stop_pid_file(path: Path, timeout: float = 10.0) -> bool:
-    """SIGTERM, wait, then SIGKILL. Waiting matters: daprd holds its ports until it is really gone,
-    and the next start dies with "could not listen on any endpoint" if we do not."""
+def _stop_pid_file(path: Path, expected: tuple[int, int] | None = None,
+                   timeout: float = 10.0) -> bool:
+    """Stops the process recorded in `path`; True if it was alive.
+
+    `expected` is a process identity from `_identity()`. When given, the process is signalled
+    only while pid + start time still match it, so a number the kernel has handed to another
+    process is never killed. `None` means "no guard"; the pid read here is then signalled as is
+    (the callers that care pass an identity).
+    """
     pid = _pid(path)
     path.unlink(missing_ok=True)
     if pid is None:
         return False
-    os.kill(pid, signal.SIGTERM)
+    return _stop_process(pid, expected, timeout)
+
+
+def _stop_process(pid: int, expected: tuple[int, int] | None = None,
+                  timeout: float = 10.0) -> bool:
+    """SIGTERM, wait, then SIGKILL. Waiting matters: daprd holds its ports until it is really gone,
+    and the next start dies with "could not listen on any endpoint" if we do not."""
+    if expected is not None and not _same_process(expected):
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return False
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _pid_dead(pid):
             return True
         time.sleep(0.1)
+    if expected is not None and not _same_process(expected):
+        return False
     try:
         os.kill(pid, signal.SIGKILL)
     except OSError:
         pass
     return True
+
+
+def _start_time(pid: int) -> int | None:
+    """Field 22 (`starttime`) of /proc/<pid>/stat, or None if the process is gone.
+
+    A pid alone does not identify a process: once one exits, the kernel can hand its number to
+    the next one. Together with the pid, this is what tells our process from its reincarnation.
+    """
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    # comm sits in parentheses and may itself contain ") "; the rest starts after the last one.
+    _, _, rest = raw.rpartition(") ")
+    fields = rest.split()
+    if not fields or fields[0] == "Z":
+        return None
+    try:
+        return int(fields[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def _identity(pid: int) -> tuple[int, int] | None:
+    started = _start_time(pid)
+    return None if started is None else (pid, started)
+
+
+def _same_process(identity: tuple[int, int]) -> bool:
+    pid, started = identity
+    return _start_time(pid) == started
 
 
 def _pid_dead(pid: int) -> bool:
@@ -270,23 +321,13 @@ def _stop_pair(service: dict) -> bool:
     return stopped
 
 
-def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> None:
-    key = service["key"]
-    PID_DIR.mkdir(parents=True, exist_ok=True)
-    app_pid_file = PID_DIR / f"{key}.app.pid"
-    dapr_pid_file = PID_DIR / f"{key}.pid"
+def _require_free(key: str, ports: dict[str, int]) -> None:
+    """Exits unless every port in `ports` is free, naming the processes that hold them.
 
-    if _pid(app_pid_file) and _pid(dapr_pid_file):
-        print(f"  {key:16} already running")
-        return
-
-    # A sidecar of an earlier run keeps its ports until it is really gone, and a second daprd on
-    # the same ports dies at once with "could not listen on any endpoint" -- whose only visible
-    # symptom here is some *other* service failing to reach this one 90 seconds later. So every
-    # port this start is going to take must be free, and the holder named. A live sidecar of our
-    # own is the one allowed to hold them: it is what we are about to reuse.
-    dapr_pid = _pid(dapr_pid_file)
-    ports = service["ports"] if dapr_pid is None else {"app": service["app_port"]}
+    Nothing is signalled here: callers pass only ports that belong to a piece about to be
+    (re)started, so an occupied one means someone else -- a stray of ours or a stranger -- holds
+    it, and `stop-strays` (which kills only processes of this checkout) is the right advice.
+    """
     if busy := _busy_ports(ports):
         lines = []
         for role, port, pids in busy:
@@ -295,13 +336,156 @@ def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> N
         sys.exit(f"{key}: these ports are already taken:\n" + "\n".join(lines)
                  + "\n  run 'scripts/dev_stack.py stop-strays' to free the ones that are ours")
 
-    if dapr_pid is None:
-        _stop_pid_file(dapr_pid_file)
-        with (PID_DIR / f"{key}.log").open("wb") as log:
+
+def _await_free(ports: dict[str, int], timeout: float = 10.0) -> None:
+    """Waits until none of `ports` is listened on any more.
+
+    A stopped process releases its listeners a moment after it dies, and the very next step
+    opens exactly those ports. On timeout nothing is printed: the `_require_free()` that follows
+    reports the remaining holders.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        listening = _listen_inodes()
+        if not any(port in listening for port in ports.values()):
+            return
+        time.sleep(0.2)
+
+
+def _spawn_sidecar(service: dict, dapr_pid_file: Path) -> subprocess.Popen:
+    """Starts the sidecar and records its pid; a failure leaves no orphan behind."""
+    key = service["key"]
+    with (PID_DIR / f"{key}.log").open("wb") as log:
+        try:
             proc = subprocess.Popen(
                 [_daprd_bin(), *service["dapr"]], stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True)
+        except OSError as exc:
+            sys.exit(f"{key}: could not start daprd: {exc}")
+    try:
         dapr_pid_file.write_text(str(proc.pid))
+    except OSError as exc:
+        # The process is running but unrecorded; without this it would be a sidecar nobody owns.
+        _stop_process(proc.pid)
+        sys.exit(f"{key}: started daprd (pid {proc.pid}) but could not write {dapr_pid_file}: "
+                 f"{exc}")
+    return proc
+
+
+def _reuse_app(service: dict, app_identity: tuple[int, int],
+               dapr_identity: tuple[int, int] | None, wait: float,
+               overrides: dict | None) -> None:
+    """Waits for the just-started sidecar while leaving the running application alone.
+
+    The application comes from an earlier `up`, so its pid file is neither rewritten nor removed;
+    success is reported only when the sidecar answers and that same application still serves.
+    """
+    key = service["key"]
+    app_port = service["app_port"]
+    metrics = service["ports"].get("sidecar metrics")
+    if overrides:
+        print(f"  {key:16} note: reusing the running application; DEMO_CONFIG and freshly built "
+              f"binaries take effect after 'restart {key}'")
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if not _same_process(app_identity):
+            sys.exit(f"{key}: the application (pid {app_identity[0]}) died while its sidecar was "
+                     f"starting; run 'scripts/dev_stack.py restart {key}'")
+        dapr_pid, state = _sidecar_state(service)
+        if state == "up" and _listening(app_port):
+            print(f"  {key:16} sidecar up on {metrics} (pid {dapr_pid}), "
+                  f"app pid {app_identity[0]} reused (port {app_port})")
+            return
+        time.sleep(0.3)
+    if dapr_identity is not None:
+        _stop_pid_file(PID_DIR / f"{key}.pid", expected=dapr_identity)
+    else:
+        (PID_DIR / f"{key}.pid").unlink(missing_ok=True)
+    sys.exit(f"{key}: sidecar did not answer within {wait:.0f}s; the application was left running")
+
+
+def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> None:
+    key = service["key"]
+    PID_DIR.mkdir(parents=True, exist_ok=True)
+    app_pid_file = PID_DIR / f"{key}.app.pid"
+    dapr_pid_file = PID_DIR / f"{key}.pid"
+
+    # A pid file proves only that the number is alive, not that it is still the process we
+    # started: once a process exits, the kernel may hand its number to the next one. A number
+    # that is alive but not ours is refused outright -- treating the application as dead would
+    # start a second copy over a stranger's port, and stopping it would signal a stranger.
+    app_pid = _pid(app_pid_file)
+    app_identity = None
+    if app_pid is not None:
+        if not _is_ours(app_pid):
+            sys.exit(f"{key}: application pid file {app_pid_file} names pid {app_pid}, which is "
+                     f"not this checkout's application; not starting or stopping anything — "
+                     f"remove that file if it is stale, then retry")
+        app_identity = _identity(app_pid)
+
+    dapr_pid, dapr_state = _sidecar_state(service)
+
+    if app_identity is not None and not _listening(service["app_port"]):
+        # A live application that does not serve its port is a hung one: healing it means
+        # restarting the pair, never starting a second copy.
+        if _same_process(app_identity) and _is_ours(app_pid):
+            sys.exit(f"{key}: application pid {app_pid} is alive but app port "
+                     f"{service['app_port']} is closed; run 'scripts/dev_stack.py restart {key}'")
+        sys.exit(f"{key}: application pid file names pid {app_pid}, which no longer belongs to "
+                 f"this checkout; not starting or stopping anything — remove {app_pid_file} if "
+                 f"it is stale, then retry")
+
+    if app_identity is not None and dapr_state == "up":
+        if overrides:
+            print(f"  {key:16} already running; DEMO_CONFIG takes effect after "
+                  f"'restart {key}'")
+        else:
+            print(f"  {key:16} already running")
+        return
+
+    if dapr_state == "stray":
+        # The metrics port answers without a pid file: someone else's sidecar, or an orphan of
+        # ours. Starting anything here would collide with it, and it is not ours to stop.
+        sys.exit(f"{key}: sidecar metrics port {service['ports'].get('sidecar metrics')} is "
+                 f"already in use without {dapr_pid_file}; not starting anything — stop the "
+                 f"holder, or run 'scripts/dev_stack.py stop-strays' if it is ours")
+
+    # A "down" sidecar may still hold its http/grpc/internal ports, so it has to go before the
+    # free-port check below -- and only when the pid is confirmed to be this checkout's daprd.
+    if dapr_state == "down":
+        identity = _identity(dapr_pid)
+        if identity is None:
+            dapr_pid_file.unlink(missing_ok=True)   # it died on its own; only the file is left
+        elif not _same_process(identity) or not _is_our_daprd(dapr_pid):
+            sys.exit(f"{key}: sidecar pid file names pid {dapr_pid}, which is not a daprd of "
+                     f"this checkout ({_cmdline(dapr_pid)[:80] or 'not visible'}); not touching "
+                     f"it — remove {dapr_pid_file} if it is stale, then retry")
+        else:
+            _stop_pid_file(dapr_pid_file, expected=identity)
+    elif dapr_state in ("dead", "-"):
+        _stop_pid_file(dapr_pid_file)   # a stale file; nothing listenable is left
+
+    if dapr_state != "up":
+        # A sidecar of an earlier run keeps its ports until it is really gone, and a second daprd
+        # on the same ports dies at once with "could not listen on any endpoint" -- whose only
+        # visible symptom here is some *other* service failing to reach this one 90 seconds
+        # later. A live application owns its app port; everything else must be free, and the
+        # holder named.
+        ports = {role: port for role, port in service["ports"].items()
+                 if not (app_identity and role == "app")}
+        _await_free({role: port for role, port in ports.items() if role != "app"})
+        _require_free(key, ports)
+        sidecar = _spawn_sidecar(service, dapr_pid_file)
+        sidecar_identity = _identity(sidecar.pid)
+    else:
+        sidecar_identity = None
+        if app_identity is None:
+            # The sidecar is healthy and stays; the application is what is about to be started.
+            _require_free(key, {"app": service["app_port"]})
+
+    if app_identity is not None:
+        _reuse_app(service, app_identity, sidecar_identity, wait, overrides)
+        return
 
     env = {**os.environ, **service["env"], **(overrides or {})}
     with (PID_DIR / f"{key}.app.log").open("wb") as log:
@@ -507,6 +691,20 @@ def _is_ours(pid: int) -> bool:
         return False
 
 
+def _is_our_daprd(pid: int) -> bool:
+    """Whether `pid` is a daprd of this checkout.
+
+    Checked before stopping a sidecar recorded in a pid file: the number may have been reused by
+    an unrelated process, and that must never be signalled.
+    """
+    try:
+        if Path(os.readlink(f"/proc/{pid}/exe")).name != "daprd":
+            return False
+    except OSError:
+        return False
+    return _is_ours(pid)
+
+
 def _await_gone(busy: dict[int, int], wanted: dict[int, str], pids: list[int],
                 timeout: float = 15.0) -> None:
     """Blocks until every port in `busy` is free and every process in `pids` is gone, escalating to
@@ -694,6 +892,8 @@ def main() -> None:
     elif action == "up":
         if do_build:
             build(chosen)
+            print("note: --build does not restart running services; "
+                  "use 'restart <service>' to apply new binaries")
         if overrides:
             print("demo configuration off (--no-demo)")
         print("starting:")
