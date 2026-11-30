@@ -48,7 +48,8 @@ Follow-up по ревью PR #114 (ветка `fix/dev-stack-pid-guards`):
 - `_sidecar_state()` определяет `up` через `_is_our_daprd()` (exe basename), как и ветка `down`;
 - `_stop_process()` после SIGKILL ждёт фактического завершения процесса; `_reuse_app()` при
   неудаче сообщает, что сайдкар не удалось остановить;
-- одновременные `up` одного сервиса не сериализованы — future plan 33.
+- одновременные `up` одного сервиса не сериализованы — закрыто в
+  [dev-stack-up-locking.md](dev-stack-up-locking.md).
 
 Follow-up по ревью PR #115:
 
@@ -64,8 +65,8 @@ Follow-up по ревью PR #115:
   по-прежнему сигналили по pid-файлу без проверки идентичности; закрыто отдельной работой.
 - Health сайдкара проверялся TCP-коннектом, поэтому остановленный процесс всё равно выглядел
   `up` — закрыто в [dev-stack-sidecar-health.md](dev-stack-sidecar-health.md).
-- [33-concurrent-up-locking.md](../../future_plans/33-concurrent-up-locking.md) — одновременные
-  `up` одного сервиса не сериализованы.
+- Одновременные `up` одного сервиса не сериализованы — закрыто в
+  [dev-stack-up-locking.md](dev-stack-up-locking.md).
 
 ## Как проверено
 
@@ -120,7 +121,8 @@ Follow-up проверен отдельно:
   (первая попытка через SIGSTOP дала `already running`) — закрыто в
   [dev-stack-sidecar-health.md](dev-stack-sidecar-health.md).
 - `up --build`/`--no-demo` не меняют уже запущенное приложение: применяется `restart <service>`.
-- Одновременные `up` одного сервиса не сериализованы — future plan 33.
+- Одновременные `up` одного сервиса не сериализованы — закрыто в
+  [dev-stack-up-locking.md](dev-stack-up-locking.md).
 
 ## Связано
 

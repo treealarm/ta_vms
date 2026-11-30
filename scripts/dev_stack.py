@@ -95,6 +95,12 @@ PORT_FIELDS = (
     ("daprInternalGRPCPort", "sidecar internal"),
 )
 
+# How long one `up`/`down`/`restart` of a service waits for another command that is already
+# starting or stopping that same service. Long enough for an ordinary start to finish, so the
+# waiting command reports the result instead of the race; short enough that a stuck start does
+# not hang every other terminal.
+SERVICE_LOCK_TIMEOUT = 30.0
+
 # How long one metrics probe may wait for an answer. daprd serves the endpoint on the loopback
 # and replies in milliseconds; the timeout is the ceiling for a process that is hung or stopped,
 # not a latency budget.
@@ -263,6 +269,42 @@ def _pid_file_lock(path: Path):
     """
     with path.with_name(path.name + ".lock").open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextmanager
+def _service_lock(key: str, timeout: float = SERVICE_LOCK_TIMEOUT):
+    """Serializes start and stop of one service across processes.
+
+    Two commands that both read a dead sidecar would each spawn a daprd: the second meets the
+    first's ports or overwrites its pid file, and one sidecar is left owned by nobody. Holding
+    one lock for the whole start or stop makes the second command read the finished state -- it
+    finds the service up and says so -- instead of racing the first. A command that cannot take
+    the lock within `timeout` refuses and changes nothing. The lock file needs no cleanup: flock
+    is released when its process exits, so a leftover file cannot block anything.
+    """
+    PID_DIR.mkdir(parents=True, exist_ok=True)
+    path = PID_DIR / f"{key}.lock"
+    with path.open("a") as handle:
+        deadline = time.monotonic() + timeout
+        announced = False
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not announced:
+                    announced = True
+                    print(f"  {key:16} another command is starting or stopping it; waiting",
+                          flush=True)
+                if time.monotonic() >= deadline:
+                    sys.exit(f"{key}: another dev_stack.py command has been starting or stopping "
+                             f"this service for {timeout:.0f}s; nothing was done — wait for it to "
+                             f"finish, then retry")
+                time.sleep(0.2)
         try:
             yield
         finally:
@@ -736,6 +778,12 @@ def _reuse_app(service: dict, app_identity: tuple[int, int, str | None],
 
 
 def start(service: dict, wait: float = 90.0, overrides: dict | None = None) -> None:
+    """Starts the pair, serialized against other commands handling the same service."""
+    with _service_lock(service["key"]):
+        _start_service(service, wait, overrides)
+
+
+def _start_service(service: dict, wait: float = 90.0, overrides: dict | None = None) -> None:
     key = service["key"]
     PID_DIR.mkdir(parents=True, exist_ok=True)
     app_pid_file = PID_DIR / f"{key}.app.pid"
@@ -880,6 +928,12 @@ def _stop_problem(key: str, path: Path, outcome: str, pid: int | None) -> str:
 
 
 def stop(service: dict) -> bool:
+    """Stops the pair, serialized against other commands handling the same service."""
+    with _service_lock(service["key"]):
+        return _stop_service(service)
+
+
+def _stop_service(service: dict) -> bool:
     """Stops the pair; True when neither half was refused or failed."""
     key = service["key"]
     results = _stop_pair(service)
