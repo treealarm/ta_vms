@@ -79,7 +79,8 @@
 
 ## Что осталось
 
-- Одновременные `up` одного сервиса не сериализованы — future plan 33.
+- Одновременные `up` одного сервиса не сериализованы — закрыто в
+  [dev-stack-up-locking.md](dev-stack-up-locking.md).
 - `up --build`/`--no-demo` не меняют уже запущенное приложение: применяется `restart <service>`.
 - Постоянного unit-теста для `dev_stack.py` нет: в репозитории нет Python-тестовой инфраструктуры
   (CI — `images.yml` и `windows.yml`), и правки этого скрипта проверяются живым стендом.
@@ -91,4 +92,5 @@
 `_sidecar_state()`, `wait_sidecars()`;
 [dev-stack-dead-sidecar-restart.md](dev-stack-dead-sidecar-restart.md) — восстановление
 `down`-сайдкара, которое эта проверка теперь наконец находит;
-[docs/future_plans/33-concurrent-up-locking.md](../../future_plans/33-concurrent-up-locking.md).
+[dev-stack-up-locking.md](dev-stack-up-locking.md) — лок на `up`/`stop` одного сервиса, отдельная
+работа.
