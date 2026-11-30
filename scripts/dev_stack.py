@@ -32,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -99,6 +100,11 @@ PORT_FIELDS = (
 # waiting command reports the result instead of the race; short enough that a stuck start does
 # not hang every other terminal.
 SERVICE_LOCK_TIMEOUT = 30.0
+
+# How long one metrics probe may wait for an answer. daprd serves the endpoint on the loopback
+# and replies in milliseconds; the timeout is the ceiling for a process that is hung or stopped,
+# not a latency budget.
+METRICS_PROBE_TIMEOUT = 1.0
 
 # The second node (its own video_srv, VmsFs, VmsOnvif and actor host, pinned to server id
 # "vms-2") used to be startable with --two-nodes. Its launch configurations were removed from
@@ -365,9 +371,35 @@ def _pid(path: Path) -> int | None:
 
 
 def _listening(port: int) -> bool:
+    """Whether something holds a listening socket on `port`.
+
+    A successful connect says the port is taken, not that the peer answers: the kernel completes
+    the handshake from the backlog even for a stopped process. Good enough for port ownership;
+    for a sidecar's health use `_metrics_answers()`.
+    """
     with socket.socket() as sock:
         sock.settimeout(0.3)
         return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _metrics_answers(port: int, timeout: float = METRICS_PROBE_TIMEOUT) -> bool:
+    """Whether the sidecar's metrics server answers on its port right now.
+
+    A TCP connect proves only that something holds the listening socket: the kernel completes
+    the handshake from the backlog even when the process is stopped (SIGSTOP, a debugger) or
+    hung. daprd serves its metrics endpoint itself, before the application starts, so a 200
+    from it is the sidecar actually running -- not a full Dapr health check.
+    """
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        # Dapr 1.18 registers the Prometheus handler on "/" (defaultMetricsPath).
+        conn.request("GET", "/")
+        with conn.getresponse() as response:
+            return response.status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
 
 
 def _forget_pid(path: Path, record: tuple[int, int | None, str | None]) -> None:
@@ -933,19 +965,22 @@ def _sidecar_state(service: dict) -> tuple[int | None, str]:
 
     A pid file alone proves nothing: it is stale after a crash, and the number may belong to
     another process by now -- including another daprd, one from another checkout that happens to
-    have taken the dead one's number. The metrics port is the sidecar's own (it serves it itself),
-    but a listener there does not prove it is *our* sidecar either, so `up` needs all three: the
-    recorded pid is alive, it is a daprd, and it belongs to this checkout.
+    have taken the dead one's number. So `up` needs all three: the recorded pid is alive, it is
+    a daprd of this checkout, and its metrics server answers an HTTP request. A listener on the
+    metrics port is not enough: a stopped or hung daprd keeps the socket while answering nothing.
+    The listener alone still means the port is taken, which is what `stray` reports.
     """
-    pid = _pid(PID_DIR / f"{service['key']}.pid")
-    recorded = (PID_DIR / f"{service['key']}.pid").exists()
+    key = service["key"]
+    pid_file = PID_DIR / f"{key}.pid"
+    pid = _pid(pid_file)
+    recorded = pid_file.exists()
     metrics = service["ports"].get("sidecar metrics")
-    answering = metrics is not None and _listening(metrics)
+    held = metrics is not None and _listening(metrics)
     if not recorded:
-        return None, "stray" if answering else "-"
+        return None, "stray" if held else "-"
     if pid is None:
         return None, "dead"
-    if answering and _is_our_daprd(pid):
+    if held and _is_our_daprd(pid) and _metrics_answers(metrics):
         return pid, "up"
     return pid, "down"
 
@@ -975,7 +1010,7 @@ def status(services: dict[str, dict]) -> None:
 
 
 def wait_sidecars(timeout: float = 120.0) -> None:
-    """Blocks until every sidecar in dapr.yaml answers on its metrics port.
+    """Blocks until every sidecar in dapr.yaml answers an HTTP request on its metrics port.
 
     This is what F5's "wait: sidecars ready" runs, and waiting for *every* sidecar is the whole
     point of it. It used to curl one port -- web-vms on 9190 -- which is the first app in the run
@@ -986,7 +1021,9 @@ def wait_sidecars(timeout: float = 120.0) -> None:
 
     The metrics port is the right thing to probe: daprd serves it itself, so it answers whether or
     not the application behind it has started -- and the applications are started after this, by
-    the debugger.
+    the debugger. The probe is an HTTP request, not a TCP connect: a stopped or hung daprd keeps
+    its listener and the kernel completes the handshake from the backlog, so a connect would open
+    the gate on a sidecar that answers nothing.
 
     Ports come from dapr.yaml, so a service added there is waited for without touching this file.
     """
@@ -998,12 +1035,26 @@ def wait_sidecars(timeout: float = 120.0) -> None:
     deadline = time.monotonic() + timeout
     reported = 0.0
     while True:
-        missing = [name for name, port in targets if not _listening(port)]
-        if not missing:
+        # Probes run one after another, each waiting at most a second, so their time is capped by
+        # what is left of the deadline: thirteen hung sidecars must not stretch `timeout` to
+        # thirteen seconds more than it says.
+        missing = []
+        unprobed: list[str] = []
+        for index, (name, port) in enumerate(targets):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                unprobed = [other for other, _ in targets[index:]]
+                break
+            if not _metrics_answers(port, timeout=min(METRICS_PROBE_TIMEOUT, left)):
+                missing.append(name)
+        if not missing and not unprobed:
             print(f"sidecars ready: {len(targets)}/{len(targets)}")
             return
-        if time.monotonic() >= deadline:
-            sys.exit(f"sidecars not ready after {timeout:.0f}s: {', '.join(missing)}\n"
+        if unprobed or time.monotonic() >= deadline:
+            # Only a probe that ran is evidence; one the deadline cut off is named as such rather
+            # than reported as not ready.
+            not_ready = ', '.join(missing + [f"{name} (not probed)" for name in unprobed])
+            sys.exit(f"sidecars not ready after {timeout:.0f}s: {not_ready}\n"
                      f"run 'dapr stop -f .' in dotnet/ and try again, or check that terminal's log")
         # One line every few seconds instead of one per probe: the old curl retried sixty times
         # with --show-error and printed a failure line for each, which read like sixty errors
