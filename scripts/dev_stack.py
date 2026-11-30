@@ -96,10 +96,11 @@ PORT_FIELDS = (
 )
 
 # How long one `up`/`down`/`restart` of a service waits for another command that is already
-# starting or stopping that same service. Long enough for an ordinary start to finish, so the
-# waiting command reports the result instead of the race; short enough that a stuck start does
-# not hang every other terminal.
-SERVICE_LOCK_TIMEOUT = 30.0
+# starting or stopping that same service. It has to outlast a legitimate start: `start()` waits
+# up to 90 seconds for the application by default, and may spend time before that stopping a
+# stale sidecar; a stop is bounded by two SIGTERM+SIGKILL waits. Only a holder that is itself
+# stuck (stopped, hung) is refused, and only after this long.
+SERVICE_LOCK_TIMEOUT = 120.0
 
 # How long one metrics probe may wait for an answer. daprd serves the endpoint on the loopback
 # and replies in milliseconds; the timeout is the ceiling for a process that is hung or stopped,
@@ -1032,6 +1033,13 @@ def wait_sidecars(timeout: float = 120.0) -> None:
     if not targets:
         sys.exit(f"no sidecars with a metricsPort found in {RUN_FILE}")
 
+    def timeout_exit(missing: list[str], unprobed: list[str]) -> None:
+        # Only a probe that ran is evidence; one the deadline cut off is named as such rather than
+        # reported as not ready.
+        not_ready = ', '.join(missing + [f"{name} (not probed)" for name in unprobed])
+        sys.exit(f"sidecars not ready after {timeout:.0f}s: {not_ready}\n"
+                 f"run 'dapr stop -f .' in dotnet/ and try again, or check that terminal's log")
+
     deadline = time.monotonic() + timeout
     reported = 0.0
     while True:
@@ -1051,11 +1059,7 @@ def wait_sidecars(timeout: float = 120.0) -> None:
             print(f"sidecars ready: {len(targets)}/{len(targets)}")
             return
         if unprobed or time.monotonic() >= deadline:
-            # Only a probe that ran is evidence; one the deadline cut off is named as such rather
-            # than reported as not ready.
-            not_ready = ', '.join(missing + [f"{name} (not probed)" for name in unprobed])
-            sys.exit(f"sidecars not ready after {timeout:.0f}s: {not_ready}\n"
-                     f"run 'dapr stop -f .' in dotnet/ and try again, or check that terminal's log")
+            timeout_exit(missing, unprobed)
         # One line every few seconds instead of one per probe: the old curl retried sixty times
         # with --show-error and printed a failure line for each, which read like sixty errors
         # rather than one wait in progress.
@@ -1063,7 +1067,12 @@ def wait_sidecars(timeout: float = 120.0) -> None:
         if now - reported >= 5.0:
             reported = now
             print(f"waiting for {len(missing)}/{len(targets)}: {', '.join(missing)}", flush=True)
-        time.sleep(0.5)
+        # Sleep only up to the deadline, then report the pass that just ran: a new pass would be
+        # cut off before its first probe and would name every sidecar "not probed" although they
+        # were all checked a moment ago.
+        time.sleep(max(0.0, min(0.5, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            timeout_exit(missing, [])
 
 
 def _vite_port() -> int | None:
