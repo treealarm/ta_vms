@@ -171,8 +171,8 @@ Follow-up проверен на живом стеке и модулем:
 - Постоянного Python-harness в репозитории нет (сознательное решение
   [предыдущей работы](dev-stack-dead-sidecar-restart.md)); проверки гонок выполняются
   воспроизводимыми ad-hoc сценариями. Отдельная тестовая обвязка — самостоятельное решение.
-- Health сайдкара по-прежнему TCP-коннект — future plan
-  [32-sidecar-health-tcp-only.md](../../future_plans/32-sidecar-health-tcp-only.md).
+- Health сайдкара тогда был TCP-коннектом — закрыто в
+  [dev-stack-sidecar-health.md](dev-stack-sidecar-health.md).
 
 ## Связано
 
