@@ -62,8 +62,8 @@ Follow-up по ревью PR #115:
 
 - [dev-stack-pid-identity-guard.md](dev-stack-pid-identity-guard.md) — `stop`/`restart`
   по-прежнему сигналили по pid-файлу без проверки идентичности; закрыто отдельной работой.
-- [32-sidecar-health-tcp-only.md](../../future_plans/32-sidecar-health-tcp-only.md) — health
-  сайдкара проверяется TCP-коннектом; остановленный процесс всё равно выглядит `up`.
+- Health сайдкара проверялся TCP-коннектом, поэтому остановленный процесс всё равно выглядел
+  `up` — закрыто в [dev-stack-sidecar-health.md](dev-stack-sidecar-health.md).
 - [33-concurrent-up-locking.md](../../future_plans/33-concurrent-up-locking.md) — одновременные
   `up` одного сервиса не сериализованы.
 
@@ -115,9 +115,10 @@ Follow-up проверен отдельно:
 
 ## Что осталось
 
-- Health-check сайдкара — только TCP-коннект: `SIGSTOP`-зависший `daprd` выглядит `up`. Поэтому
-  сценарий `down` проверялся настоящим `daprd` с другим metrics-портом, а не `kill -STOP`
-  (первая попытка через SIGSTOP дала `already running` — см. future plan 32).
+- Health-check сайдкара тогда был только TCP-коннектом: `SIGSTOP`-зависший `daprd` выглядел `up`,
+  поэтому сценарий `down` проверялся настоящим `daprd` с другим metrics-портом, а не `kill -STOP`
+  (первая попытка через SIGSTOP дала `already running`) — закрыто в
+  [dev-stack-sidecar-health.md](dev-stack-sidecar-health.md).
 - `up --build`/`--no-demo` не меняют уже запущенное приложение: применяется `restart <service>`.
 - Одновременные `up` одного сервиса не сериализованы — future plan 33.
 
@@ -128,4 +129,5 @@ Follow-up проверен отдельно:
 [dapr-ports-ephemeral.md](dapr-ports-ephemeral.md) — откуда найдено;
 [dev-stack-pid-identity-guard.md](dev-stack-pid-identity-guard.md) — `stop`/`restart` закрыты
 той же защитой идентичности;
-[docs/future_plans/32-sidecar-health-tcp-only.md](../../future_plans/32-sidecar-health-tcp-only.md).
+[dev-stack-sidecar-health.md](dev-stack-sidecar-health.md) — health сайдкара по HTTP поверх этой
+работы.
