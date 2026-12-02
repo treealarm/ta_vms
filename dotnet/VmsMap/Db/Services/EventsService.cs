@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using VmsMap.Domain;
 
@@ -14,6 +15,11 @@ namespace VmsMap.Db
   // saw — rather than by an offset, so an insert between two pages cannot make a row disappear.
   internal class EventsService : IEventsService
   {
+    // A page without a count asks for the operator's default; the cap keeps count+1 from
+    // overflowing and a caller from asking for an unbounded page.
+    private const int DefaultEventPageSize = 100;
+    private const int MaxEventPageSize = 1000;
+
     private readonly VmsMapDbContext _dbContext;
     private readonly IMapService _mapService;
 
@@ -246,7 +252,8 @@ namespace VmsMap.Db
       return row is null ? null : ConvertDB2DTO(row);
     }
 
-    public async Task<List<EventDTO>> GetEventsByFilter(SearchEventFilterDTO filter)
+    public async Task<EventPage> GetEventsPageAsync(
+      SearchEventFilterDTO filter, NodeScope scope, CancellationToken ct)
     {
       var query = _dbContext.Events.AsQueryable();
 
@@ -262,16 +269,40 @@ namespace VmsMap.Db
 
       // A group used to be a separate table; in one tree it is a node, so the filter is the
       // subtree of the named objects.
+      HashSet<Guid>? subtree = null;
       if (filter.objects.Count > 0)
       {
-        var subtree = await _mapService.GetSubtreeIdsAsync(filter.objects);
-        var ids = subtree
+        var subtreeIds = await _mapService.GetSubtreeIdsAsync(filter.objects);
+        subtree = subtreeIds
           .Select(Utils.ConvertObjectIdToGuid)
           .Where(g => g.HasValue)
           .Select(g => g!.Value)
-          .ToList();
+          .ToHashSet();
 
-        query = query.Where(e => ids.Contains(e.object_id));
+        var subtreeArray = subtree.ToArray();
+        query = query.Where(e => subtreeArray.Contains(e.object_id));
+      }
+
+      // The caller's rights run before the keyset predicate and Take, as the journal's type and
+      // text filters do: a page must be cut from the rows the caller may see. Include/Exclude
+      // are intersected with the subtree here; the AND is the same, the array is smaller.
+      if (scope.Kind != NodeScopeKind.All)
+      {
+        var inScope = scope.Ids
+          .Where(id => subtree is null || subtree.Contains(id))
+          .ToArray();
+
+        if (scope.Kind == NodeScopeKind.Include)
+        {
+          if (inScope.Length == 0)
+            return new EventPage([], false);
+
+          query = query.Where(e => inScope.Contains(e.object_id));
+        }
+        else if (inScope.Length > 0)
+        {
+          query = query.Where(e => !inScope.Contains(e.object_id));
+        }
       }
 
       if (filter.images_only)
@@ -329,7 +360,7 @@ namespace VmsMap.Db
         var cursor = await _dbContext.Events.AsNoTracking()
           .Where(e => e.id == cursorId)
           .Select(e => new { e.timestamp, e.id })
-          .FirstOrDefaultAsync()
+          .FirstOrDefaultAsync(ct)
           ?? throw new ArgumentException($"Event '{filter.start_id}' does not exist", nameof(filter));
 
         query = ascending
@@ -343,12 +374,18 @@ namespace VmsMap.Db
         ? query.OrderBy(e => e.timestamp).ThenBy(e => e.id)
         : query.OrderByDescending(e => e.timestamp).ThenByDescending(e => e.id);
 
-      var limit = filter.count > 0 ? filter.count : 100;
-      query = query.Take(limit);
+      var limit = Math.Clamp(
+        filter.count > 0 ? filter.count : DefaultEventPageSize, 1, MaxEventPageSize);
 
-      var events = await query.Include(e => e.extra_props).ToListAsync();
+      // One row more than the page tells whether another page exists without a second query.
+      var rows = await query
+        .Take(limit + 1)
+        .Include(e => e.extra_props)
+        .ToListAsync(ct);
 
-      return events.Select(ConvertDB2DTO).ToList();
+      var hasMore = rows.Count > limit;
+      var events = hasMore ? rows.Take(limit) : rows;
+      return new EventPage(events.Select(ConvertDB2DTO).ToList(), hasMore);
     }
 
     // Only the timestamp is sortable: it is the key the pagination uses, and silently ignoring

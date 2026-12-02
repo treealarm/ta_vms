@@ -1205,6 +1205,10 @@ message Event {
 
 message EventList {
   repeated Event events = 1;
+  // True iff at least one more event matching the same filters and visible to the caller lies
+  // strictly after the last returned row in the requested (timestamp, id) direction. It is not
+  // "the page was full": a short page means the journal is exhausted. Ignored by UpdateEvents.
+  bool has_more = 2;
 }
 
 message GetEventsByFilterRequest {

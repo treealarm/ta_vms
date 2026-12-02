@@ -84,6 +84,26 @@ public class MapJsonContractTests
   }
 
   [Fact]
+  public void AnEventListReportsHasMoreOnTheWire()
+  {
+    using var doc = JsonDocument.Parse(
+      JsonFormatter.Default.Format(new MapProto.EventList { HasMore = true }));
+
+    Assert.True(doc.RootElement.TryGetProperty("hasMore", out var hasMore));
+    Assert.True(hasMore.GetBoolean());
+  }
+
+  [Fact]
+  public void AnEventListWithoutMoreLeavesHasMoreOut()
+  {
+    using var doc = JsonDocument.Parse(
+      JsonFormatter.Default.Format(new MapProto.EventList()));
+
+    // The client reads an absent hasMore as false; the journal end is the default value.
+    Assert.False(doc.RootElement.TryGetProperty("hasMore", out _));
+  }
+
+  [Fact]
   public void AFaultKeepsItsSourceAndResetReasonOnTheWire()
   {
     using var doc = JsonDocument.Parse(

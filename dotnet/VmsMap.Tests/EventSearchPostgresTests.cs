@@ -47,14 +47,19 @@ public class EventSearchPostgresTests
     return (connection, events);
   }
 
+  // The service has no unscoped overload: these tests are about the SQL text search, so they
+  // name NodeScope.All deliberately.
+  private static Task<EventPage> AllEvents(EventsService events, SearchEventFilterDTO filter) =>
+    events.GetEventsPageAsync(filter, NodeScope.All, default);
+
   private static async Task<List<string?>> EventNames(EventsService events, string search) =>
-    (await events.GetEventsByFilter(new SearchEventFilterDTO { search = search }))
-      .Select(e => e.event_name)
+    (await AllEvents(events, new SearchEventFilterDTO { search = search }))
+      .Events.Select(e => e.event_name)
       .ToList();
 
   private static async Task<List<string?>> Param0Values(EventsService events, string search) =>
-    (await events.GetEventsByFilter(new SearchEventFilterDTO { search = search }))
-      .Select(e => e.param0)
+    (await AllEvents(events, new SearchEventFilterDTO { search = search }))
+      .Events.Select(e => e.param0)
       .ToList();
 
   [Fact]
@@ -73,14 +78,14 @@ public class EventSearchPostgresTests
 
     Assert.Equal(new[] { AlarmEventName }, await EventNames(events, "aLArM"));
     Assert.Equal(new[] { AlarmEventName }, await EventNames(events, "motion"));
-    Assert.Equal(2, (await events.GetEventsByFilter(new SearchEventFilterDTO
+    Assert.Equal(2, (await AllEvents(events, new SearchEventFilterDTO
     {
       search = "front",
-    })).Count);
-    Assert.Equal(2, (await events.GetEventsByFilter(new SearchEventFilterDTO
+    })).Events.Count);
+    Assert.Equal(2, (await AllEvents(events, new SearchEventFilterDTO
     {
       search = "oor",
-    })).Count);
+    })).Events.Count);
   }
 
   [Fact]
@@ -121,7 +126,7 @@ public class EventSearchPostgresTests
     await using var _ = connection;
 
     var only = Assert.Single(
-      await events.GetEventsByFilter(new SearchEventFilterDTO { search = Motion }));
+      (await AllEvents(events, new SearchEventFilterDTO { search = Motion })).Events);
     Assert.Equal(Motion, only.param1);
   }
 
@@ -139,11 +144,11 @@ public class EventSearchPostgresTests
     var (connection, events) = open.Value;
     await using var _ = connection;
 
-    var only = Assert.Single(await events.GetEventsByFilter(new SearchEventFilterDTO
+    var only = Assert.Single((await AllEvents(events, new SearchEventFilterDTO
     {
       event_names = [AlarmEventName],
       search = Motion,
-    }));
+    })).Events);
     Assert.Equal(AlarmEventName, only.event_name);
   }
 }

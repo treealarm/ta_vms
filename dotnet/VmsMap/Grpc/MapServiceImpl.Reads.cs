@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -621,25 +622,33 @@ namespace VmsMap.Grpc
           : [new SortDTO { key = request.SortKey, order = request.SortOrder }],
       };
 
-      var events = await _eventsService.GetEventsByFilter(filter);
-
       var caller = ToCaller(request.Caller);
-      var objectIds = events
-        .Select(e => e.object_id)
-        .Where(id => !string.IsNullOrEmpty(id))
-        .Distinct(StringComparer.Ordinal)
-        .ToList()!;
-      var visible = await _rightsService.VisibleAsync(objectIds, caller, ct);
 
-      return new MapProto.EventList
+      async Task<MapProto.EventList> ReadAsync()
       {
-        Events =
+        // The first query of GetVisibleNodesAsync is GetModeAsync, and on a relational provider
+        // it is what fixes the repeatable-read snapshot's point. Nothing may read before it.
+        var scope = await _rightsService.GetVisibleNodesAsync(caller, ct);
+        var page = await _eventsService.GetEventsPageAsync(filter, scope, ct);
+        return new MapProto.EventList
         {
-          events
-            .Where(e => e.object_id is not null && visible.Contains(e.object_id))
-            .Select(ToProto)
-        }
-      };
+          HasMore = page.HasMore,
+          Events = { page.Events.Select(ToProto) },
+        };
+      }
+
+      if (!_db.Database.IsRelational())
+        return await ReadAsync();
+
+      // The scope and the page must come from one snapshot: a node created after the scope was
+      // computed is absent from both, so Exclude/All cannot let its event through. Read-only is
+      // extra safety, not the source of the snapshot.
+      await using var transaction = await _db.Database.BeginTransactionAsync(
+        IsolationLevel.RepeatableRead, ct);
+      await _db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+      var answer = await ReadAsync();
+      await transaction.CommitAsync(ct);
+      return answer;
     }
 
     // ── Tracks, values and diagrams ──────────────────────────────────────────────────────────

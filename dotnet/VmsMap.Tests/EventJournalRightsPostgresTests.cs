@@ -1,0 +1,400 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
+using VmsMap.Db;
+using VmsMap.Domain;
+
+namespace VmsMap.Tests;
+
+// The journal's rights filter on a real PostgreSQL: the SQL translation of the scope, the
+// count+1 page, equal timestamps, and the repeatable-read snapshot that makes Exclude and All
+// safe against a node created mid-read. Enabled by VMS_MAP_TEST_DSN; without it every test
+// returns, like the other Postgres tests.
+[Collection("postgis")]
+public class EventJournalRightsPostgresTests
+{
+  private const string AliceName = "alice";
+  private const string BobName = "bob";
+  private const string CameraName = "camera";
+  private const string HiddenName = "hidden camera";
+  private const string SensorName = "sensor";
+  private const string HiddenEventName = "hidden";
+  private const int PageSize = 2;
+
+  private static CallerContext Caller(string user = AliceName) =>
+    new(user, [], Unrestricted: false);
+
+  private static async Task<Guid> NodeAsync(
+    VmsMapDbContext db, string name, Guid? parentId = null)
+  {
+    var id = Guid.NewGuid();
+    db.Markers.Add(new DBMarker { id = id, name = name, parent_id = parentId });
+    await db.SaveChangesAsync();
+    return id;
+  }
+
+  private static async Task GrantAsync(
+    VmsMapDbContext db, Guid node, string subject, string action)
+  {
+    db.Rights.Add(new DBRight { object_id = node, subject = subject, action = action });
+    await db.SaveChangesAsync();
+  }
+
+  [Fact]
+  public async Task HiddenRowsDoNotShortenThePage()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var events = new EventsService(db, new MapDb(db));
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+
+    var visible = await NodeAsync(db, CameraName);
+    var hidden = await NodeAsync(db, HiddenName);
+    await GrantAsync(db, visible, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    await events.InsertManyAsync([
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = hidden.ToString(),
+        event_name = HiddenEventName, timestamp = now },
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = hidden.ToString(),
+        event_name = HiddenEventName, timestamp = now.AddMinutes(-1) },
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = visible.ToString(),
+        event_name = SensorName, timestamp = now.AddMinutes(-2) },
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = visible.ToString(),
+        event_name = SensorName, timestamp = now.AddMinutes(-3) },
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = visible.ToString(),
+        event_name = SensorName, timestamp = now.AddMinutes(-4) },
+    ]);
+
+    var scope = await rights.GetVisibleNodesAsync(Caller(), default);
+    var page = await events.GetEventsPageAsync(
+      new SearchEventFilterDTO { count = PageSize }, scope, default);
+
+    Assert.Equal(PageSize, page.Events.Count);
+    Assert.All(page.Events, e => Assert.Equal(visible.ToString(), e.object_id));
+    Assert.True(page.HasMore);
+  }
+
+  [Fact]
+  public async Task TheScopeTranslatesToOneAnyParameter()
+  {
+    var interceptor = new SqlCapture();
+    await using var connection = await MapPostgres.OpenAsync(interceptor, fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+    var first = await NodeAsync(db, CameraName);
+    var second = await NodeAsync(db, HiddenName);
+    var events = new EventsService(db, new MapDb(db));
+    var now = DateTime.UtcNow;
+    await events.InsertManyAsync([
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = first.ToString(),
+        event_name = SensorName, timestamp = now },
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = second.ToString(),
+        event_name = SensorName, timestamp = now.AddMinutes(-1) },
+      new EventDTO { id = Guid.NewGuid().ToString(), object_id = first.ToString(),
+        event_name = SensorName, timestamp = now.AddMinutes(-2) },
+    ]);
+    var filter = new SearchEventFilterDTO { count = PageSize };
+
+    var include = await events.GetEventsPageAsync(
+      filter, NodeScope.Include([first, second]), default);
+    Assert.Contains(include.Events, e => e.object_id == first.ToString());
+
+    var exclude = await events.GetEventsPageAsync(
+      filter, NodeScope.Exclude([first]), default);
+    Assert.All(exclude.Events, e => Assert.NotEqual(first.ToString(), e.object_id));
+
+    // The scope predicate must be in the SQL the database sees, not applied after the page was
+    // cut. EF inlines small arrays as IN (...), so accept either shape; what matters is that
+    // object_id is filtered in the statement that also carries the LIMIT.
+    static bool HasNodePredicate((string Text, int Parameters) command) =>
+      command.Text.Contains("object_id")
+      && (command.Text.Contains(" IN ") || command.Text.Contains("= ANY"))
+      && command.Text.Contains("LIMIT");
+
+    Assert.Contains(interceptor.Commands, HasNodePredicate);
+  }
+
+  [Fact]
+  public async Task CountPlusOneIsCountedInRootRowsNotJoinedProps()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+    var node = await NodeAsync(db, CameraName);
+    await GrantAsync(db, node, AliceName, RightActions.View);
+    var events = new EventsService(db, new MapDb(db));
+    var now = DateTime.UtcNow;
+    const int total = 3;
+    await events.InsertManyAsync(Enumerable.Range(0, total).Select(index => new EventDTO
+    {
+      id = Guid.NewGuid().ToString(),
+      object_id = node.ToString(),
+      event_name = SensorName,
+      timestamp = now.AddMinutes(-index),
+      extra_props =
+      [
+        new ObjExtraPropertyDTO { prop_name = "a", str_val = "1" },
+        new ObjExtraPropertyDTO { prop_name = "b", str_val = "2" },
+      ],
+    }).ToList());
+
+    var scope = await rights.GetVisibleNodesAsync(Caller(), default);
+    var page = await events.GetEventsPageAsync(
+      new SearchEventFilterDTO { count = total }, scope, default);
+
+    // Two props per event must not inflate the count: the limit is on root rows, and a full
+    // page that ends at the journal's end still says HasMore=false.
+    Assert.Equal(total, page.Events.Count);
+    Assert.False(page.HasMore);
+    Assert.All(page.Events, e => Assert.Equal(2, e.extra_props?.Count));
+  }
+
+  [Fact]
+  public async Task EqualTimestampsPageWithoutGapsOrDuplicates()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+    var node = await NodeAsync(db, CameraName);
+    await GrantAsync(db, node, AliceName, RightActions.View);
+    var events = new EventsService(db, new MapDb(db));
+    var timestamp = DateTime.UtcNow;
+    const int total = 5;
+    await events.InsertManyAsync(Enumerable.Range(0, total).Select(_ => new EventDTO
+    {
+      id = Guid.NewGuid().ToString(),
+      object_id = node.ToString(),
+      event_name = SensorName,
+      timestamp = timestamp,
+    }).ToList());
+
+    var scope = await rights.GetVisibleNodesAsync(Caller(), default);
+    var seen = new List<string>();
+    string? cursor = null;
+    for (var pageNumber = 0; pageNumber < total; pageNumber++)
+    {
+      var page = await events.GetEventsPageAsync(new SearchEventFilterDTO
+      {
+        count = PageSize,
+        start_id = cursor,
+      }, scope, default);
+
+      Assert.DoesNotContain(page.Events, e => seen.Contains(e.id!));
+      seen.AddRange(page.Events.Select(e => e.id!));
+      cursor = page.Events[^1].id;
+      if (!page.HasMore)
+        break;
+    }
+
+    Assert.Equal(total, seen.Count);
+  }
+
+  [Fact]
+  public async Task ASnapshotHidesANewNodeFromExclude()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+
+    // A granted space with nine children, and a second space nobody may see: ten visible of
+    // twelve, so the scope is the shorter Exclude form.
+    var granted = await NodeAsync(db, "granted");
+    for (var i = 0; i < 9; i++)
+      await NodeAsync(db, CameraName, granted);
+    var hiddenSpace = await NodeAsync(db, "hidden");
+    await NodeAsync(db, HiddenName, hiddenSpace);
+    await GrantAsync(db, granted, AliceName, RightActions.View);
+
+    await using var transaction = await db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    var scope = await rights.GetVisibleNodesAsync(Caller(), default);
+    Assert.Equal(NodeScopeKind.Exclude, scope.Kind);
+
+    // A node created after the snapshot, with an event on it, from another connection.
+    var newNode = Guid.NewGuid();
+    var newEvent = Guid.NewGuid();
+    await using (var writer = await connection.DataSource.OpenConnectionAsync())
+    {
+      await using (var insertNode = new NpgsqlCommand(
+        "INSERT INTO objects (id, name) VALUES ($1, $2);", writer))
+      {
+        insertNode.Parameters.AddWithValue(newNode);
+        insertNode.Parameters.AddWithValue("late");
+        await insertNode.ExecuteNonQueryAsync();
+      }
+
+      await using var insertEvent = new NpgsqlCommand(
+        "INSERT INTO events (id, object_id, event_name, event_priority, timestamp) "
+        + "VALUES ($1, $2, $3, $4, $5);",
+        writer);
+      insertEvent.Parameters.AddWithValue(newEvent);
+      insertEvent.Parameters.AddWithValue(newNode);
+      insertEvent.Parameters.AddWithValue(SensorName);
+      insertEvent.Parameters.AddWithValue(0);
+      insertEvent.Parameters.AddWithValue(DateTime.UtcNow);
+      await insertEvent.ExecuteNonQueryAsync();
+    }
+
+    var page = await new EventsService(db, new MapDb(db)).GetEventsPageAsync(
+      new SearchEventFilterDTO { count = PageSize }, scope, default);
+    Assert.DoesNotContain(page.Events, e => e.id == newEvent.ToString());
+
+    await transaction.CommitAsync();
+  }
+
+  [Fact]
+  public async Task ASnapshotHidesANewNodeFromAll()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+
+    // Every current node is granted, so the scope is All; a new root created after the snapshot
+    // is not granted and must not appear.
+    var root = await NodeAsync(db, "root");
+    await NodeAsync(db, CameraName, root);
+    await GrantAsync(db, root, AliceName, RightActions.View);
+
+    await using var transaction = await db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    var scope = await rights.GetVisibleNodesAsync(Caller(), default);
+    Assert.Equal(NodeScopeKind.All, scope.Kind);
+
+    var newNode = Guid.NewGuid();
+    var newEvent = Guid.NewGuid();
+    await using (var writer = await connection.DataSource.OpenConnectionAsync())
+    {
+      await using (var insertNode = new NpgsqlCommand(
+        "INSERT INTO objects (id, name) VALUES ($1, $2);", writer))
+      {
+        insertNode.Parameters.AddWithValue(newNode);
+        insertNode.Parameters.AddWithValue("late root");
+        await insertNode.ExecuteNonQueryAsync();
+      }
+
+      await using var insertEvent = new NpgsqlCommand(
+        "INSERT INTO events (id, object_id, event_name, event_priority, timestamp) "
+        + "VALUES ($1, $2, $3, $4, $5);",
+        writer);
+      insertEvent.Parameters.AddWithValue(newEvent);
+      insertEvent.Parameters.AddWithValue(newNode);
+      insertEvent.Parameters.AddWithValue(SensorName);
+      insertEvent.Parameters.AddWithValue(0);
+      insertEvent.Parameters.AddWithValue(DateTime.UtcNow);
+      await insertEvent.ExecuteNonQueryAsync();
+    }
+
+    var page = await new EventsService(db, new MapDb(db)).GetEventsPageAsync(
+      new SearchEventFilterDTO { count = PageSize }, scope, default);
+    Assert.DoesNotContain(page.Events, e => e.id == newEvent.ToString());
+
+    await transaction.CommitAsync();
+  }
+
+  [Fact]
+  public async Task TheSnapshotIsFixedByTheFirstReadNotByBegin()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+    var node = await NodeAsync(db, CameraName);
+    await NodeAsync(db, HiddenName);
+    await GrantAsync(db, node, AliceName, RightActions.View);
+
+    await using var transaction = await db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    var scope = await rights.GetVisibleNodesAsync(Caller(), default);
+    Assert.Equal(NodeScopeKind.Include, scope.Kind);
+
+    // An event on an already visible node, committed after the snapshot. The page inside the
+    // transaction must not see it; a fresh request after the commit must.
+    var newEvent = Guid.NewGuid();
+    await using (var writer = await connection.DataSource.OpenConnectionAsync())
+    {
+      await using var insertEvent = new NpgsqlCommand(
+        "INSERT INTO events (id, object_id, event_name, event_priority, timestamp) "
+        + "VALUES ($1, $2, $3, $4, $5);",
+        writer);
+      insertEvent.Parameters.AddWithValue(newEvent);
+      insertEvent.Parameters.AddWithValue(node);
+      insertEvent.Parameters.AddWithValue(SensorName);
+      insertEvent.Parameters.AddWithValue(0);
+      insertEvent.Parameters.AddWithValue(DateTime.UtcNow);
+      await insertEvent.ExecuteNonQueryAsync();
+    }
+
+    var events = new EventsService(db, new MapDb(db));
+    var inside = await events.GetEventsPageAsync(
+      new SearchEventFilterDTO { count = PageSize }, scope, default);
+    Assert.DoesNotContain(inside.Events, e => e.id == newEvent.ToString());
+
+    await transaction.CommitAsync();
+
+    var afterScope = await rights.GetVisibleNodesAsync(Caller(), default);
+    var after = await events.GetEventsPageAsync(
+      new SearchEventFilterDTO { count = PageSize }, afterScope, default);
+    Assert.Contains(after.Events, e => e.id == newEvent.ToString());
+  }
+
+  private sealed class SqlCapture : DbCommandInterceptor
+  {
+    public List<(string Text, int Parameters)> Commands { get; } = [];
+
+    public override InterceptionResult<DbDataReader> ReaderExecuting(
+      DbCommand command,
+      CommandEventData eventData,
+      InterceptionResult<DbDataReader> result)
+    {
+      Record(command);
+      return base.ReaderExecuting(command, eventData, result);
+    }
+
+    public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+      DbCommand command,
+      CommandEventData eventData,
+      InterceptionResult<DbDataReader> result,
+      CancellationToken cancellationToken = default)
+    {
+      Record(command);
+      return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+    }
+
+    private void Record(DbCommand command) =>
+      Commands.Add((command.CommandText, command.Parameters.Count));
+  }
+}

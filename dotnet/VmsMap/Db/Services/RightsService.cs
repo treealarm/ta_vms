@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using VmsMap.Domain;
 
 namespace VmsMap.Db
@@ -303,6 +305,156 @@ namespace VmsMap.Db
         })
         .OrderBy(n => n.object_id, StringComparer.Ordinal)
         .ToList();
+    }
+
+    // The whole tree's view rights for one caller, as a scope the journal applies before it cuts
+    // a page. It is computed by walking the same graph as WalkAsync but downwards in one pass:
+    // every node starts with its own rows, and a flag flows down parent->child and owner->replica
+    // (the reverse of the upward walk). The parity tests compare it with AllowedAsync node by
+    // node, because the two must never disagree about a node that may leave the service.
+    //
+    // GetEffectiveAsync is deliberately not reused: it spreads owner rights both ways and ignores
+    // is_reference, so a grant on a non-reference replica would reach the canonical camera here.
+    public async Task<NodeScope> GetVisibleNodesAsync(CallerContext caller, CancellationToken ct)
+    {
+      if (caller.IsAdmin)
+        return NodeScope.All;
+
+      // The first query also sets the repeatable-read snapshot's point when the caller opened
+      // one; nothing else may read before this method.
+      var mode = await GetModeAsync(ct);
+      var open = mode == RightsMode.Open;
+      var snapshot = _db.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel
+        == IsolationLevel.RepeatableRead;
+
+      // One query for the tree; the closure then runs in memory, so the same code serves the
+      // in-memory provider the tests use and PostgreSQL.
+      var markers = await _db.Markers.AsNoTracking()
+        .Select(m => new { m.id, m.parent_id, m.owner_id })
+        .ToListAsync(ct);
+
+      var nodes = markers.Select(m => m.id).ToHashSet();
+      var children = new Dictionary<Guid, List<Guid>>();
+      var replicas = new Dictionary<Guid, List<Guid>>();
+      foreach (var marker in markers)
+      {
+        // A right on a node reaches its children and the pictures that name it as their owner.
+        // Edges to nodes outside the tree are skipped, as WalkAsync skips a missing ancestor.
+        if (marker.parent_id is Guid parent && nodes.Contains(parent))
+          Link(children, parent, marker.id);
+        if (marker.owner_id is Guid owner && nodes.Contains(owner))
+          Link(replicas, owner, marker.id);
+      }
+
+      // In enforced mode hasRows decides nothing, so only the caller's matching view rows are
+      // read. In open mode a row of any subject or action closes a node and must be seen.
+      var subjects = caller.Subjects;
+      var rowsQuery = _db.Rights.AsNoTracking();
+      if (!open)
+      {
+        var grantedSubjects = subjects.ToList();
+        rowsQuery = rowsQuery.Where(r =>
+          r.action == RightActions.View && grantedSubjects.Contains(r.subject));
+      }
+
+      var rows = await rowsQuery
+        .Select(r => new { r.object_id, r.subject, r.action })
+        .ToListAsync(ct);
+
+      var rowNodes = rows
+        .Select(r => r.object_id)
+        .Where(nodes.Contains)
+        .ToHashSet();
+
+      var grantNodes = open
+        ? rows
+            .Where(r => r.action == RightActions.View
+              && subjects.Contains(r.subject, StringComparer.Ordinal))
+            .Select(r => r.object_id)
+            .Where(nodes.Contains)
+            .ToHashSet()
+        : rowNodes;
+
+      var allowed = Close(grantNodes, children, replicas);
+
+      if (open)
+      {
+        // No row anywhere above the node (including a foreign or edit-only one) leaves it open.
+        var closedByRows = Close(rowNodes, children, replicas);
+        foreach (var node in nodes)
+        {
+          if (!closedByRows.Contains(node))
+            allowed.Add(node);
+        }
+      }
+
+      // A device node stands under its server, where a right granted on the space it is drawn in
+      // cannot reach it. Its reference replica stands in that space, so the device is visible
+      // when the replica is. The anchor is one hop: the device node itself, never its children,
+      // and it is judged by the plain rule above, never by another anchor.
+      var anchors = await (from device in _db.DeviceNodes.AsNoTracking()
+                           join placement in _db.CameraPlacements.AsNoTracking()
+                             on device.source_id equals placement.camera_id
+                           where placement.is_reference
+                           select new { device.object_id, reference_id = placement.object_id })
+        .ToListAsync(ct);
+      foreach (var anchor in anchors)
+      {
+        if (nodes.Contains(anchor.object_id) && allowed.Contains(anchor.reference_id))
+          allowed.Add(anchor.object_id);
+      }
+
+      // Prefer the shortest representation. Exclude and a non-admin All treat an id that did not
+      // exist when the set was computed as visible, so they are only allowed inside the
+      // repeatable-read snapshot that also keeps such ids out of the events query.
+      if (snapshot && allowed.Count == nodes.Count)
+        return NodeScope.All;
+
+      if (snapshot && allowed.Count > nodes.Count - allowed.Count)
+        return NodeScope.Exclude(nodes.Where(node => !allowed.Contains(node)));
+
+      return NodeScope.Include(allowed);
+    }
+
+    private static void Link(Dictionary<Guid, List<Guid>> map, Guid key, Guid value)
+    {
+      if (!map.TryGetValue(key, out var list))
+        map[key] = list = [];
+
+      list.Add(value);
+    }
+
+    private static HashSet<Guid> Close(
+      HashSet<Guid> seeds,
+      Dictionary<Guid, List<Guid>> children,
+      Dictionary<Guid, List<Guid>> replicas)
+    {
+      var closed = new HashSet<Guid>(seeds);
+      var queue = new Queue<Guid>(seeds);
+      while (queue.Count > 0)
+      {
+        var node = queue.Dequeue();
+
+        if (children.TryGetValue(node, out var nodeChildren))
+        {
+          foreach (var child in nodeChildren)
+          {
+            if (closed.Add(child))
+              queue.Enqueue(child);
+          }
+        }
+
+        if (replicas.TryGetValue(node, out var pictures))
+        {
+          foreach (var picture in pictures)
+          {
+            if (closed.Add(picture))
+              queue.Enqueue(picture);
+          }
+        }
+      }
+
+      return closed;
     }
 
     public async Task<RightsMode> GetModeAsync(CancellationToken ct)

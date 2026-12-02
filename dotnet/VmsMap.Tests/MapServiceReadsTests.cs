@@ -29,6 +29,7 @@ public class MapServiceReadsTests
   private const string AdminRole = "admin";
   private const string CameraNamePrefix = "Camera ";
   private const string CameraLabel = "camera";
+  private const string HiddenCameraLabel = "hidden camera";
   private const string CameraKind = "camera";
   private const string BuildingLabel = "building";
   private const string FloorLabel = "floor";
@@ -68,6 +69,7 @@ public class MapServiceReadsTests
   private const string DeviceCameraId = "3f2504e0-4f89-11d3-9a0c-0305e82c3309";
   // The journal's own vocabulary; one constant per name the filter tests read back.
   private const string SensorEventName = "sensor";
+  private const string HiddenEventName = "hidden";
   private const string RelayEventName = "relay";
   private const string AlarmEventName = "alarm";
   private const string AlarmRaisedEventName = "alarm_raised";
@@ -1316,6 +1318,172 @@ public class MapServiceReadsTests
       new TestContext()));
 
     Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterFillsThePageFromBehindHiddenRows()
+  {
+    var s = Create();
+    var visible = await Node(s.Map, CameraLabel);
+    var hidden = await Node(s.Map, HiddenCameraLabel);
+    await Grant(s.Db, visible, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(hidden.id!, HiddenEventName, now),
+      NewEvent(hidden.id!, HiddenEventName, now.AddMinutes(-1)),
+      NewEvent(hidden.id!, HiddenEventName, now.AddMinutes(-2)),
+      NewEvent(visible.id!, SensorEventName, now.AddMinutes(-3)),
+      NewEvent(visible.id!, SensorEventName, now.AddMinutes(-4)),
+      NewEvent(visible.id!, SensorEventName, now.AddMinutes(-5)),
+    ]);
+
+    var answer = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = EventPageSize,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    // The newest three are hidden; the page must still be cut from the visible journal.
+    Assert.Equal(EventPageSize, answer.Events.Count);
+    Assert.All(answer.Events, e => Assert.Equal(visible.id, e.ObjectId));
+    Assert.True(answer.HasMore);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterReportsTheEndOfTheVisibleJournal()
+  {
+    var s = Create();
+    var camera = await Node(s.Map, CameraLabel);
+    await Grant(s.Db, camera, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(camera.id!, SensorEventName, now),
+      NewEvent(camera.id!, SensorEventName, now.AddMinutes(-1)),
+    ]);
+
+    // A full page that ends exactly at the journal's end: HasMore is false even though the page
+    // is as long as count.
+    var full = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = EventPageSize,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    Assert.Equal(EventPageSize, full.Events.Count);
+    Assert.False(full.HasMore);
+
+    // The same journal cut by one: the peeked row tells there is more and is not returned.
+    var first = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = 1,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    Assert.Single(first.Events);
+    Assert.True(first.HasMore);
+
+    var second = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = 1,
+      StartId = first.Events.Last().Id,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    Assert.Single(second.Events);
+    Assert.False(second.HasMore);
+    Assert.DoesNotContain(second.Events, e => e.Id == first.Events.Last().Id);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterContinuesAfterTheCursorRowBecomesInvisible()
+  {
+    var s = Create();
+    var revoked = await Node(s.Map, CameraLabel);
+    var stillVisible = await Node(s.Map, PlanLabel);
+    await Grant(s.Db, revoked, AliceName, RightActions.View);
+    await Grant(s.Db, stillVisible, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(revoked.id!, SensorEventName, now),
+      NewEvent(revoked.id!, SensorEventName, now.AddMinutes(-1)),
+      NewEvent(stillVisible.id!, SensorEventName, now.AddMinutes(-2)),
+      NewEvent(stillVisible.id!, SensorEventName, now.AddMinutes(-3)),
+    ]);
+
+    var page = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = EventPageSize,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    Assert.Equal(EventPageSize, page.Events.Count);
+    Assert.True(page.HasMore);
+
+    // The cursor is a position, not data: revoking the row it names must not break paging.
+    var grant = s.Db.Rights.Single(r => r.object_id == Guid.Parse(revoked.id!)
+      && r.subject == AliceName && r.action == RightActions.View);
+    s.Db.Rights.Remove(grant);
+    await s.Db.SaveChangesAsync();
+
+    var older = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = EventPageSize,
+      StartId = page.Events.Last().Id,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    Assert.Equal(EventPageSize, older.Events.Count);
+    Assert.All(older.Events, e => Assert.Equal(stillVisible.id, e.ObjectId));
+    Assert.False(older.HasMore);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterCombinesTheSubtreeWithVisibility()
+  {
+    var s = Create();
+    var building = await Node(s.Map, BuildingLabel);
+    var visible = await Node(s.Map, CameraLabel, building.id);
+    var hidden = await Node(s.Map, HiddenCameraLabel, building.id);
+    await Grant(s.Db, visible, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(hidden.id!, HiddenEventName, now),
+      NewEvent(visible.id!, SensorEventName, now.AddMinutes(-1)),
+    ]);
+
+    var answer = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Objects = { building.id },
+      Count = EventPageSize,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    Assert.Single(answer.Events);
+    Assert.Equal(visible.id, answer.Events[0].ObjectId);
+    Assert.False(answer.HasMore);
+  }
+
+  [Fact]
+  public async Task GetEventsPageTreatsIncludeAndExcludeAsTheSameFilter()
+  {
+    var s = Create();
+    var first = await Node(s.Map, CameraLabel);
+    var second = await Node(s.Map, PlanLabel);
+    var now = DateTime.UtcNow;
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(first.id!, SensorEventName, now),
+      NewEvent(second.id!, SensorEventName, now.AddMinutes(-1)),
+    ]);
+    var events = new EventsService(s.Db, s.Map);
+    var filter = new SearchEventFilterDTO { count = EventPageSize };
+
+    var included = await events.GetEventsPageAsync(
+      filter, NodeScope.Include([Guid.Parse(first.id!)]), default);
+    var excluded = await events.GetEventsPageAsync(
+      filter, NodeScope.Exclude([Guid.Parse(second.id!)]), default);
+
+    Assert.Single(included.Events);
+    Assert.Single(excluded.Events);
+    Assert.Equal(first.id, included.Events[0].object_id);
+    Assert.Equal(first.id, excluded.Events[0].object_id);
+    Assert.False(included.HasMore);
+    Assert.False(excluded.HasMore);
   }
 
   [Fact]

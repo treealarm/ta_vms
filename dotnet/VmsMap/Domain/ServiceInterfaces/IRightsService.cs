@@ -23,6 +23,12 @@ namespace VmsMap.Domain
     Task<bool> IsAllowedAsync(
       string objectId, string action, CallerContext caller, CancellationToken ct);
 
+    // The whole tree's visible nodes for one caller, as a scope a query can apply before it cuts
+    // a page. It must agree with AllowedAsync(..., View, ...) for every node; the parity tests
+    // hold it to that. Exclude and a non-admin All are returned only inside a repeatable-read
+    // transaction, because unknown ids are otherwise treated as visible.
+    Task<NodeScope> GetVisibleNodesAsync(CallerContext caller, CancellationToken ct);
+
     // The explicit effective grants, expanded down the tree. In open mode a node absent from the
     // answer is open; in enforced mode it is denied. Admin and unrestricted callers do not need
     // the list at all and get an empty one.
