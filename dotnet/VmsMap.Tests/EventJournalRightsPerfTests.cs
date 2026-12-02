@@ -154,12 +154,25 @@ public class EventJournalRightsPerfTests
       """);
 
     // The version lets a change to the seed (a new subject, a different mix) re-seed an existing
-    // database instead of silently measuring the old one.
+    // database instead of silently measuring the old one. The stored sizes and the actual row
+    // counts guard the other way round: a seed whose numbers changed without a version bump, or a
+    // database left half-seeded, is rebuilt rather than measured as if it were the dataset asked
+    // for.
     var seeded = await db.Database
-      .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM perf_dataset WHERE key = {key} AND version = {SeedVersion}")
+      .SqlQuery<int>($"""
+        SELECT count(*)::int AS "Value" FROM perf_dataset WHERE key = {key}
+          AND version = {SeedVersion} AND cameras = {cameras} AND events = {Events}
+        """)
       .SingleAsync();
     if (seeded > 0)
-      return;
+    {
+      var eventRows = await db.Database
+        .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM events").SingleAsync();
+      var objectRows = await db.Database
+        .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM objects").SingleAsync();
+      if (eventRows == Events && objectRows == ExpectedObjects(cameras))
+        return;
+    }
 
     var cameraBase = cameraStartOffset * 1_000_000;
     var replicaBase = cameraBase + cameras;
@@ -259,6 +272,9 @@ public class EventJournalRightsPerfTests
       + "events = EXCLUDED.events, version = EXCLUDED.version, seeded_at = now();");
   }
 
+  // Root, ten spaces, and a camera with its reference replica and its digital input.
+  private static int ExpectedObjects(int cameras) => 1 + 10 + 3 * cameras;
+
   // ── Measurement ───────────────────────────────────────────────────────────────────────────
 
   private async Task RunComparisonAsync(Perf perf, int cameras, string label)
@@ -274,47 +290,18 @@ public class EventJournalRightsPerfTests
     };
 
     _output.WriteLine($"== {label}: {cameras} cameras, {Events} events ==");
-    _output.WriteLine("scenario\tpage\tA_p50\tA_p95\tA_cmds\tA_hasMore"
-      + "\tB_p50\tB_p95\tB_cmds\tB_scanned");
+    _output.WriteLine("scenario\tpage\tA_scope_p50\tA_scope_p95\tA_page_p50\tA_page_p95"
+      + "\tA_p50\tA_p95\tA_cmds\tA_kind\tA_hasMore\tB_p50\tB_p95\tB_cmds\tB_scanned");
 
     await SetModeAsync(perf, Enforced);
-    foreach (var (name, caller) in callers)
-      await MeasureScopeAsync(perf, name, caller);
     foreach (var (name, caller) in callers)
       await MeasureAsync(perf, name, caller);
 
     // Open mode: rows anywhere above close a node, so the scope is the hidden set's complement.
     await SetModeAsync(perf, Open);
     var openCaller = new CallerContext("op5", [], Unrestricted: false);
-    await MeasureScopeAsync(perf, "open mode", openCaller);
     await MeasureAsync(perf, "open mode", openCaller);
     await SetModeAsync(perf, Enforced);
-  }
-
-  private async Task MeasureScopeAsync(Perf perf, string scenario, CallerContext caller)
-  {
-    static async Task<(double Ms, int Commands, NodeScopeKind Kind)> Once(
-      Perf p, CallerContext c)
-    {
-      p.Counter.Reset();
-      var watch = Stopwatch.StartNew();
-      await using var transaction = await p.Db.Database.BeginTransactionAsync(
-        IsolationLevel.RepeatableRead);
-      var scope = await p.Rights.GetVisibleNodesAsync(c, default);
-      await transaction.CommitAsync();
-      watch.Stop();
-      return (watch.Elapsed.TotalMilliseconds, p.Counter.Count, scope.Kind);
-    }
-
-    await Once(perf, caller); // warm-up, not measured
-    var runs = new List<(double Ms, int Commands, NodeScopeKind Kind)>();
-    for (var round = 0; round < Rounds; round++)
-      runs.Add(await Once(perf, caller));
-
-    var times = runs.Select(r => r.Ms).ToList();
-    var median = runs.OrderBy(r => r.Ms).ElementAt(Rounds / 2);
-    _output.WriteLine($"scope\t{scenario}\tp50={Percentile(times, 0.50):F1}"
-      + $"\tp95={Percentile(times, 0.95):F1}\tcmds={median.Commands}\t{median.Kind}");
   }
 
   private static Task SetModeAsync(Perf perf, string mode) =>
@@ -328,11 +315,24 @@ public class EventJournalRightsPerfTests
 
     for (var page = 1; page <= Pages; page++)
     {
-      var a = await MeasureAAsync(perf, caller, aCursor);
-      var b = await MeasureBAsync(perf, caller, bCursor);
+      // Alternate which variant runs first: otherwise the same one always warms the shared
+      // buffers and the OS page cache for the other. Each variant still has its own warm-up.
+      PageResult a;
+      LoopResult b;
+      if (page % 2 == 1)
+      {
+        a = await MeasureAAsync(perf, caller, aCursor);
+        b = await MeasureBAsync(perf, caller, bCursor);
+      }
+      else
+      {
+        b = await MeasureBAsync(perf, caller, bCursor);
+        a = await MeasureAAsync(perf, caller, aCursor);
+      }
 
-      _output.WriteLine($"{scenario}\t{page}\t{a.P50Ms:F1}\t{a.P95Ms:F1}\t{a.Commands}"
-        + $"\t{a.HasMore}\t{b.P50Ms:F1}\t{b.P95Ms:F1}\t{b.Commands}\t{b.Scanned}");
+      _output.WriteLine($"{scenario}\t{page}\t{a.ScopeP50Ms:F1}\t{a.ScopeP95Ms:F1}"
+        + $"\t{a.PageP50Ms:F1}\t{a.PageP95Ms:F1}\t{a.P50Ms:F1}\t{a.P95Ms:F1}\t{a.Commands}"
+        + $"\t{a.Kind}\t{a.HasMore}\t{b.P50Ms:F1}\t{b.P95Ms:F1}\t{b.Commands}\t{b.Scanned}");
 
       if (a.Events.Count == 0 || !a.HasMore)
         break;
@@ -345,7 +345,9 @@ public class EventJournalRightsPerfTests
   }
 
   private sealed record PageResult(
-    double P50Ms, double P95Ms, int Commands, bool HasMore, IReadOnlyList<EventDTO> Events);
+    double ScopeP50Ms, double ScopeP95Ms, double PageP50Ms, double PageP95Ms,
+    double P50Ms, double P95Ms, int Commands, NodeScopeKind Kind, bool HasMore,
+    IReadOnlyList<EventDTO> Events);
 
   private sealed record LoopResult(
     double P50Ms, double P95Ms, int Commands, int Scanned, IReadOnlyList<EventDTO> Events);
@@ -358,35 +360,53 @@ public class EventJournalRightsPerfTests
     return sorted[index];
   }
 
+  // One invocation's three intervals, measured inside the same call: the scope, the page query,
+  // and the full path (transaction included). They are separate series, so every p50/p95 is a
+  // real statistic — the page's cost is never inferred by subtracting one p95 from another.
+  private sealed record AOnce(
+    double ScopeMs, double PageMs, double TotalMs, int Commands, NodeScopeKind Kind,
+    bool HasMore, List<EventDTO> Events);
+
   // The gRPC method's full path: one repeatable-read snapshot, the scope, and the page.
   private static async Task<PageResult> MeasureAAsync(
     Perf perf, CallerContext caller, string? cursor)
   {
     await RunAOnceAsync(perf, caller, cursor); // warm-up, not measured
-    var runs = new List<(double Ms, int Commands, bool HasMore, List<EventDTO> Events)>();
+    var runs = new List<AOnce>();
     for (var round = 0; round < Rounds; round++)
       runs.Add(await RunAOnceAsync(perf, caller, cursor));
 
-    var times = runs.Select(r => r.Ms).ToList();
-    var median = runs.OrderBy(r => r.Ms).ElementAt(Rounds / 2);
-    return new PageResult(Percentile(times, 0.50), Percentile(times, 0.95),
-      median.Commands, median.HasMore, median.Events);
+    var scopes = runs.Select(r => r.ScopeMs).ToList();
+    var pages = runs.Select(r => r.PageMs).ToList();
+    var totals = runs.Select(r => r.TotalMs).ToList();
+    var median = runs.OrderBy(r => r.TotalMs).ElementAt(Rounds / 2);
+    return new PageResult(
+      Percentile(scopes, 0.50), Percentile(scopes, 0.95),
+      Percentile(pages, 0.50), Percentile(pages, 0.95),
+      Percentile(totals, 0.50), Percentile(totals, 0.95),
+      median.Commands, median.Kind, median.HasMore, median.Events);
   }
 
-  private static async Task<(double Ms, int Commands, bool HasMore, List<EventDTO> Events)>
-    RunAOnceAsync(Perf perf, CallerContext caller, string? cursor)
+  private static async Task<AOnce> RunAOnceAsync(
+    Perf perf, CallerContext caller, string? cursor)
   {
     perf.Counter.Reset();
-    var watch = Stopwatch.StartNew();
+    var totalWatch = Stopwatch.StartNew();
     await using var transaction = await perf.Db.Database.BeginTransactionAsync(
       IsolationLevel.RepeatableRead);
     await perf.Db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+    var scopeWatch = Stopwatch.StartNew();
     var scope = await perf.Rights.GetVisibleNodesAsync(caller, default);
+    scopeWatch.Stop();
+    var pageWatch = Stopwatch.StartNew();
     var page = await perf.Events.GetEventsPageAsync(
       new SearchEventFilterDTO { count = PageSize, start_id = cursor }, scope, default);
+    pageWatch.Stop();
     await transaction.CommitAsync();
-    watch.Stop();
-    return (watch.Elapsed.TotalMilliseconds, perf.Counter.Count, page.HasMore,
+    totalWatch.Stop();
+    return new AOnce(
+      scopeWatch.Elapsed.TotalMilliseconds, pageWatch.Elapsed.TotalMilliseconds,
+      totalWatch.Elapsed.TotalMilliseconds, perf.Counter.Count, scope.Kind, page.HasMore,
       page.Events.ToList());
   }
 
