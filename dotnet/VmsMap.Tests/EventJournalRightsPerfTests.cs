@@ -33,7 +33,13 @@ public class EventJournalRightsPerfTests
   private const int Events = 1_000_000;
   private const int PageSize = 100;
   private const int Pages = 5;
-  private const int MaxCandidatePages = 500;
+  // The loop is bounded so a pathological run stays finite; 100 candidate pages (10k rows) is
+  // enough to show it cannot fill a page at 0.1% visible, while 20 rounds stay affordable.
+  private const int MaxCandidatePages = 100;
+  // Both A and B are sampled the same way: one warm-up run, then 20 measured runs, reported as
+  // p50 and p95. Never compare a median for one with a best-of for the other.
+  private const int Rounds = 20;
+  private const int SeedVersion = 2;
   private const string SmallKey = "small";
   private const string LargeKey = "large";
   private const string Enforced = "enforced";
@@ -144,10 +150,13 @@ public class EventJournalRightsPerfTests
         events    integer NOT NULL,
         seeded_at timestamptz NOT NULL DEFAULT now()
       );
+      ALTER TABLE perf_dataset ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1;
       """);
 
+    // The version lets a change to the seed (a new subject, a different mix) re-seed an existing
+    // database instead of silently measuring the old one.
     var seeded = await db.Database
-      .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM perf_dataset WHERE key = {key}")
+      .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM perf_dataset WHERE key = {key} AND version = {SeedVersion}")
       .SingleAsync();
     if (seeded > 0)
       return;
@@ -203,9 +212,13 @@ public class EventJournalRightsPerfTests
       + $"SELECT {Node(replicaBase, "i")}, {Node(cameraBase, "i")}, true "
       + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT DO NOTHING;");
 
-    // Rights: 50%, 5% and one camera, plus a foreign row so open mode has something to close.
+    // Rights: 90%, 50%, 5% and 0.1%, plus a foreign row so open mode has something to close.
     await db.Database.ExecuteSqlRawAsync("DELETE FROM rights WHERE subject IN "
-      + "('op50', 'op5', 'op001', 'other');");
+      + "('op90', 'op50', 'op5', 'op001', 'other');");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO rights (object_id, subject, action) "
+      + $"SELECT {Node(cameraBase, "i")}, 'op90', 'view' "
+      + $"FROM generate_series(0, {cameras - 1}) i WHERE i % 10 <> 0 ON CONFLICT DO NOTHING;");
     await db.Database.ExecuteSqlRawAsync(
       "INSERT INTO rights (object_id, subject, action) "
       + $"SELECT {Node(cameraBase, "i")}, 'op50', 'view' "
@@ -240,18 +253,20 @@ public class EventJournalRightsPerfTests
       "ANALYZE events; ANALYZE objects; ANALYZE rights; ANALYZE device_node; "
       + "ANALYZE camera_placement;");
     await db.Database.ExecuteSqlRawAsync(
-      $"INSERT INTO perf_dataset (key, cameras, events) VALUES ('{key}', {cameras}, {Events}) "
-      + "ON CONFLICT (key) DO NOTHING;");
+      $"INSERT INTO perf_dataset (key, cameras, events, version) "
+      + $"VALUES ('{key}', {cameras}, {Events}, {SeedVersion}) "
+      + "ON CONFLICT (key) DO UPDATE SET cameras = EXCLUDED.cameras, "
+      + "events = EXCLUDED.events, version = EXCLUDED.version, seeded_at = now();");
   }
 
   // ── Measurement ───────────────────────────────────────────────────────────────────────────
 
   private async Task RunComparisonAsync(Perf perf, int cameras, string label)
   {
-    const int rounds = 3;
     var callers = new (string Name, CallerContext Caller)[]
     {
       ("admin", new CallerContext("admin", ["admin"], Unrestricted: false)),
+      ("90%", new CallerContext("op90", [], Unrestricted: false)),
       ("50%", new CallerContext("op50", [], Unrestricted: false)),
       ("5%", new CallerContext("op5", [], Unrestricted: false)),
       ("0.1%", new CallerContext("op001", [], Unrestricted: false)),
@@ -259,52 +274,65 @@ public class EventJournalRightsPerfTests
     };
 
     _output.WriteLine($"== {label}: {cameras} cameras, {Events} events ==");
-    _output.WriteLine("scenario\tpage\tA_ms\tA_cmds\tA_hasMore\tB_ms\tB_cmds\tB_scanned");
+    _output.WriteLine("scenario\tpage\tA_p50\tA_p95\tA_cmds\tA_hasMore"
+      + "\tB_p50\tB_p95\tB_cmds\tB_scanned");
 
     await SetModeAsync(perf, Enforced);
     foreach (var (name, caller) in callers)
       await MeasureScopeAsync(perf, name, caller);
     foreach (var (name, caller) in callers)
-      await MeasureAsync(perf, name, caller, rounds);
+      await MeasureAsync(perf, name, caller);
 
     // Open mode: rows anywhere above close a node, so the scope is the hidden set's complement.
     await SetModeAsync(perf, Open);
     var openCaller = new CallerContext("op5", [], Unrestricted: false);
     await MeasureScopeAsync(perf, "open mode", openCaller);
-    await MeasureAsync(perf, "open mode", openCaller, rounds);
+    await MeasureAsync(perf, "open mode", openCaller);
     await SetModeAsync(perf, Enforced);
   }
 
   private async Task MeasureScopeAsync(Perf perf, string scenario, CallerContext caller)
   {
-    perf.Counter.Reset();
-    var watch = Stopwatch.StartNew();
-    await using var transaction = await perf.Db.Database.BeginTransactionAsync(
-      IsolationLevel.RepeatableRead);
-    var scope = await perf.Rights.GetVisibleNodesAsync(caller, default);
-    await transaction.CommitAsync();
-    watch.Stop();
-    _output.WriteLine($"scope\t{scenario}\t{watch.Elapsed.TotalMilliseconds:F1}"
-      + $"\t{perf.Counter.Count}\t{scope.Kind}");
+    static async Task<(double Ms, int Commands, NodeScopeKind Kind)> Once(
+      Perf p, CallerContext c)
+    {
+      p.Counter.Reset();
+      var watch = Stopwatch.StartNew();
+      await using var transaction = await p.Db.Database.BeginTransactionAsync(
+        IsolationLevel.RepeatableRead);
+      var scope = await p.Rights.GetVisibleNodesAsync(c, default);
+      await transaction.CommitAsync();
+      watch.Stop();
+      return (watch.Elapsed.TotalMilliseconds, p.Counter.Count, scope.Kind);
+    }
+
+    await Once(perf, caller); // warm-up, not measured
+    var runs = new List<(double Ms, int Commands, NodeScopeKind Kind)>();
+    for (var round = 0; round < Rounds; round++)
+      runs.Add(await Once(perf, caller));
+
+    var times = runs.Select(r => r.Ms).ToList();
+    var median = runs.OrderBy(r => r.Ms).ElementAt(Rounds / 2);
+    _output.WriteLine($"scope\t{scenario}\tp50={Percentile(times, 0.50):F1}"
+      + $"\tp95={Percentile(times, 0.95):F1}\tcmds={median.Commands}\t{median.Kind}");
   }
 
   private static Task SetModeAsync(Perf perf, string mode) =>
     perf.Db.Database.ExecuteSqlRawAsync(
       $"UPDATE rights_mode SET mode = '{mode}';");
 
-  private async Task MeasureAsync(
-    Perf perf, string scenario, CallerContext caller, int rounds)
+  private async Task MeasureAsync(Perf perf, string scenario, CallerContext caller)
   {
     string? aCursor = null;
     string? bCursor = null;
 
     for (var page = 1; page <= Pages; page++)
     {
-      var a = await MeasureAAsync(perf, caller, aCursor, rounds);
-      var b = await MeasureBAsync(perf, caller, bCursor, rounds);
+      var a = await MeasureAAsync(perf, caller, aCursor);
+      var b = await MeasureBAsync(perf, caller, bCursor);
 
-      _output.WriteLine($"{scenario}\t{page}\t{a.Ms:F1}\t{a.Commands}\t{a.HasMore}"
-        + $"\t{b.Ms:F1}\t{b.Commands}\t{b.Scanned}");
+      _output.WriteLine($"{scenario}\t{page}\t{a.P50Ms:F1}\t{a.P95Ms:F1}\t{a.Commands}"
+        + $"\t{a.HasMore}\t{b.P50Ms:F1}\t{b.P95Ms:F1}\t{b.Commands}\t{b.Scanned}");
 
       if (a.Events.Count == 0 || !a.HasMore)
         break;
@@ -317,83 +345,105 @@ public class EventJournalRightsPerfTests
   }
 
   private sealed record PageResult(
-    double Ms, int Commands, bool HasMore, IReadOnlyList<EventDTO> Events);
+    double P50Ms, double P95Ms, int Commands, bool HasMore, IReadOnlyList<EventDTO> Events);
+
+  private sealed record LoopResult(
+    double P50Ms, double P95Ms, int Commands, int Scanned, IReadOnlyList<EventDTO> Events);
+
+  // Nearest-rank percentile: the same statistic for every scenario, A and B alike.
+  private static double Percentile(List<double> values, double fraction)
+  {
+    var sorted = values.OrderBy(value => value).ToList();
+    var index = Math.Clamp((int)Math.Ceiling(fraction * sorted.Count) - 1, 0, sorted.Count - 1);
+    return sorted[index];
+  }
 
   // The gRPC method's full path: one repeatable-read snapshot, the scope, and the page.
   private static async Task<PageResult> MeasureAAsync(
-    Perf perf, CallerContext caller, string? cursor, int rounds)
+    Perf perf, CallerContext caller, string? cursor)
   {
-    var measurements = new List<(double Ms, int Commands, bool HasMore, List<EventDTO> Events)>();
-    for (var round = 0; round < rounds; round++)
-    {
-      perf.Counter.Reset();
-      var watch = Stopwatch.StartNew();
-      await using var transaction = await perf.Db.Database.BeginTransactionAsync(
-        IsolationLevel.RepeatableRead);
-      await perf.Db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
-      var scope = await perf.Rights.GetVisibleNodesAsync(caller, default);
-      var page = await perf.Events.GetEventsPageAsync(
-        new SearchEventFilterDTO { count = PageSize, start_id = cursor }, scope, default);
-      await transaction.CommitAsync();
-      watch.Stop();
+    await RunAOnceAsync(perf, caller, cursor); // warm-up, not measured
+    var runs = new List<(double Ms, int Commands, bool HasMore, List<EventDTO> Events)>();
+    for (var round = 0; round < Rounds; round++)
+      runs.Add(await RunAOnceAsync(perf, caller, cursor));
 
-      measurements.Add((watch.Elapsed.TotalMilliseconds, perf.Counter.Count, page.HasMore,
-        page.Events.ToList()));
-    }
+    var times = runs.Select(r => r.Ms).ToList();
+    var median = runs.OrderBy(r => r.Ms).ElementAt(Rounds / 2);
+    return new PageResult(Percentile(times, 0.50), Percentile(times, 0.95),
+      median.Commands, median.HasMore, median.Events);
+  }
 
-    var median = measurements.OrderBy(m => m.Ms).ElementAt(measurements.Count / 2);
-    return new PageResult(median.Ms, median.Commands, median.HasMore, median.Events);
+  private static async Task<(double Ms, int Commands, bool HasMore, List<EventDTO> Events)>
+    RunAOnceAsync(Perf perf, CallerContext caller, string? cursor)
+  {
+    perf.Counter.Reset();
+    var watch = Stopwatch.StartNew();
+    await using var transaction = await perf.Db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    await perf.Db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+    var scope = await perf.Rights.GetVisibleNodesAsync(caller, default);
+    var page = await perf.Events.GetEventsPageAsync(
+      new SearchEventFilterDTO { count = PageSize, start_id = cursor }, scope, default);
+    await transaction.CommitAsync();
+    watch.Stop();
+    return (watch.Elapsed.TotalMilliseconds, perf.Counter.Count, page.HasMore,
+      page.Events.ToList());
   }
 
   // The comparison: a rights-blind page, VisibleAsync on its nodes, repeated until count+1
   // visible rows are collected. It re-reads the hidden gap on every page.
-  private static async Task<(double Ms, int Commands, int Scanned, List<EventDTO> Events)>
-    MeasureBAsync(Perf perf, CallerContext caller, string? cursor, int rounds)
+  private static async Task<LoopResult> MeasureBAsync(
+    Perf perf, CallerContext caller, string? cursor)
   {
-    var best = (Ms: double.MaxValue, Commands: 0, Scanned: 0, Events: new List<EventDTO>());
-    for (var round = 0; round < rounds; round++)
+    await RunBOnceAsync(perf, caller, cursor); // warm-up, not measured
+    var runs = new List<(double Ms, int Commands, int Scanned, List<EventDTO> Events)>();
+    for (var round = 0; round < Rounds; round++)
+      runs.Add(await RunBOnceAsync(perf, caller, cursor));
+
+    var times = runs.Select(r => r.Ms).ToList();
+    var median = runs.OrderBy(r => r.Ms).ElementAt(Rounds / 2);
+    return new LoopResult(Percentile(times, 0.50), Percentile(times, 0.95),
+      median.Commands, median.Scanned, median.Events);
+  }
+
+  private static async Task<(double Ms, int Commands, int Scanned, List<EventDTO> Events)>
+    RunBOnceAsync(Perf perf, CallerContext caller, string? cursor)
+  {
+    perf.Counter.Reset();
+    var watch = Stopwatch.StartNew();
+    var collected = new List<EventDTO>();
+    var next = cursor;
+    var scanned = 0;
+    var pages = 0;
+
+    while (collected.Count <= PageSize)
     {
-      perf.Counter.Reset();
-      var watch = Stopwatch.StartNew();
-      var collected = new List<EventDTO>();
-      var next = cursor;
-      var scanned = 0;
-      var pages = 0;
+      // The pathological case would need thousands of round trips; stop at a bounded number
+      // and report the scan, so a run stays finite while the cost is still visible.
+      if (++pages > MaxCandidatePages)
+        break;
 
-      while (collected.Count <= PageSize)
-      {
-        // The pathological case would need thousands of round trips; stop at a bounded number
-        // and report the scan, so a run stays finite while the cost is still visible.
-        if (++pages > MaxCandidatePages)
-          break;
+      var page = await perf.Events.GetEventsPageAsync(
+        new SearchEventFilterDTO { count = PageSize, start_id = next },
+        NodeScope.All, default);
+      scanned += page.Events.Count;
+      if (page.Events.Count == 0)
+        break;
 
-        var page = await perf.Events.GetEventsPageAsync(
-          new SearchEventFilterDTO { count = PageSize, start_id = next },
-          NodeScope.All, default);
-        scanned += page.Events.Count;
-        if (page.Events.Count == 0)
-          break;
-
-        var ids = page.Events
-          .Select(e => e.object_id)
-          .Where(id => !string.IsNullOrEmpty(id))
-          .Distinct(StringComparer.Ordinal)
-          .ToList();
-        var visible = await perf.Rights.VisibleAsync(ids!, caller, default);
-        collected.AddRange(page.Events.Where(e =>
-          e.object_id is not null && visible.Contains(e.object_id)));
-        next = page.Events[^1].id;
-      }
-
-      watch.Stop();
-      if (watch.Elapsed.TotalMilliseconds < best.Ms)
-      {
-        best = (watch.Elapsed.TotalMilliseconds, perf.Counter.Count, scanned,
-          collected.Take(PageSize).ToList());
-      }
+      var ids = page.Events
+        .Select(e => e.object_id)
+        .Where(id => !string.IsNullOrEmpty(id))
+        .Distinct(StringComparer.Ordinal)
+        .ToList();
+      var visible = await perf.Rights.VisibleAsync(ids!, caller, default);
+      collected.AddRange(page.Events.Where(e =>
+        e.object_id is not null && visible.Contains(e.object_id)));
+      next = page.Events[^1].id;
     }
 
-    return best;
+    watch.Stop();
+    return (watch.Elapsed.TotalMilliseconds, perf.Counter.Count, scanned,
+      collected.Take(PageSize).ToList());
   }
 
   private sealed class CommandCounter : DbCommandInterceptor
