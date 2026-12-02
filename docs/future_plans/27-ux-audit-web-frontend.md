@@ -76,7 +76,7 @@ P1 и P2 целиком перенесены в [`docs/plans/archive/ux-p1-audit
 Два пункта P1 планом не реализуются и записаны отдельно: семантика `control`/`view_live` —
 [28-rights-control-view-live.md](28-rights-control-view-live.md); форма вместо JSON в маршрутизации
 остаётся в [12-event-routing-followups.md](12-event-routing-followups.md). Серверный фильтр журнала —
-[29-event-journal-server-filters.md](29-event-journal-server-filters.md).
+[event-journal-server-filters.md](../plans/archive/event-journal-server-filters.md).
 
 ## Объём и приёмка
 
