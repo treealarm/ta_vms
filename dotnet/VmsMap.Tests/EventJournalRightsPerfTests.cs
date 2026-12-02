@@ -360,6 +360,10 @@ public class EventJournalRightsPerfTests
     return sorted[index];
   }
 
+  // Nearest-rank p50 for an even count is the lower middle value, so the run whose commands,
+  // kind and scanned rows are reported is that one — the same run the p50 describes.
+  private const int MedianIndex = (Rounds - 1) / 2;
+
   // One invocation's three intervals, measured inside the same call: the scope, the page query,
   // and the full path (transaction included). They are separate series, so every p50/p95 is a
   // real statistic — the page's cost is never inferred by subtracting one p95 from another.
@@ -379,7 +383,7 @@ public class EventJournalRightsPerfTests
     var scopes = runs.Select(r => r.ScopeMs).ToList();
     var pages = runs.Select(r => r.PageMs).ToList();
     var totals = runs.Select(r => r.TotalMs).ToList();
-    var median = runs.OrderBy(r => r.TotalMs).ElementAt(Rounds / 2);
+    var median = runs.OrderBy(r => r.TotalMs).ElementAt(MedianIndex);
     return new PageResult(
       Percentile(scopes, 0.50), Percentile(scopes, 0.95),
       Percentile(pages, 0.50), Percentile(pages, 0.95),
@@ -421,7 +425,7 @@ public class EventJournalRightsPerfTests
       runs.Add(await RunBOnceAsync(perf, caller, cursor));
 
     var times = runs.Select(r => r.Ms).ToList();
-    var median = runs.OrderBy(r => r.Ms).ElementAt(Rounds / 2);
+    var median = runs.OrderBy(r => r.Ms).ElementAt(MedianIndex);
     return new LoopResult(Percentile(times, 0.50), Percentile(times, 0.95),
       median.Commands, median.Scanned, median.Events);
   }
