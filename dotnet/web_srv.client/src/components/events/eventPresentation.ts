@@ -11,6 +11,18 @@ export type ArchiveSelectionState = 'none' | 'pending' | 'noArchive' | 'ready'
 export const isAlarmEvent = (event: MapEvent): boolean =>
   event.eventName === 'alarm' || (event.eventName ?? '').startsWith('alarm_')
 
+/**
+ * The alarm lifecycle names the journal knows. `isAlarmEvent` stays prefix-based so a future
+ * `alarm_*` still reads as an alarm; this list is what the journal's server-side kind filter sends.
+ */
+export const ALARM_EVENT_NAMES = [
+  'alarm',
+  'alarm_raised',
+  'alarm_acknowledged',
+  'alarm_returned',
+  'alarm_closed',
+] as const
+
 export function eventKind(event: MapEvent): EventKindName {
   if (isAlarmEvent(event)) return 'alarm'
   switch (event.eventName) {

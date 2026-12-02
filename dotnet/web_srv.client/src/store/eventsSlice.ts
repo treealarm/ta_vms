@@ -5,6 +5,8 @@ import type { MapEvent } from '../dto/mapDtos'
 /** How far back an alarm that has ended still shows, in minutes. */
 export const RECENT_ALARM_MINUTES = 15
 export const DEFAULT_EVENT_COUNT = 100
+/** A shorter search has no trigram selectivity; the server rejects it too. Counted in code points. */
+export const MIN_SEARCH_LENGTH = 3
 
 export type EventsFilter = {
   timeStart?: string
@@ -14,6 +16,10 @@ export type EventsFilter = {
   imagesOnly: boolean
   param0: string
   param1: string
+  /** The event names the journal's kind filter allows; empty is every name. */
+  eventNames: string[]
+  /** A substring of the event name or either param; empty is no text filter. */
+  search: string
   count: number
 }
 
@@ -22,6 +28,8 @@ export const emptyEventsFilter: EventsFilter = {
   imagesOnly: false,
   param0: '',
   param1: '',
+  eventNames: [],
+  search: '',
   count: DEFAULT_EVENT_COUNT,
 }
 
@@ -47,19 +55,26 @@ const initialState: EventsState = {
   byObject: {},
 }
 
-const wireFilter = (filter: EventsFilter, startId?: string) => ({
-  timeStart: filter.timeStart,
-  timeEnd: filter.timeEnd,
-  objects: filter.objects,
-  imagesOnly: filter.imagesOnly,
-  param0: filter.param0 || undefined,
-  param1: filter.param1 || undefined,
-  startId,
-  count: filter.count,
-  sortKey: 'timestamp',
-  // The journal opens on the newest events; paging walks backwards by keyset.
-  sortOrder: 'desc',
-})
+const wireFilter = (filter: EventsFilter, startId?: string) => {
+  const search = filter.search.trim()
+
+  return {
+    timeStart: filter.timeStart,
+    timeEnd: filter.timeEnd,
+    objects: filter.objects,
+    imagesOnly: filter.imagesOnly,
+    param0: filter.param0 || undefined,
+    param1: filter.param1 || undefined,
+    eventNames: filter.eventNames.length > 0 ? filter.eventNames : undefined,
+    // The server counts Unicode code points, the same unit; a shorter pattern is not sent.
+    search: [...search].length >= MIN_SEARCH_LENGTH ? search : undefined,
+    startId,
+    count: filter.count,
+    sortKey: 'timestamp',
+    // The journal opens on the newest events; paging walks backwards by keyset.
+    sortOrder: 'desc',
+  }
+}
 
 export const loadEvents = createAsyncThunk(
   'events/loadEvents',
