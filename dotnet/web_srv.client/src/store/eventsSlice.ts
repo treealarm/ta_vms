@@ -85,7 +85,9 @@ export const loadEvents = createAsyncThunk(
     const rows = (api.getState() as { events: EventsState }).events.rows
     const startId = append ? rows[rows.length - 1]?.id : undefined
     const response = await mapApi.getEvents(wireFilter(filter, startId))
-    return { filter, events: response.events ?? [], append: !!append }
+    // The server cuts the page after the caller's rights, so its flag is the only honest answer:
+    // a short page may still have older rows, and a full one may be the journal's end.
+    return { filter, events: response.events ?? [], hasMore: response.hasMore === true, append: !!append }
   },
 )
 
@@ -185,7 +187,7 @@ const eventsSlice = createSlice({
         state.rows = action.payload.append
           ? [...state.rows, ...action.payload.events]
           : action.payload.events
-        state.hasMore = action.payload.events.length >= action.payload.filter.count
+        state.hasMore = action.payload.hasMore
       })
       .addCase(loadEvents.rejected, (state, action) => {
         if (action.meta.requestId !== state.latestRequestId) return

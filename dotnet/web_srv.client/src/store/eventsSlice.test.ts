@@ -102,6 +102,51 @@ describe('the journal page cursor', () => {
   })
 })
 
+describe('the journal end', () => {
+  it('takes hasMore from the server, not from the page length', async () => {
+    // A short page because rights hid the rest: older visible rows still wait.
+    vi.mocked(mapApi.getEvents).mockResolvedValueOnce({ events: [event(FIRST_PAGE)], hasMore: true })
+
+    const s = store()
+    await s.dispatch(loadEvents({ filter: { ...emptyEventsFilter, count: PAGE_SIZE } }))
+
+    expect(s.getState().events.hasMore).toBe(true)
+  })
+
+  it('turns Load older off on a full page the server calls the end', async () => {
+    const page = [event(FIRST_PAGE), event(SECOND_PAGE)]
+    vi.mocked(mapApi.getEvents).mockResolvedValueOnce({ events: page, hasMore: false })
+
+    const s = store()
+    await s.dispatch(loadEvents({ filter: { ...emptyEventsFilter, count: PAGE_SIZE } }))
+
+    expect(s.getState().events.rows).toHaveLength(PAGE_SIZE)
+    expect(s.getState().events.hasMore).toBe(false)
+  })
+
+  it('reads an absent hasMore as the end', async () => {
+    vi.mocked(mapApi.getEvents).mockResolvedValueOnce({ events: [event(FIRST_PAGE)] })
+
+    const s = store()
+    await s.dispatch(loadEvents({ filter: emptyEventsFilter }))
+
+    expect(s.getState().events.hasMore).toBe(false)
+  })
+
+  it('carries the flag on an appended page too', async () => {
+    vi.mocked(mapApi.getEvents)
+      .mockResolvedValueOnce({ events: [event(FIRST_PAGE)], hasMore: true })
+      .mockResolvedValueOnce({ events: [event(SECOND_PAGE)], hasMore: false })
+
+    const s = store()
+    await s.dispatch(loadEvents({ filter: { ...emptyEventsFilter, count: PAGE_SIZE } }))
+    await s.dispatch(loadEvents({ filter: s.getState().events.filter, append: true }))
+
+    expect(s.getState().events.rows).toHaveLength(PAGE_SIZE)
+    expect(s.getState().events.hasMore).toBe(false)
+  })
+})
+
 describe('the other journal reads', () => {
   it('keeps the type and text filters out of the alarm and node reads', async () => {
     vi.mocked(mapApi.getEvents).mockResolvedValue({ events: [] })
@@ -127,9 +172,11 @@ describe('a stale answer', () => {
     let state = reducer(undefined, loadEvents.pending('stale', staleArg))
     state = reducer(state, loadEvents.pending('latest', latestArg))
     state = reducer(state, loadEvents.fulfilled(
-      { filter: latestFilter, events: [event(FIRST_PAGE)], append: false }, 'latest', latestArg))
+      { filter: latestFilter, events: [event(FIRST_PAGE)], hasMore: false, append: false },
+      'latest', latestArg))
     state = reducer(state, loadEvents.fulfilled(
-      { filter: staleFilter, events: [event(SECOND_PAGE)], append: false }, 'stale', staleArg))
+      { filter: staleFilter, events: [event(SECOND_PAGE)], hasMore: true, append: false },
+      'stale', staleArg))
 
     expect(state.rows.map((row) => row.id)).toEqual([FIRST_PAGE])
     expect(state.filter).toEqual(latestFilter)
@@ -140,7 +187,8 @@ describe('a stale answer', () => {
     let state = reducer(undefined, loadEvents.pending('stale', staleArg))
     state = reducer(state, loadEvents.pending('latest', latestArg))
     state = reducer(state, loadEvents.fulfilled(
-      { filter: latestFilter, events: [event(FIRST_PAGE)], append: false }, 'latest', latestArg))
+      { filter: latestFilter, events: [event(FIRST_PAGE)], hasMore: false, append: false },
+      'latest', latestArg))
     state = reducer(state, loadEvents.rejected(new Error('stale'), 'stale', staleArg))
 
     expect(state.error).toBeNull()

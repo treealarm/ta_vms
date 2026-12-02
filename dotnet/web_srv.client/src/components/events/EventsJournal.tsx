@@ -159,7 +159,8 @@ export default function EventsJournal() {
       if (cancelled || !eventUuid) return
 
       let loaded = page.events
-      let more = loaded.length >= filter.count
+      // The server's flag, not the page length: rights may shorten a page while older rows wait.
+      let more = page.hasMore
       let fetched = 0
 
       for (;;) {
@@ -187,7 +188,7 @@ export default function EventsJournal() {
         if (cancelled) return
 
         loaded = [...loaded, ...page.events]
-        more = page.events.length >= filter.count
+        more = page.hasMore
       }
     })()
 

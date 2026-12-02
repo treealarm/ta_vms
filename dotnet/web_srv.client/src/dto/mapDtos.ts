@@ -194,7 +194,11 @@ export type MapEvent = {
   extraProps?: MapExtraProperty[]
 }
 
-export type MapEventList = { events?: MapEvent[] }
+export type MapEventList = {
+  events?: MapEvent[]
+  /** Absent means false: the visible journal ends at this page. */
+  hasMore?: boolean
+}
 
 export type MapEventsFilter = {
   timeStart?: string
