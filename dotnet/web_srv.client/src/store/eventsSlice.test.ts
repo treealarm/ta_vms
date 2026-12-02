@@ -13,6 +13,7 @@ vi.mock('../api/mapApi', () => ({ mapApi: { getEvents: vi.fn() } }))
 
 const PAGE_SIZE = 2
 const ALARM = 'alarm'
+const SENSOR = 'sensor'
 const CAMERA = 'camera-1'
 const SEARCH = 'front'
 const FIRST_PAGE = 'first page'
@@ -113,5 +114,36 @@ describe('the other journal reads', () => {
     await s.dispatch(loadObjectEvents(CAMERA))
     expect(requested().eventNames).toBeUndefined()
     expect(requested().search).toBeUndefined()
+  })
+})
+
+describe('a stale answer', () => {
+  const latestFilter = { ...emptyEventsFilter, eventNames: [ALARM] }
+  const staleFilter = { ...emptyEventsFilter, eventNames: [SENSOR] }
+  const latestArg = { filter: latestFilter }
+  const staleArg = { filter: staleFilter }
+
+  it('keeps the page of the latest request when an older one answers later', () => {
+    let state = reducer(undefined, loadEvents.pending('stale', staleArg))
+    state = reducer(state, loadEvents.pending('latest', latestArg))
+    state = reducer(state, loadEvents.fulfilled(
+      { filter: latestFilter, events: [event(FIRST_PAGE)], append: false }, 'latest', latestArg))
+    state = reducer(state, loadEvents.fulfilled(
+      { filter: staleFilter, events: [event(SECOND_PAGE)], append: false }, 'stale', staleArg))
+
+    expect(state.rows.map((row) => row.id)).toEqual([FIRST_PAGE])
+    expect(state.filter).toEqual(latestFilter)
+    expect(state.loading).toBe(false)
+  })
+
+  it('keeps the page when the stale answer fails', () => {
+    let state = reducer(undefined, loadEvents.pending('stale', staleArg))
+    state = reducer(state, loadEvents.pending('latest', latestArg))
+    state = reducer(state, loadEvents.fulfilled(
+      { filter: latestFilter, events: [event(FIRST_PAGE)], append: false }, 'latest', latestArg))
+    state = reducer(state, loadEvents.rejected(new Error('stale'), 'stale', staleArg))
+
+    expect(state.error).toBeNull()
+    expect(state.rows.map((row) => row.id)).toEqual([FIRST_PAGE])
   })
 })
