@@ -483,7 +483,8 @@
     "periodTo": "To",
     "param0": "Param 0",
     "param1": "Param 1",
-    "searchText": "Search loaded events",
+    "searchText": "Search events by name or parameter",
+    "searchTooShort": "At least 3 characters",
     "type": "Type",
     "objectOrCamera": "Object or camera",
     "moreFilters": "More filters",
@@ -567,7 +568,8 @@
       "sensor": "Sensors",
       "relay": "Relays",
       "analytics": "Analytics",
-      "alarm": "Alarms"
+      "alarm": "Alarms",
+      "arming": "Arming"
     }
   },
   "stream": {

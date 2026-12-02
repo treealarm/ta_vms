@@ -483,7 +483,8 @@
     "periodTo": "Bis",
     "param0": "Param 0",
     "param1": "Param 1",
-    "searchText": "Geladene Ereignisse durchsuchen",
+    "searchText": "Ereignisse nach Name oder Parameter durchsuchen",
+    "searchTooShort": "Mindestens 3 Zeichen",
     "type": "Typ",
     "objectOrCamera": "Objekt oder Kamera",
     "moreFilters": "Mehr Filter",
@@ -567,7 +568,8 @@
       "sensor": "Sensoren",
       "relay": "Relais",
       "analytics": "Analytik",
-      "alarm": "Alarme"
+      "alarm": "Alarme",
+      "arming": "Scharfschaltung"
     }
   },
   "stream": {

@@ -483,7 +483,8 @@
     "periodTo": "Hasta",
     "param0": "Parámetro 0",
     "param1": "Parámetro 1",
-    "searchText": "Buscar en eventos cargados",
+    "searchText": "Buscar eventos por nombre o parámetro",
+    "searchTooShort": "Al menos 3 caracteres",
     "type": "Tipo",
     "objectOrCamera": "Objeto o cámara",
     "moreFilters": "Más filtros",
@@ -567,7 +568,8 @@
       "sensor": "Sensores",
       "relay": "Relés",
       "analytics": "Analítica",
-      "alarm": "Alarmas"
+      "alarm": "Alarmas",
+      "arming": "Armado"
     }
   },
   "stream": {
