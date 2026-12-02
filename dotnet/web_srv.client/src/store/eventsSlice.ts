@@ -39,6 +39,8 @@ export type EventsState = {
   hasMore: boolean
   loading: boolean
   error: string | null
+  /** The load whose answer may still replace the page; an older one is stale. */
+  latestRequestId: string | null
   /** Alarm events kept for the map rings and the alarm list: running and recently ended. */
   recentAlarms: MapEvent[]
   /** The last events of one node, for the object panel; the journal keeps its own paged rows. */
@@ -51,6 +53,7 @@ const initialState: EventsState = {
   hasMore: false,
   loading: false,
   error: null,
+  latestRequestId: null,
   recentAlarms: [],
   byObject: {},
 }
@@ -168,10 +171,14 @@ const eventsSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      .addCase(loadEvents.pending, (state) => {
+      .addCase(loadEvents.pending, (state, action) => {
         state.loading = true
+        state.latestRequestId = action.meta.requestId
       })
       .addCase(loadEvents.fulfilled, (state, action) => {
+        // A slow answer to an older filter must not replace the page the operator asked for.
+        if (action.meta.requestId !== state.latestRequestId) return
+
         state.loading = false
         state.error = null
         state.filter = action.payload.filter
@@ -181,6 +188,8 @@ const eventsSlice = createSlice({
         state.hasMore = action.payload.events.length >= action.payload.filter.count
       })
       .addCase(loadEvents.rejected, (state, action) => {
+        if (action.meta.requestId !== state.latestRequestId) return
+
         state.loading = false
         state.error = action.error.message ?? 'Unknown error'
       })

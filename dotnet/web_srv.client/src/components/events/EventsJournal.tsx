@@ -224,10 +224,10 @@ export default function EventsJournal() {
   // Keeps the newest page fresh; a journal the operator has paged back through stays where it is,
   // and so does one still looking for the event a link named.
   useEffect(() => {
-    if (!autoRefresh || paged || (link.eventUuid && eventLookup === 'pending')) return
+    if (!autoRefresh || loading || paged || (link.eventUuid && eventLookup === 'pending')) return
     const timer = window.setInterval(() => { void dispatch(loadEvents({ filter: applied })) }, AUTO_REFRESH_MS)
     return () => window.clearInterval(timer)
-  }, [autoRefresh, paged, link.eventUuid, eventLookup, applied, dispatch])
+  }, [autoRefresh, loading, paged, link.eventUuid, eventLookup, applied, dispatch])
 
   const apply = () => {
     if (searchTooShort) return
