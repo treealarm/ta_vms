@@ -204,6 +204,10 @@ export type MapEventsFilter = {
   imagesOnly?: boolean
   param0?: string
   param1?: string
+  /** Only these event names; empty is every name. */
+  eventNames?: string[]
+  /** Case-insensitive substring of the event name or either param; at least 3 characters. */
+  search?: string
   /** Keyset cursor: the id of the last event the caller has. */
   startId?: string
   count?: number

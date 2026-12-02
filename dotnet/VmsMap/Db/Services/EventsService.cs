@@ -289,6 +289,31 @@ namespace VmsMap.Db
         query = query.Where(e => e.param1 == filter.param1);
       }
 
+      // Both journal filters run before the keyset predicate and Take: a page must be cut from
+      // the rows that match, or "No rows" would describe the page instead of the journal.
+      if (filter.event_names.Count > 0)
+      {
+        var names = filter.event_names;
+        query = query.Where(e => names.Contains(e.event_name));
+      }
+
+      if (filter.search is { } text)
+      {
+        // `%`, `_` and `\` are LIKE metacharacters; the escape character is the backslash, so a
+        // literal one in the operator's text must be doubled before the pattern is built.
+        var escaped = text
+          .Replace("\\", "\\\\")
+          .Replace("%", "\\%")
+          .Replace("_", "\\_");
+        var pattern = $"%{escaped}%";
+        const string escape = "\\";
+
+        query = query.Where(e =>
+          EF.Functions.ILike(e.event_name, pattern, escape)
+          || (e.param0 != null && EF.Functions.ILike(e.param0, pattern, escape))
+          || (e.param1 != null && EF.Functions.ILike(e.param1, pattern, escape)));
+      }
+
       var ascending = IsAscending(filter.sort);
 
       // Keyset: the cursor is the event id of the last row the caller has; the next page starts

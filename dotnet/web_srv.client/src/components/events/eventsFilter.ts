@@ -1,6 +1,19 @@
 import { toIsoUtc } from '../../dto/dtos'
 import { DEFAULT_EVENT_COUNT } from '../../store/eventsSlice'
 import type { EventsFilter } from '../../store/eventsSlice'
+import { ALARM_EVENT_NAMES, type EventKindName } from './eventPresentation'
+
+/** The kinds the journal can filter to; 'all' is the absence of the filter. */
+export type KindFilter = 'all' | Exclude<EventKindName, 'other'>
+
+/** What each kind means on the wire: the server takes a whitelist of event names. */
+export const EVENT_NAMES_BY_KIND: Record<Exclude<KindFilter, 'all'>, readonly string[]> = {
+  sensor: ['sensor'],
+  relay: ['relay'],
+  analytics: ['analytics'],
+  alarm: ALARM_EVENT_NAMES,
+  arming: ['arming'],
+}
 
 export type EventsFilterState = {
   /** The datetime-input values as the operator typed them, in local time. */
@@ -13,6 +26,10 @@ export type EventsFilterState = {
   imagesOnly: boolean
   param0: string
   param1: string
+  /** The type selected in the first filter row. */
+  kind: KindFilter
+  /** The text typed in the search field. */
+  text: string
 }
 
 /**
@@ -27,6 +44,8 @@ export function eventsFilterFromState(state: EventsFilterState): EventsFilter {
     imagesOnly: state.imagesOnly,
     param0: state.param0,
     param1: state.param1,
+    eventNames: state.kind === 'all' ? [] : [...EVENT_NAMES_BY_KIND[state.kind]],
+    search: state.text,
     count: DEFAULT_EVENT_COUNT,
   }
 }

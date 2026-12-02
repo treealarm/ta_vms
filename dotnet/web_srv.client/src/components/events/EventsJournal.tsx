@@ -7,6 +7,7 @@ import {
 } from '@mui/material'
 import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import InsightsIcon from '@mui/icons-material/Insights'
 import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive'
@@ -18,7 +19,7 @@ import type { TFunction } from 'i18next'
 import type { MapAlarm, MapEvent, MapMarker } from '../../dto/mapDtos'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { loadNodes } from '../../store/objectsSlice'
-import { eventProp, loadEvents } from '../../store/eventsSlice'
+import { eventProp, loadEvents, MIN_SEARCH_LENGTH } from '../../store/eventsSlice'
 import { useMapFileImage } from '../../hooks/useMapFileImage'
 import { mapApi } from '../../api/mapApi'
 import { useJournalDeepLink } from '../settings/useJournalDeepLink'
@@ -29,7 +30,7 @@ import { AlarmActionButton } from '../alarms/AlarmAction'
 import ArchiveHlsPreview from '../ArchiveHlsPreview'
 import EventDetailsPanel from '../EventDetailsPanel'
 import EventOpenInPlayback from '../EventOpenInPlayback'
-import { eventsFilterFromState } from './eventsFilter'
+import { eventsFilterFromState, type KindFilter } from './eventsFilter'
 import {
   episodeFromEvent, eventKind, humanProps, isAlarmEvent, paramLabelKey, rowSummary, technicalProps,
 } from './eventPresentation'
@@ -37,14 +38,12 @@ import type { ArchiveSelectionState, HumanField, SummaryToken } from './eventPre
 
 const AUTO_REFRESH_MS = 15_000
 
-/** The kinds the journal can filter to; 'all' is the absence of the filter. */
-type KindFilter = 'all' | 'sensor' | 'relay' | 'analytics' | 'alarm'
-
 const KIND_ICONS: Record<Exclude<KindFilter, 'all'>, React.ReactNode> = {
   sensor: <SensorsIcon fontSize="small" />,
   relay: <ToggleOnIcon fontSize="small" />,
   analytics: <InsightsIcon fontSize="small" />,
   alarm: <NotificationsActiveIcon fontSize="small" />,
+  arming: <LockOutlinedIcon fontSize="small" />,
 }
 
 const imagesOf = (event: MapEvent): string[] =>
@@ -96,6 +95,10 @@ export default function EventsJournal() {
   const [kind, setKind] = useState<KindFilter>('all')
   const [objectNode, setObjectNode] = useState<MapMarker | null>(null)
   const [moreFilters, setMoreFilters] = useState(false)
+
+  // The server counts code points too; a one- or two-character search has no trigram selectivity.
+  const searchCodePoints = [...text.trim()].length
+  const searchTooShort = searchCodePoints > 0 && searchCodePoints < MIN_SEARCH_LENGTH
 
   // A wall link names a camera and a cursor, and sometimes the event it was clicked on. The
   // camera's nodes are resolved once; null means that lookup is still running.
@@ -227,6 +230,8 @@ export default function EventsJournal() {
   }, [autoRefresh, paged, link.eventUuid, eventLookup, applied, dispatch])
 
   const apply = () => {
+    if (searchTooShort) return
+
     const filter = eventsFilterFromState({
       start,
       end,
@@ -235,6 +240,8 @@ export default function EventsJournal() {
       imagesOnly,
       param0,
       param1,
+      kind,
+      text,
     })
 
     setPaged(false)
@@ -253,27 +260,11 @@ export default function EventsJournal() {
     return marker?.name || cameraName || objectId
   }
 
-  const visibleRows = useMemo(() => {
-    const byKind = kind === 'all' ? rows : rows.filter((event) => eventKind(event) === kind)
-    if (!text) return byKind
-
-    const needle = text.toLowerCase()
-    return byKind.filter((event) => {
-      const marker = event.objectId ? markers[event.objectId] : undefined
-      const cameraName = marker?.cameraId ? camerasById[marker.cameraId]?.name : undefined
-      const haystack = [
-        event.id, event.objectId, event.eventName, event.param0, event.param1,
-        marker?.name, cameraName,
-      ]
-      return haystack.some((value) => value?.toLowerCase().includes(needle))
-    })
-  }, [rows, kind, text, markers, camerasById])
-
   // While the link's event is being looked for, or was not found, no row is passed off as it:
   // the detail stays empty until the operator picks one.
   const linkSelectionPending = Boolean(link.eventUuid) && eventLookup !== 'found'
-  const selected = visibleRows.find((event) => event.id === selectedId)
-    ?? (linkSelectionPending ? null : visibleRows[0] ?? null)
+  const selected = rows.find((event) => event.id === selectedId)
+    ?? (linkSelectionPending ? null : rows[0] ?? null)
 
   const selectedEpisode = useMemo(() => {
     const cameraId = selected?.objectId ? markers[selected.objectId]?.cameraId : undefined
@@ -345,6 +336,8 @@ export default function EventsJournal() {
           <TextField
             size="small" label={t('events.searchText')} value={text}
             onChange={(event) => setText(event.target.value)} sx={{ flex: 1, minWidth: 160 }}
+            error={searchTooShort}
+            helperText={searchTooShort ? t('events.searchTooShort') : undefined}
           />
           <Button variant="contained" size="small" onClick={apply}>{t('events.apply')}</Button>
           <Button
@@ -399,7 +392,7 @@ export default function EventsJournal() {
                 in, with refresh next to them. */}
             <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5, flexShrink: 0 }}>
               <Typography variant="caption" color="text.secondary">
-                {t('events.count', { count: visibleRows.length })}
+                {t('events.count', { count: rows.length })}
               </Typography>
               <Box sx={{ flex: 1 }} />
               <ToggleButtonGroup
@@ -420,7 +413,7 @@ export default function EventsJournal() {
             <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', border: 1, borderColor: 'divider', borderRadius: 1 }}>
               {gallery ? (
                 <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 1, p: 1 }}>
-                  {visibleRows.map((event) => {
+                  {rows.map((event) => {
                     const image = imagesOf(event)[0]
                     return (
                       <Box
@@ -445,7 +438,7 @@ export default function EventsJournal() {
                 </Box>
               ) : (
                 <List dense disablePadding>
-                  {visibleRows.map((event) => (
+                  {rows.map((event) => (
                     <ListItemButton
                       key={event.id ?? event.timestamp}
                       ref={(element) => {
@@ -473,7 +466,7 @@ export default function EventsJournal() {
                   ))}
                 </List>
               )}
-              {visibleRows.length === 0 && !loading ? (
+              {rows.length === 0 && !loading ? (
                 <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>{t('events.noRows')}</Typography>
               ) : null}
             </Box>
@@ -528,6 +521,7 @@ function EventKindIcon({ event }: { event: MapEvent }) {
     case 'relay': return <ToggleOnIcon fontSize="small" color="action" />
     case 'analytics': return <InsightsIcon fontSize="small" color="action" />
     case 'alarm': return <NotificationsActiveIcon fontSize="small" color="error" />
+    case 'arming': return <LockOutlinedIcon fontSize="small" color="action" />
     default: return null
   }
 }

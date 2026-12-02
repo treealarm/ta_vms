@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -594,6 +595,15 @@ namespace VmsMap.Grpc
     {
       var ct = context.CancellationToken;
 
+      var search = string.IsNullOrWhiteSpace(request.Search) ? null : request.Search.Trim();
+      if (search is not null
+        && search.EnumerateRunes().Count() < SearchEventFilterDTO.MinSearchLength)
+      {
+        throw new RpcException(new Status(
+          StatusCode.InvalidArgument,
+          $"search must be at least {SearchEventFilterDTO.MinSearchLength} characters"));
+      }
+
       var filter = new SearchEventFilterDTO
       {
         time_start = request.TimeStart?.ToDateTime(),
@@ -602,6 +612,8 @@ namespace VmsMap.Grpc
         images_only = request.ImagesOnly,
         param0 = string.IsNullOrEmpty(request.Param0) ? null : request.Param0,
         param1 = string.IsNullOrEmpty(request.Param1) ? null : request.Param1,
+        event_names = request.EventNames.ToList(),
+        search = search,
         start_id = string.IsNullOrEmpty(request.StartId) ? null : request.StartId,
         count = request.Count,
         sort = string.IsNullOrEmpty(request.SortKey)

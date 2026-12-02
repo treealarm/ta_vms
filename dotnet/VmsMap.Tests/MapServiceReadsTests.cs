@@ -66,6 +66,15 @@ public class MapServiceReadsTests
   private const string CompactGuidFormat = "N";
   // `device_diagram.source_id` is stored as a UUID, so a camera id here is one too.
   private const string DeviceCameraId = "3f2504e0-4f89-11d3-9a0c-0305e82c3309";
+  // The journal's own vocabulary; one constant per name the filter tests read back.
+  private const string SensorEventName = "sensor";
+  private const string RelayEventName = "relay";
+  private const string AlarmEventName = "alarm";
+  private const string AlarmRaisedEventName = "alarm_raised";
+  private const string AlarmAcknowledgedEventName = "alarm_acknowledged";
+  private const string AlarmReturnedEventName = "alarm_returned";
+  private const string AlarmClosedEventName = "alarm_closed";
+  private const int EventPageSize = 2;
 
   private sealed class TestCatalog : ICameraCatalog
   {
@@ -232,6 +241,14 @@ public class MapServiceReadsTests
   {
     Username = user ?? string.Empty,
     Roles = { roles },
+  };
+
+  private static EventDTO NewEvent(string objectId, string name, DateTime timestamp) => new()
+  {
+    id = Guid.NewGuid().ToString(),
+    object_id = objectId,
+    event_name = name,
+    timestamp = timestamp,
   };
 
   private sealed class TestContext : ServerCallContext
@@ -1130,6 +1147,175 @@ public class MapServiceReadsTests
 
     Assert.Single(alice.Events);
     Assert.Empty(bob.Events);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterKeepsOnlyTheNamedEventKinds()
+  {
+    var s = Create();
+    var camera = await Node(s.Map, CameraLabel);
+    await Grant(s.Db, camera, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(camera.id!, SensorEventName, now),
+      NewEvent(camera.id!, RelayEventName, now.AddMinutes(-1)),
+      NewEvent(camera.id!, AlarmRaisedEventName, now.AddMinutes(-2)),
+    ]);
+
+    var answer = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      EventNames = { SensorEventName, RelayEventName },
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    Assert.Equal(2, answer.Events.Count);
+    Assert.Contains(answer.Events, e => e.EventName == SensorEventName);
+    Assert.Contains(answer.Events, e => e.EventName == RelayEventName);
+    Assert.DoesNotContain(answer.Events, e => e.EventName == AlarmRaisedEventName);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterFiltersBeforeThePageIsCut()
+  {
+    var s = Create();
+    var camera = await Node(s.Map, CameraLabel);
+    await Grant(s.Db, camera, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    // The newest rows are the kind the filter excludes; only the older ones match.
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(camera.id!, RelayEventName, now),
+      NewEvent(camera.id!, RelayEventName, now.AddMinutes(-1)),
+      NewEvent(camera.id!, SensorEventName, now.AddMinutes(-2)),
+      NewEvent(camera.id!, SensorEventName, now.AddMinutes(-3)),
+      NewEvent(camera.id!, SensorEventName, now.AddMinutes(-4)),
+    ]);
+
+    var first = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      EventNames = { SensorEventName },
+      Count = EventPageSize,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    Assert.Equal(EventPageSize, first.Events.Count);
+    Assert.All(first.Events, e => Assert.Equal(SensorEventName, e.EventName));
+
+    var second = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      EventNames = { SensorEventName },
+      Count = EventPageSize,
+      StartId = first.Events.Last().Id,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    Assert.Single(second.Events);
+    Assert.Equal(SensorEventName, second.Events[0].EventName);
+    Assert.DoesNotContain(second.Events, e => first.Events.Any(f => f.Id == e.Id));
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterPagesEventsWithTheSameTimestamp()
+  {
+    var s = Create();
+    var camera = await Node(s.Map, CameraLabel);
+    await Grant(s.Db, camera, AliceName, RightActions.View);
+    var timestamp = DateTime.UtcNow;
+    var events = Enumerable.Range(0, EventPageSize + 1)
+      .Select(_ => NewEvent(camera.id!, SensorEventName, timestamp))
+      .ToList();
+    await new EventsService(s.Db, s.Map).InsertManyAsync(events);
+
+    var first = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = EventPageSize,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    var second = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Count = EventPageSize,
+      StartId = first.Events.Last().Id,
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    var seen = first.Events.Select(e => e.Id)
+      .Concat(second.Events.Select(e => e.Id))
+      .ToList();
+    Assert.Equal(EventPageSize, first.Events.Count);
+    Assert.Single(second.Events);
+    Assert.Equal(events.Count, seen.Distinct().Count());
+    Assert.Equal(
+      events.Select(e => e.id!).OrderBy(id => id, StringComparer.Ordinal),
+      seen.OrderBy(id => id, StringComparer.Ordinal));
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterCombinesTheEventNamesWithObjects()
+  {
+    var s = Create();
+    var firstCamera = await Node(s.Map, "camera a");
+    var secondCamera = await Node(s.Map, "camera b");
+    await Grant(s.Db, firstCamera, AliceName, RightActions.View);
+    await Grant(s.Db, secondCamera, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    await new EventsService(s.Db, s.Map).InsertManyAsync([
+      NewEvent(firstCamera.id!, SensorEventName, now),
+      NewEvent(firstCamera.id!, RelayEventName, now.AddMinutes(-1)),
+      NewEvent(secondCamera.id!, SensorEventName, now.AddMinutes(-2)),
+      NewEvent(secondCamera.id!, RelayEventName, now.AddMinutes(-3)),
+    ]);
+
+    var answer = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Objects = { firstCamera.id },
+      EventNames = { SensorEventName },
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    var only = Assert.Single(answer.Events);
+    Assert.Equal(firstCamera.id, only.ObjectId);
+    Assert.Equal(SensorEventName, only.EventName);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterReturnsEveryAlarmLifecycleName()
+  {
+    var s = Create();
+    var camera = await Node(s.Map, CameraLabel);
+    await Grant(s.Db, camera, AliceName, RightActions.View);
+    var now = DateTime.UtcNow;
+    string[] names =
+    [
+      AlarmEventName,
+      AlarmRaisedEventName,
+      AlarmAcknowledgedEventName,
+      AlarmReturnedEventName,
+      AlarmClosedEventName,
+    ];
+    await new EventsService(s.Db, s.Map).InsertManyAsync(
+      names.Select((name, index) => NewEvent(camera.id!, name, now.AddMinutes(-index))).ToList());
+
+    var answer = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      EventNames = { names },
+      Caller = Caller(AliceName),
+    }, new TestContext());
+
+    Assert.Equal(names.Length, answer.Events.Count);
+    Assert.Equal(
+      names.OrderBy(name => name, StringComparer.Ordinal),
+      answer.Events.Select(e => e.EventName).OrderBy(name => name, StringComparer.Ordinal));
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterRejectsATooShortSearch()
+  {
+    var s = Create();
+
+    var ex = await Assert.ThrowsAsync<RpcException>(() => s.Grpc.GetEventsByFilter(
+      new MapProto.GetEventsByFilterRequest { Search = "ab" },
+      new TestContext()));
+
+    Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
   }
 
   [Fact]

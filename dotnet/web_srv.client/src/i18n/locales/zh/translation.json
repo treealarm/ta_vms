@@ -479,7 +479,8 @@
     "periodTo": "到",
     "param0": "参数 0",
     "param1": "参数 1",
-    "searchText": "搜索已加载的事件",
+    "searchText": "按名称或参数搜索事件",
+    "searchTooShort": "至少 3 个字符",
     "type": "类型",
     "objectOrCamera": "对象或摄像机",
     "moreFilters": "更多筛选",
@@ -562,7 +563,8 @@
       "sensor": "传感器",
       "relay": "继电器",
       "analytics": "分析",
-      "alarm": "报警"
+      "alarm": "报警",
+      "arming": "布防"
     }
   },
   "stream": {

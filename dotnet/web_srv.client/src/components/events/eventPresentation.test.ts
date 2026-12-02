@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { MapEvent } from '../../dto/mapDtos'
 import {
-  episodeFromEvent, eventKind, eventNameKey, humanProps, paramLabelKey, paramValueKey, rowSummary,
-  technicalProps,
+  ALARM_EVENT_NAMES, episodeFromEvent, eventKind, eventNameKey, humanProps, isAlarmEvent,
+  paramLabelKey, paramValueKey, rowSummary, technicalProps,
 } from './eventPresentation'
 
 const prop = (propName: string, strVal: string) => ({ propName, strVal })
@@ -22,6 +22,13 @@ describe('event kind and names', () => {
     expect(eventKind(event({ eventName: 'alarm' }))).toBe('alarm')
     expect(eventKind(event({ eventName: 'alarm_closed' }))).toBe('alarm')
     expect(eventNameKey('alarm_closed')).toBe('events.name.alarm')
+  })
+
+  it('keeps every name the kind filter sends classified as an alarm', () => {
+    for (const name of ALARM_EVENT_NAMES) {
+      expect(isAlarmEvent(event({ eventName: name }))).toBe(true)
+      expect(eventKind(event({ eventName: name }))).toBe('alarm')
+    }
   })
 
   it('keeps an unknown event raw', () => {

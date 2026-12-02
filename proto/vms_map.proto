@@ -1224,6 +1224,12 @@ message GetEventsByFilterRequest {
   string sort_key = 9;
   string sort_order = 10;
   Caller caller = 11;
+  // Only these event names; empty means every name. The client turns its kind into the names it
+  // allows, so the filter runs on the journal before the page is cut.
+  repeated string event_names = 12;
+  // Case-insensitive substring of event_name, param0 or param1. Counted in Unicode code points:
+  // at least 3 characters; shorter non-empty values are rejected.
+  string search = 13;
 }
 
 // The id of one journal row. NotFound means the event is gone — a camera deleted with its history

@@ -1,5 +1,9 @@
 # Серверный фильтр журнала событий: тип и текст
 
+> **Закрыто 2026-12-02** на ветке `feature/event-journal-server-filters`. Работа и замеры —
+> [archive/event-journal-server-filters.md](../../plans/archive/event-journal-server-filters.md).
+> Текст ниже остаётся историей находки.
+
 План P1/P2 ([docs/plans/archive/ux-p1-audit.md](../plans/archive/ux-p1-audit.md)) выносит в журнале событий тип и
 поиск на первый уровень, но оба фильтра остаются клиентскими: `EventsJournal` прячет уже
 загруженные строки (`visibleRows`), а страницы идут назад по keyset (`loadEvents`,
