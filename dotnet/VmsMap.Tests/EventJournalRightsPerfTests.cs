@@ -1,0 +1,439 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
+using VmsDb;
+using VmsMap.Db;
+using VmsMap.Domain;
+using Xunit.Abstractions;
+
+namespace VmsMap.Tests;
+
+// The seed SQL below is built only from compile-time constants and integers; it never carries
+// user input, so the injection analyser's raw-SQL warnings are noise here.
+#pragma warning disable EF1002, EF1003
+
+// The journal's rights filter at scale. Two independent databases so the trees do not mix:
+//   * VMS_MAP_PERF_DSN       -- thousands of nodes, 1M events, the A/B comparison;
+//   * VMS_MAP_PERF_LARGE_DSN -- 100 000 cameras (~300k nodes), 1M events, the full path.
+// Both are opt-in and refuse a database whose name does not contain "perf" (they seed a million
+// rows), mirroring the other Postgres tests: without the variables every test returns.
+[Trait("Category", "Perf")]
+public class EventJournalRightsPerfTests
+{
+  private const int SmallCameras = 1_000;
+  private const int LargeCameras = 100_000;
+  private const int Events = 1_000_000;
+  private const int PageSize = 100;
+  private const int Pages = 5;
+  private const int MaxCandidatePages = 500;
+  private const string SmallKey = "small";
+  private const string LargeKey = "large";
+  private const string Enforced = "enforced";
+  private const string Open = "open";
+
+  private readonly ITestOutputHelper _output;
+
+  public EventJournalRightsPerfTests(ITestOutputHelper output)
+  {
+    _output = output;
+  }
+
+  [Fact]
+  public async Task SmallDatasetComparesTheQueryWithTheKeysetLoop()
+  {
+    var dsn = Environment.GetEnvironmentVariable("VMS_MAP_PERF_DSN");
+    if (!PerfEnabled(dsn))
+      return;
+
+    await using var perf = await OpenAsync(dsn!, SmallKey, SmallCameras, 1);
+    if (perf is null)
+      return;
+
+    await RunComparisonAsync(perf, SmallCameras, "thousands of nodes");
+  }
+
+  [Fact]
+  public async Task LargeDatasetMeasuresTheFullPath()
+  {
+    var dsn = Environment.GetEnvironmentVariable("VMS_MAP_PERF_LARGE_DSN");
+    if (!PerfEnabled(dsn))
+      return;
+
+    await using var perf = await OpenAsync(dsn!, LargeKey, LargeCameras, 2);
+    if (perf is null)
+      return;
+
+    await RunComparisonAsync(perf, LargeCameras, "100k cameras");
+  }
+
+  private static bool PerfEnabled(string? dsn)
+  {
+    if (string.IsNullOrWhiteSpace(dsn))
+      return false;
+
+    var database = new NpgsqlConnectionStringBuilder(dsn).Database ?? string.Empty;
+    if (database.Contains("perf", StringComparison.OrdinalIgnoreCase))
+      return true;
+
+    if (Environment.GetEnvironmentVariable("VMS_MAP_PERF_ALLOW") == "1")
+      return true;
+
+    Assert.Fail("Refusing to seed a million rows into a database whose name has no 'perf'; "
+      + "set VMS_MAP_PERF_ALLOW=1 to override");
+    return false;
+  }
+
+  private sealed record Perf(
+    NpgsqlDataSource DataSource,
+    VmsMapDbContext Db,
+    EventsService Events,
+    RightsService Rights,
+    CommandCounter Counter) : IAsyncDisposable
+  {
+    public async ValueTask DisposeAsync()
+    {
+      await Db.DisposeAsync();
+      await DataSource.DisposeAsync();
+    }
+  }
+
+  private static async Task<Perf?> OpenAsync(
+    string dsn, string key, int cameras, int cameraStartOffset)
+  {
+    await using (var migration = new NpgsqlDataSourceBuilder(dsn).Build())
+    {
+      await new VmsDbMigrator(migration, "VmsMapPerf", AppContext.BaseDirectory, "7743512881")
+        .MigrateAsync();
+    }
+
+    var builder = new NpgsqlDataSourceBuilder(dsn);
+    builder.EnableDynamicJson();
+    builder.UseNetTopologySuite();
+    var dataSource = builder.Build();
+
+    var counter = new CommandCounter();
+    var options = new DbContextOptionsBuilder<VmsMapDbContext>()
+      .UseNpgsql(dataSource, o => o.UseNetTopologySuite())
+      .AddInterceptors(counter)
+      .Options;
+    var db = new VmsMapDbContext(options);
+
+    await SeedAsync(db, key, cameras, cameraStartOffset);
+
+    var map = new MapDb(db);
+    return new Perf(dataSource, db, new EventsService(db, map), new RightsService(db), counter);
+  }
+
+  // ── Seeding ────────────────────────────────────────────────────────────────────────────────
+
+  private static async Task SeedAsync(
+    VmsMapDbContext db, string key, int cameras, int cameraStartOffset)
+  {
+    await db.Database.ExecuteSqlRawAsync("""
+      CREATE TABLE IF NOT EXISTS perf_dataset (
+        key       text PRIMARY KEY,
+        cameras   integer NOT NULL,
+        events    integer NOT NULL,
+        seeded_at timestamptz NOT NULL DEFAULT now()
+      );
+      """);
+
+    var seeded = await db.Database
+      .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM perf_dataset WHERE key = {key}")
+      .SingleAsync();
+    if (seeded > 0)
+      return;
+
+    var cameraBase = cameraStartOffset * 1_000_000;
+    var replicaBase = cameraBase + cameras;
+    var partBase = replicaBase + cameras;
+
+    await db.Database.ExecuteSqlRawAsync(
+      "TRUNCATE events, objects CASCADE; DELETE FROM rights; DELETE FROM device_node; "
+      + "DELETE FROM camera_placement;");
+
+    // Postgres has no uuid arithmetic, so a node id is built from its decimal number in SQL.
+    static string Node(long baseNumber, string offset) =>
+      $"('00000000-0000-0000-0000-' || lpad(({baseNumber} + {offset})::text, 12, '0'))::uuid";
+
+    // Root and ten spaces.
+    await db.Database.ExecuteSqlRawAsync(
+      $"INSERT INTO objects (id, parent_id, name) VALUES ({Node(1, "0")}, NULL, 'root') "
+      + "ON CONFLICT (id) DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO objects (id, parent_id, name) "
+      + $"SELECT {Node(10, "i")}, {Node(1, "0")}, 'space ' || i "
+      + "FROM generate_series(0, 9) i ON CONFLICT (id) DO NOTHING;");
+
+    // Cameras under the spaces, one reference replica each, one digital input each.
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO objects (id, parent_id, name) "
+      + $"SELECT {Node(cameraBase, "i")}, {Node(10, "i % 10")}, 'camera ' || i "
+      + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT (id) DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO objects (id, parent_id, owner_id, name) "
+      + $"SELECT {Node(replicaBase, "i")}, {Node(10, "i % 10")}, {Node(cameraBase, "i")}, "
+      + "'camera picture ' || i "
+      + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT (id) DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO objects (id, parent_id, name) "
+      + $"SELECT {Node(partBase, "i")}, {Node(cameraBase, "i")}, 'input ' || i "
+      + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT (id) DO NOTHING;");
+
+    // The registry that makes a camera node a device and its input a part of it, and the
+    // reference placement that anchors the device in the space it is drawn in.
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO device_node (object_id, source_kind, source_id, part_kind, part_token) "
+      + $"SELECT {Node(cameraBase, "i")}, 'camera', {Node(cameraBase, "i")}, 'device', '' "
+      + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO device_node (object_id, source_kind, source_id, part_kind, part_token) "
+      + $"SELECT {Node(partBase, "i")}, 'camera', {Node(cameraBase, "i")}, 'digital_input', '1' "
+      + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO camera_placement (object_id, camera_id, is_reference) "
+      + $"SELECT {Node(replicaBase, "i")}, {Node(cameraBase, "i")}, true "
+      + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT DO NOTHING;");
+
+    // Rights: 50%, 5% and one camera, plus a foreign row so open mode has something to close.
+    await db.Database.ExecuteSqlRawAsync("DELETE FROM rights WHERE subject IN "
+      + "('op50', 'op5', 'op001', 'other');");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO rights (object_id, subject, action) "
+      + $"SELECT {Node(cameraBase, "i")}, 'op50', 'view' "
+      + $"FROM generate_series(0, {cameras - 1}) i WHERE i % 2 = 0 ON CONFLICT DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO rights (object_id, subject, action) "
+      + $"SELECT {Node(cameraBase, "i")}, 'op5', 'view' "
+      + $"FROM generate_series(0, {cameras - 1}) i WHERE i % 20 = 0 ON CONFLICT DO NOTHING;");
+    // 0.1%: one camera of a thousand, so the same predicate means 1 camera here and 100 in the
+    // large tree.
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO rights (object_id, subject, action) "
+      + $"SELECT {Node(cameraBase, "i")}, 'op001', 'view' "
+      + $"FROM generate_series(0, {cameras - 1}) i WHERE i % 1000 = 0 ON CONFLICT DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO rights (object_id, subject, action) "
+      + $"VALUES ({Node(10, "0")}, 'other', 'edit') ON CONFLICT DO NOTHING;");
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO rights_mode (id, mode) VALUES (true, 'enforced') "
+      + "ON CONFLICT (id) DO UPDATE SET mode = 'enforced';");
+
+    // A million events, uniformly across the cameras and spread over time.
+    await db.Database.ExecuteSqlRawAsync(
+      "INSERT INTO events (id, object_id, event_name, event_priority, \"timestamp\", param0, param1) "
+      + "SELECT gen_random_uuid(), "
+      + $"{Node(cameraBase, "g % " + cameras)} , "
+      + "(ARRAY['sensor', 'relay', 'alarm'])[1 + (g % 3)], 0, "
+      + $"now() - (g || ' seconds')::interval, 'p0', 'p1' "
+      + $"FROM generate_series(1, {Events}) g;");
+
+    await db.Database.ExecuteSqlRawAsync(
+      "ANALYZE events; ANALYZE objects; ANALYZE rights; ANALYZE device_node; "
+      + "ANALYZE camera_placement;");
+    await db.Database.ExecuteSqlRawAsync(
+      $"INSERT INTO perf_dataset (key, cameras, events) VALUES ('{key}', {cameras}, {Events}) "
+      + "ON CONFLICT (key) DO NOTHING;");
+  }
+
+  // ── Measurement ───────────────────────────────────────────────────────────────────────────
+
+  private async Task RunComparisonAsync(Perf perf, int cameras, string label)
+  {
+    const int rounds = 3;
+    var callers = new (string Name, CallerContext Caller)[]
+    {
+      ("admin", new CallerContext("admin", ["admin"], Unrestricted: false)),
+      ("50%", new CallerContext("op50", [], Unrestricted: false)),
+      ("5%", new CallerContext("op5", [], Unrestricted: false)),
+      ("0.1%", new CallerContext("op001", [], Unrestricted: false)),
+      ("no rights", new CallerContext("nobody", [], Unrestricted: false)),
+    };
+
+    _output.WriteLine($"== {label}: {cameras} cameras, {Events} events ==");
+    _output.WriteLine("scenario\tpage\tA_ms\tA_cmds\tA_hasMore\tB_ms\tB_cmds\tB_scanned");
+
+    await SetModeAsync(perf, Enforced);
+    foreach (var (name, caller) in callers)
+      await MeasureScopeAsync(perf, name, caller);
+    foreach (var (name, caller) in callers)
+      await MeasureAsync(perf, name, caller, rounds);
+
+    // Open mode: rows anywhere above close a node, so the scope is the hidden set's complement.
+    await SetModeAsync(perf, Open);
+    var openCaller = new CallerContext("op5", [], Unrestricted: false);
+    await MeasureScopeAsync(perf, "open mode", openCaller);
+    await MeasureAsync(perf, "open mode", openCaller, rounds);
+    await SetModeAsync(perf, Enforced);
+  }
+
+  private async Task MeasureScopeAsync(Perf perf, string scenario, CallerContext caller)
+  {
+    perf.Counter.Reset();
+    var watch = Stopwatch.StartNew();
+    await using var transaction = await perf.Db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    var scope = await perf.Rights.GetVisibleNodesAsync(caller, default);
+    await transaction.CommitAsync();
+    watch.Stop();
+    _output.WriteLine($"scope\t{scenario}\t{watch.Elapsed.TotalMilliseconds:F1}"
+      + $"\t{perf.Counter.Count}\t{scope.Kind}");
+  }
+
+  private static Task SetModeAsync(Perf perf, string mode) =>
+    perf.Db.Database.ExecuteSqlRawAsync(
+      $"UPDATE rights_mode SET mode = '{mode}';");
+
+  private async Task MeasureAsync(
+    Perf perf, string scenario, CallerContext caller, int rounds)
+  {
+    string? aCursor = null;
+    string? bCursor = null;
+
+    for (var page = 1; page <= Pages; page++)
+    {
+      var a = await MeasureAAsync(perf, caller, aCursor, rounds);
+      var b = await MeasureBAsync(perf, caller, bCursor, rounds);
+
+      _output.WriteLine($"{scenario}\t{page}\t{a.Ms:F1}\t{a.Commands}\t{a.HasMore}"
+        + $"\t{b.Ms:F1}\t{b.Commands}\t{b.Scanned}");
+
+      if (a.Events.Count == 0 || !a.HasMore)
+        break;
+
+      aCursor = a.Events[^1].id;
+      bCursor = b.Events.Count > 0 ? b.Events[^1].id : null;
+      if (bCursor is null)
+        break;
+    }
+  }
+
+  private sealed record PageResult(
+    double Ms, int Commands, bool HasMore, IReadOnlyList<EventDTO> Events);
+
+  // The gRPC method's full path: one repeatable-read snapshot, the scope, and the page.
+  private static async Task<PageResult> MeasureAAsync(
+    Perf perf, CallerContext caller, string? cursor, int rounds)
+  {
+    var measurements = new List<(double Ms, int Commands, bool HasMore, List<EventDTO> Events)>();
+    for (var round = 0; round < rounds; round++)
+    {
+      perf.Counter.Reset();
+      var watch = Stopwatch.StartNew();
+      await using var transaction = await perf.Db.Database.BeginTransactionAsync(
+        IsolationLevel.RepeatableRead);
+      await perf.Db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+      var scope = await perf.Rights.GetVisibleNodesAsync(caller, default);
+      var page = await perf.Events.GetEventsPageAsync(
+        new SearchEventFilterDTO { count = PageSize, start_id = cursor }, scope, default);
+      await transaction.CommitAsync();
+      watch.Stop();
+
+      measurements.Add((watch.Elapsed.TotalMilliseconds, perf.Counter.Count, page.HasMore,
+        page.Events.ToList()));
+    }
+
+    var median = measurements.OrderBy(m => m.Ms).ElementAt(measurements.Count / 2);
+    return new PageResult(median.Ms, median.Commands, median.HasMore, median.Events);
+  }
+
+  // The comparison: a rights-blind page, VisibleAsync on its nodes, repeated until count+1
+  // visible rows are collected. It re-reads the hidden gap on every page.
+  private static async Task<(double Ms, int Commands, int Scanned, List<EventDTO> Events)>
+    MeasureBAsync(Perf perf, CallerContext caller, string? cursor, int rounds)
+  {
+    var best = (Ms: double.MaxValue, Commands: 0, Scanned: 0, Events: new List<EventDTO>());
+    for (var round = 0; round < rounds; round++)
+    {
+      perf.Counter.Reset();
+      var watch = Stopwatch.StartNew();
+      var collected = new List<EventDTO>();
+      var next = cursor;
+      var scanned = 0;
+      var pages = 0;
+
+      while (collected.Count <= PageSize)
+      {
+        // The pathological case would need thousands of round trips; stop at a bounded number
+        // and report the scan, so a run stays finite while the cost is still visible.
+        if (++pages > MaxCandidatePages)
+          break;
+
+        var page = await perf.Events.GetEventsPageAsync(
+          new SearchEventFilterDTO { count = PageSize, start_id = next },
+          NodeScope.All, default);
+        scanned += page.Events.Count;
+        if (page.Events.Count == 0)
+          break;
+
+        var ids = page.Events
+          .Select(e => e.object_id)
+          .Where(id => !string.IsNullOrEmpty(id))
+          .Distinct(StringComparer.Ordinal)
+          .ToList();
+        var visible = await perf.Rights.VisibleAsync(ids!, caller, default);
+        collected.AddRange(page.Events.Where(e =>
+          e.object_id is not null && visible.Contains(e.object_id)));
+        next = page.Events[^1].id;
+      }
+
+      watch.Stop();
+      if (watch.Elapsed.TotalMilliseconds < best.Ms)
+      {
+        best = (watch.Elapsed.TotalMilliseconds, perf.Counter.Count, scanned,
+          collected.Take(PageSize).ToList());
+      }
+    }
+
+    return best;
+  }
+
+  private sealed class CommandCounter : DbCommandInterceptor
+  {
+    private int _count;
+
+    public int Count => _count;
+
+    public void Reset() => Interlocked.Exchange(ref _count, 0);
+
+    public override InterceptionResult<DbDataReader> ReaderExecuting(
+      DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+    {
+      Interlocked.Increment(ref _count);
+      return base.ReaderExecuting(command, eventData, result);
+    }
+
+    public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+      DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+      CancellationToken cancellationToken = default)
+    {
+      Interlocked.Increment(ref _count);
+      return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+    }
+
+    public override InterceptionResult<int> NonQueryExecuting(
+      DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
+    {
+      Interlocked.Increment(ref _count);
+      return base.NonQueryExecuting(command, eventData, result);
+    }
+
+    public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+      DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+      CancellationToken cancellationToken = default)
+    {
+      Interlocked.Increment(ref _count);
+      return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+    }
+  }
+}
+
+#pragma warning restore EF1002, EF1003

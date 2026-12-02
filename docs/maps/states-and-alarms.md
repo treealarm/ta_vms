@@ -103,7 +103,9 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   computes the effective set (`GetEffectiveRights`) and also applies it to every multi-node read, so
   a node the caller may not see never leaves the service. web_srv's `RightsService` caches that set
   per user and drops it on `rights-version`; `[RequiresRight(...)]` replaces the old camera ACL
-  attributes. VmsCfg keeps no permission tables.
+  attributes. VmsCfg keeps no permission tables. The event journal resolves the visible node set
+  **before** the keyset page is cut — inside one repeatable-read snapshot with the page — and its
+  `has_more` describes the visible journal, not the raw one, so a page is short only at the end.
 - **`Watch`** is one server stream per client (`box`, `ids`, `values` in the request; a change of
   view is a new stream, because Dapr proxies server-streaming but not a bidirectional call). One
   poller per VmsMap process reads every watched set once a second and diffs by xmin; web_srv serves
