@@ -371,6 +371,82 @@ public class EventJournalRightsPostgresTests
     Assert.Contains(after.Events, e => e.id == newEvent.ToString());
   }
 
+  [Fact]
+  public async Task ACachedShapeForcesIncludeAndHidesANewNode()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    // A long TTL makes the second request a guaranteed hit on the first load.
+    var cache = new TreeStructureCache(TimeProvider.System, TimeSpan.FromMinutes(5));
+    var rights = new RightsService(db, cache);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+
+    // Ten of twelve nodes are visible, so a fresh load takes the shorter Exclude form.
+    var granted = await NodeAsync(db, "granted");
+    for (var i = 0; i < 9; i++)
+      await NodeAsync(db, CameraName, granted);
+    var hiddenSpace = await NodeAsync(db, "hidden");
+    await NodeAsync(db, HiddenName, hiddenSpace);
+    await GrantAsync(db, granted, AliceName, RightActions.View);
+
+    await using (var transaction = await db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead))
+    {
+      var cold = await rights.GetVisibleNodesAsync(Caller(), default);
+      Assert.Equal(NodeScopeKind.Exclude, cold.Kind);
+      await transaction.CommitAsync();
+    }
+    Assert.Equal(1, cache.Loads);
+
+    // A node with a grant and an event, committed after the shape was loaded. The cached shape
+    // does not contain the node, so the second request must choose Include and hide it.
+    var newNode = Guid.NewGuid();
+    var newEvent = Guid.NewGuid();
+    await using (var writer = await connection.DataSource.OpenConnectionAsync())
+    {
+      await using (var insertNode = new NpgsqlCommand(
+        "INSERT INTO objects (id, name) VALUES ($1, $2);", writer))
+      {
+        insertNode.Parameters.AddWithValue(newNode);
+        insertNode.Parameters.AddWithValue("late");
+        await insertNode.ExecuteNonQueryAsync();
+      }
+
+      await using (var insertRight = new NpgsqlCommand(
+        "INSERT INTO rights (object_id, subject, action) VALUES ($1, $2, $3);", writer))
+      {
+        insertRight.Parameters.AddWithValue(newNode);
+        insertRight.Parameters.AddWithValue(AliceName);
+        insertRight.Parameters.AddWithValue(RightActions.View);
+        await insertRight.ExecuteNonQueryAsync();
+      }
+
+      await using var insertEvent = new NpgsqlCommand(
+        "INSERT INTO events (id, object_id, event_name, event_priority, timestamp) "
+        + "VALUES ($1, $2, $3, $4, $5);",
+        writer);
+      insertEvent.Parameters.AddWithValue(newEvent);
+      insertEvent.Parameters.AddWithValue(newNode);
+      insertEvent.Parameters.AddWithValue(SensorName);
+      insertEvent.Parameters.AddWithValue(0);
+      insertEvent.Parameters.AddWithValue(DateTime.UtcNow);
+      await insertEvent.ExecuteNonQueryAsync();
+    }
+
+    var warm = await rights.GetVisibleNodesAsync(Caller(), default);
+    Assert.Equal(NodeScopeKind.Include, warm.Kind);
+    Assert.Contains(granted, warm.Ids);
+    Assert.DoesNotContain(newNode, warm.Ids);
+    Assert.Equal(1, cache.Loads);
+
+    var page = await new EventsService(db, new MapDb(db)).GetEventsPageAsync(
+      new SearchEventFilterDTO { count = PageSize }, warm, default);
+    Assert.DoesNotContain(page.Events, e => e.id == newEvent.ToString());
+  }
+
   private sealed class SqlCapture : DbCommandInterceptor
   {
     public List<(string Text, int Parameters)> Commands { get; } = [];

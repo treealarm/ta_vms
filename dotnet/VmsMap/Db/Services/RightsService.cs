@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Data;
 using System.Linq;
 using System.Threading;
@@ -23,10 +25,14 @@ namespace VmsMap.Db
     private const string EnforcedMode = "enforced";
 
     private readonly VmsMapDbContext _db;
+    private readonly TreeStructureCache _treeCache;
 
-    public RightsService(VmsMapDbContext db)
+    public RightsService(VmsMapDbContext db, TreeStructureCache? treeCache = null)
     {
       _db = db ?? throw new ArgumentNullException(nameof(db));
+      // Direct construction (tests) keeps the previous behaviour: no structure is ever reused.
+      // The process registers the one shared cache in Program.cs.
+      _treeCache = treeCache ?? new TreeStructureCache(TimeProvider.System, TimeSpan.Zero);
     }
 
     public Task<HashSet<string>> VisibleAsync(
@@ -313,6 +319,12 @@ namespace VmsMap.Db
     // (the reverse of the upward walk). The parity tests compare it with AllowedAsync node by
     // node, because the two must never disagree about a node that may leave the service.
     //
+    // The shape of the tree (nodes, edges, anchors) comes from TreeStructureCache; rights rows
+    // and the mode are read on every call, so a revocation takes effect at once. A structure a
+    // request loaded itself inside its repeatable-read snapshot may use Exclude/All (fresh); a
+    // cached one may not — a node created after the cache was built would be missing from it,
+    // and Exclude would let its events through. The cache therefore falls back to Include.
+    //
     // GetEffectiveAsync is deliberately not reused: it spreads owner rights both ways and ignores
     // is_reference, so a grant on a non-reference replica would reach the canonical camera here.
     public async Task<NodeScope> GetVisibleNodesAsync(CallerContext caller, CancellationToken ct)
@@ -320,20 +332,133 @@ namespace VmsMap.Db
       if (caller.IsAdmin)
         return NodeScope.All;
 
-      // The first query also sets the repeatable-read snapshot's point when the caller opened
-      // one; nothing else may read before this method.
-      var mode = await GetModeAsync(ct);
+      // Take the structure before the first database read. A cached entry was published before
+      // this point, and the snapshot below is fixed after it, so the structure is never newer
+      // than the rights rows it is combined with. GetModeAsync is still the first SQL query.
+      var hit = _treeCache.TryGet(out var tree);
+      var fresh = false;
+      RightsMode mode;
+
+      if (hit)
+      {
+        // The first query also sets the repeatable-read snapshot's point when the caller opened
+        // one; nothing else may read before this method.
+        mode = await GetModeAsync(ct);
+      }
+      else
+      {
+        // Cold loads are serialized: the next one fixes its snapshot only after this one
+        // published, so publication order matches snapshot order, and simultaneous misses share
+        // one load. The load stays on this request's scoped context, inside its transaction.
+        await _treeCache.LoadGate.WaitAsync(ct);
+        try
+        {
+          hit = _treeCache.TryGet(out tree);
+          if (hit)
+          {
+            mode = await GetModeAsync(ct);
+          }
+          else
+          {
+            mode = await GetModeAsync(ct);
+            tree = await LoadTreeAsync(ct);
+            _treeCache.Publish(tree);
+            fresh = true;
+          }
+        }
+        finally
+        {
+          _treeCache.LoadGate.Release();
+        }
+      }
+
       var open = mode == RightsMode.Open;
       var snapshot = _db.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel
         == IsolationLevel.RepeatableRead;
 
-      // One query for the tree; the closure then runs in memory, so the same code serves the
-      // in-memory provider the tests use and PostgreSQL.
+      var nodes = tree.Nodes;
+
+      // In enforced mode hasRows decides nothing, so only the caller's matching view rows are
+      // read, and only their node id is needed. In open mode a row of any subject or action
+      // closes a node and must be seen.
+      var subjects = caller.Subjects;
+      HashSet<Guid> rowNodes;
+      HashSet<Guid> grantNodes;
+      if (open)
+      {
+        var rows = await _db.Rights.AsNoTracking()
+          .Select(r => new { r.object_id, r.subject, r.action })
+          .ToListAsync(ct);
+
+        rowNodes = rows
+          .Select(r => r.object_id)
+          .Where(nodes.Contains)
+          .ToHashSet();
+
+        grantNodes = rows
+          .Where(r => r.action == RightActions.View
+            && subjects.Contains(r.subject, StringComparer.Ordinal))
+          .Select(r => r.object_id)
+          .Where(nodes.Contains)
+          .ToHashSet();
+      }
+      else
+      {
+        var grantedSubjects = subjects.ToList();
+        var granted = await _db.Rights.AsNoTracking()
+          .Where(r => r.action == RightActions.View && grantedSubjects.Contains(r.subject))
+          .Select(r => r.object_id)
+          .ToListAsync(ct);
+
+        rowNodes = grantNodes = granted.Where(nodes.Contains).ToHashSet();
+      }
+
+      var allowed = Close(grantNodes, tree.Children, tree.Replicas);
+
+      if (open)
+      {
+        // No row anywhere above the node (including a foreign or edit-only one) leaves it open.
+        var closedByRows = Close(rowNodes, tree.Children, tree.Replicas);
+        foreach (var node in nodes)
+        {
+          if (!closedByRows.Contains(node))
+            allowed.Add(node);
+        }
+      }
+
+      // A device node stands under its server, where a right granted on the space it is drawn in
+      // cannot reach it. Its reference replica stands in that space, so the device is visible
+      // when the replica is. The anchor is one hop: the device node itself, never its children,
+      // and it is judged by the plain rule above, never by another anchor.
+      foreach (var anchor in tree.Anchors)
+      {
+        if (nodes.Contains(anchor.DeviceNodeId) && allowed.Contains(anchor.ReferenceId))
+          allowed.Add(anchor.DeviceNodeId);
+      }
+
+      // Prefer the shortest representation. Exclude and a non-admin All treat an id that did not
+      // exist when the set was computed as visible, so they are only allowed when the structure
+      // was loaded in this request and inside the repeatable-read snapshot. A node created after
+      // a cached structure was built is absent from Include, so it stays invisible.
+      if (snapshot && fresh && allowed.Count == nodes.Count)
+        return NodeScope.All;
+
+      if (snapshot && fresh && allowed.Count > nodes.Count - allowed.Count)
+        return NodeScope.Exclude(nodes.Where(node => !allowed.Contains(node)));
+
+      return new NodeScope(NodeScopeKind.Include, allowed);
+    }
+
+    // The tree's shape from one snapshot: the markers once, then the device anchors. This is the
+    // expensive read the cache exists for; it must run on the request's scoped context, so the
+    // rows come from the same snapshot as the rights rows that will be applied to them.
+    private async Task<TreeStructure> LoadTreeAsync(CancellationToken ct)
+    {
       var markers = await _db.Markers.AsNoTracking()
         .Select(m => new { m.id, m.parent_id, m.owner_id })
         .ToListAsync(ct);
 
-      var nodes = markers.Select(m => m.id).ToHashSet();
+      var nodes = markers.Select(m => m.id).ToFrozenSet();
       var children = new Dictionary<Guid, List<Guid>>();
       var replicas = new Dictionary<Guid, List<Guid>>();
       foreach (var marker in markers)
@@ -346,74 +471,18 @@ namespace VmsMap.Db
           Link(replicas, owner, marker.id);
       }
 
-      // In enforced mode hasRows decides nothing, so only the caller's matching view rows are
-      // read. In open mode a row of any subject or action closes a node and must be seen.
-      var subjects = caller.Subjects;
-      var rowsQuery = _db.Rights.AsNoTracking();
-      if (!open)
-      {
-        var grantedSubjects = subjects.ToList();
-        rowsQuery = rowsQuery.Where(r =>
-          r.action == RightActions.View && grantedSubjects.Contains(r.subject));
-      }
-
-      var rows = await rowsQuery
-        .Select(r => new { r.object_id, r.subject, r.action })
-        .ToListAsync(ct);
-
-      var rowNodes = rows
-        .Select(r => r.object_id)
-        .Where(nodes.Contains)
-        .ToHashSet();
-
-      var grantNodes = open
-        ? rows
-            .Where(r => r.action == RightActions.View
-              && subjects.Contains(r.subject, StringComparer.Ordinal))
-            .Select(r => r.object_id)
-            .Where(nodes.Contains)
-            .ToHashSet()
-        : rowNodes;
-
-      var allowed = Close(grantNodes, children, replicas);
-
-      if (open)
-      {
-        // No row anywhere above the node (including a foreign or edit-only one) leaves it open.
-        var closedByRows = Close(rowNodes, children, replicas);
-        foreach (var node in nodes)
-        {
-          if (!closedByRows.Contains(node))
-            allowed.Add(node);
-        }
-      }
-
-      // A device node stands under its server, where a right granted on the space it is drawn in
-      // cannot reach it. Its reference replica stands in that space, so the device is visible
-      // when the replica is. The anchor is one hop: the device node itself, never its children,
-      // and it is judged by the plain rule above, never by another anchor.
       var anchors = await (from device in _db.DeviceNodes.AsNoTracking()
                            join placement in _db.CameraPlacements.AsNoTracking()
                              on device.source_id equals placement.camera_id
                            where placement.is_reference
                            select new { device.object_id, reference_id = placement.object_id })
         .ToListAsync(ct);
-      foreach (var anchor in anchors)
-      {
-        if (nodes.Contains(anchor.object_id) && allowed.Contains(anchor.reference_id))
-          allowed.Add(anchor.object_id);
-      }
 
-      // Prefer the shortest representation. Exclude and a non-admin All treat an id that did not
-      // exist when the set was computed as visible, so they are only allowed inside the
-      // repeatable-read snapshot that also keeps such ids out of the events query.
-      if (snapshot && allowed.Count == nodes.Count)
-        return NodeScope.All;
-
-      if (snapshot && allowed.Count > nodes.Count - allowed.Count)
-        return NodeScope.Exclude(nodes.Where(node => !allowed.Contains(node)));
-
-      return NodeScope.Include(allowed);
+      return new TreeStructure(
+        nodes,
+        children.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToImmutableArray()),
+        replicas.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToImmutableArray()),
+        anchors.Select(a => new DeviceAnchor(a.object_id, a.reference_id)).ToImmutableArray());
     }
 
     private static void Link(Dictionary<Guid, List<Guid>> map, Guid key, Guid value)
@@ -426,8 +495,8 @@ namespace VmsMap.Db
 
     private static HashSet<Guid> Close(
       HashSet<Guid> seeds,
-      Dictionary<Guid, List<Guid>> children,
-      Dictionary<Guid, List<Guid>> replicas)
+      IReadOnlyDictionary<Guid, ImmutableArray<Guid>> children,
+      IReadOnlyDictionary<Guid, ImmutableArray<Guid>> replicas)
     {
       var closed = new HashSet<Guid>(seeds);
       var queue = new Queue<Guid>(seeds);

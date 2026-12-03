@@ -39,6 +39,11 @@ public class EventJournalRightsPerfTests
   // Both A and B are sampled the same way: one warm-up run, then 20 measured runs, reported as
   // p50 and p95. Never compare a median for one with a best-of for the other.
   private const int Rounds = 20;
+  // The cached-scope series uses 100 rounds: p95 over 20 samples is effectively the single worst
+  // value, which is too coarse to say anything about a cache hit. Cold loads are slow and stable,
+  // so 20 measured runs are enough there.
+  private const int CacheRounds = 100;
+  private const int ColdRounds = 20;
   private const int SeedVersion = 2;
   private const string SmallKey = "small";
   private const string LargeKey = "large";
@@ -78,6 +83,20 @@ public class EventJournalRightsPerfTests
       return;
 
     await RunComparisonAsync(perf, LargeCameras, "100k cameras");
+  }
+
+  [Fact]
+  public async Task LargeDatasetMeasuresTheCachedScope()
+  {
+    var dsn = Environment.GetEnvironmentVariable("VMS_MAP_PERF_LARGE_DSN");
+    if (!PerfEnabled(dsn))
+      return;
+
+    await using var perf = await OpenAsync(dsn!, LargeKey, LargeCameras, 2);
+    if (perf is null)
+      return;
+
+    await MeasureCachedScopeAsync(perf);
   }
 
   private static bool PerfEnabled(string? dsn)
@@ -135,7 +154,10 @@ public class EventJournalRightsPerfTests
     await SeedAsync(db, key, cameras, cameraStartOffset);
 
     var map = new MapDb(db);
-    return new Perf(dataSource, db, new EventsService(db, map), new RightsService(db), counter);
+    // A/B run with the production cache: the published baseline was uncached, so the delta this
+    // produces is the point of the comparison.
+    var cache = new TreeStructureCache(TimeProvider.System);
+    return new Perf(dataSource, db, new EventsService(db, map), new RightsService(db, cache), counter);
   }
 
   // ── Seeding ────────────────────────────────────────────────────────────────────────────────
@@ -412,6 +434,128 @@ public class EventJournalRightsPerfTests
       scopeWatch.Elapsed.TotalMilliseconds, pageWatch.Elapsed.TotalMilliseconds,
       totalWatch.Elapsed.TotalMilliseconds, perf.Counter.Count, scope.Kind, page.HasMore,
       page.Events.ToList());
+  }
+
+  // ── The cached scope ──────────────────────────────────────────────────────────────────────
+
+  // Cold, warm and production-TTL cost of GetVisibleNodesAsync alone on the same world the full
+  // path uses. The gate is the warm p95; the production-TTL series says how often a real request
+  // pays a reload, and the concurrent run shows that simultaneous misses share one load.
+  private async Task MeasureCachedScopeAsync(Perf perf)
+  {
+    var callers = new (string Name, CallerContext Caller)[]
+    {
+      ("admin", new CallerContext("admin", ["admin"], Unrestricted: false)),
+      ("90%", new CallerContext("op90", [], Unrestricted: false)),
+      ("50%", new CallerContext("op50", [], Unrestricted: false)),
+      ("5%", new CallerContext("op5", [], Unrestricted: false)),
+      ("0.1%", new CallerContext("op001", [], Unrestricted: false)),
+      ("no rights", new CallerContext("nobody", [], Unrestricted: false)),
+    };
+
+    _output.WriteLine("== cached scope: 100k cameras, 1M events ==");
+    _output.WriteLine("scenario\tcold_p50\tcold_p95\twarm_p50\twarm_p95"
+      + "\tprod_p50\tprod_p95\tprod_loads");
+
+    await SetModeAsync(perf, Enforced);
+    foreach (var (name, caller) in callers)
+      await MeasureCachedAsync(perf, name, caller);
+
+    await SetModeAsync(perf, Open);
+    await MeasureCachedAsync(perf, "open mode", new CallerContext("op5", [], Unrestricted: false));
+    await SetModeAsync(perf, Enforced);
+
+    await MeasureConcurrentColdAsync(perf);
+  }
+
+  private async Task MeasureCachedAsync(Perf perf, string scenario, CallerContext caller)
+  {
+    // Cold: no entry at all, so every measured call pays the full structure load.
+    var cold = new TreeStructureCache(TimeProvider.System, TimeSpan.Zero);
+    var coldRights = new RightsService(perf.Db, cold);
+    var coldMs = new List<double>();
+    for (var round = 0; round < ColdRounds; round++)
+      coldMs.Add(await TimeScopeAsync(perf.Db, coldRights, caller));
+
+    // Warm: one unmeasured prime, then a TTL long enough that no measured round reloads it.
+    var warm = new TreeStructureCache(TimeProvider.System, TimeSpan.FromMinutes(10));
+    var warmRights = new RightsService(perf.Db, warm);
+    await TimeScopeAsync(perf.Db, warmRights, caller);
+    var warmMs = new List<double>();
+    for (var round = 0; round < CacheRounds; round++)
+      warmMs.Add(await TimeScopeAsync(perf.Db, warmRights, caller));
+    // Admin returns All before touching the cache, so only a scoped caller loads it.
+    if (!caller.IsAdmin)
+      Assert.Equal(1, warm.Loads);
+
+    // Production TTL: the first call primes, then requests share the entry until five seconds
+    // pass. The reported load count is how many measured rounds had to reload.
+    var production = new TreeStructureCache(TimeProvider.System);
+    var productionRights = new RightsService(perf.Db, production);
+    await TimeScopeAsync(perf.Db, productionRights, caller);
+    var loadsBefore = production.Loads;
+    var productionMs = new List<double>();
+    for (var round = 0; round < CacheRounds; round++)
+      productionMs.Add(await TimeScopeAsync(perf.Db, productionRights, caller));
+    var reloads = production.Loads - loadsBefore;
+
+    _output.WriteLine($"{scenario}\t{Percentile(coldMs, 0.50):F1}\t{Percentile(coldMs, 0.95):F1}"
+      + $"\t{Percentile(warmMs, 0.50):F1}\t{Percentile(warmMs, 0.95):F1}"
+      + $"\t{Percentile(productionMs, 0.50):F1}\t{Percentile(productionMs, 0.95):F1}"
+      + $"\t{reloads}");
+  }
+
+  private static async Task<double> TimeScopeAsync(
+    VmsMapDbContext db, RightsService rights, CallerContext caller)
+  {
+    await using var transaction = await db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+    var watch = Stopwatch.StartNew();
+    await rights.GetVisibleNodesAsync(caller, default);
+    watch.Stop();
+    await transaction.CommitAsync();
+    return watch.Elapsed.TotalMilliseconds;
+  }
+
+  // Eight simultaneous misses on an empty cache: the gate must turn them into one load.
+  private async Task MeasureConcurrentColdAsync(Perf perf)
+  {
+    const int callers = 8;
+    var cache = new TreeStructureCache(TimeProvider.System);
+    var caller = new CallerContext("op90", [], Unrestricted: false);
+    var contexts = Enumerable.Range(0, callers)
+      .Select(_ => new VmsMapDbContext(new DbContextOptionsBuilder<VmsMapDbContext>()
+        .UseNpgsql(perf.DataSource, options => options.UseNetTopologySuite())
+        .Options))
+      .ToList();
+    try
+    {
+      var watch = Stopwatch.StartNew();
+      var scopes = await Task.WhenAll(contexts.Select(db => RunScopeOnceAsync(db, cache, caller)));
+      watch.Stop();
+
+      Assert.Equal(1, cache.Loads);
+      Assert.All(scopes, scope => Assert.NotEqual(NodeScopeKind.All, scope.Kind));
+      _output.WriteLine($"concurrent cold ({callers})\t{watch.Elapsed.TotalMilliseconds:F1} ms"
+        + $"\tloads={cache.Loads}");
+    }
+    finally
+    {
+      foreach (var db in contexts)
+        await db.DisposeAsync();
+    }
+  }
+
+  private static async Task<NodeScope> RunScopeOnceAsync(
+    VmsMapDbContext db, TreeStructureCache cache, CallerContext caller)
+  {
+    await using var transaction = await db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+    var scope = await new RightsService(db, cache).GetVisibleNodesAsync(caller, default);
+    await transaction.CommitAsync();
+    return scope;
   }
 
   // The comparison: a rights-blind page, VisibleAsync on its nodes, repeated until count+1

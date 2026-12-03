@@ -106,6 +106,10 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   attributes. VmsCfg keeps no permission tables. The event journal resolves the visible node set
   **before** the keyset page is cut — inside one repeatable-read snapshot with the page — and its
   `has_more` describes the visible journal, not the raw one, so a page is short only at the end.
+  The tree's shape (`objects`, the parent/owner edges, the device anchors) is cached per process
+  for five seconds; rights rows are read on every request, so a revocation is immediate, while a
+  node created or moved reaches the journal within those five seconds. A cached shape is applied
+  only as `Include`: a node it does not contain stays invisible until the next load.
 - **`Watch`** is one server stream per client (`box`, `ids`, `values` in the request; a change of
   view is a new stream, because Dapr proxies server-streaming but not a bidirectional call). One
   poller per VmsMap process reads every watched set once a second and diffs by xmin; web_srv serves
