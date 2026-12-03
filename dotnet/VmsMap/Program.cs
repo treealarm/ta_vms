@@ -106,6 +106,12 @@ builder.Services.AddSingleton<ICameraGeoSource>(sp => sp.GetRequiredService<VmsO
 
 builder.Services.AddSingleton(TimeProvider.System);
 
+// The tree's shape is read once per process and reused by the journal's visibility pass.
+// Rights rows are not cached; a cold load is serialized so publication order matches the
+// order of the database snapshots the loads were read from.
+builder.Services.AddSingleton(sp =>
+  new TreeStructureCache(sp.GetRequiredService<TimeProvider>()));
+
 // The demo world: install, reinstall and removal behind one registry. The flag and the gRPC calls
 // that reach it are wired in M2.2's later steps; the seeder is the same for both.
 builder.Services.AddScoped<DemoSeeder>();

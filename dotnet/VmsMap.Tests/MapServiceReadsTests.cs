@@ -30,6 +30,7 @@ public class MapServiceReadsTests
   private const string CameraNamePrefix = "Camera ";
   private const string CameraLabel = "camera";
   private const string HiddenCameraLabel = "hidden camera";
+  private const string LateCameraLabel = "late camera";
   private const string CameraKind = "camera";
   private const string BuildingLabel = "building";
   private const string FloorLabel = "floor";
@@ -116,7 +117,7 @@ public class MapServiceReadsTests
     TestCameraState Arming,
     IDeviceDiagramService DeviceDiagrams);
 
-  private static Services Create()
+  private static Services Create(TreeStructureCache? treeCache = null)
   {
     var options = new DbContextOptionsBuilder<VmsMapDbContext>()
       .UseInMemoryDatabase(Guid.NewGuid().ToString(CompactGuidFormat))
@@ -131,7 +132,7 @@ public class MapServiceReadsTests
     var geo = new GeoService(db, levels);
     var tracks = new TracksUpdateService(map, trackService, geo);
     var updates = new MapUpdateService(db, map, tracks, states);
-    var rights = new RightsService(db);
+    var rights = new RightsService(db, treeCache);
     var notifier = new TestRightsNotifier();
     var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), new TestNotifier(), TestWiring.CameraArming(db, map));
     var arming = new TestCameraState();
@@ -1149,6 +1150,63 @@ public class MapServiceReadsTests
 
     Assert.Single(alice.Events);
     Assert.Empty(bob.Events);
+  }
+
+  [Fact]
+  public async Task GetEventsByFilterHidesANodeCreatedAfterTheCachedShape()
+  {
+    var clock = new TestClock(new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero));
+    var cache = new TreeStructureCache(clock);
+    var s = Create(cache);
+    var camera = await Node(s.Map, CameraLabel);
+    await Grant(s.Db, camera, AliceName, RightActions.View);
+    var events = new EventsService(s.Db, s.Map);
+    var cameraEvent = Guid.NewGuid().ToString();
+    await events.InsertManyAsync([
+      new EventDTO
+      {
+        id = cameraEvent,
+        object_id = camera.id,
+        event_name = "alarm",
+        timestamp = DateTime.UtcNow,
+      },
+    ]);
+
+    var first = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    Assert.Contains(first.Events, e => e.Id == cameraEvent);
+
+    // The node, its grant and its event are all committed now, but the cached shape predates the
+    // node: Include cannot let its event through, and the shape stays the same entry.
+    var late = await Node(s.Map, LateCameraLabel);
+    await Grant(s.Db, late, AliceName, RightActions.View);
+    var lateEvent = Guid.NewGuid().ToString();
+    await events.InsertManyAsync([
+      new EventDTO
+      {
+        id = lateEvent,
+        object_id = late.id,
+        event_name = "alarm",
+        timestamp = DateTime.UtcNow,
+      },
+    ]);
+
+    var second = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    Assert.DoesNotContain(second.Events, e => e.Id == lateEvent);
+    Assert.Contains(second.Events, e => e.Id == cameraEvent);
+
+    clock.Advance(TreeStructureCache.DefaultTtl);
+
+    var third = await s.Grpc.GetEventsByFilter(new MapProto.GetEventsByFilterRequest
+    {
+      Caller = Caller(AliceName),
+    }, new TestContext());
+    Assert.Contains(third.Events, e => e.Id == lateEvent);
   }
 
   [Fact]
