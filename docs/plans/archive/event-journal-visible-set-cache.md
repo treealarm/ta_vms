@@ -352,7 +352,9 @@ B структурно неограничен на редкой видимост
   снимка и загрузки: старое состояние могло пережить изменение на TTL плюс длительность загрузки
   (~400 мс). Теперь `Mark()` снимается перед первым запросом, а `Publish(tree, mark)` считает TTL
   от неё — возраст снимка, а не объекта. Контракт фиксирует тест
-  `AnEntryExpiresFromTheMarkTakenBeforeTheLoad`.
+  `AnEntryExpiresFromTheMarkTakenBeforeTheLoad`; интеграционно то же проверяет PostgreSQL-тест
+  `TheEntryExpiresFromTheMarkTakenBeforeTheFirstQuery` (интерсептор «тратит» 2 секунды внутри
+  первого запроса холодной загрузки).
 - **`Index` можно было изменить извне.** `IReadOnlyDictionary` отдавал тот же `Dictionary`, и
   приведение типа позволяло чистить общий словарь. `TreeStructure` стал sealed-классом:
   словарь приватный, снаружи `TryGetIndex`, конструктор `internal`. CSR-представление и

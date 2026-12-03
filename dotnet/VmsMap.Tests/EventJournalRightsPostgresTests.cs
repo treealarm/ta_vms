@@ -372,6 +372,45 @@ public class EventJournalRightsPostgresTests
   }
 
   [Fact]
+  public async Task TheEntryExpiresFromTheMarkTakenBeforeTheFirstQuery()
+  {
+    var clock = new TestClock(new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero));
+    var loadTime = TimeSpan.FromSeconds(2);
+    var interceptor = new SlowFirstQuery(clock, loadTime);
+    await using var connection = await MapPostgres.OpenAsync(interceptor, fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var cache = new TreeStructureCache(clock);
+    var rights = new RightsService(db, cache);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+    var node = await NodeAsync(db, CameraName);
+    await GrantAsync(db, node, AliceName, RightActions.View);
+
+    // The first query of the cold request spends `loadTime`. The mark is taken before it, so the
+    // published entry is already that old; a mark taken after GetModeAsync, or at Publish, would
+    // leave it fresh for a full five seconds from here.
+    interceptor.Arm();
+    var first = await rights.GetVisibleNodesAsync(Caller(), default);
+    Assert.Equal(1, cache.Loads);
+    Assert.Equal(NodeScopeKind.Include, first.Kind);
+    Assert.Contains(node, first.Ids);
+
+    clock.Advance(TreeStructureCache.DefaultTtl - loadTime);
+
+    // Five seconds from the mark, not from publication: the shape is stale although the entry was
+    // published `loadTime` ago.
+    var second = await rights.GetVisibleNodesAsync(Caller(), default);
+    Assert.Equal(2, cache.Loads);
+    Assert.Contains(node, second.Ids);
+
+    // The second load published moments ago, so this one is a hit and no third load runs.
+    var third = await rights.GetVisibleNodesAsync(Caller(), default);
+    Assert.Equal(2, cache.Loads);
+  }
+
+  [Fact]
   public async Task ACachedShapeForcesIncludeAndHidesANewNode()
   {
     await using var connection = await MapPostgres.OpenAsync(fresh: true);
@@ -445,6 +484,40 @@ public class EventJournalRightsPostgresTests
     var page = await new EventsService(db, new MapDb(db)).GetEventsPageAsync(
       new SearchEventFilterDTO { count = PageSize }, warm, default);
     Assert.DoesNotContain(page.Events, e => e.id == newEvent.ToString());
+  }
+
+  // Spends wall-clock time once, on the next query the context runs. Armed right before the call
+  // under test so the test's own setup commands are not delayed.
+  private sealed class SlowFirstQuery(TestClock clock, TimeSpan delay) : DbCommandInterceptor
+  {
+    private int _armed;
+
+    public void Arm() => Interlocked.Exchange(ref _armed, 1);
+
+    private void DelayOnce()
+    {
+      if (Interlocked.Exchange(ref _armed, 0) == 1)
+        clock.Advance(delay);
+    }
+
+    public override InterceptionResult<DbDataReader> ReaderExecuting(
+      DbCommand command,
+      CommandEventData eventData,
+      InterceptionResult<DbDataReader> result)
+    {
+      DelayOnce();
+      return base.ReaderExecuting(command, eventData, result);
+    }
+
+    public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+      DbCommand command,
+      CommandEventData eventData,
+      InterceptionResult<DbDataReader> result,
+      CancellationToken cancellationToken = default)
+    {
+      DelayOnce();
+      return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+    }
   }
 
   private sealed class SqlCapture : DbCommandInterceptor
