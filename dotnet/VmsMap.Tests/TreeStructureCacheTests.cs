@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -274,6 +275,33 @@ public class TreeStructureCacheTests
     var third = await s.Rights.GetVisibleNodesAsync(caller, default);
     Assert.True(Shows(third, camera));
   }
+
+  // The TTL describes the age of the data, not the age of the object: the mark is taken before
+  // the load's first query, so a slow load eats into the window instead of extending it.
+  [Fact]
+  public void AnEntryExpiresFromTheMarkTakenBeforeTheLoad()
+  {
+    var clock = new TestClock(new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero));
+    var cache = new TreeStructureCache(clock);
+    var loadTime = TimeSpan.FromSeconds(4);
+
+    var mark = cache.Mark();
+    clock.Advance(loadTime);
+    cache.Publish(EmptyStructure(), mark);
+
+    Assert.True(cache.TryGet(out _));
+    clock.Advance(TreeStructureCache.DefaultTtl - loadTime);
+    Assert.False(cache.TryGet(out _));
+  }
+
+  private static TreeStructure EmptyStructure() => new(
+    ImmutableArray<Guid>.Empty,
+    new Dictionary<Guid, int>(),
+    ImmutableArray.Create(0),
+    ImmutableArray<int>.Empty,
+    ImmutableArray.Create(0),
+    ImmutableArray<int>.Empty,
+    ImmutableArray<DeviceAnchor>.Empty);
 
   [Fact]
   public async Task SimultaneousColdLoadsShareOneLoad()

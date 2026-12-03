@@ -359,9 +359,12 @@ namespace VmsMap.Db
           }
           else
           {
+            // The mark precedes the first query, so the entry's TTL runs from before the snapshot
+            // it was read in: a 400 ms load does not stretch the documented five seconds.
+            var mark = _treeCache.Mark();
             mode = await GetModeAsync(ct);
             tree = await LoadTreeAsync(ct);
-            _treeCache.Publish(tree);
+            _treeCache.Publish(tree, mark);
             fresh = true;
           }
         }
@@ -376,7 +379,6 @@ namespace VmsMap.Db
         == IsolationLevel.RepeatableRead;
 
       var count = tree.NodeIds.Length;
-      var index = tree.Index;
 
       // In enforced mode hasRows decides nothing, so only the caller's matching view rows are
       // read, and only their node id is needed. In open mode a row of any subject or action
@@ -404,7 +406,7 @@ namespace VmsMap.Db
         foreach (var id in closedIds)
         {
           // A row of any subject or action closes the node and everything below it.
-          if (index.TryGetValue(id, out var node) && !closedByRows[node])
+          if (tree.TryGetIndex(id, out var node) && !closedByRows[node])
           {
             closedByRows[node] = true;
             closedSeeds.Add(node);
@@ -414,7 +416,7 @@ namespace VmsMap.Db
         var grantedSeeds = new List<int>(granted.Count);
         foreach (var id in granted)
         {
-          if (index.TryGetValue(id, out var node) && !visible[node])
+          if (tree.TryGetIndex(id, out var node) && !visible[node])
           {
             visible[node] = true;
             grantedSeeds.Add(node);
@@ -442,7 +444,7 @@ namespace VmsMap.Db
         var seeds = new List<int>(granted.Count);
         foreach (var id in granted)
         {
-          if (index.TryGetValue(id, out var node) && !visible[node])
+          if (tree.TryGetIndex(id, out var node) && !visible[node])
           {
             visible[node] = true;
             seeds.Add(node);
