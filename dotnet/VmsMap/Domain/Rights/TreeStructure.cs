@@ -10,19 +10,51 @@ namespace VmsMap.Domain
   // camera's reference placement. Rights are not here: they are rows on nodes and are read on
   // every request, so a revoked grant takes effect at once.
   //
-  // Nodes are addressed by index. A request maps its rights rows and anchors through Index once,
-  // and the closure walks compact CSR edge arrays; the alternative, a dictionary of lists keyed by
-  // Guid, costs more per node and produces far more garbage. The index and the arrays are built
+  // Nodes are addressed by index. A request maps its rights rows and anchors through TryGetIndex
+  // once, and the closure walks compact CSR edge arrays; the alternative, a dictionary of lists
+  // keyed by Guid, costs more per node and produces far more garbage. The index and the arrays are built
   // once by LoadTreeAsync and never mutated after publication, so every request in the process
   // reads the same shape.
-  public sealed record TreeStructure(
-    ImmutableArray<Guid> NodeIds,
-    IReadOnlyDictionary<Guid, int> Index,
-    ImmutableArray<int> ChildOffsets,
-    ImmutableArray<int> ChildTargets,
-    ImmutableArray<int> ReplicaOffsets,
-    ImmutableArray<int> ReplicaTargets,
-    ImmutableArray<DeviceAnchor> Anchors);
+  //
+  // The index dictionary stays private behind TryGetIndex: readers get no reference they could
+  // cast out of a read-only interface and change under the other requests sharing this entry.
+  public sealed class TreeStructure
+  {
+    private readonly Dictionary<Guid, int> _index;
+
+    internal TreeStructure(
+      ImmutableArray<Guid> nodeIds,
+      Dictionary<Guid, int> index,
+      ImmutableArray<int> childOffsets,
+      ImmutableArray<int> childTargets,
+      ImmutableArray<int> replicaOffsets,
+      ImmutableArray<int> replicaTargets,
+      ImmutableArray<DeviceAnchor> anchors)
+    {
+      NodeIds = nodeIds;
+      _index = index;
+      ChildOffsets = childOffsets;
+      ChildTargets = childTargets;
+      ReplicaOffsets = replicaOffsets;
+      ReplicaTargets = replicaTargets;
+      Anchors = anchors;
+    }
+
+    public ImmutableArray<Guid> NodeIds { get; }
+
+    public ImmutableArray<int> ChildOffsets { get; }
+
+    public ImmutableArray<int> ChildTargets { get; }
+
+    public ImmutableArray<int> ReplicaOffsets { get; }
+
+    public ImmutableArray<int> ReplicaTargets { get; }
+
+    public ImmutableArray<DeviceAnchor> Anchors { get; }
+
+    // What the visibility pass does with a rights row or an anchor: map the node id to its index.
+    public bool TryGetIndex(Guid id, out int index) => _index.TryGetValue(id, out index);
+  }
 
   // A device node stands under its server, where a right on the space it is drawn in cannot reach
   // it. Its reference replica stands in that space, so the device is visible when the replica is.

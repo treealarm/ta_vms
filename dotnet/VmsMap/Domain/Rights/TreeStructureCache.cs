@@ -37,8 +37,12 @@ namespace VmsMap.Domain
     public long Misses => Interlocked.Read(ref _misses);
     public long Loads => Interlocked.Read(ref _loads);
 
-    // The TTL is measured from the moment of publication on the monotonic clock: a wall-clock
-    // jump cannot make an entry look fresh or expired, and a slow load does not extend its life.
+    // The mark a cold load passes to Publish: taken on the monotonic clock before the load's
+    // first query, so the entry's TTL runs from before the snapshot it was read in. A slow load
+    // therefore does not stretch the five seconds — the next request after the mark plus the TTL
+    // reloads, however long publishing took. A wall-clock jump changes nothing either.
+    public long Mark() => _clock.GetTimestamp();
+
     public bool TryGet(out TreeStructure structure)
     {
       var current = Volatile.Read(ref _current);
@@ -55,9 +59,10 @@ namespace VmsMap.Domain
     }
 
     // Called by the holder of LoadGate; Volatile.Write publishes the reference to every thread.
-    public void Publish(TreeStructure structure)
+    // The mark is the one the loader took before its first query, not the moment of publication.
+    public void Publish(TreeStructure structure, long mark)
     {
-      Volatile.Write(ref _current, new Entry(structure, _clock.GetTimestamp()));
+      Volatile.Write(ref _current, new Entry(structure, mark));
       Interlocked.Increment(ref _loads);
     }
 
