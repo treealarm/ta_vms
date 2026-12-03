@@ -156,7 +156,7 @@
 
 - `docs/maps-and-plans.md`, абзац о представлениях.
 - `docs/plans/device-diagram-canvas.md`: инвариант 4 переписать, § «Известный разрыв» заменить;
-  файл в `docs/plans/archive/`; ссылка в `docs/future_plans/24-map-lock-audit.md`.
+  файл в `docs/plans/archive/`; ссылка в `docs/future_plans/31-map-lock-audit.md`.
 
 ## Проверка
 
