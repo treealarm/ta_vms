@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Data;
@@ -376,31 +375,61 @@ namespace VmsMap.Db
       var snapshot = _db.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel
         == IsolationLevel.RepeatableRead;
 
-      var nodes = tree.Nodes;
+      var count = tree.NodeIds.Length;
+      var index = tree.Index;
 
       // In enforced mode hasRows decides nothing, so only the caller's matching view rows are
       // read, and only their node id is needed. In open mode a row of any subject or action
       // closes a node and must be seen.
       var subjects = caller.Subjects;
-      HashSet<Guid> rowNodes;
-      HashSet<Guid> grantNodes;
+      var visible = new bool[count];
+
       if (open)
       {
-        var rows = await _db.Rights.AsNoTracking()
-          .Select(r => new { r.object_id, r.subject, r.action })
+        // Two projections of ids only: the strings are not needed, and the index collapses a node
+        // with rows for several subjects when the ids are mapped. No DISTINCT: the sort it costs
+        // on the server is larger than the duplicate materialization it saves.
+        var closedIds = await _db.Rights.AsNoTracking()
+          .Select(r => r.object_id)
           .ToListAsync(ct);
 
-        rowNodes = rows
+        var grantedSubjects = subjects.ToList();
+        var granted = await _db.Rights.AsNoTracking()
+          .Where(r => r.action == RightActions.View && grantedSubjects.Contains(r.subject))
           .Select(r => r.object_id)
-          .Where(nodes.Contains)
-          .ToHashSet();
+          .ToListAsync(ct);
 
-        grantNodes = rows
-          .Where(r => r.action == RightActions.View
-            && subjects.Contains(r.subject, StringComparer.Ordinal))
-          .Select(r => r.object_id)
-          .Where(nodes.Contains)
-          .ToHashSet();
+        var closedByRows = new bool[count];
+        var closedSeeds = new List<int>(closedIds.Count);
+        foreach (var id in closedIds)
+        {
+          // A row of any subject or action closes the node and everything below it.
+          if (index.TryGetValue(id, out var node) && !closedByRows[node])
+          {
+            closedByRows[node] = true;
+            closedSeeds.Add(node);
+          }
+        }
+
+        var grantedSeeds = new List<int>(granted.Count);
+        foreach (var id in granted)
+        {
+          if (index.TryGetValue(id, out var node) && !visible[node])
+          {
+            visible[node] = true;
+            grantedSeeds.Add(node);
+          }
+        }
+
+        Close(closedSeeds, tree, closedByRows);
+        Close(grantedSeeds, tree, visible);
+
+        // No row anywhere above the node (including a foreign or edit-only one) leaves it open.
+        for (var i = 0; i < count; i++)
+        {
+          if (!closedByRows[i])
+            visible[i] = true;
+        }
       }
       else
       {
@@ -410,20 +439,17 @@ namespace VmsMap.Db
           .Select(r => r.object_id)
           .ToListAsync(ct);
 
-        rowNodes = grantNodes = granted.Where(nodes.Contains).ToHashSet();
-      }
-
-      var allowed = Close(grantNodes, tree.Children, tree.Replicas);
-
-      if (open)
-      {
-        // No row anywhere above the node (including a foreign or edit-only one) leaves it open.
-        var closedByRows = Close(rowNodes, tree.Children, tree.Replicas);
-        foreach (var node in nodes)
+        var seeds = new List<int>(granted.Count);
+        foreach (var id in granted)
         {
-          if (!closedByRows.Contains(node))
-            allowed.Add(node);
+          if (index.TryGetValue(id, out var node) && !visible[node])
+          {
+            visible[node] = true;
+            seeds.Add(node);
+          }
         }
+
+        Close(seeds, tree, visible);
       }
 
       // A device node stands under its server, where a right granted on the space it is drawn in
@@ -432,21 +458,29 @@ namespace VmsMap.Db
       // and it is judged by the plain rule above, never by another anchor.
       foreach (var anchor in tree.Anchors)
       {
-        if (nodes.Contains(anchor.DeviceNodeId) && allowed.Contains(anchor.ReferenceId))
-          allowed.Add(anchor.DeviceNodeId);
+        if (visible[anchor.ReferenceIndex])
+          visible[anchor.DeviceIndex] = true;
+      }
+
+      var visibleCount = 0;
+      for (var i = 0; i < count; i++)
+      {
+        if (visible[i])
+          visibleCount++;
       }
 
       // Prefer the shortest representation. Exclude and a non-admin All treat an id that did not
       // exist when the set was computed as visible, so they are only allowed when the structure
       // was loaded in this request and inside the repeatable-read snapshot. A node created after
       // a cached structure was built is absent from Include, so it stays invisible.
-      if (snapshot && fresh && allowed.Count == nodes.Count)
+      if (snapshot && fresh && visibleCount == count)
         return NodeScope.All;
 
-      if (snapshot && fresh && allowed.Count > nodes.Count - allowed.Count)
-        return NodeScope.Exclude(nodes.Where(node => !allowed.Contains(node)));
+      if (snapshot && fresh && visibleCount > count - visibleCount)
+        return NodeScope.Exclude(HiddenNodes(tree.NodeIds, visible));
 
-      return new NodeScope(NodeScopeKind.Include, allowed);
+      return new NodeScope(
+        NodeScopeKind.Include, VisibleNodes(tree.NodeIds, visible, visibleCount));
     }
 
     // The tree's shape from one snapshot: the markers once, then the device anchors. This is the
@@ -458,17 +492,60 @@ namespace VmsMap.Db
         .Select(m => new { m.id, m.parent_id, m.owner_id })
         .ToListAsync(ct);
 
-      var nodes = markers.Select(m => m.id).ToFrozenSet();
-      var children = new Dictionary<Guid, List<Guid>>();
-      var replicas = new Dictionary<Guid, List<Guid>>();
-      foreach (var marker in markers)
+      var count = markers.Count;
+      var ids = new Guid[count];
+      var index = new Dictionary<Guid, int>(count);
+      for (var i = 0; i < count; i++)
       {
-        // A right on a node reaches its children and the pictures that name it as their owner.
-        // Edges to nodes outside the tree are skipped, as WalkAsync skips a missing ancestor.
-        if (marker.parent_id is Guid parent && nodes.Contains(parent))
-          Link(children, parent, marker.id);
-        if (marker.owner_id is Guid owner && nodes.Contains(owner))
-          Link(replicas, owner, marker.id);
+        ids[i] = markers[i].id;
+        index[markers[i].id] = i;
+      }
+
+      // A right on a node reaches its children and the pictures that name it as their owner. Edges
+      // to nodes outside the tree are skipped, as WalkAsync skips a missing ancestor. Each node
+      // has at most one parent and one owner, so counting first and filling once builds both
+      // adjacency arrays without a list per node.
+      var parentOf = new int[count];
+      var ownerOf = new int[count];
+      var childCount = new int[count];
+      var replicaCount = new int[count];
+      Array.Fill(parentOf, -1);
+      Array.Fill(ownerOf, -1);
+      for (var i = 0; i < count; i++)
+      {
+        var marker = markers[i];
+        if (marker.parent_id is Guid parent && index.TryGetValue(parent, out var parentIndex))
+        {
+          parentOf[i] = parentIndex;
+          childCount[parentIndex]++;
+        }
+
+        if (marker.owner_id is Guid owner && index.TryGetValue(owner, out var ownerIndex))
+        {
+          ownerOf[i] = ownerIndex;
+          replicaCount[ownerIndex]++;
+        }
+      }
+
+      var childOffsets = Offsets(childCount);
+      var replicaOffsets = Offsets(replicaCount);
+      var childTargets = new int[childOffsets[count]];
+      var replicaTargets = new int[replicaOffsets[count]];
+      var childCursor = new int[count];
+      var replicaCursor = new int[count];
+      for (var i = 0; i < count; i++)
+      {
+        if (parentOf[i] >= 0)
+        {
+          var parent = parentOf[i];
+          childTargets[childOffsets[parent] + childCursor[parent]++] = i;
+        }
+
+        if (ownerOf[i] >= 0)
+        {
+          var owner = ownerOf[i];
+          replicaTargets[replicaOffsets[owner] + replicaCursor[owner]++] = i;
+        }
       }
 
       var anchors = await (from device in _db.DeviceNodes.AsNoTracking()
@@ -478,52 +555,95 @@ namespace VmsMap.Db
                            select new { device.object_id, reference_id = placement.object_id })
         .ToListAsync(ct);
 
-      return new TreeStructure(
-        nodes,
-        children.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToImmutableArray()),
-        replicas.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToImmutableArray()),
-        anchors.Select(a => new DeviceAnchor(a.object_id, a.reference_id)).ToImmutableArray());
-    }
-
-    private static void Link(Dictionary<Guid, List<Guid>> map, Guid key, Guid value)
-    {
-      if (!map.TryGetValue(key, out var list))
-        map[key] = list = [];
-
-      list.Add(value);
-    }
-
-    private static HashSet<Guid> Close(
-      HashSet<Guid> seeds,
-      IReadOnlyDictionary<Guid, ImmutableArray<Guid>> children,
-      IReadOnlyDictionary<Guid, ImmutableArray<Guid>> replicas)
-    {
-      var closed = new HashSet<Guid>(seeds);
-      var queue = new Queue<Guid>(seeds);
-      while (queue.Count > 0)
+      var anchorArray = new DeviceAnchor[anchors.Count];
+      var anchorCount = 0;
+      foreach (var anchor in anchors)
       {
-        var node = queue.Dequeue();
-
-        if (children.TryGetValue(node, out var nodeChildren))
+        if (index.TryGetValue(anchor.object_id, out var deviceIndex)
+          && index.TryGetValue(anchor.reference_id, out var referenceIndex))
         {
-          foreach (var child in nodeChildren)
-          {
-            if (closed.Add(child))
-              queue.Enqueue(child);
-          }
-        }
-
-        if (replicas.TryGetValue(node, out var pictures))
-        {
-          foreach (var picture in pictures)
-          {
-            if (closed.Add(picture))
-              queue.Enqueue(picture);
-          }
+          anchorArray[anchorCount++] = new DeviceAnchor(deviceIndex, referenceIndex);
         }
       }
 
-      return closed;
+      return new TreeStructure(
+        ids.ToImmutableArray(),
+        index,
+        childOffsets.ToImmutableArray(),
+        childTargets.ToImmutableArray(),
+        replicaOffsets.ToImmutableArray(),
+        replicaTargets.ToImmutableArray(),
+        ImmutableArray.Create(anchorArray.AsSpan(0, anchorCount)));
+    }
+
+    private static int[] Offsets(int[] counts)
+    {
+      var offsets = new int[counts.Length + 1];
+      for (var i = 0; i < counts.Length; i++)
+        offsets[i + 1] = offsets[i] + counts[i];
+      return offsets;
+    }
+
+    // Seeds are marked by the caller before the call; everything the closure reaches is marked
+    // here, so a node reached from two sides is enqueued once.
+    private static void Close(List<int> seeds, TreeStructure tree, bool[] visited)
+    {
+      var queue = new Queue<int>(seeds.Count);
+      foreach (var seed in seeds)
+      {
+        visited[seed] = true;
+        queue.Enqueue(seed);
+      }
+
+      var childOffsets = tree.ChildOffsets;
+      var childTargets = tree.ChildTargets;
+      var replicaOffsets = tree.ReplicaOffsets;
+      var replicaTargets = tree.ReplicaTargets;
+      while (queue.Count > 0)
+      {
+        var node = queue.Dequeue();
+        for (var edge = childOffsets[node]; edge < childOffsets[node + 1]; edge++)
+        {
+          var child = childTargets[edge];
+          if (!visited[child])
+          {
+            visited[child] = true;
+            queue.Enqueue(child);
+          }
+        }
+
+        for (var edge = replicaOffsets[node]; edge < replicaOffsets[node + 1]; edge++)
+        {
+          var replica = replicaTargets[edge];
+          if (!visited[replica])
+          {
+            visited[replica] = true;
+            queue.Enqueue(replica);
+          }
+        }
+      }
+    }
+
+    private static HashSet<Guid> VisibleNodes(
+      ImmutableArray<Guid> ids, bool[] visible, int visibleCount)
+    {
+      var nodes = new HashSet<Guid>(visibleCount);
+      for (var i = 0; i < ids.Length; i++)
+      {
+        if (visible[i])
+          nodes.Add(ids[i]);
+      }
+
+      return nodes;
+    }
+
+    private static IEnumerable<Guid> HiddenNodes(ImmutableArray<Guid> ids, bool[] visible)
+    {
+      for (var i = 0; i < ids.Length; i++)
+      {
+        if (!visible[i])
+          yield return ids[i];
+      }
     }
 
     public async Task<RightsMode> GetModeAsync(CancellationToken ct)
