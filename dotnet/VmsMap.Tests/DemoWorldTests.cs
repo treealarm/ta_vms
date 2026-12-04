@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using VmsMap.Demo;
@@ -31,6 +32,7 @@ public class DemoWorldTests
   private const string SecondMasterCameraId = "sim-master2";
   private const string PtzCameraId = "sim-ptz";
   private const string SecondPtzCameraId = "sim-ptz2";
+  private const string VehicleCameraId = "sim-vehicle";
   private const string RelayPart = "relay";
   private const string InputToken = "input";
   private const string ButtonToken = "button";
@@ -327,7 +329,7 @@ public class DemoWorldTests
     // in the parking lot outside: master2 stands north-west of the doorway, looking back along the
     // line the person crosses, and ptz2 on a pole of its own between the two, so it holds the doorway
     // at one side and the lot the person turns into at the other.
-    Assert.Equal(23, _world.Version);
+    Assert.Equal(24, _world.Version);
 
     var hall = _world.Placements.Single(placement => placement.CameraId == MasterCameraId);
     Assert.Equal(BuildingSpaceKey, hall.SpaceKey);
@@ -378,15 +380,52 @@ public class DemoWorldTests
     var port = Assert.Single(_world.States, state => state.NodeKey == PortKey);
     Assert.Equal(["CONNECTED"], port.States);
 
+    // The operator sees the world and watches it: `view` puts the map on screen, `view_live`
+    // lists the devices in the Control panel and fills the wall cells.
     Assert.Contains(_world.Rights, right =>
       right.NodeKey == MapSpaceKey && right.Subject == OperatorSubject && right.Action == RightActions.View);
+    Assert.Contains(_world.Rights, right =>
+      right.NodeKey == MapSpaceKey && right.Subject == OperatorSubject && right.Action == RightActions.ViewLive);
 
-    // The operator acts too: `control` on the floor, the space the master's reference replica
-    // stands in — a right on the map above it does not reach a device's node.
+    // The operator acts too, but only on the floor: `control` there is a deliberate narrowing of
+    // the write scope, not a compensation for an ancestor grant being unable to reach a device.
     Assert.Contains(_world.Rights, right =>
       right.NodeKey == BuildingSpaceKey && right.Subject == OperatorSubject && right.Action == RightActions.Control);
     Assert.DoesNotContain(_world.Rights, right =>
       right.NodeKey == MapSpaceKey && right.Action == RightActions.Control);
+    // And watching is not acting: the floor carries the write right, not the read one.
+    Assert.DoesNotContain(_world.Rights, right =>
+      right.NodeKey == BuildingSpaceKey && right.Action == RightActions.ViewLive);
+  }
+
+  [Fact]
+  public void EveryDemoCameraStandsInTheMapSubtreeSoTheMapGrantReachesIt()
+  {
+    // The map carries view_live for the operator; the right reaches a device through the space
+    // its reference replica stands in, so every camera of the wall must stand there.
+    var cameras = new[]
+    {
+      MasterCameraId, PtzCameraId, SecondMasterCameraId, SecondPtzCameraId, VehicleCameraId,
+    };
+    var parents = _world.Spaces.ToDictionary(space => space.Key, space => space.ParentKey);
+
+    bool UnderMap(string? spaceKey)
+    {
+      var seen = new HashSet<string>(StringComparer.Ordinal);
+      while (spaceKey is not null && seen.Add(spaceKey))
+      {
+        if (spaceKey == MapSpaceKey)
+          return true;
+        spaceKey = parents.GetValueOrDefault(spaceKey);
+      }
+      return false;
+    }
+
+    Assert.All(cameras, camera =>
+    {
+      var placement = Assert.Single(_world.Placements, p => p.CameraId == camera);
+      Assert.True(UnderMap(placement.SpaceKey), $"{camera} stands outside the map subtree");
+    });
   }
 
   [Fact]

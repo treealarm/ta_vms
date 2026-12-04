@@ -99,9 +99,12 @@ SELECT 'diagram_typed', json_build_object(
 )::text
 FROM diagrams d
 JOIN objects o ON o.id = d.id
+-- A replica's type is its owner's: the demo seeder may also store it on the replica row,
+-- while a diagram made through the GUI leaves it on the owner and the replica follows it.
+LEFT JOIN diagrams od ON od.id = o.owner_id
 LEFT JOIN spaces ps ON ps.object_id = o.parent_id
 LEFT JOIN diagrams pd ON pd.id = o.parent_id
-WHERE d.dgr_type IS NOT NULL
+WHERE coalesce(d.dgr_type, od.dgr_type) IS NOT NULL
 
 UNION ALL
 SELECT 'diagram_type', json_build_object(

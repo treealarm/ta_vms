@@ -70,7 +70,10 @@ namespace VmsMap.Demo
     //     and the slave's, each a representation of its camera's canonical diagram, so what stands
     //     on the board is one content shown in two places. A blank `spare` diagram waits on the
     //     board for the acceptance run, which binds it to a device and takes the binding away.
-    public const int UmdDataCenterVersion = 23;
+    // 24: the operator watches the world, not only acts on its floor: `view_live` on the map makes
+    //     the Control panel list devices and fills the wall, while `control` stays scoped to the
+    //     floor and does not imply watching.
+    public const int UmdDataCenterVersion = 24;
 
     /// The world a deployment's `DEMO_CONFIG` names, or null when there is none by that key.
     public static DemoWorld? For(string key) =>
@@ -389,10 +392,12 @@ namespace VmsMap.Demo
         ],
         states,
         [
-          // The operator sees the world; `control` is what lets them act on its devices — the
-          // button on the map is a part of `sim-master`, and a device's rights are anchored to the
-          // space its reference replica stands in, which is the floor.
+          // The operator sees the world: `view` puts it on the map, `view_live` lists the devices
+          // in the Control panel and fills the wall cells. `control` is narrowed to the floor —
+          // the button on the map is a part of `sim-master` — so the operator acts on the
+          // building's devices but not the yard's. The two are independent on purpose.
           new DemoRight("space/umd", "user", RightActions.View),
+          new DemoRight("space/umd", "user", RightActions.ViewLive),
           new DemoRight("space/building", "user", RightActions.Control),
         ]);
     }

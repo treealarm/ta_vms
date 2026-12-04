@@ -102,9 +102,17 @@ async function openMaps(page, spaceName) {
 }
 
 async function confirmOnce(page) {
-  // The browser has one handler that accepts every confirmation: these are the destructive steps
-  // this script asked for, and a handler left over from a dialog that never came would fight the
-  // next one.
+  // Destructive actions in the panel ask through the app's ConfirmProvider — an MUI dialog — not
+  // through a native confirm(), so the page-level handler cannot answer them. Accept the question
+  // the action just raised; an action that raised none (native confirmations are accepted by the
+  // handler in main) is left alone.
+  const dialog = page.getByRole('dialog')
+  const confirm = dialog.getByRole('button', { name: /^(delete|remove|ok|confirm)$/i }).last()
+  try {
+    await confirm.click({ timeout: 3000 })
+  } catch {
+    // No MUI confirmation for this action.
+  }
 }
 
 async function addMenuItem(page, label) {
@@ -141,8 +149,8 @@ async function deleteCamera(page, name) {
   if (await row.count() === 0) return false
   await row.click()
   await page.waitForTimeout(800)
-  await confirmOnce(page)
   await page.getByRole('button', { name: /^delete camera$/i }).click()
+  await confirmOnce(page)
   await page.waitForTimeout(1500)
   return true
 }
@@ -421,7 +429,17 @@ async function openDiagram(page) {
 async function openDiagramNamed(page, name) {
   await page.getByRole('tab', { name: /^Nodes/ }).first().click()
   await page.waitForTimeout(800)
-  await page.locator('[role="button"]').filter({ hasText: new RegExp(`^${name}`) }).first().click()
+  const row = () => page.locator('[role="button"]').filter({ hasText: new RegExp(`^${name}`) }).first()
+  // A node nested in a diagram is not in the tree until its ancestors are expanded. The map's
+  // Nodes tab has no search (Admin -> Nodes does), so open the collapsed rows on the way.
+  for (let pass = 0; pass < 4 && await row().count() === 0; pass += 1) {
+    const expanders = page.locator('button:has(svg[data-testid="ChevronRightIcon"])')
+    const count = await expanders.count()
+    for (let index = 0; index < count; index += 1)
+      await expanders.nth(index).click({ force: true }).catch(() => {})
+    await page.waitForTimeout(800)
+  }
+  await row().click()
   await page.getByTestId('diagram-paper').waitFor({ timeout: 20000 })
   await page.waitForTimeout(1200)
 }
@@ -608,9 +626,9 @@ async function sharedCanvas(page) {
 
   // Back on the board: the master's panel in the left bay. Its canonical diagram already exists —
   // the card the earlier step put on the plan — and showing it here moves it onto the board.
-  await page.locator('button[aria-label="Up one level"]').click()
-  await page.getByTestId('diagram-paper').waitFor({ timeout: 20000 })
-  await page.waitForTimeout(1500)
+  // The viewer's "Up one level" button did not return here after the unbind, so the tree is the
+  // reliable way back; it is the same navigation the rest of the build uses.
+  await openDiagramNamed(page, CAM_PANELS)
   await armDeviceDiagram(page, MASTER)
   await shot(page, '06a-armed.png')
   await paperClick(page, ...PANEL_BAYS.left)
@@ -658,7 +676,9 @@ async function sharedCanvas(page) {
 
   // A copy is an entry point for the diagram: opening one offers the editor's tools and says the
   // changes reach the diagram itself. (Until this change the panel was read-only.)
-  const copy = replicas[0]
+  // The slave's panel is the copy a device has not typed yet; the master's already follows its
+  // model. Both are copies, and the check works on either.
+  const copy = replicas.find((node) => node.name.startsWith(`${PTZ} /`)) ?? replicas[0]
   await openDiagramNamed(page, copy.name)
   check(await page.getByText(/appear in every copy/i).count() >= 1,
     'an opened copy says its changes appear in every copy')
@@ -674,8 +694,13 @@ async function grantRight(page, spaceName, action) {
   await openMaps(page, spaceName)
   await page.getByRole('tab', { name: 'Rights', exact: true }).click()
   await page.waitForTimeout(5000)
-  const headers = (await page.locator('thead th').allInnerTexts()).map((text) => text.trim().toLowerCase())
-  const column = headers.indexOf(action.toLowerCase()) - 1
+  // The columns are the actions the server offers for a space, in its order. Reading that table
+  // keeps the script independent of the translated header labels (`view_live` shows as "Live").
+  const table = await api(page, 'GET', '/api/map/rights/actions')
+  const offered = (table.entries || []).find((entry) => entry.nodeKind === 'space')?.actions || []
+  const column = offered.indexOf(action)
+  if (column < 0)
+    throw new Error(`the ${action} right is not offered on a space`)
   const row = page.locator('tbody tr').filter({
     has: page.getByText('user', { exact: true }),
   }).first()
@@ -823,13 +848,28 @@ async function setBindingAndTracking(page) {
   await page.waitForTimeout(1500)
 }
 
+/** Gives one camera an explicit arming mode, as an administrator does on its node card. */
+async function disarmCamera(page, spaceName, cameraName) {
+  await openMaps(page, spaceName)
+  await page.getByRole('tab', { name: /^Nodes/ }).first().click()
+  await page.waitForTimeout(800)
+  await page.locator('[role="button"]').filter({ hasText: new RegExp(`^${cameraName}`) }).first().click()
+  await page.waitForTimeout(800)
+  await page.getByRole('tab', { name: 'Object', exact: true }).click()
+  await page.waitForTimeout(800)
+  await page.getByLabel('Arming', { exact: true }).click()
+  await page.getByRole('option', { name: 'Disarmed', exact: true }).click()
+  await page.getByRole('button', { name: /^save$/i }).last().click()
+  await page.waitForTimeout(1200)
+}
+
 async function calibrateGround(page, spaceName, cameraName) {
   await openMaps(page, spaceName)
   await page.getByRole('tab', { name: /^Nodes/ }).first().click()
   await page.waitForTimeout(800)
   await page.locator('[role="button"]').filter({ hasText: new RegExp(`^${cameraName}`) }).first().click()
   await page.waitForTimeout(800)
-  await page.getByRole('tab', { name: 'Selection', exact: true }).click()
+  await page.getByRole('tab', { name: 'Select', exact: true }).click()
   await page.waitForTimeout(800)
   await page.getByRole('button', { name: /Calibrate by landmarks/ }).click()
   await page.waitForTimeout(8000)
@@ -869,7 +909,7 @@ async function calibratePtz(page, spaceName, cameraName) {
   await page.waitForTimeout(800)
   await page.locator('[role="button"]').filter({ hasText: new RegExp(`^${cameraName}`) }).first().click()
   await page.waitForTimeout(800)
-  await page.getByRole('tab', { name: 'Selection', exact: true }).click()
+  await page.getByRole('tab', { name: 'Select', exact: true }).click()
   await page.waitForTimeout(800)
   await page.getByRole('button', { name: /Calibrate by landmarks/ }).click()
   await page.waitForTimeout(3000)
@@ -899,6 +939,7 @@ async function continueWorld(page, only) {
 
   if (run('rights')) {
     await grantRight(page, MAP, 'view')
+    await grantRight(page, MAP, 'view_live')
     await grantRight(page, PLAN, 'control')
     await shot(page, '07-rights-level.png')
   }
@@ -909,6 +950,7 @@ async function continueWorld(page, only) {
     await shot(page, '08-calibration.png')
   }
 
+  if (run('arming')) await disarmCamera(page, PLAN, MASTER)
   if (run('replica')) await placePartReplica(page, MAP, MASTER, 'relay1', 0.45, 0.82)
   if (run('camcanvas')) await sharedCanvas(page)
   if (run('icon')) await setDiagramIcon(page, PLAN, `${PREFIX}-floor-plan`)
@@ -930,13 +972,12 @@ async function demo(page, install) {
   await page.goto(`${BASE}/admin/deployment`, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1500)
   if (install) {
-    await confirmOnce(page)
+    // The page-level dialog handler accepts the native confirm() the install button raises.
     await page.getByRole('button', { name: /INSTALL DEMO/i }).click()
     await page.waitForTimeout(8000)
   } else {
     const remove = page.getByRole('button', { name: /REMOVE DEMO/i })
     if (await remove.count()) {
-      await confirmOnce(page)
       await remove.click()
       await page.waitForTimeout(8000)
     }
@@ -954,8 +995,8 @@ async function deleteAllCameras(page) {
     const row = page.locator('[role="button"]').filter({ hasText: new RegExp(`^${camera.name}`) }).first()
     await row.click()
     await page.waitForTimeout(600)
-    await confirmOnce(page)
     await page.getByRole('button', { name: /^delete camera$/i }).click()
+    await confirmOnce(page)
     await page.waitForTimeout(1200)
   }
 }
@@ -1062,7 +1103,7 @@ async function build(page) {
   await assignLevel(page, VEHICLE)
   // The icons, the replica and the level are already part of the build; the tail adds what only
   // makes sense on a finished world.
-  await continueWorld(page, 'rights,calibrate,wall,routing,binding')
+  await continueWorld(page, 'rights,arming,calibrate,wall,routing,binding')
 }
 
 /** Drops the two databases the world lives in and recreates them empty.
@@ -1110,6 +1151,7 @@ async function cleanup(page) {  // Things that are not part of the map tree go f
     await wall.click()
     await page.waitForTimeout(800)
     await page.getByRole('button', { name: /^delete monitor$/i }).click()
+    await confirmOnce(page)
     await page.waitForTimeout(1500)
   }
 
@@ -1152,8 +1194,8 @@ async function cleanup(page) {  // Things that are not part of the map tree go f
   if (root) {
     await page.getByText(MAP, { exact: true }).first().click()
     await page.waitForTimeout(800)
-    await confirmOnce(page)
     await page.getByRole('button', { name: 'Delete', exact: true }).first().click()
+    await confirmOnce(page)
     await page.waitForTimeout(2500)
   }
   await page.goto(`${BASE}/admin/cameras`, { waitUntil: 'domcontentloaded' })

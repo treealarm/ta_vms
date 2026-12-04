@@ -389,7 +389,7 @@ export type MapRight = {
   objectId?: string
   /** A Keycloak role name or a user name. */
   subject?: string
-  /** view, edit, and for a camera view_live, view_archive, ptz, control, export. */
+  /** view, edit, view_live and control for a container; a camera adds view_archive, ptz and export. */
   action?: string
 }
 

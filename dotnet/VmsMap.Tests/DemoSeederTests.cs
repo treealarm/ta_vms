@@ -99,6 +99,8 @@ public class DemoSeederTests
   private const string MissingCamera = "sim-missing";
   private const string PtzCamera = "sim-ptz";
   private const string MovedMasterCamera = "sim-master2";
+  private const string SecondPtzCamera = "sim-ptz2";
+  private const string VehicleCamera = "sim-vehicle";
   private const string RenamedCamera = "cam1";
   private const string SensorToken = "input";
   private const string DigitalInputPart = "digital_input";
@@ -569,6 +571,31 @@ public class DemoSeederTests
     Assert.Equal([MissingCamera], report.SkippedCameras);
     var mark = Assert.Single(await s.Db.GroundObservations.ToListAsync());
     Assert.Equal(DemoIds.Camera(MasterCamera), mark.camera_id);
+  }
+
+  [Fact]
+  public async Task TheDemoOperatorWatchesAllFiveWallCameras()
+  {
+    // The world grants view_live on the map; the effective set is what the wall's scope is built
+    // from, so every wall camera must be named there with the right -- not just declared as a
+    // DemoRight. This is the propagation the audit's fix depends on.
+    var cameras = new[]
+    {
+      MasterCamera, PtzCamera, MovedMasterCamera, SecondPtzCamera, VehicleCamera,
+    };
+    var s = Create(cameras);
+
+    await s.Seeder.InstallAsync(DemoWorlds.UmdDataCenter(), CancellationToken.None);
+
+    var effective = await new RightsService(s.Db).GetEffectiveAsync(
+      new CallerContext("operator1", ["user"], Unrestricted: false), default);
+    var watched = effective
+      .Where(node => node.actions.Contains(RightActions.ViewLive))
+      .Select(node => node.camera_id)
+      .Where(cameraId => cameraId is not null)
+      .ToHashSet(StringComparer.Ordinal);
+
+    Assert.All(cameras, camera => Assert.Contains(DemoIds.Camera(camera), watched));
   }
 
 }

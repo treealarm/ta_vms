@@ -240,7 +240,8 @@ service MapService {
 
   // Rights are rows on tree nodes, inherited downwards from the moment M3 reads them: a subject
   // is a Keycloak role name or a user name, an action comes from the open set the node kind
-  // allows (view, edit, and for a camera view_live, view_archive, ptz, control, export).
+  // allows (view, edit, view_live and control for a container; a camera adds view_archive, ptz
+  // and export). The actions are independent: control does not imply view_live.
   rpc UpdateRights(RightList) returns (OperationStatus);
   rpc DeleteRights(RightKeyList) returns (OperationStatus);
 
@@ -1526,7 +1527,7 @@ message Right {
   string object_id = 1;
   // A Keycloak role name or a user name.
   string subject = 2;
-  // view, edit, and for a camera view_live, view_archive, ptz, control, export.
+  // view, edit, view_live and control for a container; a camera adds view_archive, ptz and export.
   string action = 3;
 }
 
