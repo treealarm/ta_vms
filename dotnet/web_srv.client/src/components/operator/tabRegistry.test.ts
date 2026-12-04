@@ -4,8 +4,17 @@ import { defaultTabFor, tabsForNode } from './tabRegistry'
 const keys = (tabs: ReturnType<typeof tabsForNode>) => tabs.map((tab) => tab.key)
 
 describe('operator tabs', () => {
-  it('gives a space its canvas and its tables without asking for capabilities', () => {
-    expect(keys(tabsForNode('space', undefined))).toEqual(['overview', 'map', 'states', 'alarms'])
+  it('gives a space its canvas, its tables and its control surface', () => {
+    expect(keys(tabsForNode('space', undefined)))
+      .toEqual(['overview', 'map', 'states', 'alarms', 'control'])
+  })
+
+  it('gives control only to an armable container', () => {
+    expect(keys(tabsForNode('figure', undefined))).toEqual(['overview', 'map', 'states', 'alarms'])
+    expect(keys(tabsForNode('figure', { armable: true })))
+      .toEqual(['overview', 'map', 'states', 'alarms', 'control'])
+    expect(keys(tabsForNode('object', { armable: true })))
+      .toEqual(['overview', 'states', 'alarms', 'control'])
   })
 
   it('gives a diagram its schema tab by kind', () => {

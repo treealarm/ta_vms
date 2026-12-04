@@ -13,7 +13,6 @@ import SimulationFab from './SimulationFab'
 import LogToggleButton from './LogToggleButton'
 import ForensicSearchTab from './ForensicSearchTab'
 import OperatorWorkplace from './operator/OperatorWorkplace'
-import ControlPanel from './control/ControlPanel'
 
 export default function OperatorView() {
   const navigate = useNavigate()
@@ -50,13 +49,11 @@ export default function OperatorView() {
                 </Box>
               )}
             />
+            {/* The Control page became the workplace's "All objects" tab; the route stays as the
+                deep link every existing bookmark and check uses. */}
             <Route
               path="control"
-              element={(
-                <Box sx={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                  <ControlPanel />
-                </Box>
-              )}
+              element={<Navigate to="/operator/map?tab=control&scope=all" replace />}
             />
             <Route
               path="events"

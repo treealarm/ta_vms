@@ -9,8 +9,12 @@ import { tabsForNode } from './tabRegistry'
  */
 export default function OperatorTabs() {
   const { t } = useTranslation()
-  const { marker, capabilities, tab, setTab } = useOperatorContext()
-  const tabs = tabsForNode(marker?.nodeKind, capabilities)
+  const { marker, capabilities, tab, scope, setTab } = useOperatorContext()
+  const tabs = [...tabsForNode(marker?.nodeKind, capabilities)]
+  // `/operator/control` opens the whole surface even on a node that has no Control tab of its own.
+  if (tab === 'control' && scope === 'all' && !tabs.some((candidate) => candidate.key === 'control')) {
+    tabs.push({ key: 'control', labelKey: 'operator.tab.control' })
+  }
   const index = Math.max(0, tabs.findIndex((candidate) => candidate.key === tab))
 
   return (

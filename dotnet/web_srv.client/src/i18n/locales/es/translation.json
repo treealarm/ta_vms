@@ -1904,7 +1904,8 @@
       "map": "Mapa",
       "diagram": "Esquema",
       "states": "Estados",
-      "alarms": "Alarmas"
+      "alarms": "Alarmas",
+      "control": "Control"
     },
     "header": {
       "openAlarms": "Abiertas: {{count}}",
@@ -1937,6 +1938,11 @@
     },
     "quick": {
       "overview": "Resumen"
+    },
+    "control": {
+      "context": "Este objeto",
+      "all": "Todos los objetos",
+      "empty": "No hay equipos accesibles en el contexto de este objeto."
     }
   }
 }

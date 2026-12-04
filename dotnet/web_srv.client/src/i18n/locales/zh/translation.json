@@ -1897,7 +1897,8 @@
       "map": "地图",
       "diagram": "图",
       "states": "状态",
-      "alarms": "报警"
+      "alarms": "报警",
+      "control": "控制"
     },
     "header": {
       "openAlarms": "未处理：{{count}}",
@@ -1930,6 +1931,11 @@
     },
     "quick": {
       "overview": "概览"
+    },
+    "control": {
+      "context": "该对象",
+      "all": "全部对象",
+      "empty": "该对象的上下文中没有可访问的设备。"
     }
   }
 }

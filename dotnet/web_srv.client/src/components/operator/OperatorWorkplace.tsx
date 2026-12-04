@@ -10,6 +10,7 @@ import AlarmsTab from './tabs/AlarmsTab'
 import MapTab from './tabs/MapTab'
 import OverviewTab from './tabs/OverviewTab'
 import StatesTab from './tabs/StatesTab'
+import ControlTab from './tabs/ControlTab'
 import { parseOperatorRoute } from './operatorRoute'
 import { useOperatorContext } from './operatorState'
 import { OperatorStateProvider } from './OperatorStateProvider'
@@ -84,6 +85,8 @@ function WorkplaceBody() {
             <StatesTab />
           ) : tab === 'alarms' ? (
             <AlarmsTab />
+          ) : tab === 'control' ? (
+            <ControlTab />
           ) : (
             <OverviewTab />
           )}

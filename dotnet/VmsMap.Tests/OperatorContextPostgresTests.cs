@@ -29,6 +29,7 @@ public class OperatorContextPostgresTests
   private const string SpaceName = "space";
   private const string PictureSpaceName = "picture space";
   private const string OtherSpaceName = "other space";
+  private const string FloorName = "floor";
   private const string AlphaName = "alpha";
   private const string BetaName = "beta";
   private const string InputName = "input";
@@ -50,6 +51,7 @@ public class OperatorContextPostgresTests
     ContextScopeQuery Scope,
     ContextStateQuery StateQuery,
     AlarmStore Alarms,
+    VmsMap.Domain.Control.ControlObjectQuery Control,
     MapServiceImpl Grpc) : IAsyncDisposable
   {
     public async ValueTask DisposeAsync()
@@ -98,7 +100,7 @@ public class OperatorContextPostgresTests
       scope, stateQuery, null!);
 
     return new Services(connection.DataSource, db, map, spatial, rights, scope, stateQuery,
-      alarms, grpc);
+      alarms, TestWiring.ControlObjects(db, map, rights), grpc);
   }
 
   [Fact]
@@ -271,6 +273,36 @@ public class OperatorContextPostgresTests
     Assert.False(page.Open.HasMore);
   }
 
+  [Fact]
+  public async Task TheControlListReachesACameraPlacedOnANestedPlan()
+  {
+    var s = await OpenAsync(fresh: true);
+    if (s is null)
+      return;
+
+    var site = await s.Spatial.UpsertSpaceAsync(MapSpace(SpaceName), default);
+    var floor = await s.Spatial.UpsertSpaceAsync(PlanSpace(FloorName, site.Id), default);
+    var elsewhere = await s.Spatial.UpsertSpaceAsync(MapSpace(OtherSpaceName), default);
+
+    // One camera stands on the nested floor through its reference placement; the other's
+    // reference is elsewhere, and its picture on the site is not where it stands.
+    await s.Spatial.UpsertPlacementAsync(
+      Placement(TestCameras.One, floor.Id, reference: true), default);
+    await s.Spatial.UpsertPlacementAsync(
+      Placement(TestCameras.Two, elsewhere.Id, reference: true), default);
+    await s.Spatial.UpsertPlacementAsync(
+      Placement(TestCameras.Two, site.Id, reference: false), default);
+
+    var page = await s.Control.ListAsync(
+      site.Id, kind: null, cameraId: null, pageSize: 0,
+      afterName: null, afterId: null, new CallerContext(AliceName, [], false), default);
+
+    var cameraIds = page.Rows.Select(row => row.SourceId).ToList();
+    Assert.Contains(TestCameras.One, cameraIds);
+    Assert.DoesNotContain(TestCameras.Two, cameraIds);
+    Assert.Equal(cameraIds.Count, cameraIds.Distinct().Count());
+  }
+
   // ── Fixtures ────────────────────────────────────────────────────────────────────────────────
 
   private static MapProto.Caller AdminProto() => new() { Roles = { AdminRole } };
@@ -337,6 +369,19 @@ public class OperatorContextPostgresTests
   {
     Name = name,
     Kind = SpaceKind.Map,
+    RealCoordinates = true,
+    View = new GeoBounds
+    {
+      SouthWest = new Coordinate { Lat = 0, Lon = 0 },
+      NorthEast = new Coordinate { Lat = 1, Lon = 1 },
+    },
+  };
+
+  private static Space PlanSpace(string name, string parentId) => new()
+  {
+    Name = name,
+    ParentId = parentId,
+    Kind = SpaceKind.Plan,
     RealCoordinates = true,
     View = new GeoBounds
     {

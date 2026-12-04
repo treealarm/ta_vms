@@ -1904,7 +1904,8 @@
       "map": "Karte",
       "diagram": "Schema",
       "states": "Zustände",
-      "alarms": "Alarme"
+      "alarms": "Alarme",
+      "control": "Steuerung"
     },
     "header": {
       "openAlarms": "Offen: {{count}}",
@@ -1937,6 +1938,11 @@
     },
     "quick": {
       "overview": "Übersicht"
+    },
+    "control": {
+      "context": "Dieses Objekt",
+      "all": "Alle Objekte",
+      "empty": "Keine zugänglichen Geräte im Kontext dieses Objekts."
     }
   }
 }

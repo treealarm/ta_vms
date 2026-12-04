@@ -11,8 +11,8 @@ import type { OperatorTab } from './operatorRoute'
  * A failed read is `null`, which hides the same ones — a structural tab must fail closed, while
  * States and Alarms never depend on it.
  *
- * The Control tab joins in stage 3, where the control list is scoped to the object; until then
- * `/operator/control` keeps its own page and no object advertises a tab it cannot fill.
+ * The Control tab is a list of equipment, never a per-device pane: a camera's own switch lives on
+ * its card and a part's on its Overview, so neither gets this tab.
  */
 
 export type TabDefinition = { key: OperatorTab; labelKey: string }
@@ -20,6 +20,7 @@ export type TabDefinition = { key: OperatorTab; labelKey: string }
 const OVERVIEW: TabDefinition = { key: 'overview', labelKey: 'operator.tab.overview' }
 const STATES: TabDefinition = { key: 'states', labelKey: 'operator.tab.states' }
 const ALARMS: TabDefinition = { key: 'alarms', labelKey: 'operator.tab.alarms' }
+const CONTROL: TabDefinition = { key: 'control', labelKey: 'operator.tab.control' }
 
 const mapTab = (kind: MapNodeKind | undefined): TabDefinition => ({
   key: 'map',
@@ -31,13 +32,18 @@ export function tabsForNode(
   capabilities: MapNodeCapabilities | null | undefined,
 ): TabDefinition[] {
   const canLocate = capabilities?.canLocate === true
+  const armable = capabilities?.armable === true
 
   switch (kind) {
     case 'space':
+      // A canvas of its own, and its own control surface: an empty list is explained in the tab.
+      return [OVERVIEW, mapTab(kind), STATES, ALARMS, CONTROL]
     case 'diagram':
     case 'figure':
-      // A canvas of its own: the Map tab is true by definition.
-      return [OVERVIEW, mapTab(kind), STATES, ALARMS]
+      // A canvas of its own: the Map tab is true by definition. Control needs an armable node.
+      return armable
+        ? [OVERVIEW, mapTab(kind), STATES, ALARMS, CONTROL]
+        : [OVERVIEW, mapTab(kind), STATES, ALARMS]
     case 'camera':
     case 'part':
       return canLocate
@@ -47,7 +53,9 @@ export function tabsForNode(
       return [OVERVIEW, mapTab(kind)]
     case 'object':
     default:
-      return [OVERVIEW, STATES, ALARMS]
+      return armable
+        ? [OVERVIEW, STATES, ALARMS, CONTROL]
+        : [OVERVIEW, STATES, ALARMS]
   }
 }
 

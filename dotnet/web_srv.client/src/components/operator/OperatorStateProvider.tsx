@@ -62,12 +62,15 @@ export function OperatorStateProvider({
     // Wait for the node and, where the tab depends on a capability, for its answer: a deep link
     // to a camera's map must not be reset before the placement is known.
     if (!nodeId || !marker) return
+    // `/operator/control` asks for the whole surface, which is not a property of the node.
+    if (tab === 'control' && scope === 'all') return
+
     const needsCapabilities = marker.nodeKind === 'camera' || marker.nodeKind === 'part'
     if (needsCapabilities && capabilities === undefined) return
 
     const tabs = tabsForNode(marker.nodeKind, capabilities)
     if (!tabs.some((candidate) => candidate.key === tab)) setTabState(defaultTabFor(tabs))
-  }, [nodeId, marker, capabilities, tab])
+  }, [nodeId, marker, capabilities, tab, scope])
 
   // `scope` is a mode of the two tabs that have two modes; elsewhere it is dropped.
   useEffect(() => {
