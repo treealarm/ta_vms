@@ -102,9 +102,11 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 - Each row is addressed by `source_kind`/`source_id`/`part_kind`/`part_token`, never by camera:
   a fire panel and its loops will join the same list under a kind of their own.
 - Rows are filtered by the caller's `view_live` before the page is cut, and `can_control` says
-  whether an action may be used. The page is a keyset one — ordered by the object's name, `has_more`
-  plus a cursor, no total — because rights can hide rows and an offset would shift the list every
-  time somebody arms something.
+  whether an action may be used. The two are independent: a row needs `view_live` to appear and
+  `control` to act, and one right never implies the other — a role may be allowed to act on a
+  device without being allowed to watch it. The page is a keyset one — ordered by the object's
+  name, `has_more` plus a cursor, no total — because rights can hide rows and an offset would shift
+  the list every time somebody arms something.
 - A camera with no reference placement stands nowhere: a space filter leaves it out, the
   unfiltered list still shows it.
 - No write path is added. The actions are the commands that already write — the camera flag, the

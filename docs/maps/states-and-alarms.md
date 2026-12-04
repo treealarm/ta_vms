@@ -99,7 +99,9 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   subscriptions once.
 - **Rights are rows on tree nodes**: `rights(object_id, subject, action)`, with `subject` a Keycloak
   role or user name and `action` from the open set `RightActions`. They inherit downwards; `admin`
-  bypasses them and the single open/enforced switch decides what a node with no rows means. VmsMap
+  bypasses them and the single open/enforced switch decides what a node with no rows means. The
+  actions are independent: `view_live` reads live state and `control` writes, one never implies the
+  other, a space may carry either or both, and inheritance applies to each action separately. VmsMap
   computes the effective set (`GetEffectiveRights`) and also applies it to every multi-node read, so
   a node the caller may not see never leaves the service. web_srv's `RightsService` caches that set
   per user and drops it on `rights-version`; `[RequiresRight(...)]` replaces the old camera ACL

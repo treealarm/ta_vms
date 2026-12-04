@@ -58,8 +58,9 @@ fourth relay, `relay4 rep1`. It closes the same sensor `relay3` does in the simu
 them raises what the input raises, and it stands on the map rather than in the camera's diagram
 because that is where an operator switches it — the inspector resolves the picture to the relay and
 offers the switch, as the Control panel does. The demo grants `control` to the `user` role on the
-floor (`space/building`), which is where a device's rights are anchored; a right on the map above it
-would not reach the device's node.
+floor (`space/building`) — a deliberate narrowing of the write scope to the building's devices, not
+the yard's; an ancestor grant on the map would reach them too, through the space a device's
+reference replica stands in.
 
 **The world is code.** `dotnet/VmsMap/Demo/DemoWorlds.cs` builds it from loops and constants;
 `DemoWorld.cs` is the description (spaces, types and their regions, nodes, levels, camera
@@ -127,5 +128,10 @@ VmsCfg is unreachable the map's world is still installed and the report says wha
 on, rather than failing the whole install.
 
 **Rights.** A fresh installation starts with rights enforced (see the migration that creates the
-switch); the world grants `view` on its map to the realm role `user`, so an operator sees it without
-an administrator granting anything by hand. `admin` bypasses rights in any case.
+switch); the world grants the realm role `user` `view` and `view_live` on its map and `control` on
+the floor, so an operator sees the world without an administrator granting anything by hand.
+`view_live` is the read — the Control list's rows and the wall's cells — and `control` the write
+(arming, relays); neither implies the other, and the floor grant is kept narrower than the map on
+purpose. With the floor selected the Control list shows the building's devices (`sim-master`,
+`sim-ptz` and their parts); with the map or All selected it shows all five demo cameras, and the
+wall shows all five in its slots. `admin` bypasses rights in any case.
