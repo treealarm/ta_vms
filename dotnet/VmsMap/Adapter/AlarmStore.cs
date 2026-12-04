@@ -5,10 +5,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Domain;
 using VmsMap.Domain.Arming;
+using VmsMap.Domain.Context;
 
 namespace VmsMap.Adapter
 {
@@ -68,6 +70,7 @@ namespace VmsMap.Adapter
     private readonly EventsWriter _events;
     private readonly IAlarmDefinitionsSource _definitions;
     private readonly EffectiveArmingResolver _arming;
+    private readonly ContextScopeQuery _scope;
     private readonly ILogger<AlarmStore> _logger;
 
     public AlarmStore(
@@ -76,6 +79,7 @@ namespace VmsMap.Adapter
       EventsWriter events,
       IAlarmDefinitionsSource definitions,
       EffectiveArmingResolver arming,
+      ContextScopeQuery scope,
       ILogger<AlarmStore> logger)
     {
       _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -83,6 +87,7 @@ namespace VmsMap.Adapter
       _events = events ?? throw new ArgumentNullException(nameof(events));
       _definitions = definitions ?? throw new ArgumentNullException(nameof(definitions));
       _arming = arming ?? throw new ArgumentNullException(nameof(arming));
+      _scope = scope ?? throw new ArgumentNullException(nameof(scope));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -139,6 +144,170 @@ namespace VmsMap.Adapter
         .ThenByDescending(a => a.id)
         .Take(limit)
         .ToListAsync(ct);
+    }
+
+    /// <summary>
+    /// The open alarms of one node's context, newest first. The area is
+    /// <see cref="ContextScopeQuery"/>'s and the caller's visibility is applied inside the same
+    /// query, before the keyset predicate and the limit — a page is short because the accessible
+    /// part is short, not because the first rows happened to be hidden.
+    /// </summary>
+    public Task<List<DBAlarm>> OpenContextPageAsync(
+      Guid nodeId,
+      bool includeDescendants,
+      bool includeDevices,
+      NodeScope visible,
+      DateTime? after,
+      Guid? afterId,
+      int limit,
+      CancellationToken ct) =>
+      ContextPageAsync(
+        closed: false, nodeId, includeDescendants, includeDevices, visible,
+        since: null, after, afterId, limit, ct);
+
+    /// <summary>The same page from the closed branch, within the closed window.</summary>
+    public Task<List<DBAlarm>> ClosedContextPageAsync(
+      Guid nodeId,
+      bool includeDescendants,
+      bool includeDevices,
+      NodeScope visible,
+      DateTime since,
+      DateTime? after,
+      Guid? afterId,
+      int limit,
+      CancellationToken ct) =>
+      ContextPageAsync(
+        closed: true, nodeId, includeDescendants, includeDevices, visible,
+        since, after, afterId, limit, ct);
+
+    private async Task<List<DBAlarm>> ContextPageAsync(
+      bool closed,
+      Guid nodeId,
+      bool includeDescendants,
+      bool includeDevices,
+      NodeScope visible,
+      DateTime? since,
+      DateTime? after,
+      Guid? afterId,
+      int limit,
+      CancellationToken ct)
+    {
+      if (!_db.Database.IsRelational())
+        return await ContextPageInMemoryAsync(
+          closed, nodeId, includeDescendants, includeDevices, visible,
+          since, after, afterId, limit, ct);
+
+      var scope = _scope.BuildScope(nodeId, includeDescendants, includeDevices);
+      var parameters = scope.Parameters.ToList();
+
+      var statusClause = closed
+        ? "a.status = 'closed' AND a.closed_at IS NOT NULL AND a.closed_at >= @alarm_since"
+        : "a.status <> 'closed'";
+      if (closed)
+        parameters.Add(new NpgsqlParameter("alarm_since", since!.Value));
+
+      var rightsClause = visible.Kind switch
+      {
+        NodeScopeKind.Include => AddVisible(parameters, visible, "alarm_visible"),
+        NodeScopeKind.Exclude => AddHidden(parameters, visible, "alarm_hidden"),
+        _ => string.Empty,
+      };
+
+      var timeColumn = closed ? "a.closed_at" : "a.raised_at";
+      var keysetClause = string.Empty;
+      if (after is not null && afterId is not null)
+      {
+        keysetClause = $"AND ({timeColumn} < @alarm_after"
+                       + $" OR ({timeColumn} = @alarm_after AND a.id < @alarm_after_id))";
+        parameters.Add(new NpgsqlParameter("alarm_after", after.Value));
+        parameters.Add(new NpgsqlParameter("alarm_after_id", afterId.Value));
+      }
+      parameters.Add(new NpgsqlParameter("alarm_limit", limit));
+
+      var sql = $"""
+        {scope.Cte}
+        SELECT a.* FROM alarms a
+         WHERE a.object_id IN (SELECT id FROM scope)
+           AND {statusClause}
+           {rightsClause}
+           {keysetClause}
+         ORDER BY {timeColumn} DESC, a.id DESC
+         LIMIT @alarm_limit;
+        """;
+
+      return await _db.Alarms
+        .FromSqlRaw(sql, parameters.Cast<object>().ToArray())
+        .AsNoTracking()
+        .ToListAsync(ct);
+    }
+
+    private async Task<List<DBAlarm>> ContextPageInMemoryAsync(
+      bool closed,
+      Guid nodeId,
+      bool includeDescendants,
+      bool includeDevices,
+      NodeScope visible,
+      DateTime? since,
+      DateTime? after,
+      Guid? afterId,
+      int limit,
+      CancellationToken ct)
+    {
+      var ids = await _scope.ResolveAsync(nodeId, includeDescendants, includeDevices, ct);
+      if (visible.Kind == NodeScopeKind.Include)
+        ids.IntersectWith(visible.Ids);
+      else if (visible.Kind == NodeScopeKind.Exclude)
+        ids.ExceptWith(visible.Ids);
+
+      if (ids.Count == 0)
+        return [];
+
+      var query = _db.Alarms.AsNoTracking().Where(a => ids.Contains(a.object_id));
+
+      if (closed)
+      {
+        query = query.Where(a => a.status == AlarmStatus.Closed
+                                 && a.closed_at != null
+                                 && a.closed_at >= since!.Value);
+        if (after is not null && afterId is not null)
+        {
+          query = query.Where(a =>
+            a.closed_at < after.Value
+            || (a.closed_at == after.Value && a.id.CompareTo(afterId.Value) < 0));
+        }
+        return await query
+          .OrderByDescending(a => a.closed_at)
+          .ThenByDescending(a => a.id)
+          .Take(limit)
+          .ToListAsync(ct);
+      }
+
+      query = query.Where(a => a.status != AlarmStatus.Closed);
+      if (after is not null && afterId is not null)
+      {
+        query = query.Where(a =>
+          a.raised_at < after.Value
+          || (a.raised_at == after.Value && a.id.CompareTo(afterId.Value) < 0));
+      }
+      return await query
+        .OrderByDescending(a => a.raised_at)
+        .ThenByDescending(a => a.id)
+        .Take(limit)
+        .ToListAsync(ct);
+    }
+
+    private static string AddVisible(
+      List<NpgsqlParameter> parameters, NodeScope visible, string name)
+    {
+      parameters.Add(new NpgsqlParameter(name, visible.Ids.ToArray()));
+      return $"AND a.object_id = ANY(@{name})";
+    }
+
+    private static string AddHidden(
+      List<NpgsqlParameter> parameters, NodeScope visible, string name)
+    {
+      parameters.Add(new NpgsqlParameter(name, visible.Ids.ToArray()));
+      return $"AND NOT (a.object_id = ANY(@{name}))";
     }
 
     /// <summary>The effective arming of the node an alarm stands on, for the ack gate.</summary>

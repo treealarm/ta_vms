@@ -445,6 +445,94 @@ namespace VmsMap.Grpc
       };
     }
 
+    public override async Task<MapProto.ContextStateList> GetContextStates(
+      MapProto.GetContextStatesRequest request, ServerCallContext context)
+    {
+      var ct = context.CancellationToken;
+      if (string.IsNullOrWhiteSpace(request.ObjectId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "object_id is required"));
+
+      async Task<MapProto.ContextStateList> ReadAsync()
+      {
+        var page = await _contextStates.ListAsync(
+          request.ObjectId,
+          request.IncludeDescendants,
+          request.IncludeDevices,
+          request.PageSize,
+          request.After?.AfterName,
+          request.After?.AfterId,
+          ToCaller(request.Caller),
+          ct);
+
+        var list = new MapProto.ContextStateList { HasMore = page.HasMore };
+        foreach (var row in page.Rows)
+        {
+          list.Items.Add(new MapProto.ContextStateRow
+          {
+            Id = row.Id,
+            Name = row.Name,
+            NodeKind = row.NodeKind,
+            States = { row.States },
+            Timestamp = ToTimestamp(row.Timestamp),
+            Version = row.Version,
+            Alarm = row.Alarm,
+            ChildrenAlarms = row.ChildrenAlarms,
+            Present = row.Present,
+          });
+        }
+
+        if (page.HasMore && page.NextName is not null)
+        {
+          list.Next = new MapProto.StateCursor
+          {
+            AfterName = page.NextName,
+            AfterId = page.NextId ?? string.Empty,
+          };
+        }
+
+        return list;
+      }
+
+      try
+      {
+        if (!_db.Database.IsRelational())
+          return await ReadAsync();
+
+        // The visible set and the page must come from one snapshot: a node created after the set
+        // was computed is absent from both, so an Exclude or a non-admin All cannot let it through.
+        await using var transaction = await _db.Database.BeginTransactionAsync(
+          IsolationLevel.RepeatableRead, ct);
+        await _db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+        var list = await ReadAsync();
+        await transaction.CommitAsync(ct);
+        return list;
+      }
+      catch (VmsMap.Domain.Context.RpcValidationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
+      }
+    }
+
+    public override async Task<MapProto.NodeCapabilities> GetCapabilities(
+      MapProto.GetCapabilitiesRequest request, ServerCallContext context)
+    {
+      if (string.IsNullOrWhiteSpace(request.ObjectId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "object_id is required"));
+
+      var capabilities = await _capabilities.GetAsync(
+        request.ObjectId, ToCaller(request.Caller), context.CancellationToken);
+      if (capabilities is null)
+        throw new RpcException(new Status(StatusCode.NotFound, "no such node"));
+
+      return new MapProto.NodeCapabilities
+      {
+        CanLocate = capabilities.CanLocate,
+        Armable = capabilities.Armable,
+        CanViewLive = capabilities.CanViewLive,
+        CanControl = capabilities.CanControl,
+      };
+    }
+
     public override async Task<MapProto.VisualStates> GetVisualStates(
       MapProto.GetStatesRequest request, ServerCallContext context)
     {

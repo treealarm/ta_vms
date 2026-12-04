@@ -4,8 +4,9 @@
 > Ветка — на этап, от `master`. Уточняет группировку навигации оператора из
 > [`archive/ux-p1-audit.md`](archive/ux-p1-audit.md); модель прав не меняет.
 >
-> Состояние: этапы 0–4 ниже. Сделанное отмечается прямо здесь, чтобы следующая сессия не
-> повторяла работу.
+> Состояние: этап 0 сделан в `master`; этап 1 (серверный контекст) сделан на ветке
+> `operator-context-api`. Этапы 2–4 ниже. Сделанное отмечается прямо здесь, чтобы следующая
+> сессия не повторяла работу.
 
 ## Контекст
 
@@ -395,17 +396,17 @@ message NodeCapabilities {
 
 Ветка `operator-context-api`. Добавочно и независимо:
 
-- [ ] `proto/vms_map.proto`: `GetAlarmsRequest.object_id/include_descendants/include_devices`;
+- [x] `proto/vms_map.proto`: `GetAlarmsRequest.object_id/include_descendants/include_devices`;
   `GetContextStates` + `ContextStateList`; `GetCapabilities`.
-- [ ] `ContextScopeQuery`: SQL-описание области и in-memory путь; перевод
+- [x] `ContextScopeQuery`: SQL-описание области и in-memory путь; перевод
   `AcknowledgeSubtreeAlarms` на него.
-- [ ] `AlarmStore.OpenPageAsync/ClosedPageAsync` — фильтр области и видимости до
+- [x] `AlarmStore.OpenPageAsync/ClosedPageAsync` — фильтр области и видимости до
   сортировки/нарезки; контекстный и всеобщий пути `GetAlarms`.
-- [ ] `ContextStateQuery` — SQL-джойн области, объектов и состояний, права до `LIMIT`, keyset по
+- [x] `ContextStateQuery` — SQL-джойн области, объектов и состояний, права до `LIMIT`, keyset по
   `(lower(name), id)`; миграция `0008_operator_context.sql`.
-- [ ] `GetCapabilities` — набор действий вызывающего на узле.
-- [ ] web_srv: `POST /api/map/states/context`, `GET /api/map/capabilities`.
-- [ ] Тесты `VmsMap.Tests` и `web_srv.Tests`, включая PostgreSQL-интеграционные тесты
+- [x] `GetCapabilities` — набор действий вызывающего на узле.
+- [x] web_srv: `POST /api/map/states/context`, `GET /api/map/capabilities`.
+- [x] Тесты `VmsMap.Tests` и `web_srv.Tests`, включая PostgreSQL-интеграционные тесты
   `ContextScopeQuery` на цепочке «пространство → reference-камера → каноническая камера → relay»
   (корень включён, реплики не дублируются, не-reference размещения строк не добавляют, права
   применяются до `LIMIT`); запускаются с `VMS_MAP_TEST_DSN`.

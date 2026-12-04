@@ -9,6 +9,7 @@ using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Domain;
 using VmsMap.Domain.Arming;
+using VmsMap.Domain.Context;
 using VmsMap.Domain.Control;
 
 namespace VmsMap.Tests;
@@ -64,7 +65,7 @@ internal static class TestWiring
   public static VmsMap.Grpc.MapServiceImpl MapRpc(VmsMapDbContext db) => new(
     db, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
     null!, new DiagramTypeService(db), null!, null!, null!, null!, null!, null!, null!, null!,
-    null!, null!, null!, null!, null!, null!);
+    null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
   public static DeviceNodeService DeviceNodes(
     VmsMapDbContext db, MapDb map, MapUpdateService updates, ICameraCatalog? catalog = null) =>
@@ -119,7 +120,8 @@ internal static class TestWiring
     var events = new EventsWriter(db, new EventsService(db, map));
     return new AlarmStore(
       db, writer, events, new TestAlarmDefinitions(),
-      Arming(db, cameraState), NullLogger<AlarmStore>.Instance);
+      Arming(db, cameraState), new ContextScopeQuery(db),
+      NullLogger<AlarmStore>.Instance);
   }
 
   public static SensorAlarmService SensorAlarms(

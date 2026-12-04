@@ -56,6 +56,7 @@ public class AlarmStorePostgresTests
       db, new ObjectStateWriter(db, stateService, states),
       new EventsWriter(db, new EventsService(db, map)),
       new TestAlarmDefinitions(), TestWiring.Arming(db),
+      new VmsMap.Domain.Context.ContextScopeQuery(db),
       NullLogger<AlarmStore>.Instance);
   }
 

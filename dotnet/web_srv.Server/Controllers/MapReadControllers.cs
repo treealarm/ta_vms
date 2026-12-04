@@ -143,6 +143,19 @@ public class MapStatesController(MapProto.MapService.MapServiceClient map) : Con
     return MapApi.Json(response);
   }
 
+  /// One keyset page of the nodes in one object's context. The area and the caller's visibility
+  /// are applied by VmsMap before the page is cut, so a short page describes accessible data, not
+  /// hidden rows.
+  [HttpPost("context")]
+  public async Task<IActionResult> GetContextStates(
+    [FromBody] JsonElement body, CancellationToken ct)
+  {
+    var request = MapApi.Parse<MapProto.GetContextStatesRequest>(body);
+    request.Caller = User.ToMapCaller();
+
+    return MapApi.Json(await map.GetContextStatesAsync(request, MapApi.Options(ct)));
+  }
+
   [HttpPost("visual")]
   public async Task<IActionResult> GetVisualStates(
     [FromBody] List<string> ids, CancellationToken ct)
@@ -176,6 +189,28 @@ public class MapStatesController(MapProto.MapService.MapServiceClient map) : Con
     var response = await map.GetStateDescriptionsAsync(new MapProto.GetStateDescriptionsRequest
     {
       States = { states },
+    }, MapApi.Options(ct));
+
+    return MapApi.Json(response);
+  }
+}
+
+// What this caller may do with one node: whether it can be located, armed, watched and driven.
+// VmsMap answers it from the map's geometry, the arming scheme and the caller's own rights rows,
+// so the gateway adds no filter of its own.
+[ApiController]
+[Authorize(Policy = AuthPolicies.Authenticated)]
+[Route("api/map/capabilities")]
+[NoRights("Node capabilities are the caller's own rights on one node")]
+public class MapCapabilitiesController(MapProto.MapService.MapServiceClient map) : ControllerBase
+{
+  [HttpGet]
+  public async Task<IActionResult> Get([FromQuery] string objectId, CancellationToken ct)
+  {
+    var response = await map.GetCapabilitiesAsync(new MapProto.GetCapabilitiesRequest
+    {
+      ObjectId = objectId ?? string.Empty,
+      Caller = User.ToMapCaller(),
     }, MapApi.Options(ct));
 
     return MapApi.Json(response);

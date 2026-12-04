@@ -113,6 +113,15 @@ service MapService {
   rpc GetDeviceDiagramBinding(GetDeviceDiagramBindingRequest) returns (DeviceDiagramBinding);
 
   rpc GetStates(GetStatesRequest) returns (ObjectStateList);
+  // One keyset page of the nodes in one object's context: the node itself, its parent-only
+  // descendants and, optionally, the device families of the cameras placed in it. Rights are
+  // applied before the page is cut, so a short page means the accessible part is short too, and
+  // a replica never answers with a row of its own — its owner does.
+  rpc GetContextStates(GetContextStatesRequest) returns (ContextStateList);
+  // What the caller may do with one node: whether it can be located on a canvas, whether it takes
+  // part in arming, and the two independent rights. It shapes the operator's tabs; it is not a
+  // filter for aggregated reads, which VmsMap applies on its own.
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (NodeCapabilities);
   // States, alarm counters and descriptions in one answer, the way the map paints a set of nodes.
   rpc GetVisualStates(GetStatesRequest) returns (VisualStates);
   // The alarm counters of the named nodes. An empty list asks for every alarmed node the caller
@@ -810,6 +819,68 @@ message GetStatesRequest {
   Caller caller = 2;
 }
 
+// A keyset position in the context table: the last row of the previous page, ordered by
+// (lower(name), id). `after_name` is the normalized `lower(name)` the server returned in `next`;
+// a caller echoes it back rather than computing one itself.
+message StateCursor {
+  string after_name = 1;
+  string after_id = 2;
+}
+
+// One row of the context table. The row is the canonical node: a replica draws its owner's state,
+// so a picture never appears as a second row of the camera. A row with no state row yet is still
+// listed — the table is an inventory — and `timestamp` is then unset.
+message ContextStateRow {
+  string id = 1;
+  string name = 2;
+  // "space" | "landmark" | "camera" | "part" | "diagram" | "figure" | "object", as the rights
+  // model names node kinds.
+  string node_kind = 3;
+  repeated string states = 4;
+  google.protobuf.Timestamp timestamp = 5;
+  uint32 version = 6;
+  bool alarm = 7;
+  int32 children_alarms = 8;
+  // Only a device part can be absent: its device's last manifest no longer lists it.
+  bool present = 9;
+}
+
+message GetContextStatesRequest {
+  Caller caller = 1;
+  string object_id = 2;
+  // Whether the object's parent-only descendants join the context, and whether the device
+  // families of the cameras whose reference replica stands inside it join as well.
+  bool include_descendants = 3;
+  bool include_devices = 4;
+  // Rows per page; 0 means 100.
+  int32 page_size = 5;
+  StateCursor after = 6;
+}
+
+message ContextStateList {
+  repeated ContextStateRow items = 1;
+  bool has_more = 2;
+  // The position after the last row of this page; set only when `has_more`.
+  StateCursor next = 3;
+}
+
+// What one caller may do with one node, from the three sources that answer it: the map's geometry,
+// the arming scheme and the rights rows.
+message NodeCapabilities {
+  // A canvas of its own (a space or a diagram), a figure drawn on one, or the reference placement
+  // of the camera — or of the camera of a part. A camera that stands nowhere cannot be located.
+  bool can_locate = 1;
+  // The node takes part in the arming scheme (`GetNodeArming.armable`).
+  bool armable = 2;
+  bool can_view_live = 3;
+  bool can_control = 4;
+}
+
+message GetCapabilitiesRequest {
+  Caller caller = 1;
+  string object_id = 2;
+}
+
 // The alarm counters of the nodes themselves. `children_alarms` is how many direct children are
 // alarmed, which is what raises the colour all the way up the tree.
 message AlarmState {
@@ -1102,6 +1173,13 @@ message GetAlarmsRequest {
   AlarmCursor closed_after = 4;
   // How far back the closed branch reads; 0 means 15 minutes.
   int32 closed_window_minutes = 5;
+  // The node whose context the page describes. Empty keeps the old answer: the whole queue the
+  // caller may see. A non-empty id scopes the page to that node, its parent-only descendants
+  // (`include_descendants`) and the device families of the cameras standing in it
+  // (`include_devices`) — the same area the context states use.
+  string object_id = 6;
+  bool include_descendants = 7;
+  bool include_devices = 8;
 }
 
 message GetAlarmRequest {

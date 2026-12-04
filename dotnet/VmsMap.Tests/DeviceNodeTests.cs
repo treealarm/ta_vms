@@ -114,7 +114,10 @@ public class DeviceNodeTests
       TestWiring.ControlObjects(db, map, rights),
       TestWiring.Alarms(db, map, states),
       // The attach RPC is not exercised here; the diagram service has its own tests.
-      null!);
+      null!,
+      new VmsMap.Domain.Context.ContextScopeQuery(db),
+      null!, // the context table has its own tests
+      null!); // capabilities have their own tests
 
     return new Services(db, map, states, nodes, grpc);
   }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,19 +35,61 @@ namespace VmsMap.Grpc
       var window = request.ClosedWindowMinutes <= 0
         ? DefaultClosedWindowMinutes
         : Math.Min(request.ClosedWindowMinutes, 24 * 60);
-
-      var open = await PageAsync(
-        request.OpenAfter,
-        (after, afterId) => _alarmStore.OpenPageAsync(after, afterId, pageSize + 1, ct),
-        pageSize, caller, ct);
-
       var closedSince = DateTime.UtcNow.AddMinutes(-window);
-      var closed = await PageAsync(
-        request.ClosedAfter,
-        (after, afterId) => _alarmStore.ClosedPageAsync(closedSince, after, afterId, pageSize + 1, ct),
-        pageSize, caller, ct);
 
-      return new MapProto.AlarmList { Open = open, Closed = closed };
+      // No object id keeps the whole visible queue exactly as it was: it is what "All alarms"
+      // reads, and the context filter must not change it.
+      if (string.IsNullOrEmpty(request.ObjectId))
+      {
+        var open = await PageAsync(
+          request.OpenAfter,
+          (after, afterId) => _alarmStore.OpenPageAsync(after, afterId, pageSize + 1, ct),
+          pageSize, caller, ct);
+
+        var closed = await PageAsync(
+          request.ClosedAfter,
+          (after, afterId) => _alarmStore.ClosedPageAsync(closedSince, after, afterId, pageSize + 1, ct),
+          pageSize, caller, ct);
+
+        return new MapProto.AlarmList { Open = open, Closed = closed };
+      }
+
+      if (Utils.ConvertObjectIdToGuid(request.ObjectId) is not { } nodeId)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "object_id must be a UUID"));
+
+      async Task<MapProto.AlarmList> ReadContextAsync()
+      {
+        // The first query of GetVisibleNodesAsync is GetModeAsync, and on a relational provider
+        // it fixes the repeatable-read snapshot's point: the area and the visible set then come
+        // from one snapshot, so a node created after the scope was computed cannot slip through.
+        var scope = await _rightsService.GetVisibleNodesAsync(caller, ct);
+
+        var open = await PageAsync(
+          request.OpenAfter,
+          (after, afterId) => _alarmStore.OpenContextPageAsync(
+            nodeId, request.IncludeDescendants, request.IncludeDevices, scope,
+            after, afterId, pageSize + 1, ct),
+          pageSize, caller, ct);
+
+        var closed = await PageAsync(
+          request.ClosedAfter,
+          (after, afterId) => _alarmStore.ClosedContextPageAsync(
+            nodeId, request.IncludeDescendants, request.IncludeDevices, scope,
+            closedSince, after, afterId, pageSize + 1, ct),
+          pageSize, caller, ct);
+
+        return new MapProto.AlarmList { Open = open, Closed = closed };
+      }
+
+      if (!_db.Database.IsRelational())
+        return await ReadContextAsync();
+
+      await using var transaction = await _db.Database.BeginTransactionAsync(
+        IsolationLevel.RepeatableRead, ct);
+      await _db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+      var answer = await ReadContextAsync();
+      await transaction.CommitAsync(ct);
+      return answer;
     }
 
     public override async Task<MapProto.Alarm> GetAlarm(
@@ -158,30 +201,14 @@ namespace VmsMap.Grpc
         throw new RpcException(new Status(
           StatusCode.PermissionDenied, "no 'acknowledge' right on the node"));
 
-      // An empty subtree (an unknown id) simply has no alarms: the same answer as a quiet zone.
-      var subtree = await _mapService.GetSubtreeIdsAsync([nodeId]);
-      var subtreeGuids = subtree
-        .Select(Utils.ConvertObjectIdToGuid)
-        .Where(g => g.HasValue)
-        .Select(g => g!.Value)
-        .ToList();
-
-      // A device's canonical node hangs under its camera's server, not under the space the camera
-      // stands in: what a zone reaches is the devices whose **reference** replica stands inside it.
-      var cameraIds = subtreeGuids.Count == 0
-        ? []
-        : await _db.CameraPlacements.AsNoTracking()
-            .Where(p => p.is_reference && subtreeGuids.Contains(p.object_id))
-            .Select(p => p.camera_id)
-            .Distinct()
-            .ToListAsync(ct);
-      var deviceIds = cameraIds.Count == 0
-        ? []
-        : await _db.DeviceNodes.AsNoTracking()
-            .Where(n => n.source_kind == DeviceObjectId.CameraSource
-                        && cameraIds.Contains(n.source_id))
-            .Select(n => n.object_id)
-            .ToListAsync(ct);
+      // The same area the alarm list describes: parent-only descendants plus the device families
+      // of the cameras whose reference replica stands inside it. A device's canonical node hangs
+      // under its camera's server, so the tree alone would not reach it. An unknown id simply
+      // resolves to the empty scope, which has no alarms.
+      var scope = Utils.ConvertObjectIdToGuid(nodeId) is { } nodeGuid
+        ? await _contextScope.ResolveAsync(
+          nodeGuid, includeDescendants: true, includeDevices: true, ct)
+        : [];
 
       // Open alarms are few — the condition leaving closes them — so the table is read once and
       // filtered against that reach here, rather than pushing a hundred thousand ids into an IN.
@@ -195,11 +222,8 @@ namespace VmsMap.Grpc
 
       foreach (var alarm in open)
       {
-        if (!subtree.Contains(Utils.ConvertGuidToObjectId(alarm.object_id))
-            && !deviceIds.Contains(alarm.object_id))
-        {
+        if (!scope.Contains(alarm.object_id))
           continue;
-        }
 
         // A fault is the operator's separate task: "accept the zone" is about condition alarms,
         // and a returned fault is reset, not acknowledged.

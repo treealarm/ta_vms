@@ -104,6 +104,68 @@ public class MapJsonContractTests
   }
 
   [Fact]
+  public void AContextStatePageCarriesItsCursorOnTheWire()
+  {
+    using var doc = JsonDocument.Parse(
+      JsonFormatter.Default.Format(new MapProto.ContextStateList
+      {
+        HasMore = true,
+        Next = new MapProto.StateCursor { AfterName = "door", AfterId = "id" },
+      }));
+
+    Assert.True(doc.RootElement.GetProperty("hasMore").GetBoolean());
+    Assert.Equal("door", doc.RootElement.GetProperty("next").GetProperty("afterName").GetString());
+    Assert.Equal("id", doc.RootElement.GetProperty("next").GetProperty("afterId").GetString());
+  }
+
+  [Fact]
+  public void AContextStateRowCarriesTheNodeKindAndItsStates()
+  {
+    using var doc = JsonDocument.Parse(
+      JsonFormatter.Default.Format(new MapProto.ContextStateRow
+      {
+        Id = "part",
+        Name = "door",
+        NodeKind = "part",
+        States = { "SENSOR_OPEN" },
+        Present = true,
+      }));
+
+    Assert.Equal("part", doc.RootElement.GetProperty("nodeKind").GetString());
+    Assert.Equal("SENSOR_OPEN",
+      doc.RootElement.GetProperty("states")[0].GetString());
+    Assert.True(doc.RootElement.GetProperty("present").GetBoolean());
+  }
+
+  [Fact]
+  public void CapabilitiesKeepTheirWireNames()
+  {
+    using var doc = JsonDocument.Parse(
+      JsonFormatter.Default.Format(new MapProto.NodeCapabilities
+      {
+        CanLocate = true,
+        Armable = false,
+        CanViewLive = true,
+        CanControl = true,
+      }));
+
+    Assert.True(doc.RootElement.GetProperty("canLocate").GetBoolean());
+    Assert.True(doc.RootElement.GetProperty("canViewLive").GetBoolean());
+    Assert.True(doc.RootElement.GetProperty("canControl").GetBoolean());
+  }
+
+  [Fact]
+  public void TheOperatorAlarmRequestParsesTheContextFields()
+  {
+    var request = JsonParser.Default.Parse<MapProto.GetAlarmsRequest>(
+      "{\"objectId\":\"node\",\"includeDescendants\":true,\"includeDevices\":true}");
+
+    Assert.Equal("node", request.ObjectId);
+    Assert.True(request.IncludeDescendants);
+    Assert.True(request.IncludeDevices);
+  }
+
+  [Fact]
   public void AFaultKeepsItsSourceAndResetReasonOnTheWire()
   {
     using var doc = JsonDocument.Parse(

@@ -190,6 +190,15 @@ builder.Services.AddSingleton<ICfgArmingWriter, VmsCfgArmingWriter>();
 // The operator's guarding list: a page of sensors with their effective arming, resolved in one
 // pass rather than one camera at a time.
 builder.Services.AddScoped<VmsMap.Domain.Control.ControlObjectQuery>();
+// The area one object describes: parent-only descendants plus the device families of the
+// cameras standing in it. Shared by the alarm list, the context states and "acknowledge the
+// zone", so all three count the same set.
+builder.Services.AddScoped<VmsMap.Domain.Context.ContextScopeQuery>();
+// The operator's States tab: one keyset page, with the area and the caller's rights applied
+// before the page is cut.
+builder.Services.AddScoped<VmsMap.Domain.Context.ContextStateQuery>();
+// What the caller may do with one node: geometry, arming and the two independent rights.
+builder.Services.AddScoped<VmsMap.Domain.Context.NodeCapabilitiesQuery>();
 builder.Services.AddScoped<CameraStateWriter>();
 // The alarm entity: transitions, the ALARM state and the lifecycle events in one transaction.
 builder.Services.AddScoped<AlarmStore>();
