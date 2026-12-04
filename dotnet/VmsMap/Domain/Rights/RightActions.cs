@@ -49,10 +49,11 @@ namespace VmsMap.Domain
     private static readonly IReadOnlyList<string> PartActions =
       [View, Edit, ViewLive, Control, Acknowledge];
 
-    // A container is guarded as a whole. `control` on a floor or a zone is what permits putting it
-    // on guard, and it is deliberately not the same permission as controlling one camera: a
-    // camera endpoint still checks the camera's own id.
-    private static readonly IReadOnlyList<string> ContainerActions = [View, Edit, Control];
+    // A container is watched and guarded as a whole. `view_live` is the read over the devices that
+    // stand in it -- the Control list and the wall cells -- and `control` is the write that puts it
+    // on guard. They stay independent, and `control` on a floor or a zone is deliberately not the
+    // same permission as controlling one camera: a camera endpoint still checks the camera's own id.
+    private static readonly IReadOnlyList<string> ContainerActions = [View, Edit, ViewLive, Control];
 
     public static IReadOnlyList<string> For(NodeKind kind) => kind switch
     {

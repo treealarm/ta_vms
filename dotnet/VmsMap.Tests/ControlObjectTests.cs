@@ -410,6 +410,27 @@ public class ControlObjectTests
   }
 
   [Fact]
+  public async Task AControlGrantAloneDoesNotPutARowInTheList()
+  {
+    // Watching and acting are independent: a caller may hold the write right and still see no
+    // row, because the list itself is a `view_live` read. The demo world grants both for exactly
+    // this reason -- it is not a bug in the list.
+    var f = await CreateAsync();
+    f.Db.RightsModes.Add(new DBRightsMode { id = true, mode = EnforcedMode });
+    f.Db.Rights.Add(new DBRight
+    {
+      object_id = Guid.Parse(f.SiteId),
+      subject = OperatorRole,
+      action = RightActions.Control,
+    });
+    await f.Db.SaveChangesAsync();
+
+    var page = await List(f, f.FloorId, kind: DigitalInputPart, caller: User(OperatorRole));
+
+    Assert.Empty(page.Rows);
+  }
+
+  [Fact]
   public async Task AnEmptySpaceIsAnEmptyPageNotAnError()
   {
     var f = await CreateAsync();

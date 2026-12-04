@@ -120,6 +120,8 @@ def main() -> None:
               or {}).get("rights") or []
     check(any(r.get("objectId") == root["id"] and r.get("action") == "view" for r in rights),
           "view is granted on the map")
+    check(any(r.get("objectId") == root["id"] and r.get("action") == "view_live" for r in rights),
+          "view_live is granted on the map")
     check(any(r.get("objectId") == plan["id"] and r.get("action") == "control" for r in rights),
           "control is granted on the plan")
 

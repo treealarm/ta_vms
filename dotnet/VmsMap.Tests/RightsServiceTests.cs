@@ -240,4 +240,83 @@ public class RightsServiceTests
     await s.Rights.SetModeAsync(RightsMode.Enforced, default);
     Assert.Equal(RightsMode.Enforced, await s.Rights.GetModeAsync(default));
   }
+
+  [Fact]
+  public async Task ControlDoesNotImplyLiveView()
+  {
+    var s = Create();
+    var node = await Node(s.Map, BuildingName);
+    await Grant(s.Db, node, AliceName, RightActions.Control);
+
+    Assert.True(await s.Rights.IsAllowedAsync(
+      node.id!, RightActions.Control, Caller(AliceName), default));
+    Assert.False(await s.Rights.IsAllowedAsync(
+      node.id!, RightActions.ViewLive, Caller(AliceName), default));
+    Assert.False(await s.Rights.IsAllowedAsync(
+      node.id!, RightActions.View, Caller(AliceName), default));
+  }
+
+  [Fact]
+  public async Task AViewLiveGrantOnAnAncestorReachesADeviceThroughItsReferenceReplica()
+  {
+    var s = Create();
+    var building = await Node(s.Map, BuildingName);
+    var floor = await Node(s.Map, FloorName, building.id);
+    // The canonical node stands under its server, where the building cannot be reached; the
+    // reference replica stands on the floor, and the anchor walk goes up from there.
+    var camera = await Node(s.Map, CameraNodeName);
+    var reference = await Node(s.Map, CameraNodeName, floor.id, ownerId: camera.id);
+    await s.Db.DeviceNodes.AddAsync(
+      TestCameras.DeviceNode(TestCameras.One, Guid.Parse(camera.id!)));
+    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    {
+      object_id = Guid.Parse(reference.id!),
+      camera_id = TestCameras.One,
+      is_reference = true,
+    });
+    await s.Db.SaveChangesAsync();
+    await Grant(s.Db, building, OperatorsRole, RightActions.ViewLive);
+
+    var allowed = await rightsAllowed(s, [camera.id!], RightActions.ViewLive, Caller(null, OperatorsRole));
+
+    Assert.Contains(camera.id!, allowed);
+    Assert.False(await s.Rights.IsAllowedAsync(
+      camera.id!, RightActions.Control, Caller(null, OperatorsRole), default));
+  }
+
+  [Fact]
+  public async Task EffectiveRightsNameTheCameraUnderAViewLiveGrantOnAnAncestor()
+  {
+    var s = Create();
+    var building = await Node(s.Map, BuildingName);
+    var floor = await Node(s.Map, FloorName, building.id);
+    var camera = await Node(s.Map, CameraNodeName);
+    var reference = await Node(s.Map, CameraNodeName, floor.id, ownerId: camera.id);
+    await s.Db.DeviceNodes.AddAsync(
+      TestCameras.DeviceNode(TestCameras.One, Guid.Parse(camera.id!)));
+    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    {
+      object_id = Guid.Parse(reference.id!),
+      camera_id = TestCameras.One,
+      is_reference = true,
+    });
+    await s.Db.SaveChangesAsync();
+    await Grant(s.Db, building, OperatorsRole, RightActions.ViewLive);
+
+    var effective = await s.Rights.GetEffectiveAsync(Caller(null, OperatorsRole), default);
+
+    // The wall's scope is built from exactly this: the camera's id under a view_live grant.
+    Assert.Contains(effective, n => n.object_id == camera.id
+      && n.camera_id == TestCameras.One
+      && n.actions.Contains(RightActions.ViewLive));
+  }
+
+  [Fact]
+  public void AContainerOffersBothWatchingAndGuarding()
+  {
+    var actions = RightActions.For(NodeKind.Space);
+
+    Assert.Contains(RightActions.ViewLive, actions);
+    Assert.Contains(RightActions.Control, actions);
+  }
 }

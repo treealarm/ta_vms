@@ -674,8 +674,13 @@ async function grantRight(page, spaceName, action) {
   await openMaps(page, spaceName)
   await page.getByRole('tab', { name: 'Rights', exact: true }).click()
   await page.waitForTimeout(5000)
-  const headers = (await page.locator('thead th').allInnerTexts()).map((text) => text.trim().toLowerCase())
-  const column = headers.indexOf(action.toLowerCase()) - 1
+  // The columns are the actions the server offers for a space, in its order. Reading that table
+  // keeps the script independent of the translated header labels (`view_live` shows as "Live").
+  const table = await api(page, 'GET', '/api/map/rights/actions')
+  const offered = (table.entries || []).find((entry) => entry.nodeKind === 'space')?.actions || []
+  const column = offered.indexOf(action)
+  if (column < 0)
+    throw new Error(`the ${action} right is not offered on a space`)
   const row = page.locator('tbody tr').filter({
     has: page.getByText('user', { exact: true }),
   }).first()
@@ -899,6 +904,7 @@ async function continueWorld(page, only) {
 
   if (run('rights')) {
     await grantRight(page, MAP, 'view')
+    await grantRight(page, MAP, 'view_live')
     await grantRight(page, PLAN, 'control')
     await shot(page, '07-rights-level.png')
   }
