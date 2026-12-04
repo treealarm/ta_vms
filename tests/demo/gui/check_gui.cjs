@@ -67,7 +67,7 @@ async function demoNodes(page) {
       .sort((a, b) => Number(a.name.split('rep')[1]) - Number(b.name.split('rep')[1]))
     const cameraPicture = (await kids(plan1.id)).find((node) => node.cameraId === cam1.cameraId)
 
-    return { relay: pictures[0], cameraPicture, camera: cam1 }
+    return { relay: pictures[0], cameraPicture, camera: cam1, plan: plan1 }
   })
 }
 
@@ -143,10 +143,13 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       if (!check(nodes.relay, 'the world places relay4 on the map')) throw new Error('no picture')
       await openOnMap(page, nodes.relay.id)
       await page.getByText(nodes.relay.name, { exact: true }).first().waitFor({ timeout: 30000 })
+      // The deep link opens the object's Overview, not an alarm list: the workplace's whole point.
+      const overviewTab = page.getByRole('tab', { name: 'Overview', exact: true })
+      check(await overviewTab.count() > 0, 'a node deep link opens the object on its Overview tab')
       const appeared = await guardSwitch(page).waitFor({ timeout: 20000 })
         .then(() => true).catch(() => false)
       const switches = appeared ? await page.locator('[role="switch"]').count() : 0
-      check(switches === 1, 'the map inspector offers one switch for the relay', `${switches} switches`)
+      check(switches === 1, 'the object overview offers one switch for the relay', `${switches} switches`)
       check(await setSwitch(page, false), 'the relay starts off')
       await shot(page, '01-map-relay.png')
 
@@ -163,7 +166,10 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
     try {
       // A camera is guarded from the Control panel (its row's switch), not from the map's
       // inspector, which guards a space or a part.
+      // The old Control page is the workplace's all-objects tab now; the route is a redirect.
       await page.goto(`${BASE}/operator/control`, { waitUntil: 'domcontentloaded' })
+      await page.waitForURL(/\/operator\/map\?.*tab=control/, { timeout: 15000 })
+      check(true, 'the Control route redirects to the workplace all-objects tab')
       const cameraRow = page.locator('[role="button"]').filter({
         has: page.locator('span.MuiListItemText-primary', { hasText: /^cam1$/ }),
       }).first()
@@ -180,8 +186,8 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       const before = await activeAlarms(page)
       check(before === 0, 'nothing is alarming while the contact is open', `${before} active`)
 
-      await page.getByText('Alarms', { exact: true }).first().click()
-      check(await setSwitch(page, true), 'the relay is switched on from the map')
+      // The switch is on the object's own tab; the queue has its own tab beside it.
+      check(await setSwitch(page, true), 'the relay is switched on from the overview')
 
       const deadline = Date.now() + 60000
       let after = before
@@ -192,13 +198,15 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       }
       check(after > before, 'the closed contact raises an alarm', `${before} → ${after} active`)
 
-      // And the operator sees it: the map's list names the sensor's live condition.
+      // And the operator sees it: the Alarms tab names the sensor's live condition.
+      await page.getByRole('tab', { name: 'Alarms', exact: true }).click()
       const listed = await page.getByText(/Sensor · Active/).first()
         .waitFor({ timeout: 30000 }).then(() => true).catch(() => false)
-      check(listed, 'the map lists the alarm as Sensor · Active')
+      check(listed, 'the Alarms tab lists the alarm as Sensor · Active')
       await shot(page, '04-sensor-alarm.png')
 
       // The contact is opened again here, so the checks after this one run on a quiet demo.
+      await page.getByRole('tab', { name: 'Overview', exact: true }).click()
       check(await setSwitch(page, false), 'the relay is switched off, the alarm with it')
     } catch (e) {
       check(false, 'the alarm through the browser', e.message)
@@ -265,7 +273,10 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       await page.getByText(nodes.relay.name, { exact: true }).first().waitFor({ timeout: 30000 })
       check(await setSwitch(page, false), 'the relay is switched off again')
 
+      // The old Control page is the workplace's all-objects tab now; the route is a redirect.
       await page.goto(`${BASE}/operator/control`, { waitUntil: 'domcontentloaded' })
+      await page.waitForURL(/\/operator\/map\?.*tab=control/, { timeout: 15000 })
+      check(true, 'the Control route redirects to the workplace all-objects tab')
       const cameraRow = page.locator('[role="button"]').filter({
         has: page.locator('span.MuiListItemText-primary', { hasText: /^cam1$/ }),
       }).first()
@@ -275,6 +286,42 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       check(await setSwitch(page, false), 'the camera is left off guard')
     } catch (e) {
       check(false, 'putting the demo back', e.message)
+    }
+
+    // ── 6. The workplace's context: a deep link, its restore, the scope and the tree ──
+    try {
+      await page.goto(`${BASE}/operator/map?node=${nodes.plan.id}&tab=alarms&scope=all`,
+        { waitUntil: 'domcontentloaded' })
+      await page.waitForTimeout(3000)
+      const allAlarms = page.getByRole('button', { name: 'All alarms', exact: true })
+      check(await allAlarms.getAttribute('aria-pressed') === 'true',
+        'a deep link opens the tab and the all-alarms mode it names')
+      check(await page.getByText('plan1', { exact: true }).count() > 0,
+        'the deep-linked node is revealed in the tree')
+
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.waitForTimeout(3000)
+      check(page.url().includes('tab=alarms') && page.url().includes('scope=all'),
+        'a reload restores the node, the tab and the scope', page.url())
+      check(await page.getByRole('button', { name: 'All alarms', exact: true })
+        .getAttribute('aria-pressed') === 'true',
+        'the restored page keeps the all-alarms mode')
+
+      await page.getByRole('button', { name: 'This object', exact: true }).click()
+      await page.waitForTimeout(1000)
+      check(!page.url().includes('scope=all'),
+        'choosing the object mode drops the scope parameter', page.url())
+
+      await page.getByRole('button', { name: 'Hide the object tree' }).click()
+      await page.waitForTimeout(500)
+      check(await page.getByPlaceholder('Search objects').count() === 0,
+        'the collapsed tree hides its search')
+      await page.getByRole('button', { name: 'Show the object tree' }).click()
+      await page.waitForTimeout(500)
+      check(await page.getByPlaceholder('Search objects').count() === 1,
+        'the tree expands again with the object still selected')
+    } catch (e) {
+      check(false, 'the workplace context', e.message)
     }
   } finally {
     await browser.close()

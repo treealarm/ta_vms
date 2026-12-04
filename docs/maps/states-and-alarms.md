@@ -149,3 +149,30 @@ left open by a crash.
 - Accepting is offered wherever an alarm is met — the list's row, the node's panel (a camera shows
   its sensors' alarms too) and an alarm event's details — as the same labelled control, with the
   same explanation of a refusal.
+
+### The operator's object context
+
+The operator's workplace reads one object's area instead of the whole map, and the area is the
+same for the alarm list, the states table and "accept the zone":
+
+- **The area** is the node, its parent-only descendants, every device family (a camera with all its
+  parts) of a device node or of a node a replica draws, and — when devices are asked for — the
+  device families of the cameras whose **reference** replica stands inside it. The owner edge is
+  not walked downwards: a replica is not a child, and counting it would list one device twice.
+  `ContextScopeQuery` is that area as a parameterized SQL fragment, composed into the read rather
+  than materialized into ids.
+- **Rights run before the page is cut.** `GetAlarms` with `object_id` and `GetContextStates` apply
+  the caller's visible set inside the query, before the keyset predicate and the limit, so a short
+  page means the accessible part is short — never that hidden rows happened to come first.
+  `has_more` and the cursor describe accessible rows; the cursor carries the last permitted row.
+- **The states table is keyed by the canonical node.** A row is `COALESCE(owner_id, id)`, ordered by
+  `(lower(name), id)`; the cursor carries the same normalized `lower(name)` the server returned in
+  `next`, because comparing a raw name with a sorted lower name skips rows on mixed case. A row
+  without a stored state is still listed — the table is an inventory.
+- **Aggregates show only what the caller may reach.** An empty context table, an empty queue or the
+  header's counter mean "no accessible data", not "nothing exists". The header counts the loaded,
+  permitted open alarms and marks the count with `+` while another page exists; it never claims a
+  total.
+- **The context tabs do not hide on a container's right.** States and Alarms are part of the
+  workplace for the node kinds that can carry them; if the caller may see only some children, the
+  server answers with those and the empty state says that available data is empty.

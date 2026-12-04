@@ -55,6 +55,23 @@ export function OperatorStateProvider({
     if (nodeId && !markers[nodeId]) void dispatch(loadNodes([nodeId]))
   }, [nodeId, markers, dispatch])
 
+  // The first node of a deep link is unfolded in the tree, the way a search result is: the tree is
+  // how the operator sees where the object stands. A node picked in the tree needs no reveal.
+  const revealedInitial = useRef(false)
+  useEffect(() => {
+    if (revealedInitial.current || !nodeId) return
+    revealedInitial.current = true
+    void (async () => {
+      const { ancestors } = await dispatch(revealNodePath(nodeId)).unwrap()
+      if (ancestors.length === 0) return
+      setExpanded((previous) => {
+        const next = new Set(previous)
+        for (const ancestor of ancestors) next.add(ancestor.id)
+        return next
+      })
+    })()
+  }, [nodeId, dispatch])
+
   // The tab stays across a node switch when the new node offers it; otherwise the first tab of
   // the new node opens. A tab that depends on a capability waits for the read rather than
   // resetting a deep link that is about to prove valid.

@@ -154,13 +154,17 @@ Cost one run each when this was written:
 
 The demo's own elements, driven as an operator would:
 
-- the world's own `relay4 rep1` on `map1`, switched on and off from the map inspector;
-- the camera put on guard from the Control panel: the closed sensor adds an alarm row the map lists;
+- the world's own `relay4 rep1` on `map1`, switched on and off from the object's Overview tab;
+- the camera put on guard from the Control route (which redirects into the workplace's all-objects
+  tab): the closed sensor adds an alarm row the Alarms tab lists;
 - a part picked from the palette (`Admin → Maps → Devices`) arms the click, and the click on empty
   map places a replica the server names;
 - the camera's rear panel reached from the map: one element per bound part, all five of them;
 - the demo put back at the end: relay off, camera off guard.
 
-Deep links are the way in: `/operator/map?node=<id>` opens the map on that node, and the journal
-uses the same one. Read the ids at runtime (`demoNodes`), never from a constant — a space's id is
-the server's and a camera's picture is made anew on every install.
+Deep links are the way in: `/operator/map?node=<id>` opens the object on its Overview tab, and the
+journal uses the same one. Read the ids at runtime (`demoNodes`), never from a constant — a space's
+id is the server's and a camera's picture is made anew on every install. The tabs are MUI
+`role="tab"` elements with exact names (`Overview`, `Map`, `States`, `Alarms`, `Control`); the
+object's switches live on its own tab, so a check that needs a switch returns to Overview before it
+reaches for one.

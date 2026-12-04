@@ -112,6 +112,14 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 - No write path is added. The actions are the commands that already write — the camera flag, the
   sensor's `SetDeviceArmMode`, the relay's state.
 
+**The panel is a tab of the object workplace.** The operator's navigation has no Control page of its
+own: choosing a space or another armable container opens its Control tab — the same server-side
+list, scoped to that container, with the container's own guard above the rows — and the tab's
+"All objects" mode is the page the old route showed. A camera and a part have no Control tab: a
+camera is armed from its live card and a relay switched from its own card or its Overview, which is
+where the control belongs (next to what it acts on). `/operator/control` is a redirect into the
+all-objects mode, kept because it is a deep link; the list and its keyset contract are unchanged.
+
 **One object by any of its nodes.** `GET api/control/objects/{objectId}` answers the same row for a
 canonical node or a replica of it, resolving the replica through `objects.owner_id`. The operator
 map's inspector uses it, so selecting a sensor or a relay — a picture, a diagram region, or the node

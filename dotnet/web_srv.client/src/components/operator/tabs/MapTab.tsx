@@ -83,13 +83,21 @@ export default function MapTab() {
 
   // A stored space that no longer exists falls back to the first root, and is remembered as such.
   useEffect(() => {
+    // Opening the stored (or first) space is the tab's own start; a mnemoscheme the operator has
+    // just opened is a canvas too, and this must not replace it and clear the diagram id.
+    if (mapView.diagramId) return
     if (space?.id && space.id !== mapView.spaceId) mapView.openSpace(space.id)
-  }, [space?.id, mapView])
+  }, [space?.id, mapView, mapView.diagramId])
 
   // A space or a diagram selected in the tree opens its own canvas on this tab; a camera or a
   // figure is brought into view where it is drawn.
   useEffect(() => {
     if (!marker) return
+
+    // A mnemoscheme is the canvas while it is open: picking a node in it must not replace it with
+    // the space that node stands in. A space chosen in the tree is a different canvas, and opening
+    // it does close the diagram (the provider's own `openSpace`).
+    if (mapView.diagramId && marker.nodeKind !== 'space') return
 
     if (marker.nodeKind === 'diagram') {
       if (mapView.diagramId !== marker.id) mapView.openDiagram(marker.id)
