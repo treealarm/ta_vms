@@ -9,7 +9,7 @@ import { errorText } from '../../../api/requestJson'
 import type { MapAlarm } from '../../../dto/mapDtos'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import {
-  contextAlarmsKey, loadContextAlarms, nextContextAlarmsGeneration,
+  contextAlarmsInvalidated, contextAlarmsKey, loadContextAlarms, nextContextAlarmsGeneration,
 } from '../../../store/contextAlarmsSlice'
 import { loadAlarms } from '../../../store/alarmsSlice'
 import { alarmSections } from '../../alarms/alarmSections'
@@ -33,6 +33,7 @@ export default function AlarmsTab() {
 
   const key = contextAlarmsKey(scope === 'all' ? null : nodeId, scope)
   const page = useAppSelector((s) => s.contextAlarms.pages[key])
+  const revision = useAppSelector((s) => s.contextAlarms.revision)
 
   const [alarmDialog, setAlarmDialog] = useState<MapAlarm | null>(null)
   const [zoneDialog, setZoneDialog] = useState<ZoneDialogState | null>(null)
@@ -53,7 +54,7 @@ export default function AlarmsTab() {
   }
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load() }, [dispatch, key, nodeId, scope])
+  useEffect(() => { load() }, [dispatch, key, nodeId, scope, revision])
 
   const rows = [...(page?.open ?? []), ...(page?.closed ?? [])]
   const sections = alarmSections(rows, {
@@ -105,7 +106,9 @@ export default function AlarmsTab() {
       })
       setZoneDialog(null)
       void dispatch(loadAlarms({}))
-      load()
+      // The acknowledgement names no rows, only counts: every queue reloads its area, not just
+      // the page this dialog was opened from.
+      dispatch(contextAlarmsInvalidated())
     } catch (e) {
       setNotice({ severity: 'error', text: errorText(e) })
     } finally {

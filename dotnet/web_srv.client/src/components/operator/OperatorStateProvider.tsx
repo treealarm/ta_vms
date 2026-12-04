@@ -9,6 +9,7 @@ import {
   buildOperatorSearch,
   parseOperatorRoute,
   readLastNode,
+  routeChanges,
   scopeApplies,
   writeLastNode,
   type OperatorTab,
@@ -110,10 +111,13 @@ export function OperatorStateProvider({
   useEffect(() => {
     if (written.current === incoming) return
 
-    const route = parseOperatorRoute(new URLSearchParams(incoming))
-    if (route.node && route.node !== nodeId) setNodeId(route.node)
-    if (route.tab) setTabState(route.tab)
-    if (route.scope === 'all') setScope('all')
+    const changes = routeChanges(
+      parseOperatorRoute(new URLSearchParams(incoming)),
+      { node: nodeId, tab },
+    )
+    if (changes.node) setNodeId(changes.node)
+    if (changes.tab) setTabState(changes.tab)
+    if (changes.scope) setScope(changes.scope)
     // The node and tab the effect reads are deliberately not dependencies: only an outside change
     // of the URL should re-apply it.
     // eslint-disable-next-line react-hooks/exhaustive-deps

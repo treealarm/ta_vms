@@ -31,9 +31,16 @@ type LoadArgs = {
   generation: number
 }
 
-export type ContextAlarmsState = { pages: Record<string, ContextAlarmsPage> }
+export type ContextAlarmsState = {
+  pages: Record<string, ContextAlarmsPage>
+  /**
+   * Bumped when a change reached the queue without naming the rows it touched. Consumers reload
+   * the area they show; a page nobody shows is reloaded when it mounts.
+   */
+  revision: number
+}
 
-const initialState: ContextAlarmsState = { pages: {} }
+const initialState: ContextAlarmsState = { pages: {}, revision: 0 }
 
 const emptyPage = (): ContextAlarmsPage => ({
   open: [],
@@ -104,7 +111,17 @@ function placeAlarm(page: ContextAlarmsPage, alarm: MapAlarm) {
 const contextAlarmsSlice = createSlice({
   name: 'contextAlarms',
   initialState,
-  reducers: {},
+  reducers: {
+    /**
+     * A zone acknowledgement answers with counts, not rows, so no cached page can be patched in
+     * place: bumping the revision makes every mounted queue reload, and any other page reloads
+     * when the operator opens it. The pages themselves are kept — an acknowledgement does not
+     * remove an alarm from the queue, it only changes what may be done with it.
+     */
+    contextAlarmsInvalidated: (state) => {
+      state.revision += 1
+    },
+  },
   extraReducers: (builder) => {
     builder
       .addCase(loadContextAlarms.pending, (state, action) => {
@@ -154,5 +171,7 @@ const contextAlarmsSlice = createSlice({
       })
   },
 })
+
+export const { contextAlarmsInvalidated } = contextAlarmsSlice.actions
 
 export default contextAlarmsSlice.reducer

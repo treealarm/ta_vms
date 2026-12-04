@@ -38,6 +38,32 @@ export function parseOperatorRoute(params: URLSearchParams): OperatorRoute {
   return { node, tab, scope }
 }
 
+/** The state an externally changed URL asks the workplace to take. */
+export type OperatorRouteChanges = {
+  node?: string
+  tab?: OperatorTab
+  scope?: ScopeMode
+}
+
+/**
+ * What a URL changed from outside the workplace asks of the current state. `node` and `tab` are
+ * deep-link targets: an absent one leaves the operator's current choice alone. `scope` is a mode,
+ * not a target — an absent `scope` beside a tab that has two modes means the context mode — so a
+ * deep link can leave "All" as well as enter it.
+ */
+export function routeChanges(
+  route: OperatorRoute,
+  current: { node: string | null; tab: OperatorTab },
+): OperatorRouteChanges {
+  const changes: OperatorRouteChanges = {}
+  if (route.node && route.node !== current.node) changes.node = route.node
+  if (route.tab && route.tab !== current.tab) changes.tab = route.tab
+
+  const tab = route.tab ?? current.tab
+  if (scopeApplies(tab)) changes.scope = route.scope === 'all' ? 'all' : 'context'
+  return changes
+}
+
 export function buildOperatorSearch(route: OperatorRoute): URLSearchParams {
   const params = new URLSearchParams()
   if (route.node) params.set('node', route.node)

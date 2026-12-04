@@ -32,6 +32,8 @@ export default function OperatorNodeHeader() {
 
   const key = contextAlarmsKey(nodeId, 'context')
   const counter = useAppSelector((s) => s.contextAlarms.pages[key])
+  // A zone acknowledgement names no rows, so the counter reloads rather than patching its page.
+  const revision = useAppSelector((s) => s.contextAlarms.revision)
   const deviceDiagram = useDeviceDiagramLink(marker)
   const tabs = tabsForNode(marker?.nodeKind, capabilities)
   const hasMapTab = tabs.some((candidate) => candidate.key === 'map')
@@ -49,7 +51,7 @@ export default function OperatorNodeHeader() {
     void load()
     const timer = window.setInterval(() => void load(), COUNTER_POLL_MS)
     return () => window.clearInterval(timer)
-  }, [dispatch, key, nodeId])
+  }, [dispatch, key, nodeId, revision])
 
   if (!nodeId) return null
 

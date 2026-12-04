@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOperatorSearch, parseOperatorRoute } from './operatorRoute'
+import { buildOperatorSearch, parseOperatorRoute, routeChanges } from './operatorRoute'
 
 const routeOf = (search: string) => new URLSearchParams(search)
 
@@ -38,5 +38,35 @@ describe('operator route', () => {
   it('round-trips what it builds', () => {
     const built = buildOperatorSearch({ node: 'camera', tab: 'states', scope: null })
     expect(parseOperatorRoute(built)).toEqual({ node: 'camera', tab: 'states', scope: null })
+  })
+})
+
+describe('an externally changed URL', () => {
+  const current = { node: 'floor', tab: 'alarms' as const }
+
+  it('enters and leaves the all mode, not only enters it', () => {
+    expect(routeChanges(parseOperatorRoute(routeOf('?node=floor&tab=alarms&scope=all')), current))
+      .toEqual({ scope: 'all' })
+    expect(routeChanges(parseOperatorRoute(routeOf('?node=floor&tab=alarms')), current))
+      .toEqual({ scope: 'context' })
+  })
+
+  it('leaves the current tab alone when the URL names no tab', () => {
+    expect(routeChanges(parseOperatorRoute(routeOf('?node=floor')), current))
+      .toEqual({ scope: 'context' })
+  })
+
+  it('takes a deep-linked node and tab', () => {
+    expect(routeChanges(
+      parseOperatorRoute(routeOf('?node=floor&tab=states')),
+      { node: 'building', tab: 'overview' },
+    )).toEqual({ node: 'floor', tab: 'states' })
+  })
+
+  it('gives a tab with no two modes no scope', () => {
+    expect(routeChanges(
+      parseOperatorRoute(routeOf('?node=floor&tab=overview&scope=all')),
+      current,
+    )).toEqual({ tab: 'overview' })
   })
 })

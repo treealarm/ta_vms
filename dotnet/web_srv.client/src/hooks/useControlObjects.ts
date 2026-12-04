@@ -29,6 +29,10 @@ export type ControlObjectsState = {
  * The server-side control list of one area. Everything the page shows — filter, visibility,
  * arming — is VmsMap's; this hook only keeps the loaded pages, the cursors that produced them and
  * one poll that keeps a relay's reported state from going stale.
+ *
+ * The rows carry the area they were read for: a switch of space or kind shows the new area's load,
+ * not the previous area's rows, so an action is never offered against an object of the area the
+ * operator has just left.
  */
 export function useControlObjects({ spaceId, kind }: ControlObjectsParams): ControlObjectsState {
   const [rows, setRows] = useState<ControlObjectDto[]>([])
@@ -37,9 +41,17 @@ export function useControlObjects({ spaceId, kind }: ControlObjectsParams): Cont
   const [next, setNext] = useState<ControlObjectCursorDto | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The area the rows above were read for; rows of another area are never shown under this one.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null)
+
+  const requestKey = `${spaceId ?? ''}|${kind ?? ''}`
+  const current = loadedKey === requestKey
 
   // A page that answers after the area changed belongs to the old area and is dropped.
   const generation = useRef(0)
+  // Set the moment an operation starts, not when React renders: the poll reads it between a
+  // click and the render that would otherwise carry a stale `loading`.
+  const inFlight = useRef(false)
 
   const fetchPage = useCallback(
     (cursor: ControlObjectCursorDto | null) =>
@@ -48,7 +60,9 @@ export function useControlObjects({ spaceId, kind }: ControlObjectsParams): Cont
   )
 
   const loadFirst = useCallback(async () => {
+    const key = requestKey
     const request = ++generation.current
+    inFlight.current = true
     setLoading(true)
     setError(null)
     try {
@@ -57,23 +71,36 @@ export function useControlObjects({ spaceId, kind }: ControlObjectsParams): Cont
       setRows(page.objects)
       setCursors([null])
       setNext(page.next ?? null)
+      setLoadedKey(key)
     } catch (e) {
       if (request !== generation.current) return
       setRows([])
+      setCursors([null])
       setNext(null)
+      setLoadedKey(key)
       setError(errorText(e))
     } finally {
-      if (request === generation.current) setLoading(false)
+      if (request === generation.current) {
+        inFlight.current = false
+        setLoading(false)
+      }
     }
-  }, [fetchPage])
+  }, [fetchPage, requestKey])
 
   useEffect(() => {
     void loadFirst()
   }, [loadFirst])
 
   const reload = useCallback(async (silent = false) => {
+    // The first page of this area is still arriving; that load owns the list.
+    if (!current) return
+    // The poll must not cancel a page a reader is waiting for.
+    if (silent && inFlight.current) return
+
+    const key = requestKey
     const request = ++generation.current
     if (!silent) {
+      inFlight.current = true
       setLoading(true)
       setError(null)
     }
@@ -90,12 +117,16 @@ export function useControlObjects({ spaceId, kind }: ControlObjectsParams): Cont
       setRows(collected)
       setNext(lastNext)
       setCursors(lastNext ? cursors : [null])
+      setLoadedKey(key)
     } catch (e) {
       if (request === generation.current && !silent) setError(errorText(e))
     } finally {
-      if (request === generation.current && !silent) setLoading(false)
+      if (request === generation.current && !silent) {
+        inFlight.current = false
+        setLoading(false)
+      }
     }
-  }, [cursors, fetchPage])
+  }, [cursors, fetchPage, requestKey, current])
 
   const reloadRef = useRef(reload)
   useEffect(() => { reloadRef.current = reload }, [reload])
@@ -105,22 +136,33 @@ export function useControlObjects({ spaceId, kind }: ControlObjectsParams): Cont
   }, [])
 
   const more = useCallback(async () => {
-    if (!next || loading) return
+    if (!current || !next || inFlight.current) return
     const request = ++generation.current
+    inFlight.current = true
     setLoading(true)
     setError(null)
     try {
       const page = await fetchPage(next)
       if (request !== generation.current) return
-      setRows((current) => [...current, ...page.objects])
+      setRows((loaded) => [...loaded, ...page.objects])
       setNext(page.next ?? null)
-      setCursors((current) => [...current, next])
+      setCursors((loaded) => [...loaded, next])
     } catch (e) {
       if (request === generation.current) setError(errorText(e))
     } finally {
-      if (request === generation.current) setLoading(false)
+      if (request === generation.current) {
+        inFlight.current = false
+        setLoading(false)
+      }
     }
-  }, [fetchPage, loading, next])
+  }, [current, next, fetchPage])
 
-  return { rows, loading, error, hasMore: !!next, more, reload }
+  return {
+    rows: current ? rows : [],
+    loading: loading || !current,
+    error: current ? error : null,
+    hasMore: current && !!next,
+    more,
+    reload,
+  }
 }
