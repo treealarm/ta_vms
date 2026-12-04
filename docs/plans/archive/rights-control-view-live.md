@@ -315,3 +315,6 @@ reference-размещения: две на `space/building`, три на `space
 - Чистая демо-база обязательна: снимок поверх пережившей очистку стены давал ложные «пробелы»
   (`monitor`, `device_diagram`, `device_object_settings`); после чистой переустановки демо
   сравнение зелёное.
+- По ревью (P2) тест стены усилен: фейковый `IRightsService` запоминает запрошенное действие,
+  тесты проверяют именно `view_live`, а отдельная проверка утверждает
+  `[RequiresRight(view_live, Source = Action)]` на `MonitorController.List`.
