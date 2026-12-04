@@ -280,3 +280,23 @@ reference-размещения: две на `space/building`, три на `space
 - `view_live` на карте — самое широкое право в демо; это осознанно («оператор видит мир»). Если
   понадобится узкий сценарий, право можно выдать на `space/building`, но тогда стена покажет две
   камеры этажа, а не пять.
+
+## Результат проверки (2026-12-04)
+
+- Весь solution: VmsMap 641, web_srv 42, VmsCfg 83, VmsOnvif 60, VmsPtzTrackingSingleton 99,
+  VmsSingleton 38, VmsAnalyticsSingleton 28, VmsFs 18, VmsOnvifActors 8 — падений нет.
+- Живой стенд: dev-стек с `DEMO_CONFIG=umd-datacenter` и OnvifSim `--world maryland`, вход
+  `operator1` с единственной ролью `user`.
+  - Пульт по `plan1`: 8 строк (cam1, cam2, четыре реле, два входа), у всех `canControl: true`.
+  - Пульт по карте/All: 11 строк; cam3, cam4, cam5 видны, но `canControl: false` — запись
+    осталась на этаже.
+  - Стена `UMD DC`: пять камер в слотах 0, 1, 3, 4, 6; в браузере — пять `<video>`, четыре
+    пустые ячейки.
+  - Обратная проверка: отзыв `view_live` у `user` на карте опустошил пульт (0 строк) и стену
+    (0 камер), а `POST .../relay-outputs/lamp/state` с одним `control` ответил 200; право
+    возвращено, пульт снова 8 строк.
+  - Admin → Rights: у пространства колонки `View / Edit / Live / Control`; у `user` на map1
+    отмечены `View` и `Live`.
+- GUI-паритет `build_world.cjs` целиком не прогонялся: он требует отдельного инстанса без
+  `DEMO_CONFIG`, а стенд был занят демо. Оба скрипта прошли синтаксическую проверку, а изменённый
+  путь `grantRight` (колонка `Live`) проверен в Admin → Rights вживую.
