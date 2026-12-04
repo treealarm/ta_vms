@@ -108,7 +108,8 @@
       "live": "Live",
       "map": "Karte",
       "eventsArchive": "Ereignisse & Archiv"
-    }
+    },
+    "objects": "Objekte"
   },
   "auth": {
     "title": "Anmelden",
@@ -1896,5 +1897,46 @@
     "acknowledgeAll": "Alle quittieren",
     "acknowledgeAccepted": "{{count}} angenommen",
     "acknowledgeRejected": "{{count}} unverändert geblieben"
+  },
+  "operator": {
+    "tab": {
+      "overview": "Übersicht",
+      "map": "Karte",
+      "diagram": "Schema",
+      "states": "Zustände",
+      "alarms": "Alarme"
+    },
+    "header": {
+      "openAlarms": "Offen: {{count}}",
+      "openAlarmsHint": "Geladene zugängliche offene Alarme; + bedeutet weitere Seiten",
+      "clear": "Auswahl aufheben"
+    },
+    "noSelection": "Wählen Sie ein Objekt im Baum.",
+    "tree": {
+      "search": "Objekte suchen",
+      "searchEmpty": "Nichts gefunden",
+      "expand": "Objektbaum einblenden",
+      "collapse": "Objektbaum ausblenden"
+    },
+    "overview": {
+      "openAlarms": "Alle Alarme",
+      "openStates": "Alle Zustände",
+      "moreAlarms": "{{count}} Alarme – Liste öffnen"
+    },
+    "states": {
+      "context": "Dieses Objekt",
+      "checked": "Markiert ({{count}})",
+      "empty": "Keine zugänglichen Zustände im Kontext dieses Objekts.",
+      "loaded": "{{count}} geladen"
+    },
+    "alarms": {
+      "context": "Dieses Objekt",
+      "all": "Alle Alarme",
+      "empty": "Keine zugänglichen Alarme.",
+      "contextEmptyHint": "Im Kontext dieses Objekts sind keine Alarme zugänglich; die gesamte Warteschlange kann welche enthalten."
+    },
+    "quick": {
+      "overview": "Übersicht"
+    }
   }
 }

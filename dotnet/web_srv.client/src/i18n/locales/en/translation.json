@@ -108,7 +108,8 @@
       "live": "Live",
       "map": "Map",
       "eventsArchive": "Events & archive"
-    }
+    },
+    "objects": "Objects"
   },
   "auth": {
     "title": "Sign in",
@@ -1896,5 +1897,46 @@
     "acknowledgeAll": "Acknowledge all",
     "acknowledgeAccepted": "Accepted {{count}}",
     "acknowledgeRejected": "{{count}} left as they were"
+  },
+  "operator": {
+    "tab": {
+      "overview": "Overview",
+      "map": "Map",
+      "diagram": "Diagram",
+      "states": "States",
+      "alarms": "Alarms"
+    },
+    "header": {
+      "openAlarms": "Open: {{count}}",
+      "openAlarmsHint": "Loaded open alarms this caller may see; + means more pages",
+      "clear": "Clear selection"
+    },
+    "noSelection": "Select an object in the tree.",
+    "tree": {
+      "search": "Search objects",
+      "searchEmpty": "Nothing found",
+      "expand": "Show the object tree",
+      "collapse": "Hide the object tree"
+    },
+    "overview": {
+      "openAlarms": "All alarms",
+      "openStates": "All states",
+      "moreAlarms": "{{count}} alarms — open the list"
+    },
+    "states": {
+      "context": "This object",
+      "checked": "Checked ({{count}})",
+      "empty": "No accessible states in this object's context.",
+      "loaded": "{{count}} loaded"
+    },
+    "alarms": {
+      "context": "This object",
+      "all": "All alarms",
+      "empty": "No accessible alarms.",
+      "contextEmptyHint": "No accessible alarms in this object's context; the whole queue may still have some."
+    },
+    "quick": {
+      "overview": "Overview"
+    }
   }
 }

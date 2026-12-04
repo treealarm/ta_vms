@@ -53,7 +53,7 @@ describe('navigation groups', () => {
 
   it('gives every static operator page a group and lists it once', () => {
     const slugs = slugsOf(OPERATOR_STATIC_NAV_GROUPS)
-    expect(slugs).toEqual(['map', 'control', 'events', 'object-findings', 'gaps'])
+    expect(slugs).toEqual(['map', 'events', 'object-findings', 'gaps'])
     expect(new Set(slugs).size).toBe(slugs.length)
     expect(OPERATOR_STATIC_NAV_GROUPS).toHaveLength(2)
   })
@@ -82,7 +82,7 @@ describe('operator tree', () => {
 
   it('hangs the walls and the investigation boards under Live', () => {
     const groups = operatorNavGroups([wallOne, wallTwo], [boardOne])
-    expect(groups.map((group) => group.key)).toEqual(['live', 'map', 'events-archive'])
+    expect(groups.map((group) => group.key)).toEqual(['live', 'objects', 'events-archive'])
 
     const live = groups[0]
     const leaves = leavesOf(live.items)
@@ -147,6 +147,8 @@ describe('selection helpers', () => {
     expect(operatorSelectedKey('investigations', monitors, null)).toBe(monitorKey('b1'))
     expect(operatorSelectedKey('investigations', [wallMonitor('w1')], null)).toBe('investigations')
     expect(operatorSelectedKey('events', monitors, null)).toBe(slugKey('events'))
+    // The Control page has no navigation item; it selects the Objects group.
+    expect(operatorSelectedKey('control', monitors, null)).toBe(slugKey('map'))
   })
 
   it('opens only the branches on the way to the selection', () => {

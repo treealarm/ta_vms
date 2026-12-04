@@ -12,7 +12,7 @@ import ArchiveGapsTab from './ArchiveGapsTab'
 import SimulationFab from './SimulationFab'
 import LogToggleButton from './LogToggleButton'
 import ForensicSearchTab from './ForensicSearchTab'
-import MapsOperatorPanel from './maps/MapsOperatorPanel'
+import OperatorWorkplace from './operator/OperatorWorkplace'
 import ControlPanel from './control/ControlPanel'
 
 export default function OperatorView() {
@@ -46,7 +46,7 @@ export default function OperatorView() {
               path="map"
               element={(
                 <Box sx={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                  <MapsOperatorPanel />
+                  <OperatorWorkplace />
                 </Box>
               )}
             />

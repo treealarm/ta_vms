@@ -103,16 +103,14 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
   pageGroup('system', 'deployment', 'nav.deployment', '/admin'),
 ]
 
-/** The operator's groups that are plain pages; the Live group is built from the monitor list. */
+/**
+ * The operator's plain pages. The map lives under the Objects group — the object tree picks the
+ * context and the map is one of its tabs — so the group is a page of its own and its slug stays
+ * `map`: deep links already point there. `control` has no navigation item; `/operator/control`
+ * remains a route of its own until the Control tab absorbs it.
+ */
 export const OPERATOR_STATIC_NAV_GROUPS: NavGroup[] = [
-  {
-    key: 'map',
-    titleKey: 'nav.groups.map',
-    items: [
-      leaf('map', 'nav.map', '/operator'),
-      leaf('control', 'nav.control', '/operator'),
-    ],
-  },
+  pageGroup('objects', 'map', 'nav.objects', '/operator'),
   {
     key: 'events-archive',
     titleKey: 'nav.groups.eventsArchive',
@@ -182,6 +180,8 @@ export function operatorSelectedKey(
   monitors: readonly { monitorId: string; kind: 'wall' | 'investigation' }[],
   requestedMonitorId: string | null,
 ): string {
+  // The Control page has no navigation item; it lives under the Objects group's slug.
+  if (route === 'control') return slugKey('map')
   if (route === 'monitors') {
     const wallId = resolveMonitorId(
       monitors.filter((monitor) => monitor.kind === 'wall'),

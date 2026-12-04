@@ -108,7 +108,8 @@
       "live": "实时",
       "map": "地图",
       "eventsArchive": "事件与存档"
-    }
+    },
+    "objects": "对象"
   },
   "auth": {
     "title": "登录",
@@ -1889,5 +1890,46 @@
     "acknowledgeAll": "全部确认",
     "acknowledgeAccepted": "已确认 {{count}} 个",
     "acknowledgeRejected": "{{count}} 个未改变"
+  },
+  "operator": {
+    "tab": {
+      "overview": "概览",
+      "map": "地图",
+      "diagram": "图",
+      "states": "状态",
+      "alarms": "报警"
+    },
+    "header": {
+      "openAlarms": "未处理：{{count}}",
+      "openAlarmsHint": "已加载且可访问的未处理报警；+ 表示还有更多页",
+      "clear": "取消选择"
+    },
+    "noSelection": "请在树中选择一个对象。",
+    "tree": {
+      "search": "搜索对象",
+      "searchEmpty": "未找到",
+      "expand": "显示对象树",
+      "collapse": "隐藏对象树"
+    },
+    "overview": {
+      "openAlarms": "全部报警",
+      "openStates": "全部状态",
+      "moreAlarms": "{{count}} 条报警——打开列表"
+    },
+    "states": {
+      "context": "该对象",
+      "checked": "已勾选（{{count}}）",
+      "empty": "该对象的上下文中没有可访问的状态。",
+      "loaded": "已加载 {{count}} 条"
+    },
+    "alarms": {
+      "context": "该对象",
+      "all": "全部报警",
+      "empty": "没有可访问的报警。",
+      "contextEmptyHint": "该对象的上下文中没有可访问的报警；完整队列中可能仍有。"
+    },
+    "quick": {
+      "overview": "概览"
+    }
   }
 }

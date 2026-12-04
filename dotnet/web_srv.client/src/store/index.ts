@@ -21,6 +21,8 @@ import objectsReducer from './objectsSlice'
 import statesReducer from './statesSlice'
 import eventsReducer from './eventsSlice'
 import alarmsReducer from './alarmsSlice'
+import contextStatesReducer from './contextStatesSlice'
+import contextAlarmsReducer from './contextAlarmsSlice'
 import levelsReducer from './levelsSlice'
 import searchReducer from './searchSlice'
 import tracksReducer from './tracksSlice'
@@ -51,6 +53,8 @@ export const store = configureStore({
     states: statesReducer,
     events: eventsReducer,
     alarms: alarmsReducer,
+    contextStates: contextStatesReducer,
+    contextAlarms: contextAlarmsReducer,
     levels: levelsReducer,
     search: searchReducer,
     tracks: tracksReducer,

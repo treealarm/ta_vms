@@ -523,4 +523,47 @@ export type MapGetAlarmsRequest = {
   openAfter?: MapAlarmCursor
   closedAfter?: MapAlarmCursor
   closedWindowMinutes?: number
+  /** The node whose context the page describes; empty keeps the whole visible queue. */
+  objectId?: string
+  includeDescendants?: boolean
+  includeDevices?: boolean
+}
+
+/** A keyset position in the context table: the last row's normalized lower(name) and its id. */
+export type MapStateCursor = { afterName?: string; afterId?: string }
+
+/** One row of the context table; `id` is the canonical node, never a replica of one. */
+export type MapContextStateRow = {
+  id?: string
+  name?: string
+  nodeKind?: MapNodeKind
+  states?: string[]
+  timestamp?: string
+  version?: number
+  alarm?: boolean
+  childrenAlarms?: number
+  /** Set only on a device part: its device's last manifest no longer lists it. */
+  present?: boolean
+}
+
+export type MapContextStateList = {
+  items?: MapContextStateRow[]
+  hasMore?: boolean
+  next?: MapStateCursor
+}
+
+export type MapContextStateRequest = {
+  objectId: string
+  includeDescendants?: boolean
+  includeDevices?: boolean
+  pageSize?: number
+  after?: MapStateCursor
+}
+
+/** What this caller may do with one node, from the map's geometry, its arming and its rights. */
+export type MapNodeCapabilities = {
+  canLocate?: boolean
+  armable?: boolean
+  canViewLive?: boolean
+  canControl?: boolean
 }

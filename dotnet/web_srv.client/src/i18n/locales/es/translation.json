@@ -108,7 +108,8 @@
       "live": "En vivo",
       "map": "Mapa",
       "eventsArchive": "Eventos y archivo"
-    }
+    },
+    "objects": "Objetos"
   },
   "auth": {
     "title": "Iniciar sesión",
@@ -1896,5 +1897,46 @@
     "acknowledgeAll": "Aceptar todas",
     "acknowledgeAccepted": "Aceptadas {{count}}",
     "acknowledgeRejected": "{{count}} sin cambio"
+  },
+  "operator": {
+    "tab": {
+      "overview": "Resumen",
+      "map": "Mapa",
+      "diagram": "Esquema",
+      "states": "Estados",
+      "alarms": "Alarmas"
+    },
+    "header": {
+      "openAlarms": "Abiertas: {{count}}",
+      "openAlarmsHint": "Alarmas abiertas cargadas y accesibles; + indica más páginas",
+      "clear": "Quitar selección"
+    },
+    "noSelection": "Seleccione un objeto en el árbol.",
+    "tree": {
+      "search": "Buscar objetos",
+      "searchEmpty": "Nada encontrado",
+      "expand": "Mostrar el árbol de objetos",
+      "collapse": "Ocultar el árbol de objetos"
+    },
+    "overview": {
+      "openAlarms": "Todas las alarmas",
+      "openStates": "Todos los estados",
+      "moreAlarms": "{{count}} alarmas: abrir la lista"
+    },
+    "states": {
+      "context": "Este objeto",
+      "checked": "Marcados ({{count}})",
+      "empty": "No hay estados accesibles en el contexto de este objeto.",
+      "loaded": "{{count}} cargados"
+    },
+    "alarms": {
+      "context": "Este objeto",
+      "all": "Todas las alarmas",
+      "empty": "No hay alarmas accesibles.",
+      "contextEmptyHint": "No hay alarmas accesibles en el contexto de este objeto; la cola completa puede tenerlas."
+    },
+    "quick": {
+      "overview": "Resumen"
+    }
   }
 }

@@ -4,8 +4,10 @@
 > Ветка — на этап, от `master`. Уточняет группировку навигации оператора из
 > [`archive/ux-p1-audit.md`](archive/ux-p1-audit.md); модель прав не меняет.
 >
-> Состояние: этап 0 сделан в `master`; этап 1 (серверный контекст) сделан на ветке
-> `operator-context-api`. Этапы 2–4 ниже. Сделанное отмечается прямо здесь, чтобы следующая
+> Состояние: этап 0 в `master`; этапы 1 (`operator-context-api`) и 2 (`operator-workplace`,
+> 2A+2B вместе) сделаны в ветках. Ручной проход на демо-стенде и `check_gui.cjs` — за этапом 4;
+> поиск по свойствам сохранён в панели поиска вкладки «Карта», чтобы не потерять его вместе со
+> старой вкладкой «Поиск». Этапы 3–4 ниже. Сделанное отмечается прямо здесь, чтобы следующая
 > сессия не повторяла работу.
 
 ## Контекст
@@ -421,32 +423,32 @@ message NodeCapabilities {
 
 2A — каркас:
 
-- [ ] `navGroups.ts`: группа `objects` (`slug: 'map'`, target `/operator/map`), лист `control`
+- [x] `navGroups.ts`: группа `objects` (`slug: 'map'`, target `/operator/map`), лист `control`
   убран; группы `live`, `objects`, `events-archive`; `operatorSelectedKey('control') ===
   slugKey('map')`.
-- [ ] `OperatorView`: маршрут `map` монтирует рабочее место; `control` пока монтирует
+- [x] `OperatorView`: маршрут `map` монтирует рабочее место; `control` пока монтирует
   `ControlPanel`.
-- [ ] `operator/operatorState.ts` + `OperatorStateProvider.tsx` и `operator/mapViewState.ts` +
+- [x] `operator/operatorState.ts` + `OperatorStateProvider.tsx` и `operator/mapViewState.ts` +
   `MapViewProvider.tsx` по образцу `editorState.ts`.
-- [ ] `operator/operatorRoute.ts`, `operator/tabRegistry.ts`, `operator/OperatorWorkplace.tsx`,
+- [x] `operator/operatorRoute.ts`, `operator/tabRegistry.ts`, `operator/OperatorWorkplace.tsx`,
   `OperatorTabs.tsx`, `OperatorNodeHeader.tsx`, `ObjectTreePane.tsx`, `TreeSearchBox.tsx`.
-- [ ] `tabs/OverviewTab.tsx` (из `ObjectPanel`), `tabs/MapTab.tsx` (из `MapsOperatorPanel`),
+- [x] `tabs/OverviewTab.tsx` (из `ObjectPanel`), `tabs/MapTab.tsx` (из `MapsOperatorPanel`),
   `ObjectQuickCard.tsx`; `hooks/useOperatorNavigation.ts`.
-- [ ] `ObjectPanel` расщепляется на `ObjectOverview` и `NodeHeaderActions`, без дублирования.
-- [ ] `MapsOperatorPanel.tsx` удаляется после переноса; рабочее место — только композитная
+- [x] `ObjectPanel` расщепляется на `ObjectOverview` и `NodeHeaderActions`, без дублирования.
+- [x] `MapsOperatorPanel.tsx` удаляется после переноса; рабочее место — только композитная
   оболочка.
 
 2B — контекстные вкладки:
 
-- [ ] `tabs/StatesTab.tsx` — `GetContextStates`, пагинация «Ещё», режим
+- [x] `tabs/StatesTab.tsx` — `GetContextStates`, пагинация «Ещё», режим
   «Контекст | Отмеченные (N)»; `tabs/AlarmsTab.tsx` — контекстные тревоги, секции по зонам,
   «Принять все», режим «Этот объект | Все тревоги».
-- [ ] `store/contextStatesSlice.ts`, `store/contextAlarmsSlice.ts` (или хуки) с generation-токеном
+- [x] `store/contextStatesSlice.ts`, `store/contextAlarmsSlice.ts` (или хуки) с generation-токеном
   на ключ выборки; раздельные страницы областей; смена объекта сбрасывает курсоры.
-- [ ] `useNodeCapabilities` — структурные возможности узла для `tabRegistry`.
-- [ ] Старые вкладки «Тревоги/Состояния» удаляются вместе с компонентом; один источник тревог и
+- [x] `useNodeCapabilities` — структурные возможности узла для `tabRegistry`.
+- [x] Старые вкладки «Тревоги/Состояния» удаляются вместе с компонентом; один источник тревог и
   один сборщик секций (`components/alarms/alarmSections.ts`).
-- [ ] «Все тревоги» доступны из вкладки и из пустого состояния.
+- [x] «Все тревоги» доступны из вкладки и из пустого состояния.
 
 Проверка: `npm run build && npm run lint`, `npx vitest run` (`tabRegistry`, `operatorRoute`,
 `operatorState`, `alarmSections`, обновлённый `navGroups.test.ts`), ручной проход.

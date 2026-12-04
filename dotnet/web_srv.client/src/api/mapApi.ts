@@ -4,6 +4,8 @@ import type {
   MapAlarmList,
   MapAlarmStateList,
   MapBox,
+  MapContextStateList,
+  MapContextStateRequest,
   MapCreateReplicaRequest,
   MapDemoReport,
   MapDemoStatus,
@@ -30,6 +32,7 @@ import type {
   MapLevelList,
   MapMarker,
   MapMarkerList,
+  MapNodeCapabilities,
   MapObjProps,
   MapObject,
   MapObjectList,
@@ -113,6 +116,15 @@ export const mapApi = {
 
   getStateDescriptions: (states: string[] = []) =>
     post<MapStateDescriptionList>(`${BASE}/states/descriptions`, states),
+
+  /** One keyset page of the nodes inside an object's context; the area and the caller's rights are
+   *  applied by VmsMap before the page is cut. */
+  getContextStates: (request: MapContextStateRequest) =>
+    post<MapContextStateList>(`${BASE}/states/context`, request),
+
+  /** What this caller may do with one node — shapes the operator's tabs, filters nothing. */
+  getCapabilities: (objectId: string) =>
+    requestJson<MapNodeCapabilities>(`${BASE}/capabilities?objectId=${enc(objectId)}`),
 
   // ── Alarms ─────────────────────────────────────────────────────────────────────────────────
   // Two keyset pages in one call: open rows and the ones closed in the last quarter of an hour.
