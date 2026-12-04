@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Claims;
 using Grpc.Core;
 using Microsoft.AspNetCore.Http;
@@ -50,13 +51,22 @@ public class MonitorListRightsTests
 
   private sealed class ScopeRights(RightsScope scope) : IRightsService
   {
+    /// <summary>The action the controller asked the scope for.</summary>
+    public string? LastAction { get; private set; }
+
     public Task<bool> IsAllowedAsync(
-      ClaimsPrincipal user, string cameraId, string action, CancellationToken ct) =>
-      Task.FromResult(scope.Contains(cameraId));
+      ClaimsPrincipal user, string cameraId, string action, CancellationToken ct)
+    {
+      LastAction = action;
+      return Task.FromResult(scope.Contains(cameraId));
+    }
 
     public Task<RightsScope> ScopeAsync(
-      ClaimsPrincipal user, string action, CancellationToken ct) =>
-      Task.FromResult(scope);
+      ClaimsPrincipal user, string action, CancellationToken ct)
+    {
+      LastAction = action;
+      return Task.FromResult(scope);
+    }
 
     public void Invalidate(string username) { }
   }
@@ -99,6 +109,7 @@ public class MonitorListRightsTests
 
     var wall = await ListAsync(rights);
 
+    Assert.Equal(RightActions.ViewLive, rights.LastAction);
     Assert.Equal(Cameras, wall.CameraIds);
     Assert.Equal(Cameras, wall.Slots.Select(slot => slot.CameraId));
   }
@@ -111,7 +122,20 @@ public class MonitorListRightsTests
 
     var wall = await ListAsync(rights);
 
+    Assert.Equal(RightActions.ViewLive, rights.LastAction);
     Assert.Equal(Cameras.Take(2), wall.CameraIds);
     Assert.Equal(Cameras.Take(2), wall.Slots.Select(slot => slot.CameraId));
+  }
+
+  [Fact]
+  public void TheWallListAsksForViewLive()
+  {
+    var required = typeof(MonitorController)
+      .GetMethod(nameof(MonitorController.List))!
+      .GetCustomAttribute<RequiresRightAttribute>();
+
+    Assert.NotNull(required);
+    Assert.Equal(RightActions.ViewLive, required.Action);
+    Assert.Equal(RightSource.Action, required.Source);
   }
 }
