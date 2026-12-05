@@ -96,11 +96,12 @@ function OperatorShell({ current }: { current: string }) {
                 </Box>
               )}
             />
-            {/* The Control page became the workplace's "All objects" tab; the route stays as the
-                deep link every existing bookmark and check uses. */}
+            {/* The Control page became the workplace's own tab; the route stays as the deep link
+                every existing bookmark and check uses. The tab acts on the selected object, which
+                the workplace's own first-root fallback opens on arrival. */}
             <Route
               path="control"
-              element={<Navigate to="/operator/map?tab=control&scope=all" replace />}
+              element={<Navigate to="/operator/map?tab=control" replace />}
             />
             <Route
               path="events"

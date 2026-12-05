@@ -1838,11 +1838,6 @@
     "title": "控制",
     "space": "空间",
     "allSpaces": "全部空间",
-    "spaceHint": "该空间及其内部的所有内容。",
-    "kindAll": "全部",
-    "kindCamera": "摄像机",
-    "kindSensor": "传感器",
-    "kindRelay": "继电器",
     "kindLabel": {
       "camera": "摄像机",
       "digital_input": "传感器",
@@ -1857,10 +1852,6 @@
     "guard": "布防",
     "relay": "继电器",
     "alarmEnabled": "此传感器会触发报警。",
-    "empty": "此空间内没有可控制的对象。",
-    "more": "加载更多",
-    "loaded": "已显示 {{count}} 个",
-    "nothingSelected": "选择一个对象以查看可对其执行的操作。",
     "notConfigured": "此传感器尚无设置：需要管理员进行配置。",
     "spaceGuardHint": "此空间下的所有内容都跟随其布防状态。",
     "guardLoading": "加载中…",
@@ -1944,7 +1935,7 @@
       "overview": "概览"
     },
     "control": {
-      "empty": "该对象的上下文中没有可访问的设备。"
+      "none": "该对象没有可用的控制。"
     }
   }
 }

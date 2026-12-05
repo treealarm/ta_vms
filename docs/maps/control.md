@@ -4,10 +4,16 @@
 
 ## Control surface
 
-The operator's **Control** tab (`/operator/control`) lists the objects an operator acts on in an
-area — the selected object and everything under it, or every object the caller may see — and keeps
-their actions beside the selected one: `GET api/control/objects?spaceId=&kind=&kind=&cameraId=&pageSize=&afterName=&afterId=`,
-backed by `MapService.ListControlObjects`. Three kinds share one row, and each answers with what
+The operator's **Control** tab acts on **the selected object alone**: the tree is the workplace's
+single selection, so the tab shows that object's handles and nothing else — a device answers with
+its row from the control list, a container with its own guard, an object with no handles says so.
+Acting on several objects is a group-selection problem, not a list of its own
+(`docs/future_plans/35-operator-group-control.md`).
+
+The list itself stays server-side and is where the tab reads one object's row from:
+`GET api/control/objects?spaceId=&kind=&kind=&cameraId=&pageSize=&afterName=&afterId=`, backed by
+`MapService.ListControlObjects`. The administrator's placement palette reads a camera's parts from
+it, and a group tab would read a page of it. Three kinds share one row, and each answers with what
 its own action writes:
 
 - **camera** (`part_kind='device'`) — arming answers the same scheme as a sensor: its own mode in
@@ -114,13 +120,13 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 - No write path is added. The actions are the commands that already write — the camera flag, the
   sensor's `SetDeviceArmMode`, the relay's state.
 
-**The panel is a tab of the object workplace.** The operator's navigation has no Control page of its
-own: choosing a space or another armable container opens its Control tab — the same server-side
-list, scoped to that container, with the container's own guard above the rows — and the tab's
-"All objects" mode is the page the old route showed. A camera and a part have no Control tab: a
-camera is armed from its live card and a relay switched from its own card or its Overview, which is
-where the control belongs (next to what it acts on). `/operator/control` is a redirect into the
-all-objects mode, kept because it is a deep link; the list and its keyset contract are unchanged.
+**The tab is the selected object's surface.** The operator's navigation has no Control page of its
+own: the tree selects a camera, a sensor, a relay or a space, and the Control tab fetches that
+node's row (`GET api/control/objects/{objectId}`) and offers its action — the guard for a camera or
+a sensor, the switch for a relay, the container's own guard for a space. A node with no row and no
+arming says it has no controls rather than offering an empty list. `/operator/control` is a
+redirect into the tab, kept because it is a deep link; a `scope` parameter has no meaning there and
+is dropped.
 
 **One object by any of its nodes.** `GET api/control/objects/{objectId}` answers the same row for a
 canonical node or a replica of it, resolving the replica through `objects.owner_id`. The operator
@@ -129,12 +135,8 @@ itself — offers the same actions as the panel. A node the caller may not see a
 exactly as if it did not exist. A camera needs no such section there: its card arms it already, and
 a second switch would be two ways to say one thing.
 
-**Grouped by kind, and a relay is switched where it is listed.** The list is not one heap, even
-when every kind is shown: cameras, sensors and relays are sections of their own, because a reader
-scans one kind at a time. The kind chips above it pick any combination of the three, and "All"
-clears them. A relay carries its switch in the list row as well as in the pane, with the state beside it;
-the panel re-reads its pages every few seconds, so a change the panel did not make — another
-operator, a rule — appears without an action.
+**A list re-reads its pages every few seconds.** A change the list did not make — another
+operator, a rule — appears without an action, so a group view never shows a stale switch.
 
 **A relay command is a wish until the camera confirms it.** ONVIF has no getter for a relay's state
 and a camera may report the change only when its event subscription next delivers one, a minute on

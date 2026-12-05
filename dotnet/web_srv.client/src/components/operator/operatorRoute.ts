@@ -27,7 +27,8 @@ export function isOperatorTab(value: string | null): value is OperatorTab {
 
 /** The tabs whose `scope` parameter means something; every other tab carries none. */
 export function scopeApplies(tab: OperatorTab): boolean {
-  return tab === 'alarms' || tab === 'control'
+  // The control tab acts on the selected object alone: there is no area to widen.
+  return tab === 'alarms'
 }
 
 export function parseOperatorRoute(params: URLSearchParams): OperatorRoute {

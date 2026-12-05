@@ -63,23 +63,22 @@ function WorkplaceBody() {
       }}
     >
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {/* The map is a view of a space, the alarm queue and the control list of an area — with
-            nothing selected, the whole system's. None of them needs an object: clearing the
-            selection (an empty click on the canvas, the tree's own toggle) closes the details
-            panel but must not tear a view down. The other tabs need their object and say so when
-            it is gone. */}
+        {/* The map is a view of a space and the alarm queue of an area — with nothing selected,
+            the whole system's. Neither needs an object: clearing the selection (an empty click
+            on the canvas, the tree's own toggle) closes the details panel but must not tear a
+            view down. The other tabs need their object and say so when it is gone. */}
         {tab === 'map' ? (
           <MapTab />
         ) : tab === 'alarms' ? (
           <AlarmsTab />
-        ) : tab === 'control' ? (
-          <ControlTab />
         ) : !nodeId ? (
           <Box sx={{ p: 3 }}>
             <Typography variant="body2" color="text.secondary">{t('operator.noSelection')}</Typography>
           </Box>
         ) : tab === 'states' ? (
           <StatesTab />
+        ) : tab === 'control' ? (
+          <ControlTab />
         ) : (
           <OverviewTab />
         )}

@@ -21,9 +21,10 @@ describe('operator route', () => {
     expect(parseOperatorRoute(routeOf('?node=floor&tab=states&scope=all')).scope).toBeNull()
   })
 
-  it('keeps the scope on the tabs that own it', () => {
+  it('keeps the scope on the tab that owns it', () => {
     expect(parseOperatorRoute(routeOf('?tab=alarms&scope=all')).scope).toBe('all')
-    expect(parseOperatorRoute(routeOf('?tab=control&scope=all')).scope).toBe('all')
+    // The control tab acts on the selected object alone; a scope there is another tab's leftovers.
+    expect(parseOperatorRoute(routeOf('?tab=control&scope=all')).scope).toBeNull()
   })
 
   it('builds a scope only beside the tabs that have one', () => {
@@ -32,7 +33,7 @@ describe('operator route', () => {
     expect(buildOperatorSearch({ node: 'floor', tab: 'overview', scope: 'all' }).toString())
       .toBe('node=floor&tab=overview')
     expect(buildOperatorSearch({ node: null, tab: 'control', scope: 'all' }).toString())
-      .toBe('tab=control&scope=all')
+      .toBe('tab=control')
   })
 
   it('round-trips what it builds', () => {

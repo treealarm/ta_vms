@@ -174,19 +174,18 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
     // closes only when the contact opens. So the camera is armed with the relay off, and the
     // alarm is the relay's own doing — which is also the operator's story.
     try {
-      // A camera is guarded from the Control panel (its row's switch), not from the map's
-      // inspector, which guards a space or a part.
-      // The old Control page is the workplace's all-objects tab now; the route is a redirect.
+      // A camera is guarded from its own Control tab: the tree selects the object, the tab shows
+      // its handles. The old Control page is a redirect into that tab.
       await page.goto(`${BASE}/operator/control`, { waitUntil: 'domcontentloaded' })
       await page.waitForURL(/\/operator\/map\?.*tab=control/, { timeout: 15000 })
-      check(true, 'the Control route redirects to the workplace all-objects tab')
-      const cameraRow = page.locator('[role="button"]').filter({
-        has: page.locator('span.MuiListItemText-primary', { hasText: /^cam1$/ }),
-      }).first()
-      await cameraRow.waitFor({ timeout: 30000 })
-      await cameraRow.click()
-      await page.waitForTimeout(1500)
-      check(await setSwitch(page, true), 'the camera is armed from the Control panel')
+      check(true, 'the Control route redirects to the workplace Control tab')
+
+      await openOnMap(page, nodes.cameraPicture.id)
+      await page.getByText(nodes.cameraPicture.name, { exact: true }).first()
+        .waitFor({ timeout: 30000 })
+      await navLeaf(page, 'Control').click()
+      await page.waitForTimeout(2000)
+      check(await setSwitch(page, true), 'the camera is armed from its Control tab')
       await shot(page, '03-camera-armed.png')
 
       await openOnMap(page, nodes.relay.id)
@@ -283,16 +282,11 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       await page.getByText(nodes.relay.name, { exact: true }).first().waitFor({ timeout: 30000 })
       check(await setSwitch(page, false), 'the relay is switched off again')
 
-      // The old Control page is the workplace's all-objects tab now; the route is a redirect.
-      await page.goto(`${BASE}/operator/control`, { waitUntil: 'domcontentloaded' })
-      await page.waitForURL(/\/operator\/map\?.*tab=control/, { timeout: 15000 })
-      check(true, 'the Control route redirects to the workplace all-objects tab')
-      const cameraRow = page.locator('[role="button"]').filter({
-        has: page.locator('span.MuiListItemText-primary', { hasText: /^cam1$/ }),
-      }).first()
-      await cameraRow.waitFor({ timeout: 30000 })
-      await cameraRow.click()
-      await page.waitForTimeout(1500)
+      await openOnMap(page, nodes.cameraPicture.id)
+      await page.getByText(nodes.cameraPicture.name, { exact: true }).first()
+        .waitFor({ timeout: 30000 })
+      await navLeaf(page, 'Control').click()
+      await page.waitForTimeout(2000)
       check(await setSwitch(page, false), 'the camera is left off guard')
     } catch (e) {
       check(false, 'putting the demo back', e.message)
@@ -349,22 +343,6 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       check(selectedRow.includes('Mui-selected'),
         'the fold kept the object selected')
 
-      // The control list's kind chips: any combination of kinds, and "All" resets them.
-      await page.goto(`${BASE}/operator/map?node=${nodes.plan.id}&tab=control`,
-        { waitUntil: 'domcontentloaded' })
-      await page.waitForTimeout(3000)
-      check(await page.getByText('Control · plan1', { exact: true }).count() > 0,
-        'the control tab names its area')
-      const groupCount = () => page.locator('.MuiListSubheader-root').count()
-      await page.getByRole('button', { name: 'Relays', exact: true }).click()
-      await page.waitForTimeout(1500)
-      check(await groupCount() === 1, 'a kind chip cuts the control list to that kind')
-      await page.getByRole('button', { name: 'Sensors', exact: true }).click()
-      await page.waitForTimeout(1500)
-      check(await groupCount() === 2, 'a second kind chip adds its kind to the list')
-      await page.getByRole('button', { name: 'All', exact: true }).click()
-      await page.waitForTimeout(1500)
-      check(await groupCount() === 3, 'the All chip brings every kind back')
     } catch (e) {
       check(false, 'the workplace context', e.message)
     }

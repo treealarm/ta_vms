@@ -106,11 +106,12 @@ describe('operator situation group', () => {
     expect(leavesOf(situation.items)[0].target).toBe('/operator/map?tab=overview')
   })
 
-  it('carries the all-objects scope only beside the tabs that own it', () => {
+  it('carries the all-objects scope only beside the tab that owns it', () => {
     const leaves = leavesOf(operatorGroups(situationOf({ scope: 'all' }))[0].items)
     const targetOf = (key: string) => leaves.find((leaf) => leaf.key === key)?.target
+    // The control tab acts on the selected object alone: no scope travels with it.
     expect(targetOf(operatorTabKey('control')))
-      .toBe(`/operator/map?node=${floor}&tab=control&scope=all`)
+      .toBe(`/operator/map?node=${floor}&tab=control`)
     expect(targetOf(operatorTabKey('alarms')))
       .toBe(`/operator/map?node=${floor}&tab=alarms&scope=all`)
     expect(targetOf(operatorTabKey('overview')))

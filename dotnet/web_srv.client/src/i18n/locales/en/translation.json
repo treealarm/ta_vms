@@ -1845,11 +1845,6 @@
     "title": "Control",
     "space": "Space",
     "allSpaces": "All spaces",
-    "spaceHint": "The space and everything inside it.",
-    "kindAll": "All",
-    "kindCamera": "Cameras",
-    "kindSensor": "Sensors",
-    "kindRelay": "Relays",
     "kindLabel": {
       "camera": "Camera",
       "digital_input": "Sensor",
@@ -1864,10 +1859,6 @@
     "guard": "Guard",
     "relay": "Relay",
     "alarmEnabled": "This sensor raises an alarm.",
-    "empty": "Nothing to control in this space.",
-    "more": "Load more",
-    "loaded": "{{count}} shown",
-    "nothingSelected": "Select an object to see what you can do with it.",
     "notConfigured": "This sensor has no settings yet: an administrator must configure it.",
     "spaceGuardHint": "Everything under this space follows its guard.",
     "guardLoading": "Loading…",
@@ -1951,7 +1942,7 @@
       "overview": "Overview"
     },
     "control": {
-      "empty": "No accessible equipment in this object's context."
+      "none": "This object has no controls."
     }
   }
 }

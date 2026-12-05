@@ -1845,11 +1845,6 @@
     "title": "Steuerung",
     "space": "Bereich",
     "allSpaces": "Alle Bereiche",
-    "spaceHint": "Der Bereich und alles darin.",
-    "kindAll": "Alle",
-    "kindCamera": "Kameras",
-    "kindSensor": "Sensoren",
-    "kindRelay": "Relais",
     "kindLabel": {
       "camera": "Kamera",
       "digital_input": "Sensor",
@@ -1864,10 +1859,6 @@
     "guard": "Scharfschaltung",
     "relay": "Relais",
     "alarmEnabled": "Dieser Sensor löst einen Alarm aus.",
-    "empty": "In diesem Bereich gibt es nichts zu steuern.",
-    "more": "Mehr laden",
-    "loaded": "{{count}} angezeigt",
-    "nothingSelected": "Wählen Sie ein Objekt, um zu sehen, was Sie damit tun können.",
     "notConfigured": "Dieser Sensor hat noch keine Einstellungen: Ein Administrator muss ihn konfigurieren.",
     "spaceGuardHint": "Alles unter diesem Bereich folgt seiner Scharfschaltung.",
     "guardLoading": "Wird geladen…",
@@ -1951,7 +1942,7 @@
       "overview": "Übersicht"
     },
     "control": {
-      "empty": "Keine zugänglichen Geräte im Kontext dieses Objekts."
+      "none": "Dieses Objekt hat keine Steuerung."
     }
   }
 }

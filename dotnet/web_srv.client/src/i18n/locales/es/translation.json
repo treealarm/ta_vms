@@ -1845,11 +1845,6 @@
     "title": "Control",
     "space": "Espacio",
     "allSpaces": "Todos los espacios",
-    "spaceHint": "El espacio y todo lo que contiene.",
-    "kindAll": "Todo",
-    "kindCamera": "Cámaras",
-    "kindSensor": "Sensores",
-    "kindRelay": "Relés",
     "kindLabel": {
       "camera": "Cámara",
       "digital_input": "Sensor",
@@ -1864,10 +1859,6 @@
     "guard": "Vigilancia",
     "relay": "Relé",
     "alarmEnabled": "Este sensor genera una alarma.",
-    "empty": "No hay nada que controlar en este espacio.",
-    "more": "Cargar más",
-    "loaded": "{{count}} mostrados",
-    "nothingSelected": "Selecciona un objeto para ver qué puedes hacer con él.",
     "notConfigured": "Este sensor aún no tiene configuración: un administrador debe configurarlo.",
     "spaceGuardHint": "Todo lo que hay bajo este espacio sigue su guardia.",
     "guardLoading": "Cargando…",
@@ -1951,7 +1942,7 @@
       "overview": "Resumen"
     },
     "control": {
-      "empty": "No hay equipos accesibles en el contexto de este objeto."
+      "none": "Este objeto no tiene controles."
     }
   }
 }
