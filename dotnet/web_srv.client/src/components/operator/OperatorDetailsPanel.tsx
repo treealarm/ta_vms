@@ -150,6 +150,9 @@ export default function OperatorDetailsPanel() {
             minHeight: 0,
             overflowY: 'auto',
             px: 1.5,
+            // The alarm count's badge sits half above its button; without room at the top the
+            // scroll box would clip the half that overlaps the header.
+            pt: 1.5,
             pb: 1.5,
             display: 'flex',
             flexDirection: 'column',

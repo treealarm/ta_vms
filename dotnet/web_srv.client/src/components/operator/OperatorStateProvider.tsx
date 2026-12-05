@@ -118,10 +118,19 @@ export function OperatorStateProvider({
     if (!scopeApplies(tab)) setScope('context')
   }, [tab])
 
-  // Nothing asked for: the first root space, else the first root. The roots may arrive after the
-  // first render, so this waits for them rather than opening an empty page.
+  // Nothing asked for on arrival: the first root space, else the first root. The roots may arrive
+  // after the first render, so this waits for them rather than opening an empty page. Once an
+  // object has been picked — from the URL, the tree or by this fallback — the operator's choice
+  // rules: clearing the selection must not be answered by picking another object, which would
+  // also remount the tab and rebuild the canvas under the click.
+  const pickedInitially = useRef(false)
   useEffect(() => {
-    if (nodeId || roots === null || roots.length === 0) return
+    if (nodeId) {
+      pickedInitially.current = true
+      return
+    }
+    if (pickedInitially.current || roots === null || roots.length === 0) return
+    pickedInitially.current = true
     const space = roots.find((id) => markers[id]?.nodeKind === 'space')
     setNodeId(space ?? roots[0])
   }, [nodeId, roots, markers])

@@ -63,12 +63,15 @@ function WorkplaceBody() {
       }}
     >
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {!nodeId ? (
+        {/* The map is a view of a space, not of the selected object: clearing the selection (an
+            empty click on the canvas) closes the details panel but must not tear the canvas down
+            and rebuild it. The other tabs need their object and say so when it is gone. */}
+        {tab === 'map' ? (
+          <MapTab />
+        ) : !nodeId ? (
           <Box sx={{ p: 3 }}>
             <Typography variant="body2" color="text.secondary">{t('operator.noSelection')}</Typography>
           </Box>
-        ) : tab === 'map' ? (
-          <MapTab />
         ) : tab === 'states' ? (
           <StatesTab />
         ) : tab === 'alarms' ? (
