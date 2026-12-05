@@ -19,7 +19,7 @@ import OperatorWorkplace from './operator/OperatorWorkplace'
 import { OperatorStateProvider } from './operator/OperatorStateProvider'
 import { useOperatorContext } from './operator/operatorState'
 import { parseOperatorRoute } from './operator/operatorRoute'
-import { tabsForNode } from './operator/tabRegistry'
+import { operatorTabs } from './operator/tabRegistry'
 import ObjectTreeControl from './operator/ObjectTreeControl'
 
 /**
@@ -46,22 +46,15 @@ function OperatorShell({ current }: { current: string }) {
   const navigate = useNavigate()
   const allMonitors = useAppSelector((state) => state.monitors.monitors)
   const {
-    nodeId, tab, scope, marker, capabilities, treeCollapsed, navCollapsed, setNavCollapsed,
+    nodeId, tab, scope, marker, treeCollapsed, navCollapsed, setNavCollapsed,
   } = useOperatorContext()
 
   const walls = useMemo(() => allMonitors.filter((m) => m.kind === 'wall'), [allMonitors])
   const boards = useMemo(() => allMonitors.filter((m) => m.kind === 'investigation'), [allMonitors])
 
-  // The tabs are the registry's, never the navigation's own: a node cannot offer a way of working
-  // it does not have. The whole-surface Control tab is not a property of the node, so it is added
-  // beside the registry's list while that mode is open.
-  const tabs = useMemo(() => {
-    const list = tabsForNode(marker?.nodeKind, capabilities)
-    if (tab === 'control' && scope === 'all' && !list.some((candidate) => candidate.key === 'control')) {
-      return [...list, { key: 'control' as const, labelKey: 'operator.tab.control' }]
-    }
-    return list
-  }, [marker?.nodeKind, capabilities, tab, scope])
+  // The registry's list, the same for every object: the navigation does not change shape with the
+  // selection. Only the Map tab's name follows the kind — a diagram's canvas is its schema.
+  const tabs = useMemo(() => operatorTabs(marker?.nodeKind), [marker?.nodeKind])
 
   const groups = useMemo(
     () => operatorNavGroups(walls, boards, { nodeId, scope, tabs }),
@@ -168,36 +161,44 @@ function OperatorShell({ current }: { current: string }) {
           </Tooltip>
         </Box>
 
-        {navCollapsed ? null : (
-          <>
-            <Box
-              sx={{
-                display: 'flex',
-                flexDirection: 'column',
-                flex: navGrows ? '1 1 auto' : '0 1 auto',
-                maxHeight: navGrows ? undefined : '45%',
-                minHeight: 0,
-                overflow: 'hidden',
+        {/* Folded, the panel hides its content instead of dropping it: the search text, the open
+            tree rows and the scroll positions are the operator's working state, not the panel's. */}
+        <Box
+          sx={{
+            display: navCollapsed ? 'none' : 'flex',
+            flexDirection: 'column',
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflow: 'hidden',
+          }}
+        >
+          <Box
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              flex: navGrows ? '1 1 auto' : '0 1 auto',
+              maxHeight: navGrows ? undefined : '45%',
+              minHeight: 0,
+              overflow: 'hidden',
+            }}
+          >
+            <GroupedNav
+              groups={groups}
+              selectedKey={selectedKey}
+              onSelect={openLeaf}
+              onBranchTarget={(branch) => {
+                if (branch.target) navigate(branch.target)
               }}
-            >
-              <GroupedNav
-                groups={groups}
-                selectedKey={selectedKey}
-                onSelect={openLeaf}
-                onBranchTarget={(branch) => {
-                  if (branch.target) navigate(branch.target)
-                }}
-              />
-            </Box>
+            />
+          </Box>
 
-            {treeOnScreen ? <ObjectTreeControl /> : null}
+          {treeOnScreen ? <ObjectTreeControl /> : null}
 
-            <Stack alignItems="center" sx={{ pb: 1, pt: 1, flexShrink: 0 }}>
-              <LogToggleButton />
-              <SimulationFab />
-            </Stack>
-          </>
-        )}
+          <Stack alignItems="center" sx={{ pb: 1, pt: 1, flexShrink: 0 }}>
+            <LogToggleButton />
+            <SimulationFab />
+          </Stack>
+        </Box>
       </Box>
     </Box>
   )

@@ -63,6 +63,16 @@ describe('one states list', () => {
     expect(rows.every((row) => row.states?.includes(sensor))).toBe(true)
   })
 
+  it('shows two ticked drawings of one object once, keeping the first pick', () => {
+    const second: MapMarker = { ...camera, id: 'placement-2', ownerId: camera.id }
+    const rows = mergeStateRows([
+      checkedRow({ ...camera, id: 'placement-1', ownerId: camera.id }, undefined, undefined),
+      checkedRow(second, undefined, undefined),
+    ], [])
+
+    expect(rows.map((row) => row.id)).toEqual(['placement-1'])
+  })
+
   it('hides the page row of a ticked replica, which the page names by its owner', () => {
     const replica: MapMarker = { ...camera, id: 'placement-1', ownerId: camera.id }
     const ticked = checkedRow(replica, undefined, undefined)

@@ -39,6 +39,10 @@ export function mergeStateRows(
   checked: readonly CheckedStateRow[],
   page: readonly MapContextStateRow[],
 ): MapContextStateRow[] {
-  const shown = new Set(checked.map((row) => row.canonicalId))
-  return [...checked, ...page.filter((row) => !row.id || !shown.has(row.id))]
+  // Two ticked drawings of one camera are one object: the first tick picked its row, and the page
+  // names the object by its canonical id, so the same key settles both duplicates.
+  const shown = new Map<string, CheckedStateRow>()
+  for (const row of checked) if (!shown.has(row.canonicalId)) shown.set(row.canonicalId, row)
+
+  return [...shown.values(), ...page.filter((row) => !row.id || !shown.has(row.id))]
 }

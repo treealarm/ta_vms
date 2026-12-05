@@ -20,7 +20,6 @@ import { useDeviceDiagramLink } from '../maps/useDeviceDiagram'
 import MapObjectCard from './MapObjectCard'
 import { useMapView } from './mapViewState'
 import { useOperatorContext } from './operatorState'
-import { tabsForNode } from './tabRegistry'
 
 /** How stale the panel's alarm count may get; an alarm is a state, like the map's list reads it. */
 const COUNTER_POLL_MS = 15000
@@ -37,7 +36,7 @@ export default function OperatorDetailsPanel() {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const {
-    nodeId, marker, capabilities, tab, setTab, selectNode, showInTree, nodeStatus,
+    nodeId, marker, tab, setTab, selectNode, showInTree, nodeStatus,
     detailsCollapsed, setDetailsCollapsed,
   } = useOperatorContext()
   const mapView = useMapView()
@@ -47,8 +46,6 @@ export default function OperatorDetailsPanel() {
   // A zone acknowledgement names no rows, so the counter reloads rather than patching its page.
   const revision = useAppSelector((s) => s.contextAlarms.revision)
   const deviceDiagram = useDeviceDiagramLink(marker)
-  const tabs = tabsForNode(marker?.nodeKind, capabilities)
-  const hasMapTab = tabs.some((candidate) => candidate.key === 'map')
 
   useEffect(() => {
     // A collapsed panel shows no counter, so it does not poll; a node that is gone has none.
@@ -179,20 +176,16 @@ export default function OperatorDetailsPanel() {
           </Box>
 
           <Stack direction="row" spacing={0.25} flexWrap="wrap" useFlexGap>
-            {hasMapTab ? (
-              <Tooltip title={t('maps.node.locate')}>
-                <span>
-                  <IconButton
-                    size="small"
-                    aria-label={t('maps.node.locate')}
-                    onClick={() => setTab('map')}
-                    color={tab === 'map' ? 'primary' : 'default'}
-                  >
-                    <CenterFocusStrongIcon fontSize="small" />
-                  </IconButton>
-                </span>
-              </Tooltip>
-            ) : null}
+            <Tooltip title={t('maps.node.locate')}>
+              <IconButton
+                size="small"
+                aria-label={t('maps.node.locate')}
+                onClick={() => setTab('map')}
+                color={tab === 'map' ? 'primary' : 'default'}
+              >
+                <CenterFocusStrongIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
 
             {deviceDiagram ? (
               <Tooltip title={t('diagramEditor.openDeviceDiagram')}>

@@ -66,22 +66,29 @@ export default function ObjectTreeControl() {
         </Tooltip>
       </Box>
 
-      {treeCollapsed ? null : (
-        <>
-          <TreeSearchBox />
-          <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-            <ObjectTree
-              selectedId={nodeId}
-              onSelect={selectMarker}
-              checkedIds={checkedIds}
-              onCheckedChange={setChecked}
-              expanded={expanded}
-              onExpandedChange={setExpanded}
-              reveal={reveal}
-            />
-          </Box>
-        </>
-      )}
+      {/* Folded, the tree keeps its search text and scroll: the panel changes its height, not
+          the operator's place in it. */}
+      <Box
+        sx={{
+          display: treeCollapsed ? 'none' : 'flex',
+          flexDirection: 'column',
+          flex: 1,
+          minHeight: 0,
+        }}
+      >
+        <TreeSearchBox />
+        <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          <ObjectTree
+            selectedId={nodeId}
+            onSelect={selectMarker}
+            checkedIds={checkedIds}
+            onCheckedChange={setChecked}
+            expanded={expanded}
+            onExpandedChange={setExpanded}
+            reveal={reveal}
+          />
+        </Box>
+      </Box>
     </Box>
   )
 }

@@ -1,46 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { defaultTabFor, tabsForNode } from './tabRegistry'
+import { operatorTabs } from './tabRegistry'
+import type { MapNodeKind } from '../../dto/mapDtos'
 
-const keys = (tabs: ReturnType<typeof tabsForNode>) => tabs.map((tab) => tab.key)
+const everyKind: readonly (MapNodeKind | undefined)[] = [
+  undefined, 'space', 'diagram', 'figure', 'camera', 'part', 'landmark', 'object',
+]
+
+const keys = (kind: MapNodeKind | undefined) => operatorTabs(kind).map((tab) => tab.key)
 
 describe('operator tabs', () => {
-  it('gives a space its canvas, its tables and its control surface', () => {
-    expect(keys(tabsForNode('space', undefined)))
-      .toEqual(['overview', 'map', 'states', 'alarms', 'control'])
+  it('offers every way of working, whatever the object is', () => {
+    for (const kind of everyKind) {
+      expect(keys(kind)).toEqual(['overview', 'map', 'states', 'alarms', 'control'])
+    }
   })
 
-  it('gives control only to an armable container', () => {
-    expect(keys(tabsForNode('figure', undefined))).toEqual(['overview', 'map', 'states', 'alarms'])
-    expect(keys(tabsForNode('figure', { armable: true })))
-      .toEqual(['overview', 'map', 'states', 'alarms', 'control'])
-    expect(keys(tabsForNode('object', { armable: true })))
-      .toEqual(['overview', 'states', 'alarms', 'control'])
-  })
+  it('names the canvas a schema only for a diagram', () => {
+    const mapLabel = (kind: MapNodeKind) =>
+      operatorTabs(kind).find((tab) => tab.key === 'map')?.labelKey
 
-  it('gives a diagram its schema tab by kind', () => {
-    const tabs = tabsForNode('diagram', undefined)
-    expect(keys(tabs)).toEqual(['overview', 'map', 'states', 'alarms'])
-    expect(tabs[1].labelKey).toBe('operator.tab.diagram')
-  })
-
-  it('waits for the placement before giving a camera a map', () => {
-    expect(keys(tabsForNode('camera', undefined))).toEqual(['overview', 'states', 'alarms'])
-    expect(keys(tabsForNode('camera', null))).toEqual(['overview', 'states', 'alarms'])
-    expect(keys(tabsForNode('camera', { canLocate: true })))
-      .toEqual(['overview', 'states', 'alarms', 'map'])
-  })
-
-  it('reads a part through the camera it belongs to', () => {
-    expect(keys(tabsForNode('part', { canLocate: true })))
-      .toEqual(['overview', 'states', 'alarms', 'map'])
-  })
-
-  it('keeps the map for a landmark and drops it for a server-like object', () => {
-    expect(keys(tabsForNode('landmark', undefined))).toEqual(['overview', 'map'])
-    expect(keys(tabsForNode('object', undefined))).toEqual(['overview', 'states', 'alarms'])
-  })
-
-  it('opens the overview unless the list says otherwise', () => {
-    expect(defaultTabFor(tabsForNode('camera', { canLocate: true }))).toBe('overview')
+    expect(mapLabel('diagram')).toBe('operator.tab.diagram')
+    expect(mapLabel('space')).toBe('operator.tab.map')
+    expect(mapLabel('camera')).toBe('operator.tab.map')
   })
 })

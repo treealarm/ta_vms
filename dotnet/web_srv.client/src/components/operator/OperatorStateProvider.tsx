@@ -19,13 +19,17 @@ import {
   type OperatorContextState,
   type OperatorNodeStatus,
 } from './operatorState'
-import { defaultTabFor, tabsForNode } from './tabRegistry'
 
 type Initial = Pick<OperatorContextInitial, 'node' | 'tab' | 'scope'>
 
-/** The window widths that choose the initial collapsed state of each panel. */
-const NAV_OPEN_MIN_PX = 700
-const TREE_OPEN_MIN_PX = 900
+/**
+ * The window widths that choose the initial collapsed state of each panel. The navigation opens
+ * at 900 px because below it the centre would be left with under ~500: the panel is 300 px, the
+ * details rail 36 and the page padding 64, and the map is what the width is for. The object tree
+ * lives inside the navigation, so it has no width of its own to lose: it starts open whenever the
+ * navigation does.
+ */
+const NAV_OPEN_MIN_PX = 900
 const DETAILS_OPEN_MIN_PX = 1280
 
 const mediaMatches = (query: string): boolean => {
@@ -62,9 +66,7 @@ export function OperatorStateProvider({
   const [navCollapsed, setNavCollapsed] = useState(
     () => mediaMatches(`(max-width: ${NAV_OPEN_MIN_PX - 1}px)`),
   )
-  const [treeCollapsed, setTreeCollapsed] = useState(
-    () => mediaMatches(`(max-width: ${TREE_OPEN_MIN_PX - 1}px)`),
-  )
+  const [treeCollapsed, setTreeCollapsed] = useState(false)
   const [detailsCollapsed, setDetailsCollapsed] = useState(
     () => mediaMatches(`(max-width: ${DETAILS_OPEN_MIN_PX - 1}px)`),
   )
@@ -110,23 +112,6 @@ export function OperatorStateProvider({
       })
     })()
   }, [nodeId, dispatch])
-
-  // The tab stays across a node switch when the new node offers it; otherwise the first tab of
-  // the new node opens. A tab that depends on a capability waits for the read rather than
-  // resetting a deep link that is about to prove valid.
-  useEffect(() => {
-    // Wait for the node and, where the tab depends on a capability, for its answer: a deep link
-    // to a camera's map must not be reset before the placement is known.
-    if (!nodeId || !marker) return
-    // `/operator/control` asks for the whole surface, which is not a property of the node.
-    if (tab === 'control' && scope === 'all') return
-
-    const needsCapabilities = marker.nodeKind === 'camera' || marker.nodeKind === 'part'
-    if (needsCapabilities && capabilities === undefined) return
-
-    const tabs = tabsForNode(marker.nodeKind, capabilities)
-    if (!tabs.some((candidate) => candidate.key === tab)) setTabState(defaultTabFor(tabs))
-  }, [nodeId, marker, capabilities, tab, scope])
 
   // `scope` is a mode of the two tabs that have two modes; elsewhere it is dropped.
   useEffect(() => {

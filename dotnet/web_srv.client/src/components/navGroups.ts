@@ -111,10 +111,10 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
 
 /**
  * The operator's situation group: the ways of working with the selected object, as navigation
- * leaves. The tab list comes from `tabsForNode` in the view, so a node never offers a tab it does
- * not have; a target carries the same canonical search the provider writes, so following one is
- * not followed by a rewriting round trip. The map slug stays `map`: deep links already point
- * there, and the tab is a search parameter.
+ * leaves. The list comes from `operatorTabs` in the view and is the same for every object, so the
+ * outline does not change shape with the selection; a target carries the same canonical search the
+ * provider writes, so following one is not followed by a rewriting round trip. The map slug stays
+ * `map`: deep links already point there, and the tab is a search parameter.
  */
 export type OperatorSituationOptions = {
   nodeId: string | null

@@ -23,6 +23,12 @@ export default function MapObjectCard() {
   const { marker, capabilities } = useOperatorContext()
   const mapView = useMapView()
   const { cameraId, hasTelemetry, aimUnavailable } = useMapSpatialContext()
+  const { setAiming } = mapView
+
+  // Aiming is an armed click on the canvas, and this card holds its only control: leaving the
+  // card — another tab, a folded panel, another camera — disarms it, or the canvas would keep
+  // picking points with nothing on screen to stop it. The result of the last aim stays.
+  useEffect(() => () => setAiming(false), [setAiming, cameraId])
 
   const state = useAppSelector((s) => (marker ? s.states.states[marker.id] : undefined))
   const alarm = useAppSelector((s) => (marker ? s.states.alarms[marker.id] : undefined))

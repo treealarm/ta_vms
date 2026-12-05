@@ -317,13 +317,16 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       check(!page.url().includes('scope=all'),
         'choosing the object mode drops the scope parameter', page.url())
 
+      // The folded tree stays mounted — its search text and scroll survive the fold — so the
+      // check is visibility, not presence.
+      const treeSearch = page.getByPlaceholder('Search objects')
       await page.getByRole('button', { name: 'Hide the object tree' }).click()
       await page.waitForTimeout(500)
-      check(await page.getByPlaceholder('Search objects').count() === 0,
+      check(!(await treeSearch.isVisible()),
         'the collapsed tree hides its search')
       await page.getByRole('button', { name: 'Show the object tree' }).click()
       await page.waitForTimeout(500)
-      check(await page.getByPlaceholder('Search objects').count() === 1,
+      check(await treeSearch.isVisible(),
         'the tree expands again with the object still selected')
     } catch (e) {
       check(false, 'the workplace context', e.message)
