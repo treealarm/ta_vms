@@ -1936,11 +1936,13 @@
       "empty": "No hay estados accesibles en el contexto de este objeto.",
       "loaded": "{{count}} cargados"
     },
-    "alarms": {
-      "scopeTitle": "Alarmas · {{scope}}",
+    "area": {
+      "scopeTitle": "{{tab}} · {{area}}",
       "wholeSystem": "Todo el sistema",
       "up": "Un nivel arriba",
-      "back": "Atrás",
+      "back": "Atrás"
+    },
+    "alarms": {
       "findAlarm": "Ir a la alarma",
       "empty": "No hay alarmas accesibles.",
       "contextEmptyHint": "No hay alarmas accesibles en el contexto de este objeto; la cola completa puede tenerlas."
@@ -1949,8 +1951,6 @@
       "overview": "Resumen"
     },
     "control": {
-      "context": "Este objeto",
-      "all": "Todos los objetos",
       "empty": "No hay equipos accesibles en el contexto de este objeto."
     }
   }

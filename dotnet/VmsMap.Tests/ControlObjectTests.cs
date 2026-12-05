@@ -211,7 +211,8 @@ public class ControlObjectTests
     Fixture f, string? spaceId, string? kind = null, string? cameraId = null, int pageSize = 50,
     CallerContext? caller = null, string? afterName = null, string? afterId = null) =>
     f.Query.ListAsync(
-      spaceId, kind, cameraId, pageSize, afterName, afterId, caller ?? Admin(), default);
+      spaceId, kind is null ? [] : [kind], cameraId, pageSize, afterName, afterId,
+      caller ?? Admin(), default);
 
   private static Task<ControlObjectRow?> Find(
     Fixture f, string nodeId, CallerContext? caller = null) =>
@@ -522,11 +523,44 @@ public class ControlObjectTests
   }
 
   [Fact]
-  public async Task AnUnknownKindIsRejected()
+  public void AnUnknownKindIsRejected()
   {
-    Assert.Throws<ArgumentException>(() => ControlObjectQuery.ParseKind("door"));
-    Assert.Null(ControlObjectQuery.ParseKind(""));
-    Assert.Equal(new[] { RelayPart }, ControlObjectQuery.ParseKind(RelayPart)!);
+    Assert.Throws<ArgumentException>(() => ControlObjectQuery.ParseKinds(["door"]));
+  }
+
+  // No kind named is every kind: an empty chip set is the whole list, not an empty one.
+  [Fact]
+  public void NoKindNamedSelectsEveryPart()
+  {
+    Assert.Null(ControlObjectQuery.ParseKinds([]));
+    Assert.Null(ControlObjectQuery.ParseKinds([""]));
+    Assert.Equal(new[] { RelayPart }, ControlObjectQuery.ParseKinds([RelayPart])!);
+  }
+
+  [Fact]
+  public void TheKindsNamedAreCombinedIntoOneSelection()
+  {
+    var parts = ControlObjectQuery.ParseKinds([DigitalInputPart, RelayPart])!;
+
+    Assert.Equal(
+      new[] { DigitalInputPart, RelayPart }.OrderBy(k => k, StringComparer.Ordinal),
+      parts.OrderBy(k => k, StringComparer.Ordinal));
+  }
+
+  // The operator's chips pick any combination; the list must show those kinds and no other.
+  [Fact]
+  public async Task TheListShowsTheKindsNamedAndNoOther()
+  {
+    var f = await CreateAsync();
+
+    var page = await f.Query.ListAsync(
+      null, [DigitalInputPart, RelayPart], null, 50, null, null, Admin(), default);
+
+    Assert.All(
+      page.Rows,
+      row => Assert.Contains(row.Kind, new[] { DigitalInputPart, RelayPart }));
+    Assert.Contains(page.Rows, row => row.Kind == DigitalInputPart);
+    Assert.Contains(page.Rows, row => row.Kind == RelayPart);
   }
 
   // A node selected on a map may be the picture rather than the object: the read resolves it

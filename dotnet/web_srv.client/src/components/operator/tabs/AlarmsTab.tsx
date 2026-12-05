@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
-  IconButton, Snackbar, Stack, TextField, Tooltip, Typography,
+  Snackbar, Stack, TextField, Typography,
 } from '@mui/material'
-import ArrowBackIcon from '@mui/icons-material/ArrowBack'
-import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward'
-import PublicIcon from '@mui/icons-material/Public'
 import TrackChangesIcon from '@mui/icons-material/TrackChanges'
 import { useTranslation } from 'react-i18next'
 import { acknowledgeZoneAlarms } from '../../../api/controlApi'
@@ -20,6 +17,7 @@ import { alarmSections } from '../../alarms/alarmSections'
 import { AlarmHandleDialog } from '../../alarms/AlarmAction'
 import MapObjectList from '../../maps/MapObjectList'
 import { nextAlarmObject } from '../alarmTargets'
+import OperatorAreaHeader, { NavButton } from '../OperatorAreaHeader'
 import { useOperatorContext } from '../operatorState'
 
 type ZoneDialogState = { zoneId: string; title: string; requiresComment: boolean }
@@ -33,10 +31,7 @@ type ZoneDialogState = { zoneId: string; title: string; requiresComment: boolean
 export default function AlarmsTab() {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
-  const {
-    nodeId, marker, markers, scope, setScope, selectNode, selectPrevious, previousNodeId,
-    selectAlarmNode,
-  } = useOperatorContext()
+  const { nodeId, markers, scope, selectAlarmNode } = useOperatorContext()
   const spaces = useAppSelector((s) => s.spatial.spaces)
   const cameras = useAppSelector((s) => s.live.cameraStatesById)
 
@@ -109,10 +104,6 @@ export default function AlarmsTab() {
     })
   }
 
-  const scopeName = mode === 'all'
-    ? t('operator.alarms.wholeSystem')
-    : (marker?.name ?? nodeId ?? '')
-
   const submitZone = async () => {
     if (!zoneDialog) return
 
@@ -139,37 +130,11 @@ export default function AlarmsTab() {
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', p: 1.5 }}>
-      <Stack direction="row" spacing={0.5} alignItems="center" sx={{ mb: 1 }}>
-        <Typography
-          variant="subtitle2"
-          fontWeight={600}
-          noWrap
-          sx={{ flex: 1, minWidth: 0 }}
-          title={t('operator.alarms.scopeTitle', { scope: scopeName })}
-        >
-          {t('operator.alarms.scopeTitle', { scope: scopeName })}
-        </Typography>
-        <NavButton
-          label={t('operator.alarms.up')}
-          disabled={!nodeId || !marker?.parentId}
-          onClick={() => selectNode(marker?.parentId ?? null)}
-        >
-          <ArrowUpwardIcon fontSize="small" />
-        </NavButton>
-        <NavButton
-          label={t('operator.alarms.back')}
-          disabled={!previousNodeId}
-          onClick={selectPrevious}
-        >
-          <ArrowBackIcon fontSize="small" />
-        </NavButton>
-        <NavButton
-          label={t('operator.alarms.wholeSystem')}
-          disabled={mode === 'all'}
-          onClick={() => setScope('all')}
-        >
-          <PublicIcon fontSize="small" />
-        </NavButton>
+      <OperatorAreaHeader
+        tab={t('operator.tab.alarms')}
+        wholeSystem={mode === 'all'}
+        busy={page?.loading && rows.length > 0}
+      >
         <NavButton
           label={t('operator.alarms.findAlarm')}
           disabled={!nextObject}
@@ -177,8 +142,7 @@ export default function AlarmsTab() {
         >
           <TrackChangesIcon fontSize="small" />
         </NavButton>
-        {page?.loading && rows.length > 0 ? <CircularProgress size={16} /> : null}
-      </Stack>
+      </OperatorAreaHeader>
 
       {page?.error ? <Alert severity="error" sx={{ mb: 1 }}>{page.error}</Alert> : null}
 
@@ -245,26 +209,5 @@ export default function AlarmsTab() {
         ) : undefined}
       </Snackbar>
     </Box>
-  )
-}
-
-/** One step of the selection's own navigation: an icon with a tooltip that also names it. */
-function NavButton({
-  label, disabled, onClick, children,
-}: {
-  label: string
-  disabled?: boolean
-  onClick: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <Tooltip title={label}>
-      {/* A disabled button fires no pointer events, so the tooltip needs a live wrapper. */}
-      <span>
-        <IconButton size="small" aria-label={label} disabled={disabled} onClick={onClick}>
-          {children}
-        </IconButton>
-      </span>
-    </Tooltip>
   )
 }

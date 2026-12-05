@@ -11,7 +11,8 @@ const POLL_MS = 5000
 export type ControlObjectsParams = {
   /** A space's subtree; undefined asks for everything the caller may see. */
   spaceId?: string
-  kind?: string
+  /** The kinds to show; empty shows every kind. */
+  kinds?: readonly string[]
 }
 
 export type ControlObjectsState = {
@@ -34,7 +35,7 @@ export type ControlObjectsState = {
  * not the previous area's rows, so an action is never offered against an object of the area the
  * operator has just left.
  */
-export function useControlObjects({ spaceId, kind }: ControlObjectsParams): ControlObjectsState {
+export function useControlObjects({ spaceId, kinds }: ControlObjectsParams): ControlObjectsState {
   const [rows, setRows] = useState<ControlObjectDto[]>([])
   // The cursors the loaded pages were asked with, so a reload rebuilds the same view.
   const [cursors, setCursors] = useState<(ControlObjectCursorDto | null)[]>([null])
@@ -44,7 +45,7 @@ export function useControlObjects({ spaceId, kind }: ControlObjectsParams): Cont
   // The area the rows above were read for; rows of another area are never shown under this one.
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
 
-  const requestKey = `${spaceId ?? ''}|${kind ?? ''}`
+  const requestKey = `${spaceId ?? ''}|${(kinds ?? []).join(',')}`
   const current = loadedKey === requestKey
 
   // A page that answers after the area changed belongs to the old area and is dropped.
@@ -55,8 +56,8 @@ export function useControlObjects({ spaceId, kind }: ControlObjectsParams): Cont
 
   const fetchPage = useCallback(
     (cursor: ControlObjectCursorDto | null) =>
-      listControlObjects({ spaceId, kind, pageSize: CONTROL_PAGE_SIZE, after: cursor }),
-    [spaceId, kind],
+      listControlObjects({ spaceId, kinds, pageSize: CONTROL_PAGE_SIZE, after: cursor }),
+    [spaceId, kinds],
   )
 
   const loadFirst = useCallback(async () => {

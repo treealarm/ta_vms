@@ -117,28 +117,41 @@ namespace VmsMap.Domain.Control
     }
 
     /// <summary>
-    /// Translates the wire kind to the part kinds it selects. Null means everything; an unknown
-    /// kind is the caller's mistake and raises <see cref="ArgumentException"/>.
+    /// Translates the wire kinds to the part kinds they select. An empty list means everything;
+    /// an unknown kind is the caller's mistake and raises <see cref="ArgumentException"/>.
     /// </summary>
-    public static string[]? ParseKind(string? kind)
+    public static string[]? ParseKinds(IEnumerable<string> kinds)
     {
-      if (string.IsNullOrWhiteSpace(kind))
-        return null;
-
-      return kind switch
+      var parts = new HashSet<string>();
+      foreach (var kind in kinds)
       {
-        ControlObjectRow.CameraKind or DevicePart => [DevicePart],
-        DigitalInputPart => [DigitalInputPart],
-        RelayPart => [RelayPart],
-        _ => throw new ArgumentException(
-          $"kind must be '{ControlObjectRow.CameraKind}', '{DigitalInputPart}' or '{RelayPart}'",
-          nameof(kind)),
-      };
+        if (string.IsNullOrWhiteSpace(kind))
+          continue;
+
+        switch (kind)
+        {
+          case ControlObjectRow.CameraKind or DevicePart:
+            parts.Add(DevicePart);
+            break;
+          case DigitalInputPart:
+            parts.Add(DigitalInputPart);
+            break;
+          case RelayPart:
+            parts.Add(RelayPart);
+            break;
+          default:
+            throw new ArgumentException(
+              $"kind must be '{ControlObjectRow.CameraKind}', '{DigitalInputPart}' or '{RelayPart}'",
+              nameof(kinds));
+        }
+      }
+
+      return parts.Count == 0 ? null : parts.ToArray();
     }
 
     public async Task<ControlObjectPage> ListAsync(
       string? spaceId,
-      string? kind,
+      IReadOnlyList<string> kinds,
       string? cameraId,
       int pageSize,
       string? afterName,
@@ -149,7 +162,7 @@ namespace VmsMap.Domain.Control
       var limit = pageSize <= 0 ? DefaultPageSize : Math.Min(pageSize, MaxPageSize);
       var space = string.IsNullOrWhiteSpace(spaceId) ? null : spaceId;
       var camera = string.IsNullOrWhiteSpace(cameraId) ? null : cameraId;
-      var parts = ParseKind(kind) ?? AllParts;
+      var parts = ParseKinds(kinds) ?? AllParts;
 
       var rows = new List<ControlObjectRow>(limit);
       string? cursorName = string.IsNullOrWhiteSpace(afterName) ? null : afterName;

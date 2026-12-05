@@ -1936,11 +1936,13 @@
       "empty": "No accessible states in this object's context.",
       "loaded": "{{count}} loaded"
     },
-    "alarms": {
-      "scopeTitle": "Alarms · {{scope}}",
+    "area": {
+      "scopeTitle": "{{tab}} · {{area}}",
       "wholeSystem": "Whole system",
       "up": "One level up",
-      "back": "Back",
+      "back": "Back"
+    },
+    "alarms": {
       "findAlarm": "Go to alarm",
       "empty": "No accessible alarms.",
       "contextEmptyHint": "No accessible alarms in this object's context; the whole queue may still have some."
@@ -1949,8 +1951,6 @@
       "overview": "Overview"
     },
     "control": {
-      "context": "This object",
-      "all": "All objects",
       "empty": "No accessible equipment in this object's context."
     }
   }

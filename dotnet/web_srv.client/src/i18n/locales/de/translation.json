@@ -1936,11 +1936,13 @@
       "empty": "Keine zugänglichen Zustände im Kontext dieses Objekts.",
       "loaded": "{{count}} geladen"
     },
-    "alarms": {
-      "scopeTitle": "Alarme · {{scope}}",
+    "area": {
+      "scopeTitle": "{{tab}} · {{area}}",
       "wholeSystem": "Gesamtsystem",
       "up": "Eine Ebene höher",
-      "back": "Zurück",
+      "back": "Zurück"
+    },
+    "alarms": {
       "findAlarm": "Zum Alarm",
       "empty": "Keine zugänglichen Alarme.",
       "contextEmptyHint": "Im Kontext dieses Objekts sind keine Alarme zugänglich; die gesamte Warteschlange kann welche enthalten."
@@ -1949,8 +1951,6 @@
       "overview": "Übersicht"
     },
     "control": {
-      "context": "Dieses Objekt",
-      "all": "Alle Objekte",
       "empty": "Keine zugänglichen Geräte im Kontext dieses Objekts."
     }
   }

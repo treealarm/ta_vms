@@ -1019,8 +1019,9 @@ message ListControlObjectsRequest {
   // which is the set the space's own armed property would reach. A camera with no reference
   // placement stands nowhere and is left out by a space filter, not by the unfiltered list.
   string space_id  = 1;
-  // "" asks for every controllable kind: "camera", "digital_input" and "relay".
-  string kind      = 2;
+  // Empty asks for every controllable kind: "camera", "digital_input" and "relay". Otherwise the
+  // union of the kinds named, so a list can show cameras and relays together.
+  repeated string kinds = 2;
   // One device's parts, whatever their space: the administrator's palette places them.
   string camera_id = 3;
   // 0 takes the server's default (50); capped at 200.

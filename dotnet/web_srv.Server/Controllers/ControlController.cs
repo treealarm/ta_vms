@@ -24,7 +24,7 @@ public class ControlController(MapProto.MapService.MapServiceClient map) : Contr
   [RequiresRight(RightActions.ViewLive, Source = RightSource.Action)]
   public async Task<IActionResult> ListObjects(
     [FromQuery] string? spaceId,
-    [FromQuery] string? kind,
+    [FromQuery] string[]? kind,
     [FromQuery] string? cameraId,
     [FromQuery] int pageSize,
     [FromQuery] string? afterName,
@@ -34,11 +34,12 @@ public class ControlController(MapProto.MapService.MapServiceClient map) : Contr
     var request = new MapProto.ListControlObjectsRequest
     {
       SpaceId = spaceId ?? string.Empty,
-      Kind = kind ?? string.Empty,
       CameraId = cameraId ?? string.Empty,
       PageSize = pageSize,
       Caller = User.ToMapCaller(),
     };
+    // Repeated `kind` is the operator's chip set: no kind is every kind, several are their union.
+    request.Kinds.AddRange(kind ?? []);
 
     // Half a cursor is a caller's mistake, not a position: VmsMap refuses it as InvalidArgument,
     // and half of it would silently restart from the beginning.

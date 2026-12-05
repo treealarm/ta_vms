@@ -35,7 +35,7 @@ namespace VmsMap.Grpc
 
       try
       {
-        ControlObjectQuery.ParseKind(request.Kind);
+        ControlObjectQuery.ParseKinds(request.Kinds);
       }
       catch (ArgumentException ex)
       {
@@ -52,7 +52,7 @@ namespace VmsMap.Grpc
 
       var page = await _controlObjects.ListAsync(
         request.SpaceId,
-        request.Kind,
+        request.Kinds,
         request.CameraId,
         request.PageSize,
         after?.AfterName,

@@ -348,6 +348,23 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       const selectedRow = await treeRow(page, 'plan1').first().getAttribute('class') ?? ''
       check(selectedRow.includes('Mui-selected'),
         'the fold kept the object selected')
+
+      // The control list's kind chips: any combination of kinds, and "All" resets them.
+      await page.goto(`${BASE}/operator/map?node=${nodes.plan.id}&tab=control`,
+        { waitUntil: 'domcontentloaded' })
+      await page.waitForTimeout(3000)
+      check(await page.getByText('Control · plan1', { exact: true }).count() > 0,
+        'the control tab names its area')
+      const groupCount = () => page.locator('.MuiListSubheader-root').count()
+      await page.getByRole('button', { name: 'Relays', exact: true }).click()
+      await page.waitForTimeout(1500)
+      check(await groupCount() === 1, 'a kind chip cuts the control list to that kind')
+      await page.getByRole('button', { name: 'Sensors', exact: true }).click()
+      await page.waitForTimeout(1500)
+      check(await groupCount() === 2, 'a second kind chip adds its kind to the list')
+      await page.getByRole('button', { name: 'All', exact: true }).click()
+      await page.waitForTimeout(1500)
+      check(await groupCount() === 3, 'the All chip brings every kind back')
     } catch (e) {
       check(false, 'the workplace context', e.message)
     }

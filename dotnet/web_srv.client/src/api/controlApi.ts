@@ -14,8 +14,8 @@ import { requestJson } from './requestJson'
 export type ControlObjectsQuery = {
   /** The space and everything under it; omitted asks for everything the caller may see. */
   spaceId?: string
-  /** '' asks for every kind; otherwise 'camera', 'digital_input' or 'relay'. */
-  kind?: string
+  /** Empty asks for every kind; otherwise the union of 'camera', 'digital_input' and 'relay'. */
+  kinds?: readonly string[]
   /** One device's parts, wherever they stand: the administrator's placement palette uses this. */
   cameraId?: string
   pageSize?: number
@@ -29,7 +29,7 @@ export type ControlObjectsQuery = {
 export async function listControlObjects(query: ControlObjectsQuery): Promise<ControlObjectPageDto> {
   const params = new URLSearchParams()
   if (query.spaceId) params.set('spaceId', query.spaceId)
-  if (query.kind) params.set('kind', query.kind)
+  for (const kind of query.kinds ?? []) params.append('kind', kind)
   if (query.cameraId) params.set('cameraId', query.cameraId)
   if (query.pageSize) params.set('pageSize', String(query.pageSize))
   if (query.after) {

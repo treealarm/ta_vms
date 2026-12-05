@@ -4,8 +4,9 @@
 
 ## Control surface
 
-The operator's **Control** tab (`/operator/control`) lists the objects an operator acts on in a
-space and keeps their actions beside the selected one: `GET api/control/objects?spaceId=&kind=&cameraId=&pageSize=&afterName=&afterId=`,
+The operator's **Control** tab (`/operator/control`) lists the objects an operator acts on in an
+area — the selected object and everything under it, or every object the caller may see — and keeps
+their actions beside the selected one: `GET api/control/objects?spaceId=&kind=&kind=&cameraId=&pageSize=&afterName=&afterId=`,
 backed by `MapService.ListControlObjects`. Three kinds share one row, and each answers with what
 its own action writes:
 
@@ -97,8 +98,9 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 - `space_id` covers the space **and everything under it**, which is the set the space's own `armed`
   property reaches; an empty id asks for everything the caller may see. A zone will arrive as a
   polygon in the same request, not as a second list.
-- `kind` narrows to `camera`, `digital_input` or `relay`; `camera_id` answers one device's objects
-  wherever they stand — the administrator's placement palette asks this way.
+- `kind` is repeated: it narrows to the kinds named — `camera`, `digital_input`, `relay`, any
+  combination — and no kind asks for every kind. `camera_id` answers one device's objects wherever
+  they stand — the administrator's placement palette asks this way.
 - Each row is addressed by `source_kind`/`source_id`/`part_kind`/`part_token`, never by camera:
   a fire panel and its loops will join the same list under a kind of their own.
 - Rows are filtered by the caller's `view_live` before the page is cut, and `can_control` says
@@ -127,9 +129,10 @@ itself — offers the same actions as the panel. A node the caller may not see a
 exactly as if it did not exist. A camera needs no such section there: its card arms it already, and
 a second switch would be two ways to say one thing.
 
-**Grouped by kind, and a relay is switched where it is listed.** In "All" the list is not one
-heap: cameras, sensors and relays are sections of their own, because a reader scans one kind at a
-time. A relay carries its switch in the list row as well as in the pane, with the state beside it;
+**Grouped by kind, and a relay is switched where it is listed.** The list is not one heap, even
+when every kind is shown: cameras, sensors and relays are sections of their own, because a reader
+scans one kind at a time. The kind chips above it pick any combination of the three, and "All"
+clears them. A relay carries its switch in the list row as well as in the pane, with the state beside it;
 the panel re-reads its pages every few seconds, so a change the panel did not make — another
 operator, a rule — appears without an action.
 

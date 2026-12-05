@@ -1929,11 +1929,13 @@
       "empty": "该对象的上下文中没有可访问的状态。",
       "loaded": "已加载 {{count}} 条"
     },
-    "alarms": {
-      "scopeTitle": "报警 · {{scope}}",
+    "area": {
+      "scopeTitle": "{{tab}} · {{area}}",
       "wholeSystem": "整个系统",
       "up": "上一级",
-      "back": "返回",
+      "back": "返回"
+    },
+    "alarms": {
       "findAlarm": "转到报警",
       "empty": "没有可访问的报警。",
       "contextEmptyHint": "该对象的上下文中没有可访问的报警；完整队列中可能仍有。"
@@ -1942,8 +1944,6 @@
       "overview": "概览"
     },
     "control": {
-      "context": "该对象",
-      "all": "全部对象",
       "empty": "该对象的上下文中没有可访问的设备。"
     }
   }

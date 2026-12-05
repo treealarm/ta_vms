@@ -1,17 +1,27 @@
 import { useState, type ReactNode } from 'react'
 import {
-  Alert, Box, Button, CircularProgress, Stack, ToggleButton, ToggleButtonGroup, Typography,
+  Alert, Box, Button, Chip, CircularProgress, Stack, Typography,
 } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useControlObjects } from '../../hooks/useControlObjects'
 import ControlObjectsList from './ControlObjectsList'
 import ObjectControl from './ObjectControl'
 
+/** The kinds the list can be cut down to; none chosen means every kind. */
+const KIND_FILTERS = ['camera', 'digital_input', 'relay'] as const
+
+const KIND_LABEL: Record<(typeof KIND_FILTERS)[number], string> = {
+  camera: 'control.kindCamera',
+  digital_input: 'control.kindSensor',
+  relay: 'control.kindRelay',
+}
+
 /**
  * The control list and the pane beside it, for one area. The full Control page and the workplace's
  * Control tab are the same surface with different areas; the page adds its space picker and the
- * tab adds the scope switch and the selected object's own guard, which is why both are slots here
- * rather than features of this component.
+ * tab adds the area's header and the selected container's own guard, which is why both are slots
+ * here rather than features of this component. The kind chips belong to the list itself: they
+ * only decide which rows it holds, and any combination of kinds may be shown at once.
  */
 export default function ControlSurface({
   spaceId, guard, emptyHint,
@@ -23,9 +33,21 @@ export default function ControlSurface({
   emptyHint?: string
 }) {
   const { t } = useTranslation()
-  const [kind, setKind] = useState('')
+  const [kinds, setKinds] = useState<readonly string[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const { rows, loading, error, hasMore, more, reload } = useControlObjects({ spaceId, kind })
+  const { rows, loading, error, hasMore, more, reload } = useControlObjects({ spaceId, kinds })
+
+  const chooseKinds = (next: readonly string[]) => {
+    setKinds(next)
+    // The row the pane showed may not be in the new list; the pane falls back to its first row.
+    setSelectedId(null)
+  }
+
+  const toggleKind = (kind: string) => {
+    chooseKinds(kinds.includes(kind)
+      ? kinds.filter((candidate) => candidate !== kind)
+      : [...kinds, kind])
+  }
 
   // The selected row survives a reload; a filtered-out one falls back to the first row, so the
   // pane is never empty while the list is not.
@@ -33,22 +55,27 @@ export default function ControlSurface({
 
   return (
     <>
-      <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
-        <ToggleButtonGroup
+      <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap">
+        <Chip
           size="small"
-          exclusive
-          value={kind}
-          onChange={(_, value: string | null) => {
-            if (value === null) return
-            setKind(value)
-            setSelectedId(null)
-          }}
-        >
-          <ToggleButton value="">{t('control.kindAll')}</ToggleButton>
-          <ToggleButton value="camera">{t('control.kindCamera')}</ToggleButton>
-          <ToggleButton value="digital_input">{t('control.kindSensor')}</ToggleButton>
-          <ToggleButton value="relay">{t('control.kindRelay')}</ToggleButton>
-        </ToggleButtonGroup>
+          label={t('control.kindAll')}
+          color={kinds.length === 0 ? 'primary' : 'default'}
+          variant={kinds.length === 0 ? 'filled' : 'outlined'}
+          onClick={() => chooseKinds([])}
+        />
+        {KIND_FILTERS.map((kind) => {
+          const on = kinds.includes(kind)
+          return (
+            <Chip
+              key={kind}
+              size="small"
+              label={t(KIND_LABEL[kind])}
+              color={on ? 'primary' : 'default'}
+              variant={on ? 'filled' : 'outlined'}
+              onClick={() => toggleKind(kind)}
+            />
+          )
+        })}
         <Typography variant="caption" color="text.secondary">{t('control.spaceHint')}</Typography>
       </Stack>
 
