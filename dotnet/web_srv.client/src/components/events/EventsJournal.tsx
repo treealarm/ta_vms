@@ -3,7 +3,7 @@ import {
   Accordion, AccordionDetails, AccordionSummary, Alert, Autocomplete, Box, Button, Card,
   CardContent, Chip, Collapse, FormControl, FormControlLabel, IconButton, InputLabel,
   LinearProgress, List, ListItemButton, MenuItem, Select, Stack, Switch, TextField,
-  ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+  Tooltip, Typography,
 } from '@mui/material'
 import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
@@ -88,7 +88,6 @@ export default function EventsJournal() {
   const [param1, setParam1] = useState('')
   const [imagesOnly, setImagesOnly] = useState(false)
   const [text, setText] = useState('')
-  const [gallery, setGallery] = useState(false)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [paged, setPaged] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -396,15 +395,6 @@ export default function EventsJournal() {
                 {t('events.count', { count: rows.length })}
               </Typography>
               <Box sx={{ flex: 1 }} />
-              <ToggleButtonGroup
-                exclusive
-                size="small"
-                value={gallery ? 'gallery' : 'list'}
-                onChange={(_, value: string | null) => value && setGallery(value === 'gallery')}
-              >
-                <ToggleButton value="list">{t('events.list')}</ToggleButton>
-                <ToggleButton value="gallery">{t('events.gallery')}</ToggleButton>
-              </ToggleButtonGroup>
               <Tooltip title={t('events.refresh')}>
                 <IconButton size="small" aria-label={t('events.refresh')} onClick={refresh}>
                   <RefreshIcon fontSize="small" />
@@ -412,61 +402,34 @@ export default function EventsJournal() {
               </Tooltip>
             </Stack>
             <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', border: 1, borderColor: 'divider', borderRadius: 1 }}>
-              {gallery ? (
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 1, p: 1 }}>
-                  {rows.map((event) => {
-                    const image = imagesOf(event)[0]
-                    return (
-                      <Box
-                        key={event.id ?? event.timestamp}
-                        ref={(element) => {
-                          if (event.id === link.eventUuid && element instanceof HTMLElement)
-                            linkedRowRef.current = element
-                        }}
-                        onClick={() => selectRow(event.id ?? null)}
-                        sx={{
-                          border: 1, borderColor: selected?.id === event.id ? 'primary.main' : 'divider',
-                          borderRadius: 1, overflow: 'hidden', cursor: 'pointer',
-                        }}
-                      >
-                        <EventImage fileId={image} height={90} />
-                        <Typography variant="caption" noWrap sx={{ display: 'block', px: 0.5 }}>
-                          {nameOf(event.objectId)} · {clock(event.timestamp)}
-                        </Typography>
-                      </Box>
-                    )
-                  })}
-                </Box>
-              ) : (
-                <List dense disablePadding>
-                  {rows.map((event) => (
-                    <ListItemButton
-                      key={event.id ?? event.timestamp}
-                      ref={(element) => {
-                        if (event.id === link.eventUuid && element instanceof HTMLElement)
-                          linkedRowRef.current = element
-                      }}
-                      selected={selected?.id === event.id}
-                      onClick={() => selectRow(event.id ?? null)}
-                      sx={{ borderBottom: 1, borderColor: 'divider', display: 'block' }}
-                    >
-                      <Stack direction="row" spacing={0.5} alignItems="center">
-                        <EventKindIcon event={event} />
-                        <Typography variant="body2" fontWeight="medium" noWrap sx={{ flex: 1, minWidth: 0 }}>
-                          {nameOf(event.objectId)}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">{clock(event.timestamp)}</Typography>
-                      </Stack>
-                      <Stack direction="row" spacing={0.5} alignItems="center">
-                        <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: 1 }}>
-                          {summaryText(event, t)}
-                        </Typography>
-                        {imagesOf(event).length > 0 ? <EventImage fileId={imagesOf(event)[0]} height={28} /> : null}
-                      </Stack>
-                    </ListItemButton>
-                  ))}
-                </List>
-              )}
+              <List dense disablePadding>
+                {rows.map((event) => (
+                  <ListItemButton
+                    key={event.id ?? event.timestamp}
+                    ref={(element) => {
+                      if (event.id === link.eventUuid && element instanceof HTMLElement)
+                        linkedRowRef.current = element
+                    }}
+                    selected={selected?.id === event.id}
+                    onClick={() => selectRow(event.id ?? null)}
+                    sx={{ borderBottom: 1, borderColor: 'divider', display: 'block' }}
+                  >
+                    <Stack direction="row" spacing={0.5} alignItems="center">
+                      <EventKindIcon event={event} />
+                      <Typography variant="body2" fontWeight="medium" noWrap sx={{ flex: 1, minWidth: 0 }}>
+                        {nameOf(event.objectId)}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">{clock(event.timestamp)}</Typography>
+                    </Stack>
+                    <Stack direction="row" spacing={0.5} alignItems="center">
+                      <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: 1 }}>
+                        {summaryText(event, t)}
+                      </Typography>
+                      {imagesOf(event).length > 0 ? <EventImage fileId={imagesOf(event)[0]} height={28} /> : null}
+                    </Stack>
+                  </ListItemButton>
+                ))}
+              </List>
               {rows.length === 0 && !loading ? (
                 <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>{t('events.noRows')}</Typography>
               ) : null}
@@ -506,7 +469,7 @@ export default function EventsJournal() {
             </Stack>
             <ArchiveHlsPreview selected={selectedEpisode} selection={selectionState} />
             {selected ? <MapEventDetails event={selected} /> : null}
-            <EventDetailsPanel selected={selectedEpisode} selection={selectionState} />
+            <EventDetailsPanel selected={selectedEpisode} />
           </Box>
         </Stack>
       </CardContent>

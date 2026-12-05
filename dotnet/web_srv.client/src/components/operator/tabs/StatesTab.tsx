@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, Stack, Table, TableBody, TableCell, TableHead,
-  TableRow, ToggleButton, ToggleButtonGroup, Typography,
+  TableRow, Typography,
 } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../../../store'
@@ -11,40 +11,38 @@ import {
 } from '../../../store/contextStatesSlice'
 import { loadStateDescriptions } from '../../../store/statesSlice'
 import { ALARM_COLOR, ALARM_STATE, FAULT_COLOR } from '../../../map/nodeStyle'
-import StatesTable from '../../events/StatesTable'
 import { useOperatorContext } from '../operatorState'
+import { checkedRow, mergeStateRows, type CheckedStateRow } from '../stateRows'
 import type { MapContextStateRow, MapStateDescription } from '../../../dto/mapDtos'
 
-type Mode = 'context' | 'checked'
-
-/** The key one table is kept under: the node and the table mode. */
-const statesKey = (nodeId: string | null, mode: Mode) => `${nodeId ?? ''}|${mode}`
+/** The key one table is kept under: the selected node. */
+const statesKey = (nodeId: string | null) => nodeId ?? ''
 
 /**
- * The States tab. The context table is the server's keyset page: the selected node's area — its
- * descendants and the device families of the cameras standing in it — with the caller's rights
- * applied before the page is cut. The "checked" mode is the old tree-selection table, kept as a
- * second mode rather than a replacement: a group operation is a different question from the
- * context.
+ * The States tab: one table of the selected object's area and the nodes ticked in the tree. The
+ * area is the server's keyset page — descendants and the device families of the cameras standing
+ * in it, with the caller's rights applied before the page is cut — while a ticked node is a live
+ * row read from the same stores the canvas paints from, so it needs no request and stays current.
  */
 export default function StatesTab() {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
-  const context = useOperatorContext()
-  const { nodeId, checkedIds, selectMarker, selectNode } = context
-  const [mode, setMode] = useState<Mode>('context')
-
-  const key = statesKey(nodeId, mode)
-  const page = useAppSelector((s) => s.contextStates.pages[key])
+  const { nodeId, checkedIds, selectNode } = useOperatorContext()
+  const markers = useAppSelector((s) => s.objects.markers)
+  const liveStates = useAppSelector((s) => s.states.states)
+  const liveAlarms = useAppSelector((s) => s.states.alarms)
   const descriptions = useAppSelector((s) => s.states.descriptions)
   const descriptionsLoaded = useAppSelector((s) => s.states.descriptionsLoaded)
+
+  const key = statesKey(nodeId)
+  const page = useAppSelector((s) => s.contextStates.pages[key])
 
   useEffect(() => {
     if (!descriptionsLoaded) void dispatch(loadStateDescriptions())
   }, [descriptionsLoaded, dispatch])
 
   useEffect(() => {
-    if (mode !== 'context' || !nodeId) return
+    if (!nodeId) return
 
     dispatch(loadContextStates({
       key,
@@ -53,24 +51,20 @@ export default function StatesTab() {
       includeDevices: true,
       generation: nextContextStatesGeneration(key),
     }))
-  }, [dispatch, key, mode, nodeId])
+  }, [dispatch, key, nodeId])
 
-  if (mode === 'checked') {
-    return (
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 1.5 }}>
-        <ModeSwitch mode={mode} setMode={setMode} checked={checkedIds.size} />
-        <StatesTable ids={checkedIds} selectedId={nodeId} onSelect={selectMarker} />
-      </Box>
-    )
-  }
+  // A ticked node the store has not seen is still counted by the tree, not shown: there is no row
+  // to draw without a marker.
+  const checked = useMemo(() => {
+    const list: CheckedStateRow[] = []
+    for (const id of checkedIds) {
+      const marker = markers[id]
+      if (marker) list.push(checkedRow(marker, liveStates[id], liveAlarms[id]))
+    }
+    return list
+  }, [checkedIds, markers, liveStates, liveAlarms])
 
-  if (!nodeId) {
-    return (
-      <Box sx={{ p: 3 }}>
-        <Typography variant="body2" color="text.secondary">{t('operator.noSelection')}</Typography>
-      </Box>
-    )
-  }
+  const rows = mergeStateRows(checked, page?.items ?? [])
 
   const more = () => {
     if (!nodeId) return
@@ -84,15 +78,22 @@ export default function StatesTab() {
     }))
   }
 
+  const loading = !!page && !page.loaded && page.loading
+
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', p: 1.5 }}>
-      <ModeSwitch mode={mode} setMode={setMode} checked={checkedIds.size} />
       {page?.error ? <Alert severity="error" sx={{ mb: 1 }}>{page.error}</Alert> : null}
 
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-        {!page?.loaded && page?.loading ? (
-          <Stack alignItems="center" py={3}><CircularProgress size={22} /></Stack>
-        ) : page?.items.length ? (
+        {rows.length === 0 ? (
+          loading ? (
+            <Stack alignItems="center" py={3}><CircularProgress size={22} /></Stack>
+          ) : (
+            <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
+              {nodeId ? t('operator.states.empty') : t('operator.noSelection')}
+            </Typography>
+          )
+        ) : (
           <Table size="small" stickyHeader>
             <TableHead>
               <TableRow>
@@ -101,9 +102,9 @@ export default function StatesTab() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {page.items.map((row) => (
+              {rows.map((row, index) => (
                 <StateRow
-                  key={row.id}
+                  key={row.id ?? index}
                   row={row}
                   selected={row.id === nodeId}
                   descriptions={descriptions}
@@ -114,10 +115,6 @@ export default function StatesTab() {
               ))}
             </TableBody>
           </Table>
-        ) : (
-          <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
-            {t('operator.states.empty')}
-          </Typography>
         )}
       </Box>
 
@@ -127,35 +124,13 @@ export default function StatesTab() {
             {t('maps.tree.more')}
           </Button>
         ) : null}
-        {page?.loading && page.items.length > 0 ? <CircularProgress size={16} /> : null}
+        {page?.loading && rows.length > 0 ? <CircularProgress size={16} /> : null}
         <Box sx={{ flex: 1 }} />
         <Typography variant="caption" color="text.secondary">
-          {t('operator.states.loaded', { count: page?.items.length ?? 0 })}
+          {t('operator.states.loaded', { count: rows.length })}
         </Typography>
       </Stack>
     </Box>
-  )
-}
-
-function ModeSwitch({ mode, setMode, checked }: {
-  mode: Mode
-  setMode: (mode: Mode) => void
-  checked: number
-}) {
-  const { t } = useTranslation()
-  return (
-    <ToggleButtonGroup
-      size="small"
-      exclusive
-      value={mode}
-      onChange={(_, value: Mode | null) => { if (value) setMode(value) }}
-      sx={{ mb: 1 }}
-    >
-      <ToggleButton value="context">{t('operator.states.context')}</ToggleButton>
-      <ToggleButton value="checked">
-        {t('operator.states.checked', { count: checked })}
-      </ToggleButton>
-    </ToggleButtonGroup>
   )
 }
 

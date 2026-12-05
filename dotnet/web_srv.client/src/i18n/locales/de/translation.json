@@ -478,8 +478,6 @@
   },
   "events": {
     "title": "Ereignisse",
-    "list": "Liste",
-    "gallery": "Galerie",
     "periodFrom": "Von",
     "periodTo": "Bis",
     "param0": "Param 0",
@@ -1432,8 +1430,7 @@
     "states": {
       "tab": "Zustände",
       "name": "Name",
-      "states": "Zustände",
-      "none": "Markieren Sie Knoten im Baum, um ihre Zustände zu beobachten."
+      "states": "Zustände"
     },
     "search": {
       "tab": "Suche",
@@ -1936,8 +1933,6 @@
       "moreAlarms": "{{count}} Alarme – Liste öffnen"
     },
     "states": {
-      "context": "Dieses Objekt",
-      "checked": "Markiert ({{count}})",
       "empty": "Keine zugänglichen Zustände im Kontext dieses Objekts.",
       "loaded": "{{count}} geladen"
     },

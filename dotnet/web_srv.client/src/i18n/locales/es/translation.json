@@ -478,8 +478,6 @@
   },
   "events": {
     "title": "Eventos",
-    "list": "Lista",
-    "gallery": "Galería",
     "periodFrom": "Desde",
     "periodTo": "Hasta",
     "param0": "Parámetro 0",
@@ -1432,8 +1430,7 @@
     "states": {
       "tab": "Estados",
       "name": "Nombre",
-      "states": "Estados",
-      "none": "Marque nodos en el árbol para ver sus estados."
+      "states": "Estados"
     },
     "search": {
       "tab": "Búsqueda",
@@ -1936,8 +1933,6 @@
       "moreAlarms": "{{count}} alarmas: abrir la lista"
     },
     "states": {
-      "context": "Este objeto",
-      "checked": "Marcados ({{count}})",
       "empty": "No hay estados accesibles en el contexto de este objeto.",
       "loaded": "{{count}} cargados"
     },

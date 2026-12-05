@@ -478,8 +478,6 @@
   },
   "events": {
     "title": "Events",
-    "list": "List",
-    "gallery": "Gallery",
     "periodFrom": "From",
     "periodTo": "To",
     "param0": "Param 0",
@@ -1432,8 +1430,7 @@
     "states": {
       "tab": "States",
       "name": "Name",
-      "states": "States",
-      "none": "Tick nodes in the tree to watch their states."
+      "states": "States"
     },
     "search": {
       "tab": "Search",
@@ -1936,8 +1933,6 @@
       "moreAlarms": "{{count}} alarms — open the list"
     },
     "states": {
-      "context": "This object",
-      "checked": "Checked ({{count}})",
       "empty": "No accessible states in this object's context.",
       "loaded": "{{count}} loaded"
     },

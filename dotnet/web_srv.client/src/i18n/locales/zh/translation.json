@@ -474,8 +474,6 @@
   },
   "events": {
     "title": "事件",
-    "list": "列表",
-    "gallery": "图库",
     "periodFrom": "从",
     "periodTo": "到",
     "param0": "参数 0",
@@ -1425,8 +1423,7 @@
     "states": {
       "tab": "状态",
       "name": "名称",
-      "states": "状态",
-      "none": "在树中勾选节点以查看其状态。"
+      "states": "状态"
     },
     "search": {
       "tab": "搜索",
@@ -1929,8 +1926,6 @@
       "moreAlarms": "{{count}} 条报警——打开列表"
     },
     "states": {
-      "context": "该对象",
-      "checked": "已勾选（{{count}}）",
       "empty": "该对象的上下文中没有可访问的状态。",
       "loaded": "已加载 {{count}} 条"
     },
