@@ -101,6 +101,11 @@ const navLeaf = (page, name) =>
   page.getByRole('navigation', { name: 'Operator navigation' })
     .getByRole('button', { name, exact: true })
 
+/** A row of the object tree, which the same navigation panel holds under its leaves. */
+const treeRow = (page, name) =>
+  page.getByRole('navigation', { name: 'Operator navigation' })
+    .getByRole('button', { name })
+
 /** The alarms whose condition holds right now, read through the session's own API: the map's list
     is what the operator sees, but it refreshes on a poll and counts rows, which a full list drops. */
 const activeAlarms = (page) => page.evaluate(async () => {
@@ -220,7 +225,7 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
     // ── 3. Placing a part from the palette ────────────────────────────────────
     try {
       await page.goto(`${BASE}/admin/maps`, { waitUntil: 'domcontentloaded' })
-      await page.getByText('map1', { exact: true }).first().click()
+      await page.getByRole('button', { name: 'map1' }).first().click()
       await page.locator('.leaflet-container').waitFor({ timeout: 30000 })
 
       // Devices is the default tab; open the camera and pick its fourth relay.
@@ -298,9 +303,10 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       await page.goto(`${BASE}/operator/map?node=${nodes.plan.id}&tab=alarms&scope=all`,
         { waitUntil: 'domcontentloaded' })
       await page.waitForTimeout(3000)
-      const allAlarms = page.getByRole('button', { name: 'All alarms', exact: true })
-      check(await allAlarms.getAttribute('aria-pressed') === 'true',
-        'a deep link opens the tab and the all-alarms mode it names')
+      // One queue, and its header says which area it holds: the deep link named the whole system.
+      const wholeSystem = page.getByText('Alarms · Whole system', { exact: true })
+      check(await wholeSystem.count() > 0,
+        'a deep link opens the tab in the scope it names')
       check(await page.getByText('plan1', { exact: true }).count() > 0,
         'the deep-linked node is revealed in the tree')
 
@@ -308,17 +314,28 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       await page.waitForTimeout(3000)
       check(page.url().includes('tab=alarms') && page.url().includes('scope=all'),
         'a reload restores the node, the tab and the scope', page.url())
-      check(await page.getByRole('button', { name: 'All alarms', exact: true })
-        .getAttribute('aria-pressed') === 'true',
-        'the restored page keeps the all-alarms mode')
+      check(await wholeSystem.count() > 0,
+        'the restored page keeps the whole-system scope')
 
-      await page.getByRole('button', { name: 'This object', exact: true }).click()
+      // Picking an object narrows the queue to its area: the override is dropped.
+      await treeRow(page, 'map1').first().click()
       await page.waitForTimeout(1000)
       check(!page.url().includes('scope=all'),
-        'choosing the object mode drops the scope parameter', page.url())
+        'selecting an object drops the scope parameter', page.url())
 
-      // The folded tree stays mounted — its search text and scroll survive the fold — so the
-      // check is visibility, not presence.
+      // The tree toggles the selection: the row that is already selected clears it.
+      await treeRow(page, 'map1').first().click()
+      await page.waitForTimeout(1000)
+      check(!page.url().includes('node='),
+        'a second click on the selected row clears the selection', page.url())
+      check(await page.locator('aside[aria-label="Selected object"]').count() === 0,
+        'clearing the selection closes the details panel')
+
+      // The folded tree stays mounted — its search text, scroll and selection survive the fold —
+      // so the check is visibility, not presence. An object is selected again first, to have a
+      // selection to keep.
+      await treeRow(page, 'plan1').first().click()
+      await page.waitForTimeout(1000)
       const treeSearch = page.getByPlaceholder('Search objects')
       await page.getByRole('button', { name: 'Hide the object tree' }).click()
       await page.waitForTimeout(500)
@@ -328,6 +345,9 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       await page.waitForTimeout(500)
       check(await treeSearch.isVisible(),
         'the tree expands again with the object still selected')
+      const selectedRow = await treeRow(page, 'plan1').first().getAttribute('class') ?? ''
+      check(selectedRow.includes('Mui-selected'),
+        'the fold kept the object selected')
     } catch (e) {
       check(false, 'the workplace context', e.message)
     }

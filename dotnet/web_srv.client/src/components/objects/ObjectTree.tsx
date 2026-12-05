@@ -16,7 +16,8 @@ import PartStateDot from './PartStateDot'
 
 type Props = {
   selectedId: string | null
-  onSelect: (marker: MapMarker) => void
+  /** A row picked, or null when the selected row is picked again: the tree toggles the selection. */
+  onSelect: (marker: MapMarker | null) => void
   checkedIds: Set<string>
   onCheckedChange: (ids: Set<string>) => void
   /** The open rows. The page owns them, so a search result can unfold the path down to itself. */
@@ -40,7 +41,7 @@ type TreeContextValue = {
   expanded: Set<string>
   reveal: number
   onToggle: (id: string) => void
-  onSelect: (marker: MapMarker) => void
+  onSelect: (marker: MapMarker | null) => void
   onCheck: (id: string, checked: boolean) => void
   onMore: (id: string, startId: string) => void
 }
@@ -174,7 +175,7 @@ function TreeRow({ marker, depth }: { marker: MapMarker; depth: number }) {
       <ListItemButton
         ref={rowRef}
         selected={selected}
-        onClick={() => ctx.onSelect(marker)}
+        onClick={() => ctx.onSelect(selected ? null : marker)}
         sx={{ pl: 0.5 + depth * 1.5, pr: 0.5, py: 0.1, minHeight: 30 }}
       >
         <Box sx={{ width: 24, flexShrink: 0, display: 'flex', justifyContent: 'center' }}>

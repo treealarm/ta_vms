@@ -1937,8 +1937,11 @@
       "loaded": "{{count}} loaded"
     },
     "alarms": {
-      "context": "This object",
-      "all": "All alarms",
+      "scopeTitle": "Alarms · {{scope}}",
+      "wholeSystem": "Whole system",
+      "up": "One level up",
+      "back": "Back",
+      "findAlarm": "Go to alarm",
       "empty": "No accessible alarms.",
       "contextEmptyHint": "No accessible alarms in this object's context; the whole queue may still have some."
     },

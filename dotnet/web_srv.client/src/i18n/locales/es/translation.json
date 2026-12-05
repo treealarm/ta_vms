@@ -1937,8 +1937,11 @@
       "loaded": "{{count}} cargados"
     },
     "alarms": {
-      "context": "Este objeto",
-      "all": "Todas las alarmas",
+      "scopeTitle": "Alarmas · {{scope}}",
+      "wholeSystem": "Todo el sistema",
+      "up": "Un nivel arriba",
+      "back": "Atrás",
+      "findAlarm": "Ir a la alarma",
       "empty": "No hay alarmas accesibles.",
       "contextEmptyHint": "No hay alarmas accesibles en el contexto de este objeto; la cola completa puede tenerlas."
     },

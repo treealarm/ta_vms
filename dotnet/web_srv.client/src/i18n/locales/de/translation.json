@@ -1937,8 +1937,11 @@
       "loaded": "{{count}} geladen"
     },
     "alarms": {
-      "context": "Dieses Objekt",
-      "all": "Alle Alarme",
+      "scopeTitle": "Alarme · {{scope}}",
+      "wholeSystem": "Gesamtsystem",
+      "up": "Eine Ebene höher",
+      "back": "Zurück",
+      "findAlarm": "Zum Alarm",
       "empty": "Keine zugänglichen Alarme.",
       "contextEmptyHint": "Im Kontext dieses Objekts sind keine Alarme zugänglich; die gesamte Warteschlange kann welche enthalten."
     },

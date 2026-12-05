@@ -14,8 +14,8 @@ import TreeSearchBox from './TreeSearchBox'
  */
 export default function ObjectTreeControl() {
   const { t } = useTranslation()
-  const { nodeId, selectMarker, checkedIds, setChecked, expanded, setExpanded, reveal,
-    treeCollapsed, setTreeCollapsed } = useOperatorContext()
+  const { nodeId, selectMarker, selectNode, checkedIds, setChecked, expanded, setExpanded,
+    reveal, treeCollapsed, setTreeCollapsed } = useOperatorContext()
 
   return (
     <Box
@@ -80,7 +80,7 @@ export default function ObjectTreeControl() {
         <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
           <ObjectTree
             selectedId={nodeId}
-            onSelect={selectMarker}
+            onSelect={(picked) => (picked ? selectMarker(picked) : selectNode(null))}
             checkedIds={checkedIds}
             onCheckedChange={setChecked}
             expanded={expanded}

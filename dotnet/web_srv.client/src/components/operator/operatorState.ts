@@ -25,6 +25,8 @@ export type OperatorContextState = {
   capabilities: MapNodeCapabilities | null | undefined
   tab: OperatorTab
   scope: ScopeMode
+  /** The object selected before the current one, or null when there is nothing to go back to. */
+  previousNodeId: string | null
   checkedIds: Set<string>
   expanded: Set<string>
   treeCollapsed: boolean
@@ -42,6 +44,8 @@ export type OperatorContextState = {
   selectCamera: (cameraId: string) => Promise<void>
   /** A camera node was clicked from the canvas or the journal. */
   selectAlarmNode: (nodeId: string) => void
+  /** Go back to the object selected before the current one, clearing is a step too. */
+  selectPrevious: () => void
   setTab: (tab: OperatorTab) => void
   setScope: (scope: ScopeMode) => void
   setChecked: (ids: Set<string>) => void

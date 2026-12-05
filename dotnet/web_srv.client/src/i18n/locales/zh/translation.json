@@ -1930,8 +1930,11 @@
       "loaded": "已加载 {{count}} 条"
     },
     "alarms": {
-      "context": "该对象",
-      "all": "全部报警",
+      "scopeTitle": "报警 · {{scope}}",
+      "wholeSystem": "整个系统",
+      "up": "上一级",
+      "back": "返回",
+      "findAlarm": "转到报警",
       "empty": "没有可访问的报警。",
       "contextEmptyHint": "该对象的上下文中没有可访问的报警；完整队列中可能仍有。"
     },

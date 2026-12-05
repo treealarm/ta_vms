@@ -32,6 +32,9 @@ type Initial = Pick<OperatorContextInitial, 'node' | 'tab' | 'scope'>
 const NAV_OPEN_MIN_PX = 900
 const DETAILS_OPEN_MIN_PX = 1280
 
+/** How far the selection's own back button reaches; older steps are dropped, not stored forever. */
+const SELECTION_HISTORY_LIMIT = 20
+
 const mediaMatches = (query: string): boolean => {
   try {
     return window.matchMedia(query).matches
@@ -71,6 +74,8 @@ export function OperatorStateProvider({
     () => mediaMatches(`(max-width: ${DETAILS_OPEN_MIN_PX - 1}px)`),
   )
   const [reveal, setReveal] = useState(0)
+  /** Objects the operator was looking at before the current one, oldest first. */
+  const [history, setHistory] = useState<string[]>([])
   /** The node a read finished without finding; compared to `nodeId` so a new pick starts afresh. */
   const [missingNodeId, setMissingNodeId] = useState<string | null>(null)
 
@@ -189,11 +194,31 @@ export function OperatorStateProvider({
   }, [active, incoming, nodeId, tab, scope, setSearchParams])
 
   const value = useMemo<OperatorContextState>(() => {
+    /** A selection the operator may come back to: the one before this step, cleared included. */
+    const remember = (from: string | null, to: string | null) => {
+      if (!from || from === to) return
+      setHistory((previous) => [...previous, from].slice(-SELECTION_HISTORY_LIMIT))
+    }
+
     const applyNode = (id: string | null) => {
+      remember(nodeId, id)
       setNodeId(id)
       // Selecting an object is a request to see it: the panel opens even when it is already
       // open for the same node. Cleared selection hides the panel by having no node to show.
-      if (id) setDetailsCollapsed(false)
+      if (!id) return
+      setDetailsCollapsed(false)
+      // A chosen object is the area the operator works in; "the whole system" was an override
+      // of the previous area, not a mode that follows the selection around.
+      if (scope === 'all') setScope('context')
+    }
+
+    const selectPrevious = () => {
+      const previous = history[history.length - 1]
+      if (!previous) return
+      setHistory((rest) => rest.slice(0, -1))
+      setNodeId(previous)
+      setDetailsCollapsed(false)
+      if (scope === 'all') setScope('context')
     }
 
     const expandAncestors = (ancestors: MapMarker[]) => {
@@ -222,6 +247,7 @@ export function OperatorStateProvider({
       capabilities,
       tab,
       scope,
+      previousNodeId: history[history.length - 1] ?? null,
       checkedIds,
       expanded,
       treeCollapsed,
@@ -248,6 +274,7 @@ export function OperatorStateProvider({
         applyNode(id)
         void revealPath(id)
       },
+      selectPrevious,
       setTab: setTabState,
       setScope,
       setChecked,
@@ -257,7 +284,7 @@ export function OperatorStateProvider({
       setDetailsCollapsed,
       showInTree: revealPath,
     }
-  }, [nodeId, marker, capabilities, tab, scope, checkedIds, expanded, treeCollapsed,
+  }, [nodeId, marker, capabilities, tab, scope, history, checkedIds, expanded, treeCollapsed,
     navCollapsed, detailsCollapsed, reveal, markers, placements, nodeStatus, dispatch])
 
   return <OperatorContext.Provider value={value}>{children}</OperatorContext.Provider>
