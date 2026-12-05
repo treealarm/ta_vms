@@ -4,6 +4,13 @@ import type { MapNodeCapabilities } from '../../dto/mapDtos'
 import type { OperatorRoute, OperatorTab, ScopeMode } from './operatorRoute'
 
 /**
+ * Whether the selected node is known, still being read, or gone: a deep link may name an object
+ * that was deleted or that the signed-in user cannot see, and the panel says so instead of
+ * rendering an empty column.
+ */
+export type OperatorNodeStatus = 'loading' | 'ready' | 'missing'
+
+/**
  * The operator's object context: which node is chosen, which tab is open, which scope the tab has
  * and what the tree/summary views need. It survives tab switches and never holds map state — the
  * space, the focus and the aim belong to `MapViewState`, so leaving the Map tab and coming back
@@ -13,6 +20,7 @@ export type OperatorContextState = {
   nodeId: string | null
   marker: MapMarker | undefined
   markers: Record<string, MapMarker>
+  nodeStatus: OperatorNodeStatus
   /** `undefined` while the capability read is in flight; `null` when it failed. */
   capabilities: MapNodeCapabilities | null | undefined
   tab: OperatorTab
@@ -20,6 +28,10 @@ export type OperatorContextState = {
   checkedIds: Set<string>
   expanded: Set<string>
   treeCollapsed: boolean
+  /** The whole left panel, navigation and tree alike; collapsed leaves only its rail. */
+  navCollapsed: boolean
+  /** The right details panel: collapsed leaves only its rail, never clears the selection. */
+  detailsCollapsed: boolean
   /** Bumped when a node is asked to be shown in the tree: the row scrolls into view. */
   reveal: number
 
@@ -35,6 +47,8 @@ export type OperatorContextState = {
   setChecked: (ids: Set<string>) => void
   setExpanded: (ids: Set<string>) => void
   setTreeCollapsed: (collapsed: boolean) => void
+  setNavCollapsed: (collapsed: boolean) => void
+  setDetailsCollapsed: (collapsed: boolean) => void
   /** Unfold the path down to a node and scroll the tree to it; it is not selected. */
   showInTree: (id: string) => Promise<void>
 }

@@ -105,9 +105,9 @@
       "recordingStorage": "录像与存储",
       "eventsAnalytics": "事件与分析",
       "system": "系统",
-      "live": "实时",
+      "situation": "态势",
       "map": "地图",
-      "eventsArchive": "事件与存档"
+      "eventsArchive": "存档"
     },
     "objects": "对象"
   },
@@ -1904,6 +1904,17 @@
       "openAlarms": "未处理：{{count}}",
       "openAlarmsHint": "已加载且可访问的未处理报警；+ 表示还有更多页",
       "clear": "取消选择"
+    },
+    "details": {
+      "title": "选中对象",
+      "expand": "显示对象面板",
+      "collapse": "收起对象面板",
+      "missing": "对象不可用"
+    },
+    "nav": {
+      "title": "操作员导航",
+      "expand": "显示导航",
+      "collapse": "收起导航"
     },
     "noSelection": "请在树中选择一个对象。",
     "tree": {

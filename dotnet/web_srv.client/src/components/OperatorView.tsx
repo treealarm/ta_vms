@@ -1,10 +1,13 @@
 import { useMemo } from 'react'
-import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { Box, Stack } from '@mui/material'
+import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Box, IconButton, Stack, Tooltip } from '@mui/material'
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
+import ChevronRightIcon from '@mui/icons-material/ChevronRight'
+import { useTranslation } from 'react-i18next'
 
 import ViewControls from './ViewControls'
 import GroupedNav from './GroupedNav'
-import { operatorNavGroups, operatorSelectedKey } from './navGroups'
+import { operatorNavGroups, operatorSelectedKey, type NavLeaf } from './navGroups'
 import { useAppSelector } from '../store'
 import MonitorsView from './MonitorsView'
 import EventsJournal from './events/EventsJournal'
@@ -13,23 +16,74 @@ import SimulationFab from './SimulationFab'
 import LogToggleButton from './LogToggleButton'
 import ForensicSearchTab from './ForensicSearchTab'
 import OperatorWorkplace from './operator/OperatorWorkplace'
+import { OperatorStateProvider } from './operator/OperatorStateProvider'
+import { useOperatorContext } from './operator/operatorState'
+import { parseOperatorRoute } from './operator/operatorRoute'
+import { tabsForNode } from './operator/tabRegistry'
+import ObjectTreeControl from './operator/ObjectTreeControl'
 
+/**
+ * The operator shell. The object context lives here, around every operator route, because the
+ * navigation and the object tree are one panel: the tree picks the object the navigation's tabs
+ * act on, and both must read the same selection. `active` keeps the URL in step only on the
+ * workplace route.
+ */
 export default function OperatorView() {
-  const navigate = useNavigate()
   const location = useLocation()
+  const [searchParams] = useSearchParams()
   const current = location.pathname.split('/').pop() ?? ''
+  const initial = parseOperatorRoute(searchParams)
+
+  return (
+    <OperatorStateProvider initial={initial} active={current === 'map'}>
+      <OperatorShell current={current} />
+    </OperatorStateProvider>
+  )
+}
+
+function OperatorShell({ current }: { current: string }) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
   const allMonitors = useAppSelector((state) => state.monitors.monitors)
+  const {
+    nodeId, tab, scope, marker, capabilities, treeCollapsed, navCollapsed, setNavCollapsed,
+  } = useOperatorContext()
+
   const walls = useMemo(() => allMonitors.filter((m) => m.kind === 'wall'), [allMonitors])
   const boards = useMemo(() => allMonitors.filter((m) => m.kind === 'investigation'), [allMonitors])
-  const groups = useMemo(() => operatorNavGroups(walls, boards), [walls, boards])
-  const requestedMonitorId = useMemo(
-    () => new URLSearchParams(location.search).get('monitorId'),
-    [location.search],
+
+  // The tabs are the registry's, never the navigation's own: a node cannot offer a way of working
+  // it does not have. The whole-surface Control tab is not a property of the node, so it is added
+  // beside the registry's list while that mode is open.
+  const tabs = useMemo(() => {
+    const list = tabsForNode(marker?.nodeKind, capabilities)
+    if (tab === 'control' && scope === 'all' && !list.some((candidate) => candidate.key === 'control')) {
+      return [...list, { key: 'control' as const, labelKey: 'operator.tab.control' }]
+    }
+    return list
+  }, [marker?.nodeKind, capabilities, tab, scope])
+
+  const groups = useMemo(
+    () => operatorNavGroups(walls, boards, { nodeId, scope, tabs }),
+    [walls, boards, nodeId, scope, tabs],
   )
+  const requestedMonitorId = new URLSearchParams(location.search).get('monitorId')
   const selectedKey = useMemo(
-    () => operatorSelectedKey(current, allMonitors, requestedMonitorId),
-    [current, allMonitors, requestedMonitorId],
+    () => operatorSelectedKey(current, allMonitors, requestedMonitorId, tab),
+    [current, allMonitors, requestedMonitorId, tab],
   )
+
+  // A tab of the workplace is the same route with another parameter: on the workplace it
+  // replaces the history entry, so Back leaves the workplace instead of walking through every
+  // tab the operator tried. Coming from another route it is an ordinary transition and pushes.
+  const onWorkplace = current === 'map'
+  const openLeaf = (item: NavLeaf) => {
+    const sameView = onWorkplace && item.target.startsWith('/operator/map')
+    navigate(item.target, sameView ? { replace: true } : undefined)
+  }
+
+  const treeOnScreen = current === 'map'
+  const navGrows = !treeOnScreen || treeCollapsed
 
   return (
     <Box sx={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
@@ -86,28 +140,64 @@ export default function OperatorView() {
       </Box>
 
       <Box
+        component="nav"
+        aria-label={t('operator.nav.title')}
         sx={{
           order: -1,
+          width: navCollapsed ? 36 : 300,
+          flexShrink: 0,
           borderRight: 1,
           borderColor: 'divider',
           display: 'flex',
           flexDirection: 'column',
-          maxWidth: 240,
+          minHeight: 0,
+          transition: 'width 120ms ease',
         }}
       >
-        <GroupedNav
-          groups={groups}
-          selectedKey={selectedKey}
-          onSelect={(item) => navigate(item.target)}
-          onBranchTarget={(branch) => {
-            if (branch.target) navigate(branch.target)
-          }}
-        />
+        <Box sx={{ display: 'flex', justifyContent: navCollapsed ? 'center' : 'flex-end', pt: 0.5, pr: 0.5 }}>
+          <Tooltip title={t(navCollapsed ? 'operator.nav.expand' : 'operator.nav.collapse')}>
+            <IconButton
+              size="small"
+              aria-label={t(navCollapsed ? 'operator.nav.expand' : 'operator.nav.collapse')}
+              onClick={() => setNavCollapsed(!navCollapsed)}
+            >
+              {navCollapsed
+                ? <ChevronRightIcon fontSize="small" />
+                : <ChevronLeftIcon fontSize="small" />}
+            </IconButton>
+          </Tooltip>
+        </Box>
 
-        <Stack alignItems="center" sx={{ pb: 1, pt: 1 }}>
-          <LogToggleButton />
-          <SimulationFab />
-        </Stack>
+        {navCollapsed ? null : (
+          <>
+            <Box
+              sx={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: navGrows ? '1 1 auto' : '0 1 auto',
+                maxHeight: navGrows ? undefined : '45%',
+                minHeight: 0,
+                overflow: 'hidden',
+              }}
+            >
+              <GroupedNav
+                groups={groups}
+                selectedKey={selectedKey}
+                onSelect={openLeaf}
+                onBranchTarget={(branch) => {
+                  if (branch.target) navigate(branch.target)
+                }}
+              />
+            </Box>
+
+            {treeOnScreen ? <ObjectTreeControl /> : null}
+
+            <Stack alignItems="center" sx={{ pb: 1, pt: 1, flexShrink: 0 }}>
+              <LogToggleButton />
+              <SimulationFab />
+            </Stack>
+          </>
+        )}
       </Box>
     </Box>
   )

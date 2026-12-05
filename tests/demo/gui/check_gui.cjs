@@ -96,6 +96,11 @@ async function openOnMap(page, nodeId) {
   await page.goto(`${BASE}/operator/map?node=${nodeId}`, { waitUntil: 'domcontentloaded' })
 }
 
+/** A leaf of the operator's navigation: the workplace's tabs are leaves there, not MUI tabs. */
+const navLeaf = (page, name) =>
+  page.getByRole('navigation', { name: 'Operator navigation' })
+    .getByRole('button', { name, exact: true })
+
 /** The alarms whose condition holds right now, read through the session's own API: the map's list
     is what the operator sees, but it refreshes on a poll and counts rows, which a full list drops. */
 const activeAlarms = (page) => page.evaluate(async () => {
@@ -144,8 +149,8 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       await openOnMap(page, nodes.relay.id)
       await page.getByText(nodes.relay.name, { exact: true }).first().waitFor({ timeout: 30000 })
       // The deep link opens the object's Overview, not an alarm list: the workplace's whole point.
-      const overviewTab = page.getByRole('tab', { name: 'Overview', exact: true })
-      check(await overviewTab.count() > 0, 'a node deep link opens the object on its Overview tab')
+      const overviewLeaf = navLeaf(page, 'Overview')
+      check(await overviewLeaf.count() > 0, 'a node deep link opens the object on its Overview tab')
       const appeared = await guardSwitch(page).waitFor({ timeout: 20000 })
         .then(() => true).catch(() => false)
       const switches = appeared ? await page.locator('[role="switch"]').count() : 0
@@ -199,14 +204,14 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       check(after > before, 'the closed contact raises an alarm', `${before} → ${after} active`)
 
       // And the operator sees it: the Alarms tab names the sensor's live condition.
-      await page.getByRole('tab', { name: 'Alarms', exact: true }).click()
+      await navLeaf(page, 'Alarms').click()
       const listed = await page.getByText(/Sensor · Active/).first()
         .waitFor({ timeout: 30000 }).then(() => true).catch(() => false)
       check(listed, 'the Alarms tab lists the alarm as Sensor · Active')
       await shot(page, '04-sensor-alarm.png')
 
       // The contact is opened again here, so the checks after this one run on a quiet demo.
-      await page.getByRole('tab', { name: 'Overview', exact: true }).click()
+      await navLeaf(page, 'Overview').click()
       check(await setSwitch(page, false), 'the relay is switched off, the alarm with it')
     } catch (e) {
       check(false, 'the alarm through the browser', e.message)

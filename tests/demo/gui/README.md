@@ -164,7 +164,8 @@ The demo's own elements, driven as an operator would:
 
 Deep links are the way in: `/operator/map?node=<id>` opens the object on its Overview tab, and the
 journal uses the same one. Read the ids at runtime (`demoNodes`), never from a constant — a space's
-id is the server's and a camera's picture is made anew on every install. The tabs are MUI
-`role="tab"` elements with exact names (`Overview`, `Map`, `States`, `Alarms`, `Control`); the
-object's switches live on its own tab, so a check that needs a switch returns to Overview before it
-reaches for one.
+id is the server's and a camera's picture is made anew on every install. The workplace's tabs are
+leaves of the `Operator navigation` landmark — buttons whose exact name is the tab name
+(`Overview`, `Map`, `States`, `Alarms`, `Control`), the open one carrying `aria-current="page"`. The selected object's
+identity and actions live in the `aside` panel, not in the navigation. The object's switches live
+on its own tab, so a check that needs a switch returns to Overview before it reaches for one.

@@ -75,6 +75,7 @@ export default function GroupedNav({ groups, selectedKey, onSelect, onBranchTarg
           <ListItemButton
             key={node.key}
             selected={selected}
+            aria-current={selected ? 'page' : undefined}
             onClick={() => onSelect(node)}
             sx={{ pl: 0.5 + depth * INDENT, pr: 0.5, py: 0.1, minHeight: 30, borderRadius: 1 }}
           >

@@ -1,3 +1,9 @@
+import {
+  buildOperatorSearch,
+  type OperatorTab,
+  type ScopeMode,
+} from './operator/operatorRoute'
+
 /**
  * Navigation descriptors, kept apart from the views so the tree can be checked without a DOM.
  *
@@ -104,35 +110,58 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
 ]
 
 /**
- * The operator's plain pages. The map lives under the Objects group — the object tree picks the
- * context and the map is one of its tabs — so the group is a page of its own and its slug stays
- * `map`: deep links already point there. `control` has no navigation item; `/operator/control`
- * remains a route of its own until the Control tab absorbs it.
+ * The operator's situation group: the ways of working with the selected object, as navigation
+ * leaves. The tab list comes from `tabsForNode` in the view, so a node never offers a tab it does
+ * not have; a target carries the same canonical search the provider writes, so following one is
+ * not followed by a rewriting round trip. The map slug stays `map`: deep links already point
+ * there, and the tab is a search parameter.
  */
-export const OPERATOR_STATIC_NAV_GROUPS: NavGroup[] = [
-  pageGroup('objects', 'map', 'nav.objects', '/operator'),
-  {
-    key: 'events-archive',
-    titleKey: 'nav.groups.eventsArchive',
-    items: [
-      leaf('events', 'nav.events', '/operator'),
-      leaf('object-findings', 'nav.objectFindings', '/operator'),
-      leaf('gaps', 'nav.gaps', '/operator'),
-    ],
-  },
-]
+export type OperatorSituationOptions = {
+  nodeId: string | null
+  scope: ScopeMode
+  tabs: readonly { key: OperatorTab; labelKey: string }[]
+}
+
+export const operatorTabKey = (tab: OperatorTab) => `operator-tab:${tab}`
+
+const situationGroup = (options: OperatorSituationOptions): NavGroup => ({
+  key: 'situation',
+  titleKey: 'nav.groups.situation',
+  items: options.tabs.map((tab) => ({
+    type: 'leaf' as const,
+    key: operatorTabKey(tab.key),
+    labelKey: tab.labelKey,
+    target: `/operator/map?${buildOperatorSearch({
+      node: options.nodeId,
+      tab: tab.key,
+      scope: options.scope,
+    }).toString()}`,
+  })),
+})
+
+const archiveGroup: NavGroup = {
+  key: 'events-archive',
+  titleKey: 'nav.groups.eventsArchive',
+  items: [
+    leaf('events', 'nav.events', '/operator'),
+    leaf('object-findings', 'nav.objectFindings', '/operator'),
+    leaf('gaps', 'nav.gaps', '/operator'),
+  ],
+}
 
 const monitorTarget = (page: string, monitorId: string) =>
   `${page}?monitorId=${encodeURIComponent(monitorId)}`
 
 /**
- * The operator tree: walls are leaves of Live, investigation boards hang under the Investigations
- * branch. An empty list becomes a placeholder instead of hiding the group — a collapsed group with
- * nothing inside would explain less than a row that says there is nothing yet.
+ * The operator tree: the selected object's tabs, then the walls as leaves of Video with the
+ * investigation boards under their branch, then the archive. An empty monitor list becomes a
+ * placeholder instead of hiding the group — a collapsed group with nothing inside would explain
+ * less than a row that says there is nothing yet.
  */
 export function operatorNavGroups(
   walls: readonly { monitorId: string; name: string }[],
   boards: readonly { monitorId: string; name: string }[],
+  options: OperatorSituationOptions,
 ): NavGroup[] {
   const liveItems: NavNode[] = walls.length
     ? walls.map((wall) => ({
@@ -161,8 +190,9 @@ export function operatorNavGroups(
   })
 
   return [
-    { key: 'live', titleKey: 'nav.groups.live', items: liveItems },
-    ...OPERATOR_STATIC_NAV_GROUPS,
+    situationGroup(options),
+    { key: 'video', titleKey: 'nav.groups.video', items: liveItems },
+    archiveGroup,
   ]
 }
 
@@ -179,9 +209,11 @@ export function operatorSelectedKey(
   route: string,
   monitors: readonly { monitorId: string; kind: 'wall' | 'investigation' }[],
   requestedMonitorId: string | null,
+  tab: OperatorTab,
 ): string {
-  // The Control page has no navigation item; it lives under the Objects group's slug.
-  if (route === 'control') return slugKey('map')
+  // The workplace's tabs are leaves of its own; `/operator/control` redirects into one of them.
+  if (route === 'control') return operatorTabKey('control')
+  if (route === 'map') return operatorTabKey(tab)
   if (route === 'monitors') {
     const wallId = resolveMonitorId(
       monitors.filter((monitor) => monitor.kind === 'wall'),

@@ -1,18 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, Stack, ToggleButton, Tooltip, Typography,
+  Box, Button, ToggleButton, Tooltip, Typography,
 } from '@mui/material'
-import GpsFixedIcon from '@mui/icons-material/GpsFixed'
 import SearchIcon from '@mui/icons-material/Search'
 import PersonPinCircleIcon from '@mui/icons-material/PersonPinCircle'
 import { Polyline } from 'react-leaflet'
 import { useTranslation } from 'react-i18next'
-import type { CameraPlacementDto, ControlObjectDto, GeoPointDto, PtzGeoAimResultDto } from '../../../dto/dtos'
-import type { MapMarker } from '../../../dto/mapDtos'
+import type { CameraPlacementDto, GeoPointDto, PtzGeoAimResultDto } from '../../../dto/dtos'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { loadCameras } from '../../../store/liveSlice'
 import { errorText, loadPlacements, loadSpaces } from '../../../store/spatialSlice'
-import { getControlObject } from '../../../api/controlApi'
 import { useMapSpace } from '../../../hooks/useMapSpace'
 import SpaceCanvas from '../../../map/SpaceCanvas'
 import CanvasTruncatedNotice from '../../../map/CanvasTruncatedNotice'
@@ -25,16 +22,13 @@ import { CameraMarker, type CameraAlarm } from '../../../map/markers'
 import { Footprints } from '../../../map/footprints'
 import { DEFAULT_NODE_COLOR, nodeStyle } from '../../../map/nodeStyle'
 import { isFault } from '../../alarms/alarmActions'
-import ObjectControl from '../../control/ObjectControl'
-import NodeGuard from '../../control/NodeGuard'
-import NodeStateChips from '../../objects/NodeStateChips'
 import DiagramViewer from '../../diagrams/DiagramViewer'
 import SpaceNav from '../../maps/SpaceNav'
 import ObjectSearch from '../../objects/ObjectSearch'
-import { rootsOf, sharesGeometry } from '../../maps/spatialUtils'
 import { useDeviceDiagramLink } from '../../maps/useDeviceDiagram'
 import { useMapView } from '../mapViewState'
 import { useOperatorContext } from '../operatorState'
+import { useMapSpatialContext } from '../useMapSpatialContext'
 
 /** The camera list carries recording state and stream freshness; this is how stale the map may get. */
 const CAMERA_POLL_MS = 5000
@@ -44,13 +38,15 @@ const PLACEMENT_POLL_MS = 30000
 /**
  * The Map tab: the canvas of the space (or the mnemoscheme) where the selected object stands.
  * Everything the tab shows it reads from `MapViewProvider`, so switching to States and back finds
- * the same space and focus; the object tree and the alarm list are no longer one of its columns.
+ * the same space and focus. The object tree, the alarm list and the selected object's card live
+ * outside it — in the navigation panel and the details panel — so the canvas keeps the centre.
  */
 export default function MapTab() {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
-  const { nodeId, marker, capabilities, selectMarker, selectCamera, selectNode } = useOperatorContext()
+  const { nodeId, marker, selectMarker, selectCamera, selectNode } = useOperatorContext()
   const mapView = useMapView()
+  const { space, selectedPlacement } = useMapSpatialContext()
 
   const spaces = useAppSelector((s) => s.spatial.spaces)
   const placements = useAppSelector((s) => s.spatial.placements)
@@ -66,7 +62,6 @@ export default function MapTab() {
   const tracks = useAppSelector((s) => s.tracks.tracks)
   const tracksSpaceId = useAppSelector((s) => s.tracks.spaceId)
 
-  const space = spaces.find((s) => s.id === mapView.spaceId) ?? rootsOf(spaces)[0] ?? null
   const [searchOpen, setSearchOpen] = useState(false)
   const spaceData = useMapSpace(space)
 
@@ -137,7 +132,6 @@ export default function MapTab() {
 
   const selectedMarker = nodeId ? markers[nodeId] : undefined
   const selectedCameraId = selectedMarker?.cameraId ?? null
-  const selectedPlacement = here.find((p) => p.cameraId === selectedCameraId)
   const deviceDiagram = useDeviceDiagramLink(selectedMarker)
 
   const figureById = useMemo(
@@ -205,16 +199,6 @@ export default function MapTab() {
     }
     return result
   }, [alarmRows, markers])
-
-  const reference = placements.find((p) => p.cameraId === selectedCameraId && p.isReference)
-  const referenceSpace = spaces.find((s) => s.id === reference?.spaceId)
-  const aimUnavailable = !selectedCameraId
-    ? null
-    : !reference
-      ? t('maps.aimNoReference')
-      : !sharesGeometry(referenceSpace, space ?? undefined)
-        ? t('maps.aimOtherWorld', { name: referenceSpace?.name ?? '?' })
-        : null
 
   const aimAt = async (at: GeoPointDto) => {
     if (!selectedCameraId || !space?.id) return
@@ -287,19 +271,6 @@ export default function MapTab() {
                     }} />
                   </Box>
                 ) : null}
-                {selectedMarker ? (
-                  <ObjectQuickCard
-                    marker={selectedMarker}
-                    capabilities={capabilities}
-                    cameraId={selectedCameraId}
-                    hasTelemetry={!!(selectedCameraId && camerasById[selectedCameraId]?.hasTelemetry)}
-                    aiming={mapView.aiming}
-                    aimUnavailable={aimUnavailable}
-                    aimResult={mapView.aimResult}
-                    aimError={mapView.aimError}
-                    onToggleAim={() => mapView.setAiming(!mapView.aiming)}
-                  />
-                ) : null}
               </>
             )}
           >
@@ -369,120 +340,6 @@ export default function MapTab() {
           </SpaceCanvas>
         </>
       )}
-    </Box>
-  )
-}
-
-/**
- * The compact card of the selected object on the canvas: its name, its state and the one action
- * that belongs to it — a relay's switch, a sensor's guard, a zone's guard — with the way into the
- * Overview tab. It is not the inspector: nothing here replaces a column.
- */
-function ObjectQuickCard({
-  marker, capabilities, cameraId, hasTelemetry, aiming, aimUnavailable, aimResult,
-  aimError, onToggleAim,
-}: {
-  marker: MapMarker
-  capabilities: { armable?: boolean } | null | undefined
-  cameraId: string | null
-  hasTelemetry: boolean
-  aiming: boolean
-  aimUnavailable: string | null
-  aimResult: PtzGeoAimResultDto | null
-  aimError: string | null
-  onToggleAim: () => void
-}) {
-  const { t } = useTranslation()
-  const { setTab } = useOperatorContext()
-  const state = useAppSelector((s) => s.states.states[marker.id])
-  const alarm = useAppSelector((s) => s.states.alarms[marker.id])
-  const descriptions = useAppSelector((s) => s.states.descriptions)
-  const [control, setControl] = useState<{ nodeId: string; row: ControlObjectDto | null } | null>(null)
-  const [nonce, setNonce] = useState(0)
-
-  useEffect(() => {
-    if (marker.nodeKind !== 'part') return
-
-    let cancelled = false
-    void getControlObject(marker.id)
-      .then((row) => { if (!cancelled) setControl({ nodeId: marker.id, row }) })
-      .catch(() => { if (!cancelled) setControl({ nodeId: marker.id, row: null }) })
-    return () => { cancelled = true }
-  }, [marker.id, marker.nodeKind, nonce])
-
-  // The answer must be this node's: a part selected before keeps its row until the next lands.
-  const controlRow = marker.nodeKind === 'part' && control?.nodeId === marker.id ? control.row : null
-
-  const guardable = marker.nodeKind !== 'part' && marker.nodeKind !== 'camera'
-    && capabilities?.armable === true
-  const camera = useAppSelector((s) => (cameraId ? s.live.cameraStatesById[cameraId] : undefined))
-
-  return (
-    <Box
-      sx={{
-        position: 'absolute', right: 10, bottom: 36, zIndex: 1000, width: 320, maxHeight: 'calc(100% - 80px)',
-        overflowY: 'auto', bgcolor: 'rgba(40,40,40,0.94)', borderRadius: 1, p: 1.25,
-        border: 1, borderColor: 'divider',
-      }}
-    >
-      <Stack direction="row" alignItems="flex-start" spacing={1}>
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="subtitle2" fontWeight={600} noWrap>{marker.name || marker.id}</Typography>
-          <Typography variant="caption" color="text.secondary">
-            {t(`maps.node.kind.${marker.nodeKind ?? 'object'}`)}
-            {camera ? ` · ${camera.name}` : ''}
-          </Typography>
-        </Box>
-        <Button size="small" onClick={() => setTab('overview')}>{t('operator.quick.overview')}</Button>
-      </Stack>
-
-      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 0.75 }}>
-        {marker.present === false
-          ? <Chip size="small" color="warning" label={t('maps.node.fault')} />
-          : <NodeStateChips state={state} alarm={alarm} descriptions={descriptions} present={marker.present} />}
-      </Stack>
-
-      {controlRow ? (
-        <Box sx={{ mt: 1 }}>
-          <ObjectControl row={controlRow} onChanged={() => setNonce((n) => n + 1)} />
-        </Box>
-      ) : null}
-
-      {guardable ? (
-        <Box sx={{ mt: 1 }}>
-          <NodeGuard objectId={marker.id} onChanged={() => setNonce((n) => n + 1)} />
-        </Box>
-      ) : null}
-
-      {camera && hasTelemetry ? (
-        <Stack spacing={0.75} sx={{ mt: 1 }}>
-          <Tooltip title={aimUnavailable ?? t('maps.aimHint')}>
-            <span>
-              <ToggleButton
-                size="small"
-                value="aim"
-                fullWidth
-                disabled={!!aimUnavailable}
-                selected={aiming}
-                onChange={onToggleAim}
-              >
-                <GpsFixedIcon fontSize="small" sx={{ mr: 1 }} />{t('maps.aimHere')}
-              </ToggleButton>
-            </span>
-          </Tooltip>
-          {aimUnavailable ? (
-            <Typography variant="caption" color="text.secondary">{aimUnavailable}</Typography>
-          ) : null}
-          {aimError ? <Alert severity="error">{aimError}</Alert> : null}
-          {aimResult ? (
-            <Alert severity={aimResult.extrapolated ? 'warning' : 'success'}>
-              {t('maps.aimed', { dist: aimResult.distanceM.toFixed(0), az: aimResult.azimuthDeg.toFixed(0) })}
-              {aimResult.extrapolated ? ` ${t('ptzGeo.extrapolated')}` : ''}
-            </Alert>
-          ) : null}
-        </Stack>
-      ) : null}
-
     </Box>
   )
 }

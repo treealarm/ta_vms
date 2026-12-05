@@ -105,9 +105,9 @@
       "recordingStorage": "Grabación y almacenamiento",
       "eventsAnalytics": "Eventos y analítica",
       "system": "Sistema",
-      "live": "En vivo",
+      "situation": "Situación",
       "map": "Mapa",
-      "eventsArchive": "Eventos y archivo"
+      "eventsArchive": "Archivo"
     },
     "objects": "Objetos"
   },
@@ -1911,6 +1911,17 @@
       "openAlarms": "Abiertas: {{count}}",
       "openAlarmsHint": "Alarmas abiertas cargadas y accesibles; + indica más páginas",
       "clear": "Quitar selección"
+    },
+    "details": {
+      "title": "Objeto seleccionado",
+      "expand": "Mostrar el panel del objeto",
+      "collapse": "Contraer el panel del objeto",
+      "missing": "Objeto no disponible"
+    },
+    "nav": {
+      "title": "Navegación del operador",
+      "expand": "Mostrar la navegación",
+      "collapse": "Contraer la navegación"
     },
     "noSelection": "Seleccione un objeto en el árbol.",
     "tree": {

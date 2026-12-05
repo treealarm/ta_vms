@@ -6,33 +6,49 @@ import { loadNodes, resolveCameraNode, revealNodePath } from '../../store/object
 import { useNodeCapabilities } from '../../hooks/useNodeCapabilities'
 import {
   DEFAULT_TAB,
-  buildOperatorSearch,
-  parseOperatorRoute,
   readLastNode,
-  routeChanges,
-  scopeApplies,
   writeLastNode,
+  scopeApplies,
   type OperatorTab,
   type ScopeMode,
 } from './operatorRoute'
+import { nextSyncStep } from './operatorSync'
 import {
   OperatorContext,
   type OperatorContextInitial,
   type OperatorContextState,
+  type OperatorNodeStatus,
 } from './operatorState'
 import { defaultTabFor, tabsForNode } from './tabRegistry'
 
 type Initial = Pick<OperatorContextInitial, 'node' | 'tab' | 'scope'>
+
+/** The window widths that choose the initial collapsed state of each panel. */
+const NAV_OPEN_MIN_PX = 700
+const TREE_OPEN_MIN_PX = 900
+const DETAILS_OPEN_MIN_PX = 1280
+
+const mediaMatches = (query: string): boolean => {
+  try {
+    return window.matchMedia(query).matches
+  } catch {
+    return false
+  }
+}
 
 /**
  * Owns the operator's object context and keeps the URL in step with it. The URL is the deep link
  * an alarm event or Admin → Nodes writes, so it is both read at mount and followed when it changes
  * from outside; a state change rewrites it with `replace`, so Back does not walk through every
  * tab the operator tried.
+ *
+ * `active` is true only while the workplace route is open. Elsewhere the provider still holds the
+ * selection — the navigation tree and the next visit use it — but it never writes the URL: on the
+ * monitors page it would overwrite `?monitorId=` with an object context.
  */
 export function OperatorStateProvider({
-  initial, children,
-}: { initial: Initial; children: React.ReactNode }) {
+  initial, active, children,
+}: { initial: Initial; active: boolean; children: React.ReactNode }) {
   const dispatch = useAppDispatch()
   const markers = useAppSelector((s) => s.objects.markers)
   const roots = useAppSelector((s) => s.objects.roots)
@@ -43,17 +59,39 @@ export function OperatorStateProvider({
   const [scope, setScope] = useState<ScopeMode>(initial.scope ?? 'context')
   const [checkedIds, setChecked] = useState<Set<string>>(new Set())
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [treeCollapsed, setTreeCollapsed] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(
+    () => mediaMatches(`(max-width: ${NAV_OPEN_MIN_PX - 1}px)`),
+  )
+  const [treeCollapsed, setTreeCollapsed] = useState(
+    () => mediaMatches(`(max-width: ${TREE_OPEN_MIN_PX - 1}px)`),
+  )
+  const [detailsCollapsed, setDetailsCollapsed] = useState(
+    () => mediaMatches(`(max-width: ${DETAILS_OPEN_MIN_PX - 1}px)`),
+  )
   const [reveal, setReveal] = useState(0)
+  /** The node a read finished without finding; compared to `nodeId` so a new pick starts afresh. */
+  const [missingNodeId, setMissingNodeId] = useState<string | null>(null)
 
   const capabilities = useNodeCapabilities(nodeId)
   const marker = nodeId ? markers[nodeId] : undefined
+  const nodeStatus: OperatorNodeStatus = !nodeId
+    ? 'loading'
+    : marker ? 'ready' : missingNodeId === nodeId ? 'missing' : 'loading'
 
   useEffect(() => { writeLastNode(nodeId) }, [nodeId])
 
   // A deep link names a node the tree may not have read: its kind decides the tabs, so read it.
+  // A read that finishes without the node means it was deleted or is not permitted — the panel
+  // says so instead of showing an empty column.
   useEffect(() => {
-    if (nodeId && !markers[nodeId]) void dispatch(loadNodes([nodeId]))
+    if (!nodeId || markers[nodeId]) return
+
+    let cancelled = false
+    void dispatch(loadNodes([nodeId]))
+      .unwrap()
+      .catch(() => undefined)
+      .then(() => { if (!cancelled) setMissingNodeId(nodeId) })
+    return () => { cancelled = true }
   }, [nodeId, markers, dispatch])
 
   // The first node of a deep link is unfolded in the tree, the way a search result is: the tree is
@@ -103,39 +141,65 @@ export function OperatorStateProvider({
     setNodeId(space ?? roots[0])
   }, [nodeId, roots, markers])
 
-  // The URL follows the state; an external change of the URL is followed the other way.
+  // The URL follows the state; an external change of the URL is followed the other way. Two
+  // effects, not one: `hydrate` reads the URL into the state and records it as applied; `write`
+  // serialises the state, but only once the commit that hydrated is past — in that commit the
+  // values it reads are still the old ones and would overwrite the URL just accepted.
   const [searchParams, setSearchParams] = useSearchParams()
   const incoming = searchParams.toString()
-  const written = useRef<string | null>(null)
+  const appliedRef = useRef<string | null>(active ? incoming : null)
+  const skipWriteRef = useRef(false)
+  const wasActiveRef = useRef(active)
 
   useEffect(() => {
-    if (written.current === incoming) return
+    if (wasActiveRef.current === active) return
+    wasActiveRef.current = active
+    // Entering the workplace always starts by reading the URL: the state may belong to the route
+    // we left, and it must not be written over the one we arrived with.
+    if (active) appliedRef.current = null
+  }, [active])
 
-    const changes = routeChanges(
-      parseOperatorRoute(new URLSearchParams(incoming)),
-      { node: nodeId, tab },
-    )
+  useEffect(() => {
+    const step = nextSyncStep(active, incoming, appliedRef.current, { node: nodeId, tab, scope })
+    if (step.kind !== 'hydrate') return
+
+    appliedRef.current = step.applied
+    if (!step.effective) return
+
+    skipWriteRef.current = true
+    const { changes } = step
     if (changes.node) setNodeId(changes.node)
     if (changes.tab) setTabState(changes.tab)
     if (changes.scope) setScope(changes.scope)
-    // The node and tab the effect reads are deliberately not dependencies: only an outside change
-    // of the URL should re-apply it.
+    // The state this effect reads is deliberately not a dependency: only an outside change of the
+    // URL should re-apply it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incoming])
+  }, [active, incoming])
 
   useEffect(() => {
-    const next = buildOperatorSearch({ node: nodeId, tab, scope }).toString()
-    if (next === incoming) return
+    if (!active) return
+    if (skipWriteRef.current) {
+      skipWriteRef.current = false
+      return
+    }
 
-    written.current = next
-    setSearchParams(next, { replace: true })
-  }, [nodeId, tab, scope, incoming, setSearchParams])
+    const step = nextSyncStep(active, incoming, appliedRef.current, { node: nodeId, tab, scope })
+    if (step.kind === 'write') {
+      // Record the URL before writing it: the router's answer must read as our own, not as an
+      // external change that would hydrate the state back.
+      appliedRef.current = step.applied
+      setSearchParams(step.search, { replace: true })
+      return
+    }
+    if (step.kind === 'settled') appliedRef.current = step.applied
+  }, [active, incoming, nodeId, tab, scope, setSearchParams])
 
   const value = useMemo<OperatorContextState>(() => {
     const applyNode = (id: string | null) => {
       setNodeId(id)
-      // A node picked in the tree is a way through the deployment, not a tab switch: the tab the
-      // operator works in stays when the new node has it.
+      // Selecting an object is a request to see it: the panel opens even when it is already
+      // open for the same node. Cleared selection hides the panel by having no node to show.
+      if (id) setDetailsCollapsed(false)
     }
 
     const expandAncestors = (ancestors: MapMarker[]) => {
@@ -150,6 +214,8 @@ export function OperatorStateProvider({
     const revealPath = async (id: string) => {
       const { ancestors } = await dispatch(revealNodePath(id)).unwrap()
       expandAncestors(ancestors)
+      // Showing a node in the tree is a request to see the tree: both panels that hide it unfold.
+      setNavCollapsed(false)
       setTreeCollapsed(false)
       setReveal((count) => count + 1)
     }
@@ -158,12 +224,15 @@ export function OperatorStateProvider({
       nodeId,
       marker,
       markers,
+      nodeStatus,
       capabilities,
       tab,
       scope,
       checkedIds,
       expanded,
       treeCollapsed,
+      navCollapsed,
+      detailsCollapsed,
       reveal,
 
       selectNode: applyNode,
@@ -190,10 +259,12 @@ export function OperatorStateProvider({
       setChecked,
       setExpanded,
       setTreeCollapsed,
+      setNavCollapsed,
+      setDetailsCollapsed,
       showInTree: revealPath,
     }
-  }, [nodeId, marker, capabilities, tab, scope, checkedIds, expanded, treeCollapsed, reveal,
-    markers, placements, dispatch])
+  }, [nodeId, marker, capabilities, tab, scope, checkedIds, expanded, treeCollapsed,
+    navCollapsed, detailsCollapsed, reveal, markers, placements, nodeStatus, dispatch])
 
   return <OperatorContext.Provider value={value}>{children}</OperatorContext.Provider>
 }
