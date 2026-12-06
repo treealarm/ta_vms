@@ -1877,7 +1877,9 @@
     "acknowledgeAll": "全部确认",
     "acknowledgeAccepted": "已确认 {{count}} 个",
     "acknowledgeRejected": "{{count}} 个未改变",
-    "bypassTitle": "暂时撤防"
+    "bypassTitle": "暂时撤防",
+    "relayOn": "开启",
+    "relayOff": "关闭"
   },
   "operator": {
     "tab": {

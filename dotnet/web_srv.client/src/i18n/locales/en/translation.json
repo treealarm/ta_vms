@@ -1884,7 +1884,9 @@
     "acknowledgeAll": "Acknowledge all",
     "acknowledgeAccepted": "Accepted {{count}}",
     "acknowledgeRejected": "{{count}} left as they were",
-    "bypassTitle": "Disarm temporarily"
+    "bypassTitle": "Disarm temporarily",
+    "relayOn": "Turn on",
+    "relayOff": "Turn off"
   },
   "operator": {
     "tab": {

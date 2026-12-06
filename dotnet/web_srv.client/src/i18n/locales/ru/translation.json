@@ -1898,7 +1898,9 @@
     "acknowledgeAll": "Подтвердить все",
     "acknowledgeAccepted": "Принято {{count}}",
     "acknowledgeRejected": "{{count}} оставлено без изменений",
-    "bypassTitle": "Временно снять с охраны"
+    "bypassTitle": "Временно снять с охраны",
+    "relayOn": "Включить",
+    "relayOff": "Выключить"
   },
   "operator": {
     "tab": {

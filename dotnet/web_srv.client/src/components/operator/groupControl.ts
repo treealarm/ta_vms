@@ -1,6 +1,6 @@
 import { setNodeArming } from '../../api/controlApi'
 import { errorText } from '../../api/requestJson'
-import type { ControlCapabilitiesDto, ControlObjectDto } from '../../dto/dtos'
+import type { ArmMode, ControlCapabilitiesDto, ControlObjectDto, NodeArmingDto } from '../../dto/dtos'
 import type { MapMarker, MapNodeCapabilities } from '../../dto/mapDtos'
 import { setRelayOutputState } from '../../hooks/useRelayToggle'
 
@@ -71,15 +71,39 @@ export type GroupOperationId =
   | 'relayOn'
   | 'relayOff'
 
+/**
+ * What a write addresses: a node for a guard operation, a device part for a relay one. A control
+ * row carries all of them; a container has only the node and uses the guard operations alone.
+ */
+export type OperationTarget = {
+  objectId?: string
+  sourceId?: string
+  partToken?: string
+}
+
+const nodeId = (target: OperationTarget): string => {
+  if (!target.objectId) throw new Error('The guard operation needs a node id')
+  return target.objectId
+}
+
+const relayAddress = (target: OperationTarget): [string, string] => {
+  if (!target.sourceId || !target.partToken) {
+    throw new Error('The relay operation needs a device address')
+  }
+  return [target.sourceId, target.partToken]
+}
+
 export type GroupOperation = {
   id: GroupOperationId
-  /** The button's label; an operation says what it does, not which kind of card it is on. */
+  /** The button's label on one object's own surface. */
   labelKey: string
-  /** The write needs a deadline: the card opens the shared picker before sending it. */
+  /** The card's label when a group needs a different word ("Turn all on" vs "Turn on"). */
+  groupLabelKey?: string
+  /** The write needs a deadline: the picker opens before sending it. */
   needsUntil?: boolean
   /** Whether a row declares the capability the operation runs on. */
   supportedBy: (capabilities: ControlCapabilitiesDto) => boolean
-  write: (row: ControlObjectDto, until?: string | null) => Promise<unknown>
+  write: (target: OperationTarget, until?: string | null) => Promise<NodeArmingDto | void>
 }
 
 /**
@@ -92,20 +116,20 @@ export const GROUP_OPERATIONS: readonly GroupOperation[] = [
     id: 'arm',
     labelKey: 'operator.group.arm',
     supportedBy: (capabilities) => capabilities.armingModes.includes('armed'),
-    write: (row) => setNodeArming(row.objectId, 'armed'),
+    write: (target) => setNodeArming(nodeId(target), 'armed'),
   },
   {
     id: 'disarm',
     labelKey: 'operator.group.disarm',
     supportedBy: (capabilities) => capabilities.armingModes.includes('disarmed'),
-    write: (row) => setNodeArming(row.objectId, 'disarmed'),
+    write: (target) => setNodeArming(nodeId(target), 'disarmed'),
   },
   {
     id: 'bypass',
     labelKey: 'control.bypassUntil',
     needsUntil: true,
     supportedBy: (capabilities) => capabilities.armingModes.includes('disarmed'),
-    write: (row, until) => setNodeArming(row.objectId, 'disarmed', until ?? null),
+    write: (target, until) => setNodeArming(nodeId(target), 'disarmed', until ?? null),
   },
   {
     // The device hands its guard back to its parent; the container surface already calls this
@@ -113,19 +137,27 @@ export const GROUP_OPERATIONS: readonly GroupOperation[] = [
     id: 'inherit',
     labelKey: 'control.guardInherit',
     supportedBy: (capabilities) => capabilities.armingModes.includes('inherit'),
-    write: (row) => setNodeArming(row.objectId, 'inherit'),
+    write: (target) => setNodeArming(nodeId(target), 'inherit'),
   },
   {
     id: 'relayOn',
-    labelKey: 'operator.group.relayOn',
+    labelKey: 'control.relayOn',
+    groupLabelKey: 'operator.group.relayOn',
     supportedBy: (capabilities) => capabilities.relayOutput,
-    write: (row) => setRelayOutputState(row.sourceId, row.partToken, true),
+    write: (target) => {
+      const [sourceId, partToken] = relayAddress(target)
+      return setRelayOutputState(sourceId, partToken, true)
+    },
   },
   {
     id: 'relayOff',
-    labelKey: 'operator.group.relayOff',
+    labelKey: 'control.relayOff',
+    groupLabelKey: 'operator.group.relayOff',
     supportedBy: (capabilities) => capabilities.relayOutput,
-    write: (row) => setRelayOutputState(row.sourceId, row.partToken, false),
+    write: (target) => {
+      const [sourceId, partToken] = relayAddress(target)
+      return setRelayOutputState(sourceId, partToken, false)
+    },
   },
 ]
 
@@ -139,6 +171,14 @@ export function groupOperations(rows: readonly ControlObjectDto[]): GroupOperati
   if (rows.length === 0) return []
   return GROUP_OPERATIONS.filter(
     (operation) => rows.every((row) => operation.supportedBy(row.capabilities)))
+}
+
+/** The guard operations a node accepts, for a container that has a node but no control row. */
+export function guardOperationsFor(modes: readonly ArmMode[]): GroupOperation[] {
+  const capabilities = { armingModes: [...modes], relayOutput: false }
+  return GROUP_OPERATIONS.filter(
+    (operation) => operation.id !== 'relayOn' && operation.id !== 'relayOff'
+      && operation.supportedBy(capabilities))
 }
 
 /**

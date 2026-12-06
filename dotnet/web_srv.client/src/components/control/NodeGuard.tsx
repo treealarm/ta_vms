@@ -1,22 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  Alert,
-  Button,
-  Stack,
-  ToggleButton,
-  ToggleButtonGroup,
-  Tooltip,
-  Typography,
-} from '@mui/material'
-import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined'
+import { Alert, Stack, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 
-import { getNodeArming, setNodeArming } from '../../api/controlApi'
+import { getNodeArming } from '../../api/controlApi'
 import { errorText } from '../../api/requestJson'
-import BypassUntilDialog from './BypassUntilDialog'
+import type { ArmMode, NodeArmingDto } from '../../dto/dtos'
+import {
+  guardOperationsFor,
+  type GroupOperation,
+  type GroupOperationId,
+} from '../operator/groupControl'
 import { formatUntil } from './bypassTime'
 import { guardState } from './guardState'
-import type { ArmMode, NodeArmingDto } from '../../dto/dtos'
+import OperationButtons from './OperationButtons'
 
 type Props = {
   /** The node to guard: a space, a zone, a camera or one of its parts. */
@@ -28,22 +24,23 @@ type Props = {
   refreshMs?: number
 }
 
-const MODE_LABEL: Record<ArmMode, string> = {
-  inherit: 'control.guardInherit',
-  armed: 'control.guardOn',
-  disarmed: 'control.guardOff',
+/** The node's own mode is the button it marks; the effective state is the caption beside it. */
+const ACTION_FOR_MODE: Record<ArmMode, GroupOperationId> = {
+  inherit: 'inherit',
+  armed: 'arm',
+  disarmed: 'disarm',
 }
 
 /**
- * The guard switch of one node, whatever kind it is. Three modes for everyone — armed, disarmed and
- * "inherit", which hands the node back to the container it stands in. An explicit on or off is the
- * operator's own decision and outranks that container; `inherit` takes the override back.
+ * The guard actions of one node, whatever kind it is — a space or zone, a camera, a sensor. The
+ * same operation table a device row and a group card render, so a node's own surface has one
+ * vocabulary and one order of buttons. An explicit on or off is the operator's own decision and
+ * outranks the container it stands in; `inherit` takes the override back.
  *
  * There is no optimistic toggle on purpose: the effective arming is a property of the whole
- * ancestor chain. A device left in `inherit` follows the zone it stands in; an explicit on or off
- * is the operator's own decision and outranks that zone, so only the server's answer says what
- * really happened. The answer paints the control; the parent re-reads its own rows because a
- * zone's arming changes every device beneath it that still inherits.
+ * ancestor chain, so only the server's answer says what really happened. The answer paints the
+ * caption; the parent re-reads its own rows because a zone's arming changes every device beneath
+ * it that still inherits.
  */
 export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Props) {
   const { t, i18n } = useTranslation()
@@ -51,7 +48,6 @@ export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Pro
   const [loaded, setLoaded] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [bypassOpen, setBypassOpen] = useState(false)
   const alive = useRef(true)
 
   const load = useCallback(async () => {
@@ -70,7 +66,6 @@ export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Pro
     setArming(null)
     setLoaded(false)
     setError(null)
-    setBypassOpen(false)
     void load()
     return () => {
       alive.current = false
@@ -83,13 +78,13 @@ export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Pro
     return () => clearInterval(timer)
   }, [load, refreshMs])
 
-  const apply = async (mode: ArmMode, until?: string | null) => {
+  const apply = async (operation: GroupOperation, until?: string | null) => {
     if (pending || arming === null) return
     setPending(true)
     setError(null)
     try {
-      const updated = await setNodeArming(objectId, mode, until)
-      setArming(updated)
+      const updated = await operation.write({ objectId }, until)
+      if (updated) setArming(updated)
       onChanged?.()
     } catch (e) {
       setError(errorText(e))
@@ -120,35 +115,14 @@ export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Pro
   const label = state.timed && arming.bypassUntil
     ? t(state.labelKey, { time: formatUntil(arming.bypassUntil, i18n.language) })
     : t(state.labelKey)
-
-  const blocked = !arming.configured
-    ? t('control.notConfigured')
-    : pending
-      ? t('control.guardPending')
-      : null
-
-  const group = (
-    <ToggleButtonGroup
-      size="small"
-      exclusive
-      value={arming.modes.includes(arming.mode as ArmMode) ? arming.mode : ''}
-      onChange={(_, value: ArmMode | null) => {
-        if (value === null) return
-        void apply(value)
-      }}
-    >
-      {arming.modes.map((mode) => (
-        <ToggleButton key={mode} value={mode} disabled={pending || !arming.configured}>
-          {t(MODE_LABEL[mode])}
-        </ToggleButton>
-      ))}
-    </ToggleButtonGroup>
-  )
+  const activeId = arming.mode === '' ? null : ACTION_FOR_MODE[arming.mode]
 
   return (
     <Stack spacing={0.75}>
-      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-        {blocked ? <Tooltip title={blocked}><span>{group}</span></Tooltip> : group}
+      <Stack direction="row" spacing={1} alignItems="center">
+        <Typography variant="body2" color="text.secondary" sx={{ minWidth: 110 }}>
+          {t('control.guard')}
+        </Typography>
         <Typography
           variant="caption"
           // Green when set here, purple when an ancestor settled it, amber when an armed ancestor
@@ -158,26 +132,16 @@ export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Pro
           {label}
         </Typography>
       </Stack>
-      <Button
-        size="small"
-        variant="outlined"
-        startIcon={<TimerOutlinedIcon />}
-        disabled={pending || !arming.configured}
-        onClick={() => setBypassOpen(true)}
-        sx={{ alignSelf: 'flex-start' }}
-      >
-        {t('control.bypassUntil')}
-      </Button>
-      {error && <Alert severity="error" sx={{ fontSize: '0.8rem' }}>{error}</Alert>}
-      <BypassUntilDialog
-        open={bypassOpen}
+      <OperationButtons
+        scope="object"
+        operations={guardOperationsFor(arming.modes)}
         busy={pending}
-        onClose={() => setBypassOpen(false)}
-        onApply={(until) => {
-          setBypassOpen(false)
-          void apply('disarmed', until)
-        }}
+        disabled={!arming.configured}
+        disabledHint={!arming.configured ? t('control.notConfigured') : undefined}
+        activeId={activeId}
+        onRun={(operation, until) => void apply(operation, until)}
       />
+      {error && <Alert severity="error" sx={{ fontSize: '0.8rem' }}>{error}</Alert>}
     </Stack>
   )
 }

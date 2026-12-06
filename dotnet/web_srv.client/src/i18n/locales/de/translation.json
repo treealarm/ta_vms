@@ -1884,7 +1884,9 @@
     "acknowledgeAll": "Alle quittieren",
     "acknowledgeAccepted": "{{count}} angenommen",
     "acknowledgeRejected": "{{count}} unverändert geblieben",
-    "bypassTitle": "Vorübergehend unscharf schalten"
+    "bypassTitle": "Vorübergehend unscharf schalten",
+    "relayOn": "Einschalten",
+    "relayOff": "Ausschalten"
   },
   "operator": {
     "tab": {

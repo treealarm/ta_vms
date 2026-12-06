@@ -4,6 +4,7 @@ import type { MapMarker, MapNodeCapabilities } from '../../dto/mapDtos'
 import {
   GROUP_OPERATIONS,
   blockedReason,
+  guardOperationsFor,
   groupOperations,
   groupScope,
   groupSummary,
@@ -176,6 +177,18 @@ describe('the intersection a group offers', () => {
 
   it('offers nothing to an empty group', () => {
     expect(groupOperations([])).toEqual([])
+  })
+})
+
+describe('the guard operations of a node without a control row', () => {
+  it('offers the same table a sensor uses, so a container speaks one language', () => {
+    expect(guardOperationsFor([...deviceModes]).map((entry) => entry.id))
+      .toEqual(['arm', 'disarm', 'bypass', 'inherit'])
+  })
+
+  it('drops inherit when the node takes explicit modes only', () => {
+    expect(guardOperationsFor(['armed', 'disarmed']).map((entry) => entry.id))
+      .toEqual(['arm', 'disarm', 'bypass'])
   })
 })
 

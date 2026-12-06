@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next'
 
 import { errorText } from '../../../api/requestJson'
 import type { ControlObjectCursorDto, ControlObjectDto } from '../../../dto/dtos'
-import BypassUntilDialog from '../../control/BypassUntilDialog'
+import OperationButtons from '../../control/OperationButtons'
 import {
   blockedReason,
   groupOperations,
@@ -84,7 +84,6 @@ function GroupCard({
   const [open, setOpen] = useState(false)
   const [nonce, setNonce] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [bypass, setBypass] = useState<GroupOperation | null>(null)
   const [result, setResult] = useState<GroupResult | null>(null)
 
   // One read of the visible page, then the same read on a timer: the poll never walks past the
@@ -214,31 +213,14 @@ function GroupCard({
 
           {operations.length > 0 ? (
             <Stack spacing={0.5}>
-              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-                {operations.map((operation) => {
-                  const disabled = busy || (scope?.count ?? 0) === 0
-                  const button = (
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      disabled={disabled}
-                      onClick={() => {
-                        if (operation.needsUntil) setBypass(operation)
-                        else void run(operation)
-                      }}
-                    >
-                      {t(operation.labelKey)}
-                    </Button>
-                  )
-                  return disabled && !busy ? (
-                    <Tooltip key={operation.id} title={t('operator.group.noneWritable')}>
-                      <span>{button}</span>
-                    </Tooltip>
-                  ) : (
-                    <Box key={operation.id}>{button}</Box>
-                  )
-                })}
-              </Stack>
+              <OperationButtons
+                scope="group"
+                operations={operations}
+                busy={busy}
+                disabled={(scope?.count ?? 0) === 0}
+                disabledHint={t('operator.group.noneWritable')}
+                onRun={(operation, until) => void run(operation, until)}
+              />
               {scope && scope.count > 0 ? (
                 <Typography variant="caption" color="text.secondary">
                   {t(scope.key, { count: scope.count, total: scope.total ?? 0 })}
@@ -266,17 +248,6 @@ function GroupCard({
           {result ? <GroupResultAlert result={result} /> : null}
         </Stack>
       </Collapse>
-
-      <BypassUntilDialog
-        open={bypass !== null}
-        busy={busy}
-        onClose={() => setBypass(null)}
-        onApply={(until) => {
-          const operation = bypass
-          setBypass(null)
-          if (operation) void run(operation, until)
-        }}
-      />
     </Box>
   )
 }

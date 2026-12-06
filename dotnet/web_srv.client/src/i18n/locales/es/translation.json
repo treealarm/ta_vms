@@ -1884,7 +1884,9 @@
     "acknowledgeAll": "Aceptar todas",
     "acknowledgeAccepted": "Aceptadas {{count}}",
     "acknowledgeRejected": "{{count}} sin cambio",
-    "bypassTitle": "Desarmar temporalmente"
+    "bypassTitle": "Desarmar temporalmente",
+    "relayOn": "Encender",
+    "relayOff": "Apagar"
   },
   "operator": {
     "tab": {

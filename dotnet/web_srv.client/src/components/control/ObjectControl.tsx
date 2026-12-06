@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
-import { Alert, Box, Button, Chip, Stack, Switch, Tooltip, Typography } from '@mui/material'
-import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined'
+import { Alert, Box, Chip, Stack, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 
-import { setNodeArming } from '../../api/controlApi'
 import { errorText } from '../../api/requestJson'
-import BypassUntilDialog from './BypassUntilDialog'
+import type { ControlObjectDto, NodeArmingDto } from '../../dto/dtos'
+import {
+  operationsFor,
+  type GroupOperation,
+  type GroupOperationId,
+} from '../operator/groupControl'
 import { formatUntil } from './bypassTime'
 import { guardState } from './guardState'
-import RelaySwitch from './RelaySwitch'
-import type { ControlObjectDto, NodeArmingDto } from '../../dto/dtos'
+import OperationButtons from './OperationButtons'
 
 type Props = {
   row: ControlObjectDto
@@ -21,25 +23,25 @@ type Props = {
 
 /**
  * What an operator can do with one object, and what it currently says. One component for the
- * Control panel and the map's inspector, so both act through the same commands:
+ * Control panel, the object overview and the map's inspector, so every surface acts through the
+ * same commands:
  *
- *  - the guard switch of a camera or a sensor (`SetNodeArming`, the one facade — a camera
+ *  - the guard actions of a camera or a sensor (`SetNodeArming`, the one facade — a camera
  *    delegates to VmsCfg's flag and an input to its arm_mode),
  *  - a relay's state (VmsOnvif), which is never "arming": a relay is switched, not guarded.
  *
- * A click is not painted optimistically: the effective arming is a property of the whole ancestor
- * chain. A device left in `inherit` follows its zone; an explicit on or off is the operator's own
- * decision and outranks it, so a sensor switched off inside an armed zone really is off guard, and
- * only the server's answer says what happened. The row is re-read after the answer lands.
+ * The buttons are the same operation table a group card renders, and the current mode is the one
+ * marked: one row, one way of being driven. A click is not painted optimistically — the effective
+ * arming is a property of the whole ancestor chain, so only the server's answer says what
+ * happened. The row is re-read after it lands.
  */
 export default function ObjectControl({ row, onChanged, heading = false }: Props) {
   const { t, i18n } = useTranslation()
   const [applied, setApplied] = useState<NodeArmingDto | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [bypassOpen, setBypassOpen] = useState(false)
 
-  // What the effective arming resolves to; a relay's state has a switch of its own (RelaySwitch).
+  // What the effective arming resolves to; a relay's state is a caption of its own.
   const value = applied?.armed ?? row.armed
   const source = applied?.source ?? row.armingSource
   const bypassed = applied?.bypassed ?? row.bypassed
@@ -56,14 +58,14 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
   useEffect(() => {
     setApplied(null)
     setError(null)
-    setBypassOpen(false)
   }, [row.objectId])
 
-  const run = async (action: () => Promise<NodeArmingDto>) => {
+  const run = async (operation: GroupOperation, until?: string | null) => {
     setPending(true)
     setError(null)
     try {
-      setApplied(await action())
+      const answer = await operation.write(row, until)
+      if (answer !== undefined) setApplied(answer)
       onChanged()
     } catch (e) {
       setError(errorText(e))
@@ -74,20 +76,12 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
     }
   }
 
-  const toggle = () =>
-    void run(() => setNodeArming(row.objectId, value ? 'disarmed' : 'armed'))
-
-  const applyBypass = (until: string | null) => {
-    setBypassOpen(false)
-    void run(() => setNodeArming(row.objectId, 'disarmed', until))
-  }
-
   const label = state.timed && bypassUntil
     ? t(state.labelKey, { time: formatUntil(bypassUntil, i18n.language) })
     : t(state.labelKey)
 
-  // The capabilities say what the row can be asked to do; the availability says whether it may be
-  // asked now. Nothing to write the mode to, or no right to write it: the control is shown, not
+  // The capability says what the row can be asked to do; the availability says whether it may be
+  // asked now. Nothing to write the mode to, or no right to write it: the actions are shown, not
   // usable, with the reason in the tooltip instead of a click that fails.
   const guardable = row.capabilities.armingModes.length > 0
   const blockedReason =
@@ -97,16 +91,20 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
         ? t('onvifSettings.deviceIoNoControl')
         : null
 
-  const controlSwitch = (
-    <Switch
-      size="small"
-      checked={value}
-      disabled={pending || blockedReason !== null}
-      onChange={() => void toggle()}
-    />
-  )
+  const actions = operationsFor(row)
+  // The own mode is the decision set here; the effective state may be inherited from a parent.
+  const ownMode = applied?.mode ?? row.armMode
+  const activeGuardAction: GroupOperationId | null =
+    ownMode === 'armed' ? 'arm'
+      : ownMode === 'disarmed' ? 'disarm'
+        : ownMode === 'inherit' ? 'inherit'
+          : null
+  const activeRelayAction: GroupOperationId | null =
+    row.state === 'active' ? 'relayOn'
+      : row.state === 'inactive' ? 'relayOff'
+        : null
 
-  // Only a contact has a state apart from its action: a relay's is the switch's own label.
+  // Only a contact has a state apart from its action: a relay's is the block's own caption.
   const stateLabel = row.kind === 'digital_input'
     ? row.state === 'open'
       ? t('control.stateOpen')
@@ -114,6 +112,12 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
         ? t('control.stateClosed')
         : t('control.stateUnknown')
     : null
+
+  const relayLabel = row.state === 'active'
+    ? t('control.stateActive')
+    : row.state === 'inactive'
+      ? t('control.stateInactive')
+      : t('control.stateUnknown')
 
   return (
     <Stack spacing={1.25}>
@@ -148,9 +152,6 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
             <Typography variant="body2" color="text.secondary" sx={{ minWidth: 110 }}>
               {t('control.guard')}
             </Typography>
-            {blockedReason ? (
-              <Tooltip title={blockedReason}><span>{controlSwitch}</span></Tooltip>
-            ) : controlSwitch}
             <Typography
               variant="caption"
               // Grey when it is not on guard, amber when an armed zone excludes it, purple when a
@@ -161,35 +162,40 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
               {label}
             </Typography>
           </Stack>
-          <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<TimerOutlinedIcon />}
-              disabled={pending || blockedReason !== null}
-              onClick={() => setBypassOpen(true)}
-            >
-              {t('control.bypassUntil')}
-            </Button>
-            {state.canReturnToZone && (
-              <Button
-                size="small"
-                disabled={pending}
-                onClick={() => void run(() => setNodeArming(row.objectId, 'inherit'))}
-              >
-                {t('control.guardInherit')}
-              </Button>
-            )}
-          </Stack>
+          <OperationButtons
+            scope="object"
+            operations={actions}
+            busy={pending}
+            disabled={blockedReason !== null}
+            disabledHint={blockedReason ?? undefined}
+            activeId={activeGuardAction}
+            onRun={(operation, until) => void run(operation, until)}
+          />
         </Stack>
       )}
 
       {row.capabilities.relayOutput && (
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Typography variant="body2" color="text.secondary" sx={{ minWidth: 110 }}>
-            {t('control.relay')}
-          </Typography>
-          <RelaySwitch row={row} onChanged={onChanged} />
+        <Stack spacing={0.75}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Typography variant="body2" color="text.secondary" sx={{ minWidth: 110 }}>
+              {t('control.relay')}
+            </Typography>
+            <Typography
+              variant="caption"
+              color={row.state === 'active' ? 'warning.main' : 'text.secondary'}
+            >
+              {relayLabel}
+            </Typography>
+          </Stack>
+          <OperationButtons
+            scope="object"
+            operations={actions}
+            busy={pending}
+            disabled={blockedReason !== null}
+            disabledHint={blockedReason ?? undefined}
+            activeId={activeRelayAction}
+            onRun={(operation, until) => void run(operation, until)}
+          />
         </Stack>
       )}
 
@@ -198,13 +204,6 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
       )}
 
       {error && <Alert severity="error" sx={{ fontSize: '0.8rem' }}>{error}</Alert>}
-
-      <BypassUntilDialog
-        open={bypassOpen}
-        busy={pending}
-        onClose={() => setBypassOpen(false)}
-        onApply={applyBypass}
-      />
     </Stack>
   )
 }

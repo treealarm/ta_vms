@@ -84,7 +84,7 @@ an input (`Inherit / Armed / Disarmed`, plus the alarm rule for an input), shown
 is selected — Admin → Nodes and the admin map's inspector (a camera or a part as its picture,
 resolved through its owner). The camera's page is about the hardware: its Main tab points there,
 and its Devices tab keeps the alarm rule beside the contact's polarity, because that is what the
-rule is about. The operator's switch offers the same three modes: an explicit on or off is the
+rule is about. The operator's actions offer the same three modes: an explicit on or off is the
 operator's own decision and outranks the zone the device stands in, and `inherit` is how that
 override is taken back.
 
@@ -124,7 +124,7 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 **The tab is the selected object's surface, and its groups' parent.** The operator's navigation
 has no Control page of its own: the tree selects a camera, a sensor, a relay or a space, and the
 Control tab fetches that node's row (`GET api/control/objects/{objectId}`) and offers its action —
-the guard for a camera or a sensor, the switch for a relay, the container's own guard for a space.
+the guard for a camera or a sensor, the relay's own actions, the container's own guard for a space.
 A node with no row and no arming says it has no controls rather than offering an empty list. When
 the selection is a parent, the Groups section below the object's own surface shows what stands
 under it; a card is a slice of the parent, not a second list of what to select.
@@ -134,13 +134,14 @@ has no meaning there and is dropped.
 **Row capabilities drive both surfaces.** A control row carries `capabilities`: `arming_modes`
 (the modes the object accepts; empty for a relay, which is switched rather than guarded) and
 `relay_output` (the part is a relay output). They come from `ArmingPolicy.ForPart`, the same policy
-`SetNodeArming` validates every write with, so the row, the object's own switch and the write
+`SetNodeArming` validates every write with, so the row, the object's own actions and the write
 cannot disagree; adding a controllable kind is declaring capabilities, not teaching each surface a
 new kind. Capability is not availability: `configured` says whether the part is configured in
 VmsCfg and `can_control` says whether the caller may act. A sensor with no settings row still
 declares all three modes and is shown as unavailable, not as incapable. The object's own surface
-reads the same fields — the guard switch exists when `arming_modes` is non-empty, the relay switch
-when `relay_output` is true.
+reads the same fields — the guard actions exist when `arming_modes` is non-empty, the relay
+actions when `relay_output` is true. One operation table renders all three surfaces: an object's
+own, a container's and a group card's, so the same action is the same button everywhere.
 
 **Group control is the intersection of capabilities.** A card is one kind of the parent's
 descendants (the same `space_id` subtree the list walks), or a camera's own parts when the parent
@@ -166,7 +167,7 @@ exactly as if it did not exist. A camera needs no such section there: its card a
 a second switch would be two ways to say one thing.
 
 **A list re-reads its pages every few seconds.** A change the list did not make — another
-operator, a rule — appears without an action, so a group view never shows a stale switch.
+operator, a rule — appears without an action, so a group view never shows a stale control.
 
 **A relay command is a wish until the camera confirms it.** ONVIF has no getter for a relay's state
 and a camera may report the change only when its event subscription next delivers one, a minute on
