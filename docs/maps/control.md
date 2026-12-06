@@ -145,7 +145,7 @@ when `relay_output` is true.
 **Group control is the intersection of capabilities.** A card is one kind of the parent's
 descendants (the same `space_id` subtree the list walks), or a camera's own parts when the parent
 is a camera. It offers only the operations every row of the page declares: a row without `inherit`
-removes "return to zone" from the whole group, while an unconfigured sensor removes nothing.
+removes "inherit" from the whole group, while an unconfigured sensor removes nothing.
 Actions are explicit buttons, not a tri-state checkbox, and every row is written on its own — one
 refusal does not cancel the others, and the answer reports applied and unchanged rows with each
 reason (`can_control`, an unconfigured part, or the server's own rejection). A bypass is `disarmed`

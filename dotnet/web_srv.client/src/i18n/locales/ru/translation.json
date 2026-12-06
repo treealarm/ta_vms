@@ -1895,7 +1895,6 @@
     "bypassPreset60": "1 час",
     "bypassPreset120": "2 часа",
     "bypassPreset240": "4 часа",
-    "returnToZone": "Вернуть в зону",
     "acknowledgeAll": "Подтвердить все",
     "acknowledgeAccepted": "Принято {{count}}",
     "acknowledgeRejected": "{{count}} оставлено без изменений"

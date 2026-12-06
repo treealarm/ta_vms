@@ -1874,7 +1874,6 @@
     "bypassPreset60": "1 小时",
     "bypassPreset120": "2 小时",
     "bypassPreset240": "4 小时",
-    "returnToZone": "返回区域",
     "acknowledgeAll": "全部确认",
     "acknowledgeAccepted": "已确认 {{count}} 个",
     "acknowledgeRejected": "{{count}} 个未改变"

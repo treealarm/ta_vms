@@ -177,7 +177,7 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
                 disabled={pending}
                 onClick={() => void run(() => setNodeArming(row.objectId, 'inherit'))}
               >
-                {t('control.returnToZone')}
+                {t('control.guardInherit')}
               </Button>
             )}
           </Stack>

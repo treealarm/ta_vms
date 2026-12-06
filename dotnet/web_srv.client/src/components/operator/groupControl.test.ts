@@ -148,8 +148,8 @@ describe('the operations a row declares', () => {
   const ids = (row: ControlObjectDto) => operationsFor(row).map((entry) => entry.id)
 
   it('offers the guard operations to a camera and to a sensor', () => {
-    expect(ids(row())).toEqual(['arm', 'disarm', 'bypass', 'returnToZone'])
-    expect(ids(sensor())).toEqual(['arm', 'disarm', 'bypass', 'returnToZone'])
+    expect(ids(row())).toEqual(['arm', 'disarm', 'bypass', 'inherit'])
+    expect(ids(sensor())).toEqual(['arm', 'disarm', 'bypass', 'inherit'])
   })
 
   it('offers the two relay operations to a relay and nothing else', () => {
@@ -158,7 +158,7 @@ describe('the operations a row declares', () => {
 
   it('keeps an unconfigured sensor in the group: capability is not availability', () => {
     expect(ids(sensor({ configured: false })))
-      .toEqual(['arm', 'disarm', 'bypass', 'returnToZone'])
+      .toEqual(['arm', 'disarm', 'bypass', 'inherit'])
   })
 })
 

@@ -1881,7 +1881,6 @@
     "bypassPreset60": "1 hora",
     "bypassPreset120": "2 horas",
     "bypassPreset240": "4 horas",
-    "returnToZone": "Volver a la zona",
     "acknowledgeAll": "Aceptar todas",
     "acknowledgeAccepted": "Aceptadas {{count}}",
     "acknowledgeRejected": "{{count}} sin cambio"

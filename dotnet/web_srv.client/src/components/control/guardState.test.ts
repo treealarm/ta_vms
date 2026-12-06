@@ -54,7 +54,7 @@ describe('guardState', () => {
     expect(state.canReturnToZone).toBe(false)
   })
 
-  it('does not offer Return to zone on a container: it has Inherit', () => {
+  it('does not mark a container as able to return to its zone: it has its own Inherit', () => {
     const state = guardState({
       armed: false,
       source: 'explicit',

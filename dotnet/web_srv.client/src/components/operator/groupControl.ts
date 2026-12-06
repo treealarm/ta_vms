@@ -67,7 +67,7 @@ export type GroupOperationId =
   | 'arm'
   | 'disarm'
   | 'bypass'
-  | 'returnToZone'
+  | 'inherit'
   | 'relayOn'
   | 'relayOff'
 
@@ -108,8 +108,10 @@ export const GROUP_OPERATIONS: readonly GroupOperation[] = [
     write: (row, until) => setNodeArming(row.objectId, 'disarmed', until ?? null),
   },
   {
-    id: 'returnToZone',
-    labelKey: 'control.returnToZone',
+    // The device hands its guard back to its parent; the container surface already calls this
+    // mode "Inherit", so the group button uses the same word rather than a second one.
+    id: 'inherit',
+    labelKey: 'control.guardInherit',
     supportedBy: (capabilities) => capabilities.armingModes.includes('inherit'),
     write: (row) => setNodeArming(row.objectId, 'inherit'),
   },
