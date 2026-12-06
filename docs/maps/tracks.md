@@ -134,4 +134,4 @@ partitioning and no volume metric in the MVP.
 | storage, reads, retention | `dotnet/VmsMap/Db/Services/TrackService.cs`, `dotnet/VmsMap/Db/TrackRetentionService.cs`, `dotnet/VmsMap/Domain/GeoDTO/TrackPointPage.cs` |
 | map layer, grouping, live layer | `dotnet/web_srv.client/src/map/tracks.ts`, `map/TracksLayer.tsx`, `components/operator/tabs/LiveTracks.tsx`, `store/tracksSlice.ts` |
 
-The plan and its decisions: [plans/object-tracks.md](../plans/object-tracks.md).
+The plan and its decisions: [plans/archive/object-tracks.md](../plans/archive/object-tracks.md).

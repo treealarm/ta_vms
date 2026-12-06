@@ -39,7 +39,7 @@ runbooks for doing something rather than changing something.
 
 | Where | What |
 |---|---|
-| [plans/](plans/) | where a plan is written, in Russian; a finished plan moves to [`plans/archive/`](plans/archive/) — history, not a task. Now: moving objects' tracks on the map, [`object-tracks.md`](plans/object-tracks.md) (MVP scope fixed, ready to implement, 2026-12-06). Recently finished: the operator's object workplace, [`operator-object-workplace.md`](plans/archive/operator-object-workplace.md) (2026-12-04). The map and events layer, [`square-merge.md`](plans/archive/square-merge.md), included (M5 closed 2026-11-18). |
+| [plans/](plans/) | where a plan is written, in Russian; a finished plan moves to [`plans/archive/`](plans/archive/) — history, not a task. There is no open plan right now. Recently finished: moving objects' tracks on the map, [`object-tracks.md`](plans/archive/object-tracks.md) (2026-12-06); the operator's object workplace, [`operator-object-workplace.md`](plans/archive/operator-object-workplace.md) (2026-12-04). The map and events layer, [`square-merge.md`](plans/archive/square-merge.md), included (M5 closed 2026-11-18). |
 | [future_plans/](future_plans/) | found while doing something else, needs doing, not next: one file per topic, in Russian, listed in [its README](future_plans/README.md). Closed topics stay in [`future_plans/legacy/`](future_plans/legacy/) as history. |
 | [handoff.md](handoff.md) | a handover note of 2026-08-26 on the live-view freeze — history, not current state |
 
