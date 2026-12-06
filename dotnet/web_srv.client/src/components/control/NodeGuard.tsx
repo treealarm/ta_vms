@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { getNodeArming } from '../../api/controlApi'
 import { errorText } from '../../api/requestJson'
 import type { ArmMode, NodeArmingDto } from '../../dto/dtos'
+import { createRequestGate, type RequestGate } from '../../utils/requestGate'
 import {
   guardOperationsFor,
   type GroupOperation,
@@ -48,28 +49,35 @@ export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Pro
   const [loaded, setLoaded] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const alive = useRef(true)
+  // One gate per selected object: leaving the object closes its gate, so an answer for the old
+  // object can never paint the new one, whichever of the two answers arrives first. Every request
+  // checks its token against the gate it began on, not against whatever gate the ref holds now.
+  const gate = useRef<RequestGate>(createRequestGate())
 
   const load = useCallback(async () => {
+    const run = gate.current
+    const token = run.begin()
     try {
       const next = await getNodeArming(objectId)
-      if (!alive.current) return
+      if (!run.isCurrent(token)) return
       setArming(next)
       setLoaded(true)
     } catch (e) {
-      if (alive.current) setError(errorText(e))
+      if (run.isCurrent(token)) setError(errorText(e))
     }
   }, [objectId])
 
   useEffect(() => {
-    alive.current = true
+    const run = createRequestGate()
+    gate.current = run
     setArming(null)
     setLoaded(false)
     setError(null)
+    // A write still in flight belongs to the object that was left: it keeps running, but its
+    // result is dropped by the gate, and the new object starts with no write of its own.
+    setPending(false)
     void load()
-    return () => {
-      alive.current = false
-    }
+    return () => run.close()
   }, [load])
 
   useEffect(() => {
@@ -80,19 +88,27 @@ export default function NodeGuard({ objectId, onChanged, refreshMs = 5000 }: Pro
 
   const apply = async (operation: GroupOperation, until?: string | null) => {
     if (pending || arming === null) return
+    const run = gate.current
+    // The write's own answer is fresher than any read still in flight; only it may land.
+    const token = run.begin()
     setPending(true)
     setError(null)
+    let reread = false
     try {
       const updated = await operation.write({ objectId }, until)
+      if (!run.isCurrent(token)) return
       if (updated) setArming(updated)
       onChanged?.()
     } catch (e) {
+      if (!run.isCurrent(token)) return
       setError(errorText(e))
-      // The server refused: show what is really there rather than the click.
-      void load()
+      // The server refused: show what is really there rather than the click. The read starts
+      // after the write's token is retired, so it is the one whose answer lands.
+      reread = true
     } finally {
-      setPending(false)
+      if (run.isCurrent(token)) setPending(false)
     }
+    if (reread) void load()
   }
 
   if (!loaded && arming === null)

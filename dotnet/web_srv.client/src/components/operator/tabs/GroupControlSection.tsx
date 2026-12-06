@@ -24,6 +24,7 @@ import {
   type RowStateCategory,
 } from '../groupControl'
 import { loadGroupPage } from '../groupPages'
+import { createRequestGate } from '../../../utils/requestGate'
 
 /** How often the visible page is re-read: another operator may be acting on the same rows. */
 const GROUP_POLL_MS = 5000
@@ -88,26 +89,41 @@ function GroupCard({
 
   // One read of the visible page, then the same read on a timer: the poll never walks past the
   // page the operator is looking at, and a refresh or an action re-reads it at once.
+  //
+  // A read that answers after a later one started is stale, whichever order they arrive in: the
+  // gate lets only the latest request of this run touch state, and closing it on cleanup keeps an
+  // answer of the previous page or the previous parent out of the new one. A poll tick that lands
+  // while a read is still in flight is skipped, so the timer cannot stack requests; a refresh or
+  // an action's reload always goes and supersedes the read it interrupted.
   useEffect(() => {
-    let cancelled = false
+    const gate = createRequestGate()
+    let inFlight = false
 
-    const load = () => {
+    const load = (fromPoll: boolean) => {
+      if (fromPoll && inFlight) return
+      const token = gate.begin()
+      inFlight = true
       void loadGroupPage(parent, type, cursor)
         .then((page) => {
-          if (cancelled) return
+          if (!gate.isCurrent(token)) return
+          inFlight = false
           setRows(page.rows)
           setHasMore(page.hasMore)
           setNext(page.next)
           setLoadError(null)
           if (page.rows.length > 0) onVisible()
         })
-        .catch((e) => { if (!cancelled) setLoadError(errorText(e)) })
+        .catch((e) => {
+          if (!gate.isCurrent(token)) return
+          inFlight = false
+          setLoadError(errorText(e))
+        })
     }
 
-    load()
-    const timer = window.setInterval(load, GROUP_POLL_MS)
+    load(false)
+    const timer = window.setInterval(() => load(true), GROUP_POLL_MS)
     return () => {
-      cancelled = true
+      gate.close()
       window.clearInterval(timer)
     }
   }, [parent, type, cursor, nonce, onVisible])
