@@ -13,6 +13,7 @@ runbooks for doing something rather than changing something.
 |---|---|
 | [maps-and-plans.md](maps-and-plans.md) | the map model — spaces, placements, the tree, coordinates, events; the index of the map files below |
 | [maps/devices.md](maps/devices.md) | a camera reporting its own relays, inputs or mounted device; detections drawn on the map |
+| [maps/tracks.md](maps/tracks.md) | recorded observations of moving objects: detector `track_id`, `store_tracks`, the live track layer, retention |
 | [maps/control.md](maps/control.md) | the operator's Control tab and the action each kind of object answers with |
 | [maps/states-and-alarms.md](maps/states-and-alarms.md) | states, the journal, rights on tree nodes, alarms and their rings |
 | [maps/demo.md](maps/demo.md) | the optional demo world and how it is installed |

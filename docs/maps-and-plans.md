@@ -229,6 +229,7 @@ Each part is its own file, so a change to one of them does not need the others.
 | File | What is in it |
 |---|---|
 | [devices.md](maps/devices.md) | cameras that report their own state (relays, inputs, the device they are mounted on), detections drawn on the map |
+| [tracks.md](maps/tracks.md) | recorded observations of moving objects: identity by detector `track_id`, `store_tracks`, the live track layer, retention |
 | [control.md](maps/control.md) | the operator's Control tab: the objects it lists and the action each kind answers with |
 | [states-and-alarms.md](maps/states-and-alarms.md) | states from their owners, the journal, rights on tree nodes, alarms on the map |
 | [demo.md](maps/demo.md) | the optional `umd-datacenter` demo world and how it is installed |

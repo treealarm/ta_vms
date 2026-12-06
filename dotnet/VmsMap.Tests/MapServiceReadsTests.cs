@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Grpc.Core;
+using Google.Protobuf.WellKnownTypes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using VmsMap.Adapter;
@@ -27,6 +28,8 @@ public class MapServiceReadsTests
   private const string AliceName = "alice";
   private const string BobName = "bob";
   private const string AdminRole = "admin";
+  // The role the demo grants a view of the map on; the account a caller names is not a role.
+  private const string UserRole = "user";
   private const string CameraNamePrefix = "Camera ";
   private const string CameraLabel = "camera";
   private const string HiddenCameraLabel = "hidden camera";
@@ -256,6 +259,64 @@ public class MapServiceReadsTests
     event_name = name,
     timestamp = timestamp,
   };
+
+  [Fact]
+  public async Task TrackPointsAreSeenOnlyThroughTheCameraNodesRight()
+  {
+    var s = Create();
+    var hall = await Node(s.Map, "hall");
+    var camera = await Node(s.Map, "camera-1", hall.id);
+
+    // The right hangs on the camera's node, which is the owner of its points.
+    s.Db.Rights.Add(new DBRight
+    {
+      object_id = Utils.ConvertObjectIdToGuid(camera.id)!.Value,
+      subject = UserRole,
+      action = RightActions.View,
+    });
+    await s.Db.SaveChangesAsync();
+
+    const double pointLat = 41.3;
+    const double pointLon = 69.24;
+    var at = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+    var tracks = new TrackService(s.Db, new LevelService(s.Db));
+    await tracks.InsertManyAsync(
+    [
+      new TrackPointDTO
+      {
+        id = camera.id,
+        timestamp = at,
+        figure = new GeoObjectDTO
+        {
+          location = new GeometryCircleDTO(new Geo2DCoordDTO { Lat = pointLat, Lon = pointLon }),
+        },
+        extra_props = new List<ObjExtraPropertyDTO>(),
+      },
+    ]);
+
+    MapProto.GetTracksByBoxRequest Box(string username) => new()
+    {
+      Box = new MapProto.Box
+      {
+        Wn = new MapProto.Coordinate { Lat = 41, Lon = 69 },
+        Es = new MapProto.Coordinate { Lat = 42, Lon = 70 },
+      },
+      TimeStart = Timestamp.FromDateTime(at.AddHours(-1)),
+      TimeEnd = Timestamp.FromDateTime(at.AddHours(1)),
+      Sort = -1,
+      Caller = new MapProto.Caller { Username = username },
+    };
+
+    var request = Box(AliceName);
+    request.Caller.Roles.Add(UserRole);
+    var visible = await s.Grpc.GetTracksByBox(request, new TestContext());
+    Assert.Single(visible.Tracks);
+
+    // Somebody with no right on the camera and none above it sees nothing, however many points
+    // the camera recorded.
+    var hidden = await s.Grpc.GetTracksByBox(Box(BobName), new TestContext());
+    Assert.Empty(hidden.Tracks);
+  }
 
   private sealed class TestContext : ServerCallContext
   {

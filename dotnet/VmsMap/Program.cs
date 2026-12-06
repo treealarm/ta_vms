@@ -236,6 +236,8 @@ builder.Services.AddHostedService<CameraPresenceSubscriber>();
 builder.Services.AddHostedService<CameraPresenceSweep>();
 // Cameras flagged geo_from_device follow their own ONVIF position; the rest are never asked.
 builder.Services.AddHostedService<CameraGeoFollower>();
+// Observations older than the retention window leave the table once an hour, in batches.
+builder.Services.AddHostedService<TrackRetentionService>();
 
 builder.Services.AddScoped<MapServiceImpl>();
 
