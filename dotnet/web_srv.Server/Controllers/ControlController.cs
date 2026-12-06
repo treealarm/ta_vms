@@ -241,7 +241,7 @@ public class ControlController(MapProto.MapService.MapServiceClient map) : Contr
     row.ArmMode,
     row.AlarmEnabled,
     row.Configured,
-    row.HasArming,
+    new ControlCapabilitiesDto(row.Capabilities.ArmingModes.ToList(), row.Capabilities.RelayOutput),
     row.Armed,
     row.ArmingSource,
     row.ArmingSourceObjectId,
@@ -271,7 +271,7 @@ public record ControlObjectDto(
   string ArmMode,
   bool AlarmEnabled,
   bool Configured,
-  bool HasArming,
+  ControlCapabilitiesDto Capabilities,
   bool Armed,
   string ArmingSource,
   /// <summary>The zone this arming answer belongs to, including the one a bypass excludes it from.</summary>
@@ -279,6 +279,11 @@ public record ControlObjectDto(
   bool CanControl,
   bool Bypassed,
   DateTimeOffset? BypassUntil);
+
+/// <summary>What the row can be asked to do; `Configured` and `CanControl` are the availability.</summary>
+public record ControlCapabilitiesDto(
+  IReadOnlyList<string> ArmingModes,
+  bool RelayOutput);
 
 public record ControlObjectPageDto(
   IReadOnlyList<ControlObjectDto> Objects,

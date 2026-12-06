@@ -86,10 +86,12 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
     ? t(state.labelKey, { time: formatUntil(bypassUntil, i18n.language) })
     : t(state.labelKey)
 
-  // Nothing to write the mode to, or no right to write it: the switch is shown, not usable, with
-  // the reason in the tooltip instead of a click that fails.
+  // The capabilities say what the row can be asked to do; the availability says whether it may be
+  // asked now. Nothing to write the mode to, or no right to write it: the control is shown, not
+  // usable, with the reason in the tooltip instead of a click that fails.
+  const guardable = row.capabilities.armingModes.length > 0
   const blockedReason =
-    row.kind === 'digital_input' && !row.configured
+    guardable && !row.configured
       ? t('control.notConfigured')
       : !row.canControl
         ? t('onvifSettings.deviceIoNoControl')
@@ -140,7 +142,7 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
         </Stack>
       )}
 
-      {row.hasArming && (
+      {guardable && (
         <Stack spacing={0.75}>
           <Stack direction="row" spacing={1} alignItems="center">
             <Typography variant="body2" color="text.secondary" sx={{ minWidth: 110 }}>
@@ -182,7 +184,7 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
         </Stack>
       )}
 
-      {row.kind === 'relay' && (
+      {row.capabilities.relayOutput && (
         <Stack direction="row" spacing={1} alignItems="center">
           <Typography variant="body2" color="text.secondary" sx={{ minWidth: 110 }}>
             {t('control.relay')}

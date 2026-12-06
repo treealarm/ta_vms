@@ -1943,6 +1943,42 @@
     },
     "control": {
       "none": "Dieses Objekt hat keine Steuerung."
+    },
+    "group": {
+      "heading": "Gruppen unter diesem Objekt",
+      "subtitle": "In diesem Objekt und seinen verschachtelten Zonen",
+      "subtitleParts": "Die Teile dieses Geräts",
+      "type": {
+        "camera": "Kameras",
+        "digital_input": "Sensoren",
+        "relay": "Relais"
+      },
+      "shown": "angezeigt: {{count}}",
+      "more": "weitere vorhanden",
+      "scopeAll": "Gilt für alle {{count}} Objekte",
+      "scopePage": "Gilt für die {{count}} angezeigten Objekte",
+      "scopePartial": "Gilt für {{count}} von {{total}} Objekten",
+      "pageHint": "Blättern Sie weiter und wiederholen Sie für die nächste Seite",
+      "arm": "Scharf schalten",
+      "disarm": "Unscharf schalten",
+      "relayOn": "Alle einschalten",
+      "relayOff": "Alle ausschalten",
+      "state": {
+        "guarded": "scharf",
+        "unguarded": "unscharf",
+        "active": "aktiv",
+        "inactive": "inaktiv",
+        "notReported": "nicht gemeldet"
+      },
+      "mixed": "Gemischt",
+      "applied": "Angewendet: {{count}}",
+      "refused": "Unverändert: {{count}}",
+      "unavailable": "Nicht verfügbar",
+      "noneWritable": "Keine Objekte, auf die die Aktion anwendbar ist",
+      "next": "Nächste Seite",
+      "restart": "Zum Anfang",
+      "refresh": "Aktualisieren",
+      "error": "Gruppe konnte nicht geladen werden"
     }
   }
 }

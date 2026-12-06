@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Box, CircularProgress, Stack, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import type { ControlObjectDto } from '../../../dto/dtos'
@@ -6,13 +6,15 @@ import { getControlObject } from '../../../api/controlApi'
 import ObjectControl from '../../control/ObjectControl'
 import NodeGuard from '../../control/NodeGuard'
 import { useOperatorContext } from '../operatorState'
+import { parentFilter } from '../groupControl'
+import GroupControlSection from './GroupControlSection'
 
 /**
- * The Control tab: the handles of the selected object and nothing else. The tree is the single
- * source of the selection, so this is one object's surface — a camera's, a sensor's or a relay's
- * row from the control list, or a space's own guard. An object with no handles says so instead of
- * offering a list; selecting what to act on is the tree's job, and acting on several is a group
- * selection problem (docs/future_plans/35-operator-group-control.md), not a list of its own.
+ * The Control tab: the handles of the selected object, and — when the selection is a parent — the
+ * groups under it. The tree is the single source of the selection: the individual surface is the
+ * object's own row (a camera's, a sensor's or a relay's) or a container's guard, and the group
+ * section below takes every descendant by type. A leaf has no group; a card is a slice of the
+ * parent, not a second list of what to act on.
  */
 export default function ControlTab() {
   const { t } = useTranslation()
@@ -31,9 +33,15 @@ export default function ControlTab() {
     return () => { cancelled = true }
   }, [nodeId, nonce])
 
+  // Stable for a selection: the cards remount only when the parent really changes.
+  const row = resolved?.nodeId === nodeId ? resolved.row : null
+  const parent = useMemo(
+    () => parentFilter({ nodeId, row, capabilities, marker }),
+    [nodeId, row, capabilities, marker],
+  )
+
   if (!nodeId) return null
 
-  const row = resolved?.nodeId === nodeId ? resolved.row : null
   // A container is not a device row; its own arming is the handle.
   const guardable = !row && capabilities?.armable === true
   const loading = nodeStatus === 'loading' || resolved?.nodeId !== nodeId
@@ -42,21 +50,31 @@ export default function ControlTab() {
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 2, maxWidth: 560 }}>
-      {loading && !row && !guardable ? (
-        <Stack alignItems="center" py={3}><CircularProgress size={22} /></Stack>
-      ) : row ? (
-        <ObjectControl row={row} heading onChanged={reload} />
-      ) : guardable ? (
-        <Stack spacing={1}>
-          <Typography variant="subtitle1" fontWeight={600}>{marker?.name ?? nodeId}</Typography>
-          <Typography variant="caption" color="text.secondary">{t('control.spaceGuardHint')}</Typography>
-          <NodeGuard objectId={nodeId} onChanged={reload} />
-        </Stack>
-      ) : nodeStatus === 'missing' ? (
-        <Typography variant="body2" color="text.secondary">{t('operator.details.missing')}</Typography>
-      ) : (
-        <Typography variant="body2" color="text.secondary">{t('operator.control.none')}</Typography>
-      )}
+      <Stack spacing={2}>
+        {loading && !row && !guardable ? (
+          <Stack alignItems="center" py={3}><CircularProgress size={22} /></Stack>
+        ) : row ? (
+          <ObjectControl row={row} heading onChanged={reload} />
+        ) : guardable ? (
+          <Stack spacing={1}>
+            <Typography variant="subtitle1" fontWeight={600}>{marker?.name ?? nodeId}</Typography>
+            <Typography variant="caption" color="text.secondary">{t('control.spaceGuardHint')}</Typography>
+            <NodeGuard objectId={nodeId} onChanged={reload} />
+          </Stack>
+        ) : nodeStatus === 'missing' ? (
+          <Typography variant="body2" color="text.secondary">{t('operator.details.missing')}</Typography>
+        ) : (
+          <Typography variant="body2" color="text.secondary">{t('operator.control.none')}</Typography>
+        )}
+
+        {parent ? (
+          // The heading, the open cards and their reports belong to one parent.
+          <GroupControlSection
+            key={parent.scope === 'space' ? parent.spaceId : parent.cameraId}
+            parent={parent}
+          />
+        ) : null}
+      </Stack>
     </Box>
   )
 }

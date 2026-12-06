@@ -322,7 +322,9 @@ public class ControlObjectTests
     Assert.Equal(InheritMode, unconfigured.ArmMode);
     Assert.True(unconfigured.Armed); // from the camera, since the site carries no armed property
     Assert.Equal(EffectiveArmingResolver.Camera, unconfigured.ArmingSource);
-    Assert.True(unconfigured.HasArming);
+    // No settings row is an availability question: the sensor still declares the arming modes.
+    Assert.Equal(Armability.DeviceModes, unconfigured.Capabilities.ArmingModes);
+    Assert.False(unconfigured.Capabilities.RelayOutput);
   }
 
   [Fact]
@@ -474,7 +476,8 @@ public class ControlObjectTests
     var c = page.Rows.Single(r => r.SourceId == CameraC);
 
     Assert.Equal(CameraKind, a.Kind);
-    Assert.True(a.HasArming);
+    Assert.Equal(Armability.DeviceModes, a.Capabilities.ArmingModes);
+    Assert.False(a.Capabilities.RelayOutput);
     Assert.False(a.Armed);
     Assert.True(b.Armed);
     Assert.False(c.Armed);
@@ -494,7 +497,8 @@ public class ControlObjectTests
     var relay = Assert.Single(page.Rows);
     Assert.Equal(f.RelayA, relay.ObjectId);
     Assert.Equal(RelayPart, relay.Kind);
-    Assert.False(relay.HasArming);
+    Assert.Empty(relay.Capabilities.ArmingModes);
+    Assert.True(relay.Capabilities.RelayOutput);
     Assert.Equal("active", relay.State);
     Assert.Equal(string.Empty, relay.ArmMode);
     Assert.True(relay.CanControl);

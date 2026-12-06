@@ -1164,6 +1164,18 @@ export type ControlObjectKind = 'camera' | 'digital_input' | 'relay'
 /** What a part reports right now; '' means the device has not reported one (or it is a camera). */
 export type ControlObjectState = '' | 'open' | 'closed' | 'active' | 'inactive'
 
+/**
+ * What an object can be asked to do. Capability, not availability: `configured` and `canControl`
+ * say whether it may be asked right now, and both surfaces — the object's own and its group's —
+ * read this one description.
+ */
+export type ControlCapabilitiesDto = {
+  /** The arming modes the object accepts; empty when it takes no part in arming (a relay). */
+  armingModes: ArmMode[]
+  /** The part is a relay output, which is switched rather than guarded. */
+  relayOutput: boolean
+}
+
 // One row of the operator's control panel: an object of a space, what it is configured as and what
 // it currently resolves to. Addressed by source, not by camera: a fire panel's loops will arrive
 // with a source_kind of their own.
@@ -1184,8 +1196,8 @@ export type ControlObjectDto = {
   alarmEnabled: boolean
   /** False when no administrator configured this part: there is no row to write a mode to. */
   configured: boolean
-  /** Relays have no arming at all: their action is a state toggle, not a guard switch. */
-  hasArming: boolean
+  /** What the row can be asked to do; the availability around it is `configured`/`canControl`. */
+  capabilities: ControlCapabilitiesDto
   /** What it resolves to right now: a camera and a sensor answer the same scheme. */
   armed: boolean
   armingSource: ArmSource | ''
