@@ -39,8 +39,8 @@ public class CameraStorage(
       && Guid.TryParse(camera.MediaMtxServerId, out var parsedMmx) ? parsedMmx : null;
 
     await using (var command = new NpgsqlCommand("""
-      INSERT INTO camera_setup (camera_id, server_id, cred_user, cred_pass, onvif_ip, onvif_port, onvif_xaddr, media_mtx_server_id, disabled, name, edge_backfill_stream, roi_transcode, roi_delay_hours, roi_min_coverage, roi_max_coverage, onvif_metadata_disabled, has_telemetry, geo_from_device)
-      VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+      INSERT INTO camera_setup (camera_id, server_id, cred_user, cred_pass, onvif_ip, onvif_port, onvif_xaddr, media_mtx_server_id, disabled, name, edge_backfill_stream, roi_transcode, roi_delay_hours, roi_min_coverage, roi_max_coverage, onvif_metadata_disabled, has_telemetry, geo_from_device, store_tracks)
+      VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, COALESCE($19, true))
       ON CONFLICT (camera_id) DO UPDATE SET
         server_id           = EXCLUDED.server_id,
         cred_user           = EXCLUDED.cred_user,
@@ -58,7 +58,11 @@ public class CameraStorage(
         roi_max_coverage    = EXCLUDED.roi_max_coverage,
         onvif_metadata_disabled = EXCLUDED.onvif_metadata_disabled,
         has_telemetry       = EXCLUDED.has_telemetry,
-        geo_from_device     = EXCLUDED.geo_from_device;
+        geo_from_device     = EXCLUDED.geo_from_device,
+        -- Absent means "no opinion": a caller that does not know the field keeps the stored
+        -- choice instead of resetting it. The update reads the parameter, not EXCLUDED: EXCLUDED
+        -- already carries the insert's COALESCE and can no longer tell absent from true.
+        store_tracks        = COALESCE($19, camera_setup.store_tracks);
       """, connection, tx))
     {
       command.Parameters.AddWithValue(camera.CameraId);
@@ -79,6 +83,13 @@ public class CameraStorage(
       command.Parameters.AddWithValue(camera.OnvifMetadataDisabled);
       command.Parameters.AddWithValue(camera.HasTelemetry);
       command.Parameters.AddWithValue(camera.GeoFromDevice);
+      // Missing means "no opinion": the insert then takes the column's default, and the update
+      // keeps what is stored. A caller that sends false really turns recording off.
+      command.Parameters.Add(new NpgsqlParameter
+      {
+        Value = camera.HasStoreTracks ? camera.StoreTracks : DBNull.Value,
+        NpgsqlDbType = NpgsqlDbType.Boolean
+      });
       await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -168,7 +179,8 @@ public class CameraStorage(
              camera_setup.roi_max_coverage,
              camera_setup.onvif_metadata_disabled,
              camera_setup.has_telemetry,
-             camera_setup.geo_from_device
+             camera_setup.geo_from_device,
+             camera_setup.store_tracks
       FROM camera_setup
       LEFT JOIN onvif_event_subscription oes ON oes.camera_id = camera_setup.camera_id
       LEFT JOIN media_mtx_server mtx ON mtx.id = camera_setup.media_mtx_server_id
@@ -213,7 +225,8 @@ public class CameraStorage(
              camera_setup.roi_max_coverage,
              camera_setup.onvif_metadata_disabled,
              camera_setup.has_telemetry,
-             camera_setup.geo_from_device
+             camera_setup.geo_from_device,
+             camera_setup.store_tracks
       FROM camera_setup
       LEFT JOIN onvif_event_subscription oes ON oes.camera_id = camera_setup.camera_id
       LEFT JOIN media_mtx_server mtx ON mtx.id = camera_setup.media_mtx_server_id
@@ -659,6 +672,7 @@ public class CameraStorage(
     setup.OnvifMetadataDisabled = !reader.IsDBNull(21) && reader.GetBoolean(21);
     setup.HasTelemetry = !reader.IsDBNull(22) && reader.GetBoolean(22);
     setup.GeoFromDevice = !reader.IsDBNull(23) && reader.GetBoolean(23);
+    setup.StoreTracks = reader.GetBoolean(24);
 
     return setup;
   }

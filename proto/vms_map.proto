@@ -1363,10 +1363,16 @@ message GetValuesByOwnersRequest {
 }
 
 message TrackPoint {
+  // The track's owner as the map sees it. Empty on write means "the caller names no owner";
+  // when camera_id is set, the owner is the camera's node and this field is filled in by the map.
   string id = 1;
   GeoObject figure = 2;
   google.protobuf.Timestamp timestamp = 3;
   repeated ExtraProperty extra_props = 4;
+  // The camera in VmsCfg that saw the object, write-only: UpdateTracks resolves it to the camera's
+  // node, which is the point's owner and the anchor of its rights. A read leaves this empty --
+  // figure.id names the same node, and no reader needs the reverse lookup.
+  string camera_id = 5;
 }
 
 message TrackPointList {

@@ -7,6 +7,8 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NetTopologySuite;
 
 namespace VmsMap.Db
@@ -15,11 +17,16 @@ namespace VmsMap.Db
   {
     private readonly VmsMapDbContext _dbContext;
     private readonly ILevelService _levelService;
+    private readonly ILogger<TrackService> _logger;
 
-    public TrackService(VmsMapDbContext dbContext, ILevelService levelService)
+    public TrackService(
+      VmsMapDbContext dbContext,
+      ILevelService levelService,
+      ILogger<TrackService> logger = null)
     {
       _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
       _levelService = levelService ?? throw new ArgumentNullException(nameof(levelService));
+      _logger = logger ?? NullLogger<TrackService>.Instance;
     }
 
 
@@ -106,6 +113,8 @@ namespace VmsMap.Db
       if (newObjs == null || newObjs.Count == 0)
         return new List<TrackPointDTO>();
 
+      newObjs = await ResolveCameraOwnersAsync(newObjs);
+
       var list = new List<DBTrackPoint>();
 
       foreach (var track in newObjs)
@@ -138,6 +147,63 @@ namespace VmsMap.Db
       }
 
       return result;
+    }
+
+    /// <summary>
+    /// Turns each point's camera id into the camera's canonical node, which becomes the point's
+    /// owner: rights, the cascade and the name in the tooltip all hang on that node, and a
+    /// detection has no configuration object of its own to belong to. A point whose camera has
+    /// no node on the map is dropped — one warning for the batch, not one per point. A point with
+    /// no camera id keeps the old path exactly: its id is whatever the caller sent.
+    /// </summary>
+    private async Task<List<TrackPointDTO>> ResolveCameraOwnersAsync(List<TrackPointDTO> points)
+    {
+      if (points.All(p => string.IsNullOrWhiteSpace(p.camera_id)))
+        return points;
+
+      var nodeOf = new Dictionary<string, Guid?>(StringComparer.Ordinal);
+      foreach (var point in points.Where(p => !string.IsNullOrWhiteSpace(p.camera_id)))
+        nodeOf[point.camera_id!] = Utils.ConvertObjectIdToGuid(CameraObjectId.For(point.camera_id!));
+
+      var wanted = nodeOf.Values
+        .Where(id => id.HasValue)
+        .Select(id => id!.Value)
+        .Distinct()
+        .ToList();
+      var found = wanted.Count == 0
+        ? new HashSet<Guid>()
+        : (await _dbContext.Markers.AsNoTracking()
+            .Where(m => wanted.Contains(m.id))
+            .Select(m => m.id)
+            .ToListAsync()).ToHashSet();
+
+      var kept = new List<TrackPointDTO>(points.Count);
+      var dropped = 0;
+      foreach (var point in points)
+      {
+        if (string.IsNullOrWhiteSpace(point.camera_id))
+        {
+          kept.Add(point);
+          continue;
+        }
+
+        var node = nodeOf[point.camera_id];
+        if (node is null || !found.Contains(node.Value))
+        {
+          dropped++;
+          continue;
+        }
+
+        // The camera is the owner; an id the caller sent beside it does not get a vote.
+        point.id = CameraObjectId.For(point.camera_id);
+        kept.Add(point);
+      }
+
+      if (dropped > 0)
+        _logger.LogWarning(
+          "Dropped {Count} track points whose camera has no node on the map", dropped);
+
+      return kept;
     }
 
     public static List<ObjExtraPropertyDTO> ConvertJsonStringToExtraProps(string json)

@@ -263,6 +263,9 @@ export type CameraSetupDto = {
   /** Take this camera's place on the map from its own ONVIF position. Off by default: a
    *  hand-placed camera must not drift, and while on, geographic calibration and aiming refuse. */
   geoFromDevice?: boolean
+  /** Record where this camera sees moving objects and keep it for the map's history. On by
+   *  default; absent in a save means "no opinion", so an older client cannot switch it off. */
+  storeTracks?: boolean
   /** Re-encode finished clips with ROI, keeping detector boxes sharp. */
   roiTranscode?: boolean
   /** Hours before a closed clip may be re-encoded; 0 means as soon as possible. */

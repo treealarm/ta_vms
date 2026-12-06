@@ -58,6 +58,9 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
   const [onvifMetadataDisabled, setOnvifMetadataDisabled] = useState(existing?.onvifMetadataDisabled === true)
   const [hasTelemetry, setHasTelemetry] = useState(existing?.hasTelemetry === true)
   const [geoFromDevice, setGeoFromDevice] = useState(existing?.geoFromDevice === true)
+  // On for a new camera, and on unless the administrator turned it off: a camera without a ground
+  // calibration produces no track, so the default is silent until it can contribute something.
+  const [storeTracks, setStoreTracks] = useState(isNew || (existing?.storeTracks ?? true))
   // Percent in the field, fraction on the wire: the API speaks 0..1, operators do not.
   const pctOf = (v: number | undefined, fallback: number) =>
     String(Math.round((v ?? fallback) * 1000) / 10)
@@ -111,6 +114,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     onvifMetadataDisabled: existing?.onvifMetadataDisabled === true,
     hasTelemetry: existing?.hasTelemetry === true,
     geoFromDevice: existing?.geoFromDevice === true,
+    storeTracks: isNew || (existing?.storeTracks ?? true),
     roiDelayHours: String(existing?.roiDelayHours ?? 0),
     roiMinCoverage: pctOf(existing?.roiMinCoverage, 0),
     roiMaxCoverage: pctOf(existing?.roiMaxCoverage, 1),
@@ -130,6 +134,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     || onvifMetadataDisabled !== snap.onvifMetadataDisabled
     || hasTelemetry !== snap.hasTelemetry
     || geoFromDevice !== snap.geoFromDevice
+    || storeTracks !== snap.storeTracks
     || roiDelayHours !== snap.roiDelayHours
     || roiMinCoverage !== snap.roiMinCoverage
     || roiMaxCoverage !== snap.roiMaxCoverage
@@ -160,6 +165,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     onvifMetadataDisabled,
     hasTelemetry,
     geoFromDevice,
+    storeTracks,
     // Kept as text while editing so a half-typed "0." is not thrown away.
     roiDelayHours: Number(roiDelayHours) || 0,
     roiMinCoverage: (Number(roiMinCoverage) || 0) / 100,
@@ -202,7 +208,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
       const serverChanged = existing && serverId !== existing.serverId
       const action = serverChanged ? changeCameraParent : addCamera
       await dispatch(action(payload)).unwrap()
-      setSnap({ name, serverId, mediaMtxServerId, user, pass, ip, port, disabled, edgeBackfillStream, roiTranscode, onvifMetadataDisabled, hasTelemetry, geoFromDevice, roiDelayHours, roiMinCoverage, roiMaxCoverage })
+      setSnap({ name, serverId, mediaMtxServerId, user, pass, ip, port, disabled, edgeBackfillStream, roiTranscode, onvifMetadataDisabled, hasTelemetry, geoFromDevice, storeTracks, roiDelayHours, roiMinCoverage, roiMaxCoverage })
       // Same: refreshing the saved state is an update, not part of the save.
       await dispatch(fetchCameraState(initialCameraId)).unwrap().catch(() => undefined)
     })
@@ -229,6 +235,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     setOnvifMetadataDisabled(snap.onvifMetadataDisabled)
     setHasTelemetry(snap.hasTelemetry)
     setGeoFromDevice(snap.geoFromDevice)
+    setStoreTracks(snap.storeTracks)
     setRoiDelayHours(snap.roiDelayHours)
     setRoiMinCoverage(snap.roiMinCoverage)
     setRoiMaxCoverage(snap.roiMaxCoverage)
@@ -385,6 +392,13 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
               <FormControlLabel
                 control={<Switch checked={geoFromDevice} onChange={(e) => setGeoFromDevice(e.target.checked)} />}
                 label={t('cameras.geoFromDevice')}
+              />
+            </FieldHint>
+
+            <FieldHint hint={t('cameras.storeTracksHelper')}>
+              <FormControlLabel
+                control={<Switch checked={storeTracks} onChange={(e) => setStoreTracks(e.target.checked)} />}
+                label={t('cameras.storeTracks')}
               />
             </FieldHint>
             {isNew

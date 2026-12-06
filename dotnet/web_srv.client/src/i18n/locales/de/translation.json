@@ -179,7 +179,9 @@
     "tabDetections": "Erkennungen",
     "tabTracking": "Verfolgung",
     "calibration": "Kalibrierung",
-    "tabMaster": "Master"
+    "tabMaster": "Master",
+    "storeTracks": "Tracks aufzeichnen",
+    "storeTracksHelper": "Festhalten, wo diese Kamera Personen, Fahrzeuge und Tiere gesehen hat, und im Kartenverlauf anzeigen. Standardmäßig an; ohne Bodenkalibrierung zeichnet die Kamera nichts auf."
   },
   "objectSettings": {
     "armingElsewhere": "Die Scharfschaltung ist eine Einstellung des Objekts, nicht der Kamera: Bearbeiten Sie sie unter Admin → Knoten oder auf der Karte.",

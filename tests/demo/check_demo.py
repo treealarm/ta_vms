@@ -990,6 +990,12 @@ def check_cameras(vms, world, allow_missing):
         check(placement is not None and placement.get("spaceId") == space_id,
               f"{cam_id} stands in its space")
 
+    # The one track setting, on by default: the demo's cameras are the proof that a deployment
+    # records what its cameras see without the administrator touching a switch.
+    for camera in (c for c in vms.cameras() if c.get("cameraId") in expected):
+        check(camera.get("storeTracks") is True,
+              f"{camera.get('cameraId')} records tracks")
+
 
 def check_calibration(vms, world, allow_missing):
     """The demo arrives calibrated: every landmark is the simulator's own block, and each camera's

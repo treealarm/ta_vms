@@ -811,6 +811,7 @@ namespace VmsMap.Grpc
     private static TrackPointDTO ToDto(MapProto.TrackPoint track) => new()
     {
       id = track.Id,
+      camera_id = track.CameraId,
       figure = track.Figure == null
         ? null
         : new GeoObjectDTO

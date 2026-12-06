@@ -162,6 +162,7 @@ public class CameraManager : ICameraManager
       OnvifMetadataDisabled = setup.OnvifMetadataDisabled,
       HasTelemetry = setup.HasTelemetry,
       GeoFromDevice = setup.GeoFromDevice,
+      StoreTracks = setup.HasStoreTracks ? setup.StoreTracks : null,
       ServerId         = setup.ServerId,
       RecordingMode    = mode,
       Recording        = mode is "continuous" or "prealarm",
@@ -298,6 +299,11 @@ public class CameraManager : ICameraManager
       OnvifEventsEnabled = dto.OnvifEventsEnabled,
       Disabled           = dto.Disabled == true,
     };
+
+    // Absent in the request means "no opinion": a new camera takes the column's default, an
+    // existing one keeps its stored choice.
+    if (dto.StoreTracks.HasValue)
+      setup.StoreTracks = dto.StoreTracks.Value;
 
     if (dto.Streams.Count > 0)
     {

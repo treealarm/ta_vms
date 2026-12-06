@@ -334,6 +334,15 @@ message CameraSetup {
   // While it is on, the map follows the device and geographic calibration and aiming are refused —
   // a fit taken at the old point is meaningless at the new one.
   bool geo_from_device = 28;
+
+  // Record where this camera sees moving objects and keep it for the map's history.
+  //
+  // On by default: a camera without a ground calibration has nothing to record, so the value
+  // costs nothing until the camera can actually produce a track. `optional` because proto3
+  // cannot tell an absent bool from false, and a caller that does not know the field must not
+  // switch recording off by omitting it; absent means "no opinion" -- on for a new camera,
+  // unchanged for an existing one.
+  optional bool store_tracks = 29;
 }
 
 message RecordingProfileRequest {

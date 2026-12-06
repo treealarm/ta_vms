@@ -20,6 +20,7 @@ namespace VmsPtzTrackingSingleton.Geo;
 /// </para>
 /// </remarks>
 public sealed class SpatialModelCache(CameraSpatialSource source, ILogger<SpatialModelCache> logger)
+  : ISpatialModelSource
 {
   private readonly TtlCache<CameraSpatialModel> _cache =
     new(source.LoadAsync, TimeSpan.FromMinutes(1), logger, "spatial model");

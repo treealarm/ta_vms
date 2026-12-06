@@ -150,6 +150,13 @@ public record CameraSetupDto
   public bool GeoFromDevice { get; init; }
 
   /// <summary>
+  /// Record where this camera sees moving objects, on the map's history. On by default. Null in a
+  /// request means "no opinion": a new camera records, an existing one keeps its setting, so a
+  /// client that does not know the field cannot switch recording off by omitting it.
+  /// </summary>
+  public bool? StoreTracks { get; init; }
+
+  /// <summary>
   /// Re-encode this camera's finished clips with ROI, keeping the detector's boxes sharp
   /// and spending fewer bits elsewhere. Does nothing for clips that have no boxes.
   /// </summary>

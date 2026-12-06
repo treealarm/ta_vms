@@ -33,6 +33,9 @@ public sealed record DemoCameraSetup(
       },
       Cred = new Credentials { User = "admin", Pass = "admin" },
       HasTelemetry = HasTelemetry,
+      // Explicit: the insert writes the column from the proto value, and the demo's proof is a
+      // world whose cameras record what they see without an administrator touching a switch.
+      StoreTracks = true,
       // The one that rides the car: its place on the map is what it reports over ONVIF, not what
       // an administrator placed. Everything else is bolted where the world puts it.
       GeoFromDevice = GeoFromDevice,

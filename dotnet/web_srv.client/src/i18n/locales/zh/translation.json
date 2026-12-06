@@ -179,7 +179,9 @@
     "tabDetections": "检测",
     "tabTracking": "跟踪",
     "calibration": "标定",
-    "tabMaster": "主"
+    "tabMaster": "主",
+    "storeTracks": "记录轨迹",
+    "storeTracksHelper": "保存该摄像头看到人员、车辆和动物的位置，并在地图历史中显示。默认开启；未做地面标定的摄像头不会记录任何内容。"
   },
   "objectSettings": {
     "armingElsewhere": "布防是对象的设置，而非摄像机的设置：请在 管理 → 节点 或地图上编辑。",

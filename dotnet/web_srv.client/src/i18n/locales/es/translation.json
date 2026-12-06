@@ -179,7 +179,9 @@
     "tabDetections": "Detecciones",
     "tabTracking": "Seguimiento",
     "calibration": "Calibración",
-    "tabMaster": "Maestra"
+    "tabMaster": "Maestra",
+    "storeTracks": "Registrar recorridos",
+    "storeTracksHelper": "Guardar dónde esta cámara vio personas, vehículos y animales y mostrarlo en el historial del mapa. Activado por defecto; una cámara sin calibración del suelo no registra nada."
   },
   "objectSettings": {
     "armingElsewhere": "La guardia es un ajuste del objeto, no de la cámara: se edita en Admin → Nodos o en el mapa.",

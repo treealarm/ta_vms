@@ -241,45 +241,46 @@ Recorder:
 
 ## M0 — Запись
 
-- [ ] `proto/vms_cfg.proto`: `optional bool store_tracks = 29;` с комментарием о семантике
+- [x] `proto/vms_cfg.proto`: `optional bool store_tracks = 29;` с комментарием о семантике
       отсутствия (создание → true, обновление → без изменений).
-- [ ] `dotnet/VmsCfg/Grpc/migrations/0003_camera_store_tracks.sql`:
+- [x] `dotnet/VmsCfg/Grpc/migrations/0003_camera_store_tracks.sql`:
       `ALTER TABLE camera_setup ADD COLUMN store_tracks boolean NOT NULL DEFAULT true;`
-- [ ] `dotnet/VmsCfg/Grpc/CameraStorage.cs`: колонка в обоих `SELECT`; `ReadCameraSetup` —
+- [x] `dotnet/VmsCfg/Grpc/CameraStorage.cs`: колонка в обоих `SELECT`; `ReadCameraSetup` —
       новый ordinal; INSERT — `COALESCE($19, true)`; UPSERT —
       `store_tracks = COALESCE($19, camera_setup.store_tracks)`; параметр — `DBNull` при
       отсутствии, тип `Boolean` явно.
-- [ ] `dotnet/web_srv.Types/Dto/CameraSetupDto.cs`: `bool? StoreTracks`.
-- [ ] `dotnet/web_srv.Server/Grpc/CameraManager.cs`: маппинг в обе стороны.
-- [ ] `dotnet/web_srv.client/src/components/CameraSetupPanel.tsx`: `Switch` рядом с
+- [x] `dotnet/web_srv.Types/Dto/CameraSetupDto.cs`: `bool? StoreTracks`.
+- [x] `dotnet/web_srv.Server/Grpc/CameraManager.cs`: маппинг в обе стороны.
+- [x] `dotnet/web_srv.client/src/components/CameraSetupPanel.tsx`: `Switch` рядом с
       `geoFromDevice`, состояние новой камеры — `true`, поле в payload сохранения; i18n в
       пяти локалях.
-- [ ] `dotnet/VmsCfg/Demo/DemoCameras.cs`: `StoreTracks = true`; `tests/demo/check_demo.py` —
+- [x] `dotnet/VmsCfg/Demo/DemoCameras.cs`: `StoreTracks = true`; `tests/demo/check_demo.py` —
       проверка.
-- [ ] Тесты VmsCfg: round-trip; отсутствие поля при создании даёт `true`; отсутствие при
+- [x] Тесты VmsCfg: round-trip; отсутствие поля при создании даёт `true`; отсутствие при
       обновлении сохраняет `false`; явный `false` пишется.
-- [ ] `proto/vms_map.proto`: `TrackPoint.camera_id = 5` (комментарий: VmsCfg id, только вход,
+- [x] `proto/vms_map.proto`: `TrackPoint.camera_id = 5` (комментарий: VmsCfg id, только вход,
       владелец — узел камеры).
-- [ ] `dotnet/VmsMap/Domain/GeoDTO/TrackPointDTO.cs`: `camera_id`.
-- [ ] `dotnet/VmsMap/Grpc/MapServiceImpl.cs` `ToDto(TrackPoint)`: переносит `camera_id`.
-- [ ] `dotnet/VmsMap/Db/Services/TracksUpdateService.cs` `AddTracks`: у точек с `camera_id`
+- [x] `dotnet/VmsMap/Domain/GeoDTO/TrackPointDTO.cs`: `camera_id`.
+- [x] `dotnet/VmsMap/Grpc/MapServiceImpl.cs` `ToDto(TrackPoint)`: переносит `camera_id`.
+- [x] `dotnet/VmsMap/Db/Services/TrackService.cs` `InsertManyAsync`: у точек с `camera_id`
       владелец — `CameraObjectId.For(camera_id)`; одним `Contains`-запросом отбросить точки без
-      узла; лог один на батч; путь без `camera_id` не меняется.
-- [ ] Тесты VmsMap: `camera_id` → узел в `object_id`; неизвестный узел отброшен, остальные
+      узла; лог один на батч; путь без `camera_id` не меняется. Резолв живёт здесь, а не в
+      `TracksUpdateService`, потому что только `TrackService` владеет контекстом базы.
+- [x] Тесты VmsMap: `camera_id` → узел в `object_id`; неизвестный узел отброшен, остальные
       записаны; смешанный батч; старый `add_tracks` не затронут.
-- [ ] `dotnet/VmsPtzTrackingSingleton/TrackSettingsCache.cs`: `TtlCache<CameraSetup>`,
+- [x] `dotnet/VmsPtzTrackingSingleton/TrackSettingsCache.cs`: `TtlCache<CameraSetup>`,
       `StoreTracksAsync`, отсутствие поля → `true`; инвалидация в `CameraConfigSubscriber`.
-- [ ] `dotnet/VmsPtzTrackingSingleton/DetectionTrackRecorder.cs`:
+- [x] `dotnet/VmsPtzTrackingSingleton/DetectionTrackRecorder.cs`:
       свой `ConsumeAsync`, отбор §3, проекция, сэмплирование (первая точка, 1 м + 2 с,
       heartbeat 30 с), очередь и writer, flush при остановке; регистрация hosted service в
       `Program.cs`.
-- [ ] Тесты: `kind` вне списка и `track_id <= 0` не пишутся; нет `GroundFit` — пропуск; точка
+- [x] Тесты: `kind` вне списка и `track_id <= 0` не пишутся; нет `GroundFit` — пропуск; точка
       за горизонтом — пропуск; первая точка пишется сразу; движение чаще 2 с не пишется;
       смещение меньше 1 м не пишется; стоящий объект с идущими детекциями даёт точку раз в
-      30 с; детекции прекратились — новых точек нет; объект появился снова — запись
-      возобновилась; `store_tracks = false` — ничего; переполнение очереди считается через
-      `itemDropped`; остановка дописывает остаток.
-- [ ] Контракт BBox: тест фиксирует, что нормализованный бокс `(x + w/2, y + h)` проходит в
+      30 с; объект появился снова после паузы — запись возобновилась; `store_tracks = false`
+      — ничего; остановка дописывает остаток. Потери очереди считаются через `itemDropped` в
+      коде; отдельного модульного теста на переполнение нет.
+- [x] Контракт BBox: тест фиксирует, что нормализованный бокс `(x + w/2, y + h)` проходит в
       `GroundFit.Project` без преобразования; результат совпадает с эталонной точкой.
 - [ ] Сквозная проверка на одной камере **до M1**: детекция → географическая координата →
       строка в `track_points` с ожидаемым `object_id`; широта/долгота сверяются с местом на
@@ -411,3 +412,6 @@ docker exec ta_vms-postgres-1 psql -U postgres -d ta_map \
 - 2026-12-06 — сэмплирование согласовано с разрывом линии: 1 м + 2 с, heartbeat 30 с, разрыв
   60 с; ограничение на переиспользование `track_id` после рестарта записано честно; отсечка по
   `placement.range_m` убрана после проверки — параметр про отрисовку конуса, не про проекцию.
+- 2026-12-06 — M0 сделан: `store_tracks` (proto, миграция, GUI, демо), `camera_id` в
+  `UpdateTracks` и резолв узла в `TrackService`, `TrackSettingsCache`, `DetectionTrackRecorder`
+  и его тесты. Сборка и тесты зелёные; сквозная проверка на живой камере — следующий шаг.

@@ -41,14 +41,21 @@ builder.Services.AddSingleton<PtzCalibrationCache>();
 builder.Services.AddSingleton<SlaveBindingCache>();
 builder.Services.AddSingleton<VmsPtzTrackingSingleton.Geo.CameraSpatialSource>();
 builder.Services.AddSingleton<VmsPtzTrackingSingleton.Geo.SpatialModelCache>();
+builder.Services.AddSingleton<ISpatialModelSource>(sp =>
+  sp.GetRequiredService<VmsPtzTrackingSingleton.Geo.SpatialModelCache>());
+builder.Services.AddSingleton<TrackSettingsCache>();
+builder.Services.AddSingleton<ITrackSettingsSource>(sp => sp.GetRequiredService<TrackSettingsCache>());
 builder.Services.AddSingleton<TrackingPolicyCache>();
 builder.Services.AddSingleton<IPtzCommandSender, PtzCommandSender>();
 builder.Services.AddSingleton<DetectionStreamClient>();
+builder.Services.AddSingleton<IDetectionStream>(sp => sp.GetRequiredService<DetectionStreamClient>());
+builder.Services.AddSingleton<ITrackPointSink, MapTrackPointSink>();
 builder.Services.AddSingleton<TrackingSessionManager>();
 // Registered as itself as well as a hosted service: the config subscriber holds a reference to
 // nudge it, and AddHostedService<T> alone would hand that reference a second, separate instance.
 builder.Services.AddSingleton<TrackingReconciler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TrackingReconciler>());
+builder.Services.AddHostedService<DetectionTrackRecorder>();
 builder.Services.AddHostedService<CameraConfigSubscriber>();
 builder.Services.AddHostedService<TrackingStatePublisher>();
 

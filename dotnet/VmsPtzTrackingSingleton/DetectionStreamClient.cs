@@ -21,7 +21,7 @@ namespace VmsPtzTrackingSingleton;
 /// </remarks>
 public sealed class DetectionStreamClient(
   VmsAnalyticsService.VmsAnalyticsServiceClient analytics,
-  ILogger<DetectionStreamClient> logger)
+  ILogger<DetectionStreamClient> logger) : IDetectionStream
 {
   private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 

@@ -179,7 +179,9 @@
     "tabDetections": "Detections",
     "tabTracking": "Tracking",
     "calibration": "Calibration",
-    "tabMaster": "Master"
+    "tabMaster": "Master",
+    "storeTracks": "Record tracks",
+    "storeTracksHelper": "Keep where this camera saw people, vehicles and animals, and show it in the map's history. On by default; a camera without a ground calibration records nothing."
   },
   "objectSettings": {
     "armingElsewhere": "Arming is the object's setting, not the camera's: edit it in Admin → Nodes or on the map.",
