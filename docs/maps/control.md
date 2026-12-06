@@ -161,10 +161,10 @@ states table, and the other tabs do not read the set.
 
 **One object by any of its nodes.** `GET api/control/objects/{objectId}` answers the same row for a
 canonical node or a replica of it, resolving the replica through `objects.owner_id`. The operator
-map's inspector uses it, so selecting a sensor or a relay — a picture, a diagram region, or the node
-itself — offers the same actions as the panel. A node the caller may not see answers not-found,
-exactly as if it did not exist. A camera needs no such section there: its card arms it already, and
-a second switch would be two ways to say one thing.
+map's inspector uses it, so selecting a camera, a sensor or a relay — a picture, a diagram region,
+or the node itself — offers the same actions as the panel does. A container takes the same section
+with its own guard instead of a row. A node the caller may not see answers not-found, exactly as if
+it did not exist.
 
 **A list re-reads its pages every few seconds.** A change the list did not make — another
 operator, a rule — appears without an action, so a group view never shows a stale control.
