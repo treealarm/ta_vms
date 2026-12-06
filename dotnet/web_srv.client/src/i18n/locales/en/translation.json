@@ -1452,7 +1452,8 @@
       "showTracks": "Show tracks",
       "hideTracks": "Hide",
       "trackCount": "Track points: {{count}}",
-      "noTracks": "No track points in this period"
+      "noTracks": "No track points in this period",
+      "liveTracksOn": "The live track layer is on: switch it off to search a period by hand."
     },
     "diagram": {
       "depth": "Nesting depth",
@@ -1712,7 +1713,18 @@
     "confirmRemovePlacement": "Remove \"{{camera}}\" from \"{{space}}\"?",
     "confirmRemovePlacementMessage": "It is no longer shown on this plan. Its settings, other placements and its real position stay.",
     "confirmRemoveLandmarkMessage": "Calibrations that use it lose that point.",
-    "confirmRemovePlanMessage": "The plan itself stays; only its picture is removed."
+    "confirmRemovePlanMessage": "The plan itself stays; only its picture is removed.",
+    "tracks": {
+      "label": "Tracks",
+      "hint": "Where the cameras saw people, vehicles and animals over the last quarter of an hour",
+      "notRealCoordinates": "Tracks are recorded in real-world coordinates; this space is drawn in made-up ones",
+      "truncated": "The period holds more observations than one answer can carry; the newest ones are shown",
+      "kind": {
+        "person": "person",
+        "vehicle": "vehicle",
+        "animal": "animal"
+      }
+    }
   },
   "ptzGeo": {
     "open": "Calibrate by landmarks…",

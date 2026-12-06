@@ -1377,6 +1377,10 @@ message TrackPoint {
 
 message TrackPointList {
   repeated TrackPoint tracks = 1;
+  // Set by GetTracksByBox when the window held more points than its limit: the answer stops at
+  // the limit (the newest points of the period for a newest-first read) and the map says the
+  // picture is incomplete instead of pretending it is all of it. Never set on a write.
+  bool truncated = 2;
 }
 
 message GetTracksByFilterRequest {

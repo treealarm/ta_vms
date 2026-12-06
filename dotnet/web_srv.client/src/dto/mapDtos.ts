@@ -235,7 +235,12 @@ export type MapTrackPoint = {
   extraProps?: MapExtraProperty[]
 }
 
-export type MapTrackPointList = { tracks?: MapTrackPoint[] }
+export type MapTrackPointList = {
+  tracks?: MapTrackPoint[]
+  /** Set by the box read when the window held more points than requested: what came back is the
+   *  newest part of the period, not all of it. */
+  truncated?: boolean
+}
 
 export type MapTracksByFilterRequest = {
   timeStart?: string

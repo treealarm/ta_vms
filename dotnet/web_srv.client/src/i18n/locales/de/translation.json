@@ -1452,7 +1452,8 @@
       "showTracks": "Spuren anzeigen",
       "hideTracks": "Ausblenden",
       "trackCount": "Spurpunkte: {{count}}",
-      "noTracks": "Keine Spurpunkte in diesem Zeitraum"
+      "noTracks": "Keine Spurpunkte in diesem Zeitraum",
+      "liveTracksOn": "Die Live-Spurenebene ist an: schalten Sie sie aus, um einen Zeitraum von Hand zu suchen."
     },
     "diagram": {
       "depth": "Verschachtelungstiefe",
@@ -1712,7 +1713,18 @@
     "confirmRemovePlacement": "„{{camera}}“ aus „{{space}}“ entfernen?",
     "confirmRemovePlacementMessage": "Sie wird auf diesem Plan nicht mehr angezeigt. Ihre Einstellungen, andere Platzierungen und ihre reale Position bleiben erhalten.",
     "confirmRemoveLandmarkMessage": "Kalibrierungen, die ihn verwenden, verlieren diesen Punkt.",
-    "confirmRemovePlanMessage": "Der Plan selbst bleibt; nur sein Bild wird entfernt."
+    "confirmRemovePlanMessage": "Der Plan selbst bleibt; nur sein Bild wird entfernt.",
+    "tracks": {
+      "label": "Spuren",
+      "hint": "Wo die Kameras in den letzten 15 Minuten Menschen, Fahrzeuge und Tiere gesehen haben",
+      "notRealCoordinates": "Spuren werden in realen Koordinaten aufgezeichnet; dieser Raum ist in fiktiven gezeichnet",
+      "truncated": "Der Zeitraum enthält mehr Beobachtungen, als eine Antwort tragen kann; die neuesten werden gezeigt",
+      "kind": {
+        "person": "Person",
+        "vehicle": "Fahrzeug",
+        "animal": "Tier"
+      }
+    }
   },
   "ptzGeo": {
     "open": "Anhand von Orientierungspunkten kalibrieren…",

@@ -16,6 +16,7 @@ import { clearTracks, loadTracks } from '../../store/tracksSlice'
 import { spaceBox } from '../../map/geo'
 import { sortMarkers } from '../../map/nodeKind'
 import KindIcon from '../../map/KindIcon'
+import { useMapView } from '../operator/mapViewState'
 
 type Props = {
   /** The space the tracks are asked about — the one open on the canvas. */
@@ -46,6 +47,9 @@ export default function ObjectSearch({ space, onSelect }: Props) {
   const tracksSpaceId = useAppSelector((s) => s.tracks.spaceId)
   const tracksLoading = useAppSelector((s) => s.tracks.loading)
   const tracksError = useAppSelector((s) => s.tracks.error)
+  // Two owners of one track list would race: while the live layer polls, the manual period is
+  // closed and says why.
+  const liveTracks = useMapView().tracks
 
   const [name, setName] = useState('')
   const [props, setProps] = useState<PropRow[]>([{ propName: '', strVal: '' }])
@@ -170,11 +174,15 @@ export default function ObjectSearch({ space, onSelect }: Props) {
       <Divider />
 
       <Typography variant="overline" color="text.secondary">{t('maps.search.tracks')}</Typography>
+      {liveTracks ? (
+        <Typography variant="caption" color="text.secondary">{t('maps.search.liveTracksOn')}</Typography>
+      ) : null}
       <TextField
         size="small"
         type="datetime-local"
         label={t('maps.search.periodFrom')}
         value={periodFrom}
+        disabled={liveTracks}
         onChange={(event) => setPeriodFrom(event.target.value)}
         InputLabelProps={{ shrink: true }}
       />
@@ -183,14 +191,24 @@ export default function ObjectSearch({ space, onSelect }: Props) {
         type="datetime-local"
         label={t('maps.search.periodTo')}
         value={periodTo}
+        disabled={liveTracks}
         onChange={(event) => setPeriodTo(event.target.value)}
         InputLabelProps={{ shrink: true }}
       />
       <Stack direction="row" spacing={1}>
-        <Button size="small" variant="outlined" disabled={tracksLoading || !space.id} onClick={showTracks}>
+        <Button
+          size="small"
+          variant="outlined"
+          disabled={liveTracks || tracksLoading || !space.id}
+          onClick={showTracks}
+        >
           {t('maps.search.showTracks')}
         </Button>
-        <Button size="small" disabled={here.length === 0} onClick={() => void dispatch(clearTracks())}>
+        <Button
+          size="small"
+          disabled={liveTracks || here.length === 0}
+          onClick={() => void dispatch(clearTracks())}
+        >
           {t('maps.search.hideTracks')}
         </Button>
       </Stack>

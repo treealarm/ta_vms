@@ -1,10 +1,10 @@
+import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import type { PathOptions } from 'leaflet'
-import { Circle, CircleMarker, Polygon, Polyline, Tooltip } from 'react-leaflet'
-import type { MapGeoObject, MapMarker, MapTrackPoint } from '../dto/mapDtos'
-
-/** Tracks answer a different question from states — where something was — so they have a colour
- *  of their own and never take the colour of the node they belong to. */
-export const TRACK_COLOR = '#ab47bc'
+import { CircleMarker, Polyline, Tooltip } from 'react-leaflet'
+import type { MapMarker, MapTrackPoint } from '../dto/mapDtos'
+import { groupTracks, trackColor, type TrackGroup, type TrackSegment } from './tracks'
 
 type Props = {
   tracks: MapTrackPoint[]
@@ -13,83 +13,96 @@ type Props = {
 }
 
 /**
- * The track points recorded in the open space over the period the operator asked for, drawn by
- * the shape each one carries (`figure.location`): a polyline for a path, a polygon for an area, a
- * dot or a circle of metres for a position. `figure.id` ties a point back to the node it belongs
- * to, which is how its name reaches the tooltip.
+ * The track points recorded in the open space over the period the operator asked for, drawn as
+ * lines: one line per detector track, cut where the object was gone longer than the client's gap.
+ * `figure.id` ties a point to the camera's node, which is how its name reaches the tooltip; the
+ * track's identity is the detector's `track_id`, which is why lines of one camera do not merge.
  */
 export default function TracksLayer({ tracks, markers }: Props) {
+  const { t } = useTranslation()
+  const groups = useMemo(() => groupTracks(tracks), [tracks])
+
   return (
     <>
-      {tracks.map((track, index) => renderTrack(track, index, markers))}
+      {groups.flatMap((group) => group.segments.map((segment) =>
+        renderSegment(group, segment, markers, t)))}
     </>
   )
 }
 
-function renderTrack(
-  track: MapTrackPoint,
-  index: number,
+function renderSegment(
+  group: TrackGroup,
+  segment: TrackSegment,
   markers: Record<string, MapMarker> | undefined,
+  t: TFunction,
 ) {
-  const figure = track.figure
-  const coords = (figure?.location?.coord ?? [])
-    .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lon))
-    .map((point) => [point.lat as number, point.lon as number] as [number, number])
-  if (coords.length === 0) return null
-
-  // A track point's `id` is the object it belongs to, not a row id, so it repeats across the
-  // points of one object; the position in the list is what makes the key unique.
-  const key = `${index}:${figure?.id ?? ''}:${track.timestamp ?? ''}`
+  const colour = trackColor(group.kind)
   const label = [
-    markers?.[figure?.id ?? '']?.name,
-    track.timestamp ? new Date(track.timestamp).toLocaleString() : undefined,
+    markers?.[group.cameraId]?.name ?? group.cameraId,
+    kindWord(group.kind, t),
+    period(segment),
   ].filter(Boolean).join(' · ')
 
   const pathOptions: PathOptions = {
-    color: TRACK_COLOR,
+    color: colour,
     weight: 2,
     opacity: 0.8,
-    fillColor: TRACK_COLOR,
+    fillColor: colour,
     fillOpacity: 0.2,
     dashArray: '4 4',
   }
 
-  switch (figure?.location?.type) {
-    case 'LineString':
-      return (
-        <Polyline key={key} positions={coords} pathOptions={pathOptions}>
-          <Tooltip>{label}</Tooltip>
-        </Polyline>
-      )
-    case 'Polygon':
-      return (
-        <Polygon key={key} positions={coords} pathOptions={pathOptions}>
-          <Tooltip>{label}</Tooltip>
-        </Polygon>
-      )
-    default:
-      return circleOf(key, figure, coords[0], pathOptions, label)
-  }
-}
-
-function circleOf(
-  key: string,
-  figure: MapGeoObject | undefined,
-  centre: [number, number],
-  pathOptions: PathOptions,
-  label: string,
-) {
-  if ((figure?.radius ?? 0) > 0) {
-    return (
-      <Circle key={key} center={centre} radius={figure?.radius as number} pathOptions={pathOptions}>
-        <Tooltip>{label}</Tooltip>
-      </Circle>
-    )
-  }
+  const positions = segment.points.map((point) => [point.lat, point.lon] as [number, number])
+  const last = positions[positions.length - 1]
 
   return (
-    <CircleMarker key={key} center={centre} radius={3} pathOptions={{ ...pathOptions, fillOpacity: 0.9 }}>
-      <Tooltip>{label}</Tooltip>
-    </CircleMarker>
+    <Paths
+      key={segment.key}
+      positions={positions}
+      last={last}
+      pathOptions={pathOptions}
+      label={label}
+    />
   )
+}
+
+/** One segment: a line for a run of points, a dot for a track that was seen once. The newest
+ *  point is always marked, so the eye finds where the observation ended. */
+function Paths({
+  positions, last, pathOptions, label,
+}: {
+  positions: [number, number][]
+  last: [number, number]
+  pathOptions: PathOptions
+  label: string
+}) {
+  return (
+    <>
+      {positions.length > 1 ? (
+        <Polyline positions={positions} pathOptions={pathOptions}>
+          <Tooltip>{label}</Tooltip>
+        </Polyline>
+      ) : null}
+      <CircleMarker
+        center={last}
+        radius={4}
+        pathOptions={{ ...pathOptions, fillOpacity: 0.9, dashArray: undefined }}
+      >
+        <Tooltip>{label}</Tooltip>
+      </CircleMarker>
+    </>
+  )
+}
+
+function kindWord(kind: string | null, t: TFunction): string | undefined {
+  return kind === 'person' || kind === 'vehicle' || kind === 'animal'
+    ? t(`maps.tracks.kind.${kind}`)
+    : kind ?? undefined
+}
+
+function period(segment: TrackSegment): string {
+  const first = segment.points[0]
+  const last = segment.points[segment.points.length - 1]
+  const from = new Date(first.at).toLocaleString()
+  return first.at === last.at ? from : `${from} – ${new Date(last.at).toLocaleString()}`
 }

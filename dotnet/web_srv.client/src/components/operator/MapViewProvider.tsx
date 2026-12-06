@@ -7,8 +7,10 @@ import {
   MapViewContext,
   readDetections,
   readLastSpace,
+  readTracks,
   writeDetections,
   writeLastSpace,
+  writeTracks,
   type MapViewState,
 } from './mapViewState'
 
@@ -27,6 +29,7 @@ export function MapViewProvider({ children }: { children: React.ReactNode }) {
   const [aimResult, setAimResult] = useState<PtzGeoAimResultDto | null>(null)
   const [aimError, setAimError] = useState<string | null>(null)
   const [detections, setDetectionsState] = useState(readDetections)
+  const [tracks, setTracksState] = useState(readTracks)
 
   const value = useMemo<MapViewState>(() => {
     const resetAim = () => {
@@ -45,6 +48,7 @@ export function MapViewProvider({ children }: { children: React.ReactNode }) {
       aimResult,
       aimError,
       detections,
+      tracks,
       openSpace: (id) => {
         // Tracks were read for one space's rectangle; another space asks a different question.
         if (id !== spaceId) void dispatch(clearTracks())
@@ -65,8 +69,15 @@ export function MapViewProvider({ children }: { children: React.ReactNode }) {
         setDetectionsState(on)
         writeDetections(on)
       },
+      setTracks: (on) => {
+        setTracksState(on)
+        writeTracks(on)
+        // Turning the live layer off leaves nothing for the manual search to collide with, and
+        // the points of the previous live window must not pass for a fresh retro read.
+        if (!on) void dispatch(clearTracks())
+      },
     }
-  }, [spaceId, diagramId, focus, aiming, aimTarget, aimResult, aimError, detections, dispatch])
+  }, [spaceId, diagramId, focus, aiming, aimTarget, aimResult, aimError, detections, tracks, dispatch])
 
   return <MapViewContext.Provider value={value}>{children}</MapViewContext.Provider>
 }

@@ -6,7 +6,7 @@
 > пользовательскому сценарию:** записать, где и когда видели объект, и показать это на карте.
 > Всё, что не нужно для этого ответа, отложено явно — см. «Что осталось за MVP».
 >
-> **Статус: утверждён 2026-12-06, M0 в работе.** Замечания к реализации — в §3 и M0.
+> **Статус: утверждён 2026-12-06, M0 и M1 сделаны.** Замечания к реализации — в §3 и M0.
 > Шаги отмечаются ✅ по мере исполнения, «Ход работы» — в конце.
 
 ## Пользовательский сценарий
@@ -291,28 +291,28 @@ Recorder:
 
 ## M1 — Отображение
 
-- [ ] `proto/vms_map.proto`: `TrackPointList.truncated = 2`.
-- [ ] `dotnet/VmsMap/Db/Services/TrackService.cs`: `DoGetTracksByBox` — `Take(limit + 1)`,
-      `ThenBy(t => t.id)` в обеих ветках сортировки; `GetTracksByBox` возвращает точки и
-      `truncated`.
-- [ ] `dotnet/VmsMap/Grpc/MapServiceImpl.Reads.cs`: `ToProtoTracksAsync` заполняет
+- [x] `proto/vms_map.proto`: `TrackPointList.truncated = 2`.
+- [x] `dotnet/VmsMap/Db/Services/TrackService.cs`: `DoGetTracksByBox` — `Take(limit + 1)`,
+      `ThenBy(t => t.id)` в обеих ветках сортировки; `GetTracksByBox` возвращает
+      `TrackPointPage` (точки и `Truncated`).
+- [x] `dotnet/VmsMap/Grpc/MapServiceImpl.Reads.cs`: `ToProtoTracksAsync` заполняет
       `TrackPointList.truncated`; `camera_id` при чтении пуст.
-- [ ] Тесты VmsMap: `limit + 1` отбрасывает старейшую точку при `sort = -1` и поднимает флаг;
-      при равных timestamp порядок стабилен; без усечения флаг пуст.
-- [ ] `mapDtos.ts`: `MapTrackPointList.truncated`.
-- [ ] `mapApi.getTracksByBox(params, signal?)`.
-- [ ] `map/tracks.ts` + `map/tracks.test.ts`: группировка и разрыв по 60 с; точка без
+- [x] Тесты VmsMap (`TrackTruncationPostgresTests`): `limit + 1` отбрасывает старейшую точку при
+      `sort = -1` и поднимает флаг; при равных timestamp порядок стабилен; без усечения флаг пуст.
+- [x] `mapDtos.ts`: `MapTrackPointList.truncated`.
+- [x] `mapApi.getTracksByBox(params, signal?)`.
+- [x] `map/tracks.ts` + `map/tracks.test.ts`: группировка и разрыв по 60 с; точка без
       `track_id` отдельная; ключи групп уникальны; невалидные координаты отброшены.
-- [ ] `map/TracksLayer.tsx`: рисует группы, а не точки; цвета по `kind`, последняя точка,
+- [x] `map/TracksLayer.tsx`: рисует группы, а не точки; цвета по `kind`, последняя точка,
       подсказка «камера · тип · время».
-- [ ] `store/tracksSlice.ts`: `activeRequestId`, `quiet`, `clearTracks` сбрасывает активный
+- [x] `store/tracksSlice.ts`: `activeRequestId`, `quiet`, `clearTracks` сбрасывает активный
       запрос; тест на поздний ответ.
-- [ ] `components/operator/tabs/LiveTracks.tsx`: окно 15 мин, шаг 5 с, `AbortController`,
+- [x] `components/operator/tabs/LiveTracks.tsx`: окно 15 мин, шаг 5 с, `AbortController`,
       `realCoordinates`, предупреждение о `truncated`.
-- [ ] `mapViewState.ts` / `MapViewProvider.tsx`: `tracks`, `TRACKS_KEY`; `MapTab`:
+- [x] `mapViewState.ts` / `MapViewProvider.tsx`: `tracks`, `TRACKS_KEY`; `MapTab`:
       `TracksToggle`, `LiveTracks`, `TracksLayer`.
-- [ ] `ObjectSearch`: ручной блок отключён при включённом живом слое, с подсказкой.
-- [ ] i18n (5 локалей); `npm test && npm run build`.
+- [x] `ObjectSearch`: ручной блок отключён при включённом живом слое, с подсказкой.
+- [x] i18n (5 локалей); `npm test && npm run build`.
 
 ## M2 — Эксплуатация и проверка
 
@@ -420,3 +420,7 @@ docker exec ta_vms-postgres-1 psql -U postgres -d ta_map \
   и его тесты. Сборка и тесты зелёные.
 - 2026-12-06 — сквозная проверка на демо-мире: точки пишутся с ожидаемым владельцем и
   координатами, выключение и включение `store_tracks` на лету действует. M0 закрыт.
+- 2026-12-06 — M1 сделан: `TrackPointList.truncated` и детерминированное усечение в
+  `TrackService`, группировка в линии (`map/tracks.ts`), слой `TracksLayer`, живой слой
+  `LiveTracks` с окном 15 минут и отменой устаревших ответов, переключатель «Треки»,
+  блокировка ручного поиска при живом слое, i18n. Сборка, тесты и клиентский билд зелёные.

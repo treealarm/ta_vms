@@ -1445,7 +1445,8 @@
       "showTracks": "显示轨迹",
       "hideTracks": "隐藏",
       "trackCount": "轨迹点：{{count}}",
-      "noTracks": "该时间段内没有轨迹点"
+      "noTracks": "该时间段内没有轨迹点",
+      "liveTracksOn": "实时轨迹图层已开启：请关闭它以手动搜索时间段。"
     },
     "diagram": {
       "depth": "嵌套深度",
@@ -1705,7 +1706,18 @@
     "confirmRemovePlacement": "从「{{space}}」中移除「{{camera}}」？",
     "confirmRemovePlacementMessage": "它不再显示在此平面图上。其设置、其他布置及真实位置均会保留。",
     "confirmRemoveLandmarkMessage": "使用它的标定将失去该点。",
-    "confirmRemovePlanMessage": "平面图本身会保留；仅移除其图片。"
+    "confirmRemovePlanMessage": "平面图本身会保留；仅移除其图片。",
+    "tracks": {
+      "label": "轨迹",
+      "hint": "过去 15 分钟内摄像机看到人员、车辆和动物的位置",
+      "notRealCoordinates": "轨迹以真实坐标记录；此空间使用虚构坐标",
+      "truncated": "该时段内的观测多于一次响应可承载的数量；仅显示最新的",
+      "kind": {
+        "person": "人员",
+        "vehicle": "车辆",
+        "animal": "动物"
+      }
+    }
   },
   "ptzGeo": {
     "open": "按标志点标定…",

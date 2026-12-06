@@ -70,7 +70,8 @@ const query = (params: Record<string, string | number | undefined>): string => {
   return qs.toString()
 }
 
-const post = <T>(url: string, body: unknown) => requestJson<T>(url, jsonRequest('POST', body))
+const post = <T>(url: string, body: unknown, signal?: AbortSignal) =>
+  requestJson<T>(url, { ...jsonRequest('POST', body), signal })
 const put = <T>(url: string, body: unknown) => requestJson<T>(url, jsonRequest('PUT', body))
 
 /**
@@ -152,8 +153,8 @@ export const mapApi = {
   getTracksByFilter: (request: MapTracksByFilterRequest) =>
     post<MapTrackPointList>(`${BASE}/tracks/filter`, request),
 
-  getTracksByBox: (request: MapTracksByBoxRequest) =>
-    post<MapTrackPointList>(`${BASE}/tracks/box`, request),
+  getTracksByBox: (request: MapTracksByBoxRequest, signal?: AbortSignal) =>
+    post<MapTrackPointList>(`${BASE}/tracks/box`, request, signal),
 
   // ── Values ─────────────────────────────────────────────────────────────────────────────────
   getValuesByOwners: (ids: string[]) =>

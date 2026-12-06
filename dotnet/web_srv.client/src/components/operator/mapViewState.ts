@@ -17,6 +17,8 @@ export type MapViewState = {
   aimResult: PtzGeoAimResultDto | null
   aimError: string | null
   detections: boolean
+  /** Whether the live track layer is on: where the cameras saw moving objects just now. */
+  tracks: boolean
 
   openSpace: (id: string) => void
   openDiagram: (id: string | null) => void
@@ -27,6 +29,7 @@ export type MapViewState = {
   setAimError: (error: string | null) => void
   resetAim: () => void
   setDetections: (on: boolean) => void
+  setTracks: (on: boolean) => void
 }
 
 export const MapViewContext = createContext<MapViewState | null>(null)
@@ -41,6 +44,8 @@ export function useMapView(): MapViewState {
 export const LAST_SPACE_KEY = 'maps.operator.space'
 /** Whether detections are drawn on the map; on unless the operator turned them off. */
 export const DETECTIONS_KEY = 'maps.operator.detections'
+/** Whether the live track layer is drawn; off until the operator asks for it. */
+export const TRACKS_KEY = 'maps.operator.tracks'
 
 export function readLastSpace(): string | null {
   try {
@@ -69,6 +74,22 @@ export function readDetections(): boolean {
 export function writeDetections(on: boolean): void {
   try {
     localStorage.setItem(DETECTIONS_KEY, on ? 'on' : 'off')
+  } catch {
+    /* private mode */
+  }
+}
+
+export function readTracks(): boolean {
+  try {
+    return localStorage.getItem(TRACKS_KEY) === 'on'
+  } catch {
+    return false
+  }
+}
+
+export function writeTracks(on: boolean): void {
+  try {
+    localStorage.setItem(TRACKS_KEY, on ? 'on' : 'off')
   } catch {
     /* private mode */
   }

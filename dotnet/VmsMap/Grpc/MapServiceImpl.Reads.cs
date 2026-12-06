@@ -780,8 +780,8 @@ namespace VmsMap.Grpc
       };
       CopyBox(ToBoxDto(request.Box), box);
 
-      var tracks = await _trackService.GetTracksByBox(box);
-      return await ToProtoTracksAsync(tracks, request.Caller, ct);
+      var page = await _trackService.GetTracksByBox(box);
+      return await ToProtoTracksAsync(page.Tracks, request.Caller, ct, page.Truncated);
     }
 
     public override async Task<MapProto.ValueList> GetValuesByOwners(
@@ -1133,7 +1133,8 @@ namespace VmsMap.Grpc
     }
 
     private async Task<MapProto.TrackPointList> ToProtoTracksAsync(
-      List<TrackPointDTO> tracks, MapProto.Caller? caller, CancellationToken ct)
+      List<TrackPointDTO> tracks, MapProto.Caller? caller, CancellationToken ct,
+      bool truncated = false)
     {
       var ids = tracks
         .Select(t => t.figure?.id)
@@ -1144,6 +1145,7 @@ namespace VmsMap.Grpc
 
       return new MapProto.TrackPointList
       {
+        Truncated = truncated,
         Tracks =
         {
           tracks

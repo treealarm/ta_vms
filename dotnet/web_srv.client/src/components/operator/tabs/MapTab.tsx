@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Box, Button, ToggleButton, Tooltip, Typography,
+  Box, Button, Stack, ToggleButton, Tooltip, Typography,
 } from '@mui/material'
 import SearchIcon from '@mui/icons-material/Search'
 import PersonPinCircleIcon from '@mui/icons-material/PersonPinCircle'
+import TimelineIcon from '@mui/icons-material/Timeline'
 import { Polyline } from 'react-leaflet'
 import { useTranslation } from 'react-i18next'
 import type { CameraPlacementDto, GeoPointDto, PtzGeoAimResultDto } from '../../../dto/dtos'
@@ -25,6 +26,7 @@ import { isFault } from '../../alarms/alarmActions'
 import DiagramViewer from '../../diagrams/DiagramViewer'
 import SpaceNav from '../../maps/SpaceNav'
 import ObjectSearch from '../../objects/ObjectSearch'
+import LiveTracks from './LiveTracks'
 import { useDeviceDiagramLink } from '../../maps/useDeviceDiagram'
 import { useMapView } from '../mapViewState'
 import { useOperatorContext } from '../operatorState'
@@ -247,7 +249,14 @@ export default function MapTab() {
             overlay={(
               <>
                 <SpaceNav spaces={spaces} space={space} onOpen={(id) => mapView.openSpace(id)} alarmed={alarmed} />
-                <DetectionsToggle on={mapView.detections} onChange={mapView.setDetections} />
+                <Stack
+                  direction="row"
+                  spacing={0.5}
+                  sx={{ position: 'absolute', left: 10, bottom: 36, zIndex: 1000 }}
+                >
+                  <DetectionsToggle on={mapView.detections} onChange={mapView.setDetections} />
+                  <TracksToggle on={mapView.tracks} onChange={mapView.setTracks} />
+                </Stack>
                 <Tooltip title={t('maps.search.tab')} placement="right">
                   <Button
                     size="small"
@@ -271,6 +280,7 @@ export default function MapTab() {
                     }} />
                   </Box>
                 ) : null}
+                <LiveTracks space={space} />
               </>
             )}
           >
@@ -344,6 +354,12 @@ export default function MapTab() {
   )
 }
 
+/** The look the map's corner switches share; their row is positioned by the Stack that holds them. */
+const mapToggleSx = {
+  py: 0.25, px: 1,
+  bgcolor: 'rgba(40,40,40,0.85)', '&.Mui-selected': { bgcolor: 'rgba(40,40,40,0.95)' },
+}
+
 /** Shows or hides detections on the map, in the map's corner above the scale. */
 function DetectionsToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   const { t } = useTranslation()
@@ -354,13 +370,29 @@ function DetectionsToggle({ on, onChange }: { on: boolean; onChange: (on: boolea
         size="small"
         selected={on}
         onChange={() => onChange(!on)}
-        sx={{
-          position: 'absolute', left: 10, bottom: 36, zIndex: 1000, py: 0.25, px: 1,
-          bgcolor: 'rgba(40,40,40,0.85)', '&.Mui-selected': { bgcolor: 'rgba(40,40,40,0.95)' },
-        }}
+        sx={mapToggleSx}
       >
         <PersonPinCircleIcon fontSize="small" sx={{ mr: 0.5 }} />
         {t('maps.detections')}
+      </ToggleButton>
+    </Tooltip>
+  )
+}
+
+/** Shows or hides the live layer of recorded observations, beside the detections switch. */
+function TracksToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  const { t } = useTranslation()
+  return (
+    <Tooltip title={t('maps.tracks.hint')} placement="right">
+      <ToggleButton
+        value="tracks"
+        size="small"
+        selected={on}
+        onChange={() => onChange(!on)}
+        sx={mapToggleSx}
+      >
+        <TimelineIcon fontSize="small" sx={{ mr: 0.5 }} />
+        {t('maps.tracks.label')}
       </ToggleButton>
     </Tooltip>
   )

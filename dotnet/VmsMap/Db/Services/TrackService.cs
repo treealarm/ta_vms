@@ -376,7 +376,7 @@ namespace VmsMap.Db
     }
 
 
-    private async Task<List<TrackPointDTO>> DoGetTracksByBox(BoxTrackDTO box)
+    private async Task<TrackPointPage> DoGetTracksByBox(BoxTrackDTO box)
     {
       int limit = box.count > 0 ? box.count.Value : 10000;
       IQueryable<DBTrackPoint> query = _dbContext.Tracks;
@@ -450,16 +450,21 @@ namespace VmsMap.Db
         }
       }
 
-      // ordering
+      // Ordering. The row id breaks ties: detections of different tracks share a timestamp, and
+      // without a second key the page boundary would move between identical requests.
       if (box.sort < 0)
-        query = query.OrderByDescending(t => t.timestamp);
+        query = query.OrderByDescending(t => t.timestamp).ThenBy(t => t.id);
       else
-        query = query.OrderBy(t => t.timestamp);
+        query = query.OrderBy(t => t.timestamp).ThenBy(t => t.id);
 
-      // limit
-      var dbTracks = await query.Take(limit).ToListAsync();
+      // Limit. One row beyond the answer tells whether anything was cut; it is dropped, and the
+      // cut end is the far end of the order — the oldest points of a newest-first read.
+      var dbTracks = await query.Take(limit + 1).ToListAsync();
+      var truncated = dbTracks.Count > limit;
+      if (truncated)
+        dbTracks.RemoveAt(dbTracks.Count - 1);
 
-      return dbTracks.Select(ConvertDB2TrackPointDTO).ToList();
+      return new TrackPointPage(dbTracks.Select(ConvertDB2TrackPointDTO).ToList(), truncated);
     }
 
 
@@ -502,7 +507,7 @@ namespace VmsMap.Db
       return dbObjects.Select(ConvertDB2TrackPointDTO).ToList();
     }
 
-    public async Task<List<TrackPointDTO>> GetTracksByBox(BoxTrackDTO box)
+    public async Task<TrackPointPage> GetTracksByBox(BoxTrackDTO box)
     {
       if (
         box.time_start == null &&
@@ -510,19 +515,12 @@ namespace VmsMap.Db
       )
       {
         // We do not search without time diapason.
-        return new List<TrackPointDTO>();
+        return new TrackPointPage(new List<TrackPointDTO>(), false);
       }
 
       //await AddIdsByProperties(box);
 
-      var trackPoints = await DoGetTracksByBox(box);
-
-      if (box.sort < 0)
-      {
-        trackPoints = trackPoints.OrderByDescending(f => f.timestamp).ToList();
-      }
-
-      return trackPoints;
+      return await DoGetTracksByBox(box);
     }
   }
 }
