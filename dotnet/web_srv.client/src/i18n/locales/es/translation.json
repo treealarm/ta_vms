@@ -1873,18 +1873,20 @@
     "guardBypassed": "Obviado",
     "guardBypassedUntil": "Obviado hasta {{time}}",
     "guardOffUntil": "Sin guardia hasta {{time}}",
-    "bypassUntil": "Obviar hasta…",
+    "bypassUntil": "Desarmar temporalmente…",
     "bypassUntilHint": "Al vencer el plazo el objeto vuelve a la guardia. Un contacto que siga en posición de disparo levantará una alarma.",
     "bypassAt": "Hasta",
-    "bypassForever": "Obviar indefinidamente",
+    "bypassForever": "Desarmar indefinidamente",
     "bypassPreset30": "30 minutos",
     "bypassPreset60": "1 hora",
     "bypassPreset120": "2 horas",
     "bypassPreset240": "4 horas",
-    "returnToZone": "Volver a la zona",
     "acknowledgeAll": "Aceptar todas",
     "acknowledgeAccepted": "Aceptadas {{count}}",
-    "acknowledgeRejected": "{{count}} sin cambio"
+    "acknowledgeRejected": "{{count}} sin cambio",
+    "bypassTitle": "Desarmar temporalmente",
+    "relayOn": "Encender",
+    "relayOff": "Apagar"
   },
   "operator": {
     "tab": {
@@ -1943,6 +1945,42 @@
     },
     "control": {
       "none": "Este objeto no tiene controles."
+    },
+    "group": {
+      "heading": "Grupos bajo este objeto",
+      "subtitle": "En este objeto y sus zonas anidadas",
+      "subtitleParts": "Las partes de este dispositivo",
+      "type": {
+        "camera": "Cámaras",
+        "digital_input": "Sensores",
+        "relay": "Relés"
+      },
+      "shown": "mostrados: {{count}}",
+      "more": "hay más",
+      "scopeAll": "Se aplica a los {{count}} objetos",
+      "scopePage": "Se aplica a los {{count}} objetos mostrados",
+      "scopePartial": "Se aplica a {{count}} de {{total}} objetos",
+      "pageHint": "Pase de página y repita para la siguiente",
+      "arm": "Armar",
+      "disarm": "Desarmar",
+      "relayOn": "Encender todos",
+      "relayOff": "Apagar todos",
+      "state": {
+        "guarded": "en guardia",
+        "unguarded": "fuera de guardia",
+        "active": "activo",
+        "inactive": "inactivo",
+        "notReported": "sin reportar"
+      },
+      "mixed": "Mixto",
+      "applied": "Aplicado: {{count}}",
+      "refused": "Sin cambios: {{count}}",
+      "unavailable": "No disponible",
+      "noneWritable": "No hay objetos a los que aplicar la acción",
+      "next": "Página siguiente",
+      "restart": "Al principio",
+      "refresh": "Actualizar",
+      "error": "No se pudo cargar el grupo"
     }
   }
 }

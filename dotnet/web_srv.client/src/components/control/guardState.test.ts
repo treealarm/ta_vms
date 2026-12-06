@@ -11,7 +11,6 @@ describe('guardState', () => {
     expect(state.labelKey).toBe('onvifSettings.deviceIoGuardOnZone')
     expect(state.color).toBe(guardInheritedColor)
     expect(state.bypassed).toBe(false)
-    expect(state.canReturnToZone).toBe(false)
   })
 
   it('puts an explicit exclusion ahead of the mode it came from', () => {
@@ -25,7 +24,6 @@ describe('guardState', () => {
     expect(state.labelKey).toBe('control.guardBypassed')
     expect(state.color).toBe('warning.main')
     expect(state.bypassed).toBe(true)
-    expect(state.canReturnToZone).toBe(true)
   })
 
   it('keeps the deadline in the caption', () => {
@@ -51,19 +49,6 @@ describe('guardState', () => {
 
     expect(state.labelKey).toBe('control.guardOffUntil')
     expect(state.color).toBe('text.secondary')
-    expect(state.canReturnToZone).toBe(false)
-  })
-
-  it('does not offer Return to zone on a container: it has Inherit', () => {
-    const state = guardState({
-      armed: false,
-      source: 'explicit',
-      bypassed: true,
-      surface: 'container',
-    })
-
-    expect(state.labelKey).toBe('control.guardBypassed')
-    expect(state.canReturnToZone).toBe(false)
   })
 })
 

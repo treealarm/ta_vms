@@ -147,29 +147,37 @@ namespace VmsMap.Grpc
       return response;
     }
 
-    private static MapProto.ControlObject ToProto(ControlObjectRow row) => new()
+    private static MapProto.ControlObject ToProto(ControlObjectRow row)
     {
-      ObjectId = row.ObjectId,
-      Kind = row.Kind,
-      SourceKind = row.SourceKind,
-      SourceId = row.SourceId,
-      PartKind = row.PartKind,
-      PartToken = row.PartToken,
-      Name = row.Name,
-      CameraName = row.CameraName,
-      SpaceId = row.SpaceId,
-      SpaceName = row.SpaceName,
-      State = row.State,
-      ArmMode = row.ArmMode,
-      AlarmEnabled = row.AlarmEnabled,
-      Configured = row.Configured,
-      HasArming = row.HasArming,
-      Armed = row.Armed,
-      ArmingSource = row.ArmingSource,
-      ArmingSourceObjectId = row.ArmingSourceObjectId,
-      CanControl = row.CanControl,
-      Bypassed = row.Bypassed,
-      BypassUntil = ToTimestamp(row.BypassUntil),
-    };
+      var proto = new MapProto.ControlObject
+      {
+        ObjectId = row.ObjectId,
+        Kind = row.Kind,
+        SourceKind = row.SourceKind,
+        SourceId = row.SourceId,
+        PartKind = row.PartKind,
+        PartToken = row.PartToken,
+        Name = row.Name,
+        CameraName = row.CameraName,
+        SpaceId = row.SpaceId,
+        SpaceName = row.SpaceName,
+        State = row.State,
+        ArmMode = row.ArmMode,
+        AlarmEnabled = row.AlarmEnabled,
+        Configured = row.Configured,
+        Capabilities = new MapProto.ControlCapabilities
+        {
+          RelayOutput = row.Capabilities.RelayOutput,
+        },
+        Armed = row.Armed,
+        ArmingSource = row.ArmingSource,
+        ArmingSourceObjectId = row.ArmingSourceObjectId,
+        CanControl = row.CanControl,
+        Bypassed = row.Bypassed,
+        BypassUntil = ToTimestamp(row.BypassUntil),
+      };
+      proto.Capabilities.ArmingModes.AddRange(row.Capabilities.ArmingModes);
+      return proto;
+    }
   }
 }

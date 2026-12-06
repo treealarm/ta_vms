@@ -13,10 +13,10 @@ import { useOperatorContext } from './operatorState'
 import { useMapSpatialContext } from './useMapSpatialContext'
 
 /**
- * The selected object's live block: its state, the one action that belongs to it — a relay's
- * switch, a sensor's or a zone's guard — and PTZ aiming for a camera with telemetry. It is a
- * section of the right details panel and never floats over the canvas; the object's name and the
- * way into its Overview belong to the panel's own header.
+ * The selected object's live block: its state and the controls that belong to it — a camera's, a
+ * sensor's or a relay's row from the control list, or a container's own guard — plus PTZ aiming
+ * for a camera with telemetry. It is a section of the right details panel and never floats over
+ * the canvas; the object's name and the way into its Overview belong to the panel's own header.
  */
 export default function MapObjectCard() {
   const { t } = useTranslation()
@@ -40,7 +40,8 @@ export default function MapObjectCard() {
   const markerId = marker?.id ?? null
   const markerKind = marker?.nodeKind ?? null
   useEffect(() => {
-    if (!markerId || markerKind !== 'part') return
+    // A camera and a part both have a control row; a container has its own guard instead.
+    if (!markerId || (markerKind !== 'part' && markerKind !== 'camera')) return
 
     let cancelled = false
     void getControlObject(markerId)
@@ -52,7 +53,10 @@ export default function MapObjectCard() {
   if (!marker) return null
 
   // The answer must be this node's: a part selected before keeps its row until the next lands.
-  const controlRow = marker.nodeKind === 'part' && control?.nodeId === marker.id ? control.row : null
+  const controlRow = (marker.nodeKind === 'part' || marker.nodeKind === 'camera')
+    && control?.nodeId === marker.id
+    ? control.row
+    : null
   const guardable = marker.nodeKind !== 'part' && marker.nodeKind !== 'camera'
     && capabilities?.armable === true
 

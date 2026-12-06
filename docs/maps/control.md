@@ -4,17 +4,18 @@
 
 ## Control surface
 
-The operator's **Control** tab acts on **the selected object alone**: the tree is the workplace's
-single selection, so the tab shows that object's handles and nothing else — a device answers with
-its row from the control list, a container with its own guard, an object with no handles says so.
-Acting on several objects is a group-selection problem, not a list of its own
-(`docs/future_plans/35-operator-group-control.md`).
+The operator's **Control** tab acts on **the selected object** and, when that object is a parent,
+on the groups under it: the tree is the workplace's single selection, so a device answers with its
+row from the control list, a container with its own guard, and an object with no handles says so.
+The **Groups** section below that surface takes every descendant by type — Cameras, Sensors,
+Relays — with one card per kind. A leaf has no group; a diagram of a device has none either,
+because its parts stand under another node, not under the diagram.
 
 The list itself stays server-side and is where the tab reads one object's row from:
 `GET api/control/objects?spaceId=&kind=&kind=&cameraId=&pageSize=&afterName=&afterId=`, backed by
 `MapService.ListControlObjects`. The administrator's placement palette reads a camera's parts from
-it, and a group tab would read a page of it. Three kinds share one row, and each answers with what
-its own action writes:
+it, and a group card reads one page of its type. Three kinds share one row, and each answers with
+what its own action writes:
 
 - **camera** (`part_kind='device'`) — arming answers the same scheme as a sensor: its own mode in
   the map (`device_object_settings`, `inherit` by default), else the zone above its reference
@@ -83,7 +84,7 @@ an input (`Inherit / Armed / Disarmed`, plus the alarm rule for an input), shown
 is selected — Admin → Nodes and the admin map's inspector (a camera or a part as its picture,
 resolved through its owner). The camera's page is about the hardware: its Main tab points there,
 and its Devices tab keeps the alarm rule beside the contact's polarity, because that is what the
-rule is about. The operator's switch offers the same three modes: an explicit on or off is the
+rule is about. The operator's actions offer the same three modes: an explicit on or off is the
 operator's own decision and outranks the zone the device stands in, and `inherit` is how that
 override is taken back.
 
@@ -120,23 +121,53 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 - No write path is added. The actions are the commands that already write — the camera flag, the
   sensor's `SetDeviceArmMode`, the relay's state.
 
-**The tab is the selected object's surface.** The operator's navigation has no Control page of its
-own: the tree selects a camera, a sensor, a relay or a space, and the Control tab fetches that
-node's row (`GET api/control/objects/{objectId}`) and offers its action — the guard for a camera or
-a sensor, the switch for a relay, the container's own guard for a space. A node with no row and no
-arming says it has no controls rather than offering an empty list. `/operator/control` is a
-redirect into the tab, kept because it is a deep link; a `scope` parameter has no meaning there and
-is dropped.
+**The tab is the selected object's surface, and its groups' parent.** The operator's navigation
+has no Control page of its own: the tree selects a camera, a sensor, a relay or a space, and the
+Control tab fetches that node's row (`GET api/control/objects/{objectId}`) and offers its action —
+the guard for a camera or a sensor, the relay's own actions, the container's own guard for a space.
+A node with no row and no arming says it has no controls rather than offering an empty list. When
+the selection is a parent, the Groups section below the object's own surface shows what stands
+under it; a card is a slice of the parent, not a second list of what to select.
+`/operator/control` is a redirect into the tab, kept because it is a deep link; a `scope` parameter
+has no meaning there and is dropped.
+
+**Row capabilities drive both surfaces.** A control row carries `capabilities`: `arming_modes`
+(the modes the object accepts; empty for a relay, which is switched rather than guarded) and
+`relay_output` (the part is a relay output). They come from `ArmingPolicy.ForPart`, the same policy
+`SetNodeArming` validates every write with, so the row, the object's own actions and the write
+cannot disagree; adding a controllable kind is declaring capabilities, not teaching each surface a
+new kind. Capability is not availability: `configured` says whether the part is configured in
+VmsCfg and `can_control` says whether the caller may act. A sensor with no settings row still
+declares all three modes and is shown as unavailable, not as incapable. The object's own surface
+reads the same fields — the guard actions exist when `arming_modes` is non-empty, the relay
+actions when `relay_output` is true. One operation table renders all three surfaces: an object's
+own, a container's and a group card's, so the same action is the same button everywhere.
+
+**Group control is the intersection of capabilities.** A card is one kind of the parent's
+descendants (the same `space_id` subtree the list walks), or a camera's own parts when the parent
+is a camera. It offers only the operations every row of the page declares: a row without `inherit`
+removes "inherit" from the whole group, while an unconfigured sensor removes nothing.
+Actions are explicit buttons, not a tri-state checkbox, and every row is written on its own — one
+refusal does not cancel the others, and the answer reports applied and unchanged rows with each
+reason (`can_control`, an unconfigured part, or the server's own rejection). A bypass is `disarmed`
+with a deadline, so it runs off the same `disarmed` capability rather than a fourth mode.
+
+A card reads a page at a time (`GROUP_PAGE_SIZE`, 50) and acts on that page only. Its caption says
+how far the action reaches — "all" only for a whole, unpaginated group, "the N shown" for a
+paginated one (the last page included), and "M of N" when some rows are unavailable. The visible
+page is re-read every few seconds and at once after an action; nothing past it is fetched
+automatically. The tree's checkboxes belong to the States tab alone: checking adds a row to the
+states table, and the other tabs do not read the set.
 
 **One object by any of its nodes.** `GET api/control/objects/{objectId}` answers the same row for a
 canonical node or a replica of it, resolving the replica through `objects.owner_id`. The operator
-map's inspector uses it, so selecting a sensor or a relay — a picture, a diagram region, or the node
-itself — offers the same actions as the panel. A node the caller may not see answers not-found,
-exactly as if it did not exist. A camera needs no such section there: its card arms it already, and
-a second switch would be two ways to say one thing.
+map's inspector uses it, so selecting a camera, a sensor or a relay — a picture, a diagram region,
+or the node itself — offers the same actions as the panel does. A container takes the same section
+with its own guard instead of a row. A node the caller may not see answers not-found, exactly as if
+it did not exist.
 
 **A list re-reads its pages every few seconds.** A change the list did not make — another
-operator, a rule — appears without an action, so a group view never shows a stale switch.
+operator, a rule — appears without an action, so a group view never shows a stale control.
 
 **A relay command is a wish until the camera confirms it.** ONVIF has no getter for a relay's state
 and a camera may report the change only when its event subscription next delivers one, a minute on

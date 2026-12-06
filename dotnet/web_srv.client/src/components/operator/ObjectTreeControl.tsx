@@ -14,7 +14,7 @@ import TreeSearchBox from './TreeSearchBox'
  */
 export default function ObjectTreeControl() {
   const { t } = useTranslation()
-  const { nodeId, selectMarker, selectNode, checkedIds, setChecked, expanded, setExpanded,
+  const { nodeId, tab, selectMarker, selectNode, checkedIds, setChecked, expanded, setExpanded,
     reveal, treeCollapsed, setTreeCollapsed } = useOperatorContext()
 
   return (
@@ -83,6 +83,8 @@ export default function ObjectTreeControl() {
             onSelect={(picked) => (picked ? selectMarker(picked) : selectNode(null))}
             checkedIds={checkedIds}
             onCheckedChange={setChecked}
+            // Checking adds a row to the States table; the other tabs do not read the set.
+            showCheckboxes={tab === 'states'}
             expanded={expanded}
             onExpandedChange={setExpanded}
             reveal={reveal}

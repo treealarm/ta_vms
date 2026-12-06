@@ -1873,18 +1873,20 @@
     "guardBypassed": "Bypassed",
     "guardBypassedUntil": "Bypassed until {{time}}",
     "guardOffUntil": "Off guard until {{time}}",
-    "bypassUntil": "Bypass until…",
+    "bypassUntil": "Disarm temporarily…",
     "bypassUntilHint": "When the deadline passes the object returns to guard. A contact still in its trigger position will raise an alarm.",
     "bypassAt": "Until",
-    "bypassForever": "Bypass indefinitely",
+    "bypassForever": "Disarm indefinitely",
     "bypassPreset30": "30 minutes",
     "bypassPreset60": "1 hour",
     "bypassPreset120": "2 hours",
     "bypassPreset240": "4 hours",
-    "returnToZone": "Return to zone",
     "acknowledgeAll": "Acknowledge all",
     "acknowledgeAccepted": "Accepted {{count}}",
-    "acknowledgeRejected": "{{count}} left as they were"
+    "acknowledgeRejected": "{{count}} left as they were",
+    "bypassTitle": "Disarm temporarily",
+    "relayOn": "Turn on",
+    "relayOff": "Turn off"
   },
   "operator": {
     "tab": {
@@ -1943,6 +1945,42 @@
     },
     "control": {
       "none": "This object has no controls."
+    },
+    "group": {
+      "heading": "Groups under this object",
+      "subtitle": "In this object and its nested zones",
+      "subtitleParts": "This device's parts",
+      "type": {
+        "camera": "Cameras",
+        "digital_input": "Sensors",
+        "relay": "Relays"
+      },
+      "shown": "shown: {{count}}",
+      "more": "more available",
+      "scopeAll": "Applies to all {{count}} objects",
+      "scopePage": "Applies to the {{count}} shown objects",
+      "scopePartial": "Applies to {{count}} of {{total}} objects",
+      "pageHint": "Page through and repeat for the next page",
+      "arm": "Arm",
+      "disarm": "Disarm",
+      "relayOn": "Turn all on",
+      "relayOff": "Turn all off",
+      "state": {
+        "guarded": "on guard",
+        "unguarded": "off guard",
+        "active": "active",
+        "inactive": "inactive",
+        "notReported": "not reported"
+      },
+      "mixed": "Mixed",
+      "applied": "Applied: {{count}}",
+      "refused": "Unchanged: {{count}}",
+      "unavailable": "Unavailable",
+      "noneWritable": "No objects this action can be applied to",
+      "next": "Next page",
+      "restart": "Back to first",
+      "refresh": "Refresh",
+      "error": "Could not load the group"
     }
   }
 }

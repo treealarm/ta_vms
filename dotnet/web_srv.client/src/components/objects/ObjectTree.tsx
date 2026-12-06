@@ -20,6 +20,11 @@ type Props = {
   onSelect: (marker: MapMarker | null) => void
   checkedIds: Set<string>
   onCheckedChange: (ids: Set<string>) => void
+  /**
+   * Whether the selection column is drawn. Checking a row adds it to the States table, so only
+   * the tab that reads the set offers it; the other tabs leave the tree a plain navigator.
+   */
+  showCheckboxes?: boolean
   /** The open rows. The page owns them, so a search result can unfold the path down to itself. */
   expanded: Set<string>
   onExpandedChange: (ids: Set<string>) => void
@@ -38,6 +43,7 @@ type TreeContextValue = {
   descriptions: Record<string, MapStateDescription>
   selectedId: string | null
   checkedIds: Set<string>
+  showCheckboxes: boolean
   expanded: Set<string>
   reveal: number
   onToggle: (id: string) => void
@@ -54,7 +60,8 @@ const TreeContext = createContext<TreeContextValue | null>(null)
  * because the counter lives on the node itself (`children_alarms`).
  */
 export default function ObjectTree({
-  selectedId, onSelect, checkedIds, onCheckedChange, expanded, onExpandedChange, reveal = 0,
+  selectedId, onSelect, checkedIds, onCheckedChange, showCheckboxes = true, expanded,
+  onExpandedChange, reveal = 0,
 }: Props) {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
@@ -114,6 +121,7 @@ export default function ObjectTree({
     descriptions,
     selectedId,
     checkedIds,
+    showCheckboxes,
     expanded,
     reveal,
     onToggle: toggle,
@@ -225,13 +233,15 @@ function TreeRow({ marker, depth }: { marker: MapMarker; depth: number }) {
             </Stack>
           </Tooltip>
         ) : null}
-        <Checkbox
-          size="small"
-          checked={ctx.checkedIds.has(marker.id)}
-          onClick={(event) => event.stopPropagation()}
-          onChange={(event) => ctx.onCheck(marker.id, event.target.checked)}
-          sx={{ p: 0.25, ml: 0.25 }}
-        />
+        {ctx.showCheckboxes ? (
+          <Checkbox
+            size="small"
+            checked={ctx.checkedIds.has(marker.id)}
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => ctx.onCheck(marker.id, event.target.checked)}
+            sx={{ p: 0.25, ml: 0.25 }}
+          />
+        ) : null}
       </ListItemButton>
       {open && page && !page.loaded ? (
         <Stack alignItems="center" sx={{ py: 0.5 }}>

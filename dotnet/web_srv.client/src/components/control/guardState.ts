@@ -21,8 +21,6 @@ export type GuardState = {
   timed: boolean
   /** The node is excluded from an armed zone. */
   bypassed: boolean
-  /** The device can be handed back to its zone here; a container has its `Inherit` button. */
-  canReturnToZone: boolean
 }
 
 /**
@@ -62,6 +60,5 @@ export function guardState(input: GuardInput): GuardState {
     color,
     timed,
     bypassed,
-    canReturnToZone: input.surface === 'device' && bypassed,
   }
 }

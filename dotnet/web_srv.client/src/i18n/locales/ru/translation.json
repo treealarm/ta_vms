@@ -1887,18 +1887,20 @@
     "guardBypassed": "Обойдено",
     "guardBypassedUntil": "Обход до {{time}}",
     "guardOffUntil": "Снято с охраны до {{time}}",
-    "bypassUntil": "Обход до…",
+    "bypassUntil": "Временно снять с охраны…",
     "bypassUntilHint": "Когда срок истечёт, объект вернётся на охрану. Контакт, всё ещё находящийся в сработавшем положении, поднимет тревогу.",
     "bypassAt": "До",
-    "bypassForever": "Обход бессрочно",
+    "bypassForever": "Снять с охраны бессрочно",
     "bypassPreset30": "30 минут",
     "bypassPreset60": "1 час",
     "bypassPreset120": "2 часа",
     "bypassPreset240": "4 часа",
-    "returnToZone": "Вернуть в зону",
     "acknowledgeAll": "Подтвердить все",
     "acknowledgeAccepted": "Принято {{count}}",
-    "acknowledgeRejected": "{{count}} оставлено без изменений"
+    "acknowledgeRejected": "{{count}} оставлено без изменений",
+    "bypassTitle": "Временно снять с охраны",
+    "relayOn": "Включить",
+    "relayOff": "Выключить"
   },
   "operator": {
     "tab": {
@@ -1957,6 +1959,42 @@
     },
     "control": {
       "none": "У этого объекта нет управления."
+    },
+    "group": {
+      "heading": "Группы под этим объектом",
+      "subtitle": "В этом объекте и вложенных зонах",
+      "subtitleParts": "Части этого устройства",
+      "type": {
+        "camera": "Камеры",
+        "digital_input": "Датчики",
+        "relay": "Реле"
+      },
+      "shown": "показано {{count}}",
+      "more": "есть ещё",
+      "scopeAll": "Действие применяется ко всем {{count}} объектам",
+      "scopePage": "Действие применяется к {{count}} показанным объектам",
+      "scopePartial": "Действие применяется к {{count}} из {{total}} объектам",
+      "pageHint": "Пролистайте и повторите для следующей страницы",
+      "arm": "Включить охрану",
+      "disarm": "Выключить охрану",
+      "relayOn": "Включить все",
+      "relayOff": "Выключить все",
+      "state": {
+        "guarded": "на охране",
+        "unguarded": "сняты",
+        "active": "активны",
+        "inactive": "неактивны",
+        "notReported": "не сообщили"
+      },
+      "mixed": "Смешано",
+      "applied": "Применено: {{count}}",
+      "refused": "Не изменено: {{count}}",
+      "unavailable": "Недоступно",
+      "noneWritable": "Нет объектов, к которым применимо действие",
+      "next": "Следующая страница",
+      "restart": "Сначала",
+      "refresh": "Обновить",
+      "error": "Не удалось загрузить группу"
     }
   }
 }

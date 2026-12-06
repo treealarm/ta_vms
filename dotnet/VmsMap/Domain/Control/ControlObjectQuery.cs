@@ -34,7 +34,7 @@ namespace VmsMap.Domain.Control
     string ArmMode,
     bool AlarmEnabled,
     bool Configured,
-    bool HasArming,
+    ControlCapabilities Capabilities,
     bool Armed,
     string ArmingSource,
     string ArmingSourceObjectId,
@@ -294,7 +294,7 @@ namespace VmsMap.Domain.Control
         string.Empty,
         false,
         false,
-        false,
+        ControlCapabilities.None,
         false,
         string.Empty,
         string.Empty,
@@ -348,13 +348,21 @@ namespace VmsMap.Domain.Control
         var own = objectSettings.GetValueOrDefault(row.ObjectId)
           ?? DeviceObjectSettings.Default(row.ObjectId);
 
+        // The policy that validates every write also describes what may be written: same modes,
+        // same kinds. The row only adds the availability around them.
+        var armability = ArmingPolicy.ForPart(row.PartKind, configured is not null)
+          ?? Armability.NotArmable;
+        var capabilities = new ControlCapabilities(
+          armability.Modes,
+          string.Equals(row.PartKind, RelayPart, StringComparison.Ordinal));
+
         if (isCamera)
         {
           var camera = arming.GetValueOrDefault(row.ObjectId);
           result.Add(row with
           {
             Configured = true,
-            HasArming = true,
+            Capabilities = capabilities,
             ArmMode = camera?.Mode ?? Inherit,
             Armed = camera?.Armed ?? false,
             ArmingSource = camera?.Source ?? EffectiveArmingResolver.None,
@@ -372,7 +380,7 @@ namespace VmsMap.Domain.Control
           ArmMode = isSensor ? own.Mode : string.Empty,
           AlarmEnabled = isSensor && own.AlarmEnabled,
           Configured = configured is not null,
-          HasArming = isSensor,
+          Capabilities = capabilities,
           Armed = resolved?.Armed ?? false,
           ArmingSource = resolved?.Source ?? string.Empty,
           ArmingSourceObjectId = resolved?.SourceObjectId ?? string.Empty,
@@ -507,7 +515,7 @@ namespace VmsMap.Domain.Control
             string.Empty,
             false,
             false,
-            false,
+            ControlCapabilities.None,
             false,
             string.Empty,
             string.Empty,
@@ -594,7 +602,7 @@ namespace VmsMap.Domain.Control
           string.Empty,
           false,
           false,
-          false,
+          ControlCapabilities.None,
           false,
           string.Empty,
           string.Empty,

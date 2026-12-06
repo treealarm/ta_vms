@@ -50,7 +50,7 @@ export default function BypassUntilDialog({ open, busy = false, onClose, onApply
 
   return (
     <Dialog open={open} onClose={busy ? undefined : close} maxWidth="xs" fullWidth>
-      <DialogTitle>{t('control.bypassUntil')}</DialogTitle>
+      <DialogTitle>{t('control.bypassTitle')}</DialogTitle>
       <DialogContent>
         <Stack spacing={1.5}>
           <Typography variant="body2" color="text.secondary">

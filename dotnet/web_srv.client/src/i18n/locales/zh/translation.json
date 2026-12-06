@@ -1866,18 +1866,20 @@
     "guardBypassed": "已旁路",
     "guardBypassedUntil": "已旁路至 {{time}}",
     "guardOffUntil": "撤防至 {{time}}",
-    "bypassUntil": "旁路至…",
+    "bypassUntil": "暂时撤防…",
     "bypassUntilHint": "截止时间过后，对象将恢复布防。仍处于触发位置的触点会触发报警。",
     "bypassAt": "截止",
-    "bypassForever": "无限期旁路",
+    "bypassForever": "永久撤防",
     "bypassPreset30": "30 分钟",
     "bypassPreset60": "1 小时",
     "bypassPreset120": "2 小时",
     "bypassPreset240": "4 小时",
-    "returnToZone": "返回区域",
     "acknowledgeAll": "全部确认",
     "acknowledgeAccepted": "已确认 {{count}} 个",
-    "acknowledgeRejected": "{{count}} 个未改变"
+    "acknowledgeRejected": "{{count}} 个未改变",
+    "bypassTitle": "暂时撤防",
+    "relayOn": "开启",
+    "relayOff": "关闭"
   },
   "operator": {
     "tab": {
@@ -1936,6 +1938,42 @@
     },
     "control": {
       "none": "该对象没有可用的控制。"
+    },
+    "group": {
+      "heading": "此对象下的分组",
+      "subtitle": "在此对象及其嵌套区域中",
+      "subtitleParts": "此设备的部件",
+      "type": {
+        "camera": "摄像机",
+        "digital_input": "传感器",
+        "relay": "继电器"
+      },
+      "shown": "已显示 {{count}}",
+      "more": "还有更多",
+      "scopeAll": "应用于全部 {{count}} 个对象",
+      "scopePage": "应用于已显示的 {{count}} 个对象",
+      "scopePartial": "应用于 {{total}} 个对象中的 {{count}} 个",
+      "pageHint": "翻页后对下一页重复操作",
+      "arm": "布防",
+      "disarm": "撤防",
+      "relayOn": "全部开启",
+      "relayOff": "全部关闭",
+      "state": {
+        "guarded": "布防中",
+        "unguarded": "已撤防",
+        "active": "已激活",
+        "inactive": "未激活",
+        "notReported": "未上报"
+      },
+      "mixed": "混合",
+      "applied": "已应用：{{count}}",
+      "refused": "未更改：{{count}}",
+      "unavailable": "不可用",
+      "noneWritable": "没有可应用此操作的对象",
+      "next": "下一页",
+      "restart": "回到开头",
+      "refresh": "刷新",
+      "error": "无法加载分组"
     }
   }
 }
