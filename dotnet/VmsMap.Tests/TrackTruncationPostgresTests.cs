@@ -132,6 +132,28 @@ public class TrackTruncationPostgresTests
       second.Tracks.Select(Latitude).ToList());
   }
 
+  [Fact]
+  public async Task ARequestAboveTheLimitIsCappedAtTenThousand()
+  {
+    var o = await SeedAsync();
+    var owner = Utils.ConvertObjectIdToGuid(CameraObjectId.For("camera-1"))!;
+
+    // More points than the cap, so a request that asks for a million can only answer 10 000: the
+    // limit is a server ceiling, not a suggestion the caller may raise.
+    const int extra = 10_002;
+    await o.Db.Database.ExecuteSqlInterpolatedAsync($"""
+      INSERT INTO track_points (id, object_id, timestamp, figure, extra_props)
+      SELECT gen_random_uuid(), {owner}, {Zero},
+             ST_SetSRID(ST_MakePoint({Lon}, {Lat}), 4326), '[]'::jsonb
+      FROM generate_series(1, {extra}) i
+      """);
+
+    var page = await o.Tracks.GetTracksByBox(Box(Zero, count: 1_000_000));
+
+    Assert.True(page.Truncated);
+    Assert.Equal(10_000, page.Tracks.Count);
+  }
+
   private static double Latitude(TrackPointDTO point) =>
     ((GeometryCircleDTO)point.figure!.location!).coord!.Lat;
 }

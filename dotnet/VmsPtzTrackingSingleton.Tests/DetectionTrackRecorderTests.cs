@@ -124,6 +124,39 @@ public class DetectionTrackRecorderTests
     Assert.True(run.Points.Count == 0, run.Trace);
   }
 
+  [Fact]
+  public async Task AStopDuringAWriteDoesNotCancelTheBatch()
+  {
+    var sink = new BlockingSink();
+    var stream = new ScriptedStream("camera-1", Sample());
+    using var recorder = new DetectionTrackRecorder(
+      stream,
+      new Settings(true),
+      new Spatial(Model()),
+      sink,
+      NullLogger<DetectionTrackRecorder>.Instance);
+
+    await recorder.StartAsync(CancellationToken.None);
+    await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    // The flush loop has taken the batch out of the buffer and is inside the write.
+    await sink.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    var stopping = recorder.StopAsync(CancellationToken.None);
+    sink.Release.TrySetResult();
+    await stopping;
+    try
+    {
+      await recorder.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+    catch (OperationCanceledException)
+    {
+    }
+
+    // The stop must not abort a write already under way: exactly these points are what the
+    // final flush cannot see, because the batch has left the buffer.
+    Assert.True(sink.Points.Count == 1, $"writes={sink.Calls} points={sink.Points.Count}");
+  }
+
   private sealed class ScriptedStream(string cameraId, DetectionSample sample) : IDetectionStream
   {
     /// <summary>Set once the recorder has entered the stream, which is when the point is queued.</summary>
@@ -170,6 +203,26 @@ public class DetectionTrackRecorderTests
       lock (Points)
         Points.AddRange(points);
       return Task.CompletedTask;
+    }
+  }
+
+  /// <summary>A sink that holds the write open, so a stop can arrive while it is in flight.</summary>
+  private sealed class BlockingSink : ITrackPointSink
+  {
+    public TaskCompletionSource Entered { get; } =
+      new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } =
+      new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public List<RecordedTrackPoint> Points { get; } = new();
+    public int Calls;
+
+    public async Task WriteAsync(IReadOnlyList<RecordedTrackPoint> points, CancellationToken ct)
+    {
+      Interlocked.Increment(ref Calls);
+      Entered.TrySetResult();
+      await Release.Task.WaitAsync(ct);
+      lock (Points)
+        Points.AddRange(points);
     }
   }
 

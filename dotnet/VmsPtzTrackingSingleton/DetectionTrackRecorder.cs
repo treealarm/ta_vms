@@ -111,7 +111,7 @@ public sealed class DetectionTrackRecorder : BackgroundService
     try { await flushLoop; } catch (OperationCanceledException) { }
 
     // What the sampler accepted is worth one last write even when the queue had to be abandoned.
-    await FlushAsync(CancellationToken.None);
+    await FlushAsync();
 
     var dropped = Interlocked.Read(ref _dropped);
     if (dropped > 0)
@@ -165,10 +165,10 @@ public sealed class DetectionTrackRecorder : BackgroundService
   {
     using var timer = new PeriodicTimer(FlushInterval);
     while (await timer.WaitForNextTickAsync(ct))
-      await FlushAsync(ct);
+      await FlushAsync();
   }
 
-  private async Task FlushAsync(CancellationToken ct)
+  private async Task FlushAsync()
   {
     RecordedTrackPoint[] batch;
     lock (_pendingLock)
@@ -180,17 +180,19 @@ public sealed class DetectionTrackRecorder : BackgroundService
       _pending.Clear();
     }
 
-    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-    timeout.CancelAfter(FlushTimeout);
+    // Once the batch has left the buffer, the service's own cancellation must not abort its
+    // write: a stop during the call would lose exactly the points the drain exists to save. The
+    // write has its own deadline instead, and shutdown waits for it within the drain grace.
+    using var timeout = new CancellationTokenSource(FlushTimeout);
     try
     {
       await _sink.WriteAsync(batch, timeout.Token);
     }
-    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+    catch (OperationCanceledException)
     {
       _logger.LogWarning("Writing {Count} track points timed out", batch.Length);
     }
-    catch (Exception ex) when (ex is not OperationCanceledException)
+    catch (Exception ex)
     {
       // The batch is lost, and with it the points the sampler has already counted: the next point
       // waits for the object to move again. Accepted for this version; see the plan's risks.

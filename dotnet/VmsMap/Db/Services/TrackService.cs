@@ -378,7 +378,11 @@ namespace VmsMap.Db
 
     private async Task<TrackPointPage> DoGetTracksByBox(BoxTrackDTO box)
     {
-      int limit = box.count > 0 ? box.count.Value : 10000;
+      // The answer is capped however many points the caller asks for: past 10 000 the query and
+      // the response cost more than the map can show, and the cut flag says the window is
+      // incomplete rather than pretending the limit was honoured.
+      const int maxLimit = 10_000;
+      int limit = box.count is > 0 ? Math.Min(box.count.Value, maxLimit) : maxLimit;
       IQueryable<DBTrackPoint> query = _dbContext.Tracks;
 
       // geo filter
