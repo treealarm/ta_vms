@@ -1873,17 +1873,18 @@
     "guardBypassed": "Umgangen",
     "guardBypassedUntil": "Umgangen bis {{time}}",
     "guardOffUntil": "Nicht scharf bis {{time}}",
-    "bypassUntil": "Umgehen bis…",
+    "bypassUntil": "Vorübergehend unscharf schalten…",
     "bypassUntilHint": "Nach Ablauf der Frist kehrt das Objekt in die Scharfschaltung zurück. Ein Kontakt, der noch in seiner Auslösestellung steht, löst einen Alarm aus.",
     "bypassAt": "Bis",
-    "bypassForever": "Unbegrenzt umgehen",
+    "bypassForever": "Dauerhaft unscharf schalten",
     "bypassPreset30": "30 Minuten",
     "bypassPreset60": "1 Stunde",
     "bypassPreset120": "2 Stunden",
     "bypassPreset240": "4 Stunden",
     "acknowledgeAll": "Alle quittieren",
     "acknowledgeAccepted": "{{count}} angenommen",
-    "acknowledgeRejected": "{{count}} unverändert geblieben"
+    "acknowledgeRejected": "{{count}} unverändert geblieben",
+    "bypassTitle": "Vorübergehend unscharf schalten"
   },
   "operator": {
     "tab": {

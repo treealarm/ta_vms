@@ -1873,17 +1873,18 @@
     "guardBypassed": "Bypassed",
     "guardBypassedUntil": "Bypassed until {{time}}",
     "guardOffUntil": "Off guard until {{time}}",
-    "bypassUntil": "Bypass until…",
+    "bypassUntil": "Disarm temporarily…",
     "bypassUntilHint": "When the deadline passes the object returns to guard. A contact still in its trigger position will raise an alarm.",
     "bypassAt": "Until",
-    "bypassForever": "Bypass indefinitely",
+    "bypassForever": "Disarm indefinitely",
     "bypassPreset30": "30 minutes",
     "bypassPreset60": "1 hour",
     "bypassPreset120": "2 hours",
     "bypassPreset240": "4 hours",
     "acknowledgeAll": "Acknowledge all",
     "acknowledgeAccepted": "Accepted {{count}}",
-    "acknowledgeRejected": "{{count}} left as they were"
+    "acknowledgeRejected": "{{count}} left as they were",
+    "bypassTitle": "Disarm temporarily"
   },
   "operator": {
     "tab": {

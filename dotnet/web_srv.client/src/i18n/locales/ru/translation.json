@@ -1887,17 +1887,18 @@
     "guardBypassed": "Обойдено",
     "guardBypassedUntil": "Обход до {{time}}",
     "guardOffUntil": "Снято с охраны до {{time}}",
-    "bypassUntil": "Обход до…",
+    "bypassUntil": "Временно снять с охраны…",
     "bypassUntilHint": "Когда срок истечёт, объект вернётся на охрану. Контакт, всё ещё находящийся в сработавшем положении, поднимет тревогу.",
     "bypassAt": "До",
-    "bypassForever": "Обход бессрочно",
+    "bypassForever": "Снять с охраны бессрочно",
     "bypassPreset30": "30 минут",
     "bypassPreset60": "1 час",
     "bypassPreset120": "2 часа",
     "bypassPreset240": "4 часа",
     "acknowledgeAll": "Подтвердить все",
     "acknowledgeAccepted": "Принято {{count}}",
-    "acknowledgeRejected": "{{count}} оставлено без изменений"
+    "acknowledgeRejected": "{{count}} оставлено без изменений",
+    "bypassTitle": "Временно снять с охраны"
   },
   "operator": {
     "tab": {

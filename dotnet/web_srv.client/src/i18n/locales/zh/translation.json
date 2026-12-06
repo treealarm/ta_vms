@@ -1866,17 +1866,18 @@
     "guardBypassed": "已旁路",
     "guardBypassedUntil": "已旁路至 {{time}}",
     "guardOffUntil": "撤防至 {{time}}",
-    "bypassUntil": "旁路至…",
+    "bypassUntil": "暂时撤防…",
     "bypassUntilHint": "截止时间过后，对象将恢复布防。仍处于触发位置的触点会触发报警。",
     "bypassAt": "截止",
-    "bypassForever": "无限期旁路",
+    "bypassForever": "永久撤防",
     "bypassPreset30": "30 分钟",
     "bypassPreset60": "1 小时",
     "bypassPreset120": "2 小时",
     "bypassPreset240": "4 小时",
     "acknowledgeAll": "全部确认",
     "acknowledgeAccepted": "已确认 {{count}} 个",
-    "acknowledgeRejected": "{{count}} 个未改变"
+    "acknowledgeRejected": "{{count}} 个未改变",
+    "bypassTitle": "暂时撤防"
   },
   "operator": {
     "tab": {
