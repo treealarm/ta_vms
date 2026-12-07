@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
+using NpgsqlTypes;
 using VmsMap.Db;
 
 namespace VmsMap.Tests;
@@ -103,10 +105,23 @@ internal sealed class MapRace : IAsyncDisposable
   public void Release(string name) => Find(name).Released.TrySetResult();
 
   /// <summary>
+  /// The backend pid of one replica's connection. EF keeps the connection open afterwards, so the
+  /// pid stays the one every later command of that context runs on; the tests pass it to
+  /// <see cref="AdvisoryLocksAsync"/> and <see cref="WaitForAdvisoryWaiterAsync"/> to name the
+  /// backend they mean instead of any other backend queued on the same key.
+  /// </summary>
+  public async Task<int> BackendPidAsync(VmsMapDbContext db, CancellationToken ct = default)
+  {
+    await db.Database.OpenConnectionAsync(ct);
+    return ((NpgsqlConnection)db.Database.GetDbConnection()).ProcessID;
+  }
+
+  /// <summary>
   /// The number of advisory locks currently held (<paramref name="granted"/> true) or awaited
   /// (false) on the key that <see cref="MapLocks.CameraState"/> and friends are named like.
+  /// <paramref name="pid"/> narrows the count to one backend.
   /// </summary>
-  public async Task<long> AdvisoryLocksAsync(string key, bool granted)
+  public async Task<long> AdvisoryLocksAsync(string key, bool granted, int? pid = null)
   {
     await using var command = _observer.CreateCommand();
     command.CommandText = """
@@ -115,25 +130,29 @@ internal sealed class MapRace : IAsyncDisposable
       WHERE locktype = 'advisory'
         AND objsubid = 1
         AND granted = @granted
+        AND (@pid::int IS NULL OR pid = @pid)
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
         AND classid::bigint = ((hashtext(@name)::bigint >> 32) & 4294967295)
         AND objid::bigint = (hashtext(@name)::bigint & 4294967295)
       """;
     command.Parameters.AddWithValue("granted", granted);
+    command.Parameters.AddWithValue("pid", NpgsqlDbType.Integer, (object?)pid ?? DBNull.Value);
     command.Parameters.AddWithValue("name", key);
     return (long)(await command.ExecuteScalarAsync())!;
   }
 
   /// <summary>
-  /// Waits until some backend is queued on the exact advisory key. A wait on a row, an FK or any
-  /// other resource does not count and is not reported here.
+  /// Waits until a backend is queued on the exact advisory key — the one named by
+  /// <paramref name="pid"/>, or any backend when it is null. A wait on a row, an FK or any other
+  /// resource does not count and is not reported here.
   /// </summary>
-  public async Task<bool> WaitForAdvisoryWaiterAsync(string key, TimeSpan? timeout = null)
+  public async Task<bool> WaitForAdvisoryWaiterAsync(
+    string key, TimeSpan? timeout = null, int? pid = null)
   {
     var deadline = DateTime.UtcNow + (timeout ?? _timeout);
     while (DateTime.UtcNow < deadline)
     {
-      if (await AdvisoryLocksAsync(key, granted: false) > 0)
+      if (await AdvisoryLocksAsync(key, granted: false, pid) > 0)
         return true;
       await Task.Delay(PollIntervalMs);
     }
