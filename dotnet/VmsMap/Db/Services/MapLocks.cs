@@ -59,6 +59,7 @@ namespace VmsMap.Db
     {
       if (!db.Database.IsRelational())
         return;
+      RequireTransaction(db);
 
       var name = $"ta_map_camera_placement:{cameraId}";
       await db.Database.ExecuteSqlInterpolatedAsync(
@@ -88,6 +89,7 @@ namespace VmsMap.Db
     {
       if (!db.Database.IsRelational())
         return;
+      RequireTransaction(db);
 
       var name = $"ta_map_device_diagram:{sourceKind}:{sourceId}";
       await db.Database.ExecuteSqlInterpolatedAsync(
@@ -98,6 +100,7 @@ namespace VmsMap.Db
     {
       if (!db.Database.IsRelational())
         return;
+      RequireTransaction(db);
 
       // Parameterised, even though the key is a constant: raw interpolation is what the EF
       // analyzer refuses, and there is no reason to ask for an exception here.
@@ -110,11 +113,26 @@ namespace VmsMap.Db
     {
       if (!db.Database.IsRelational())
         return;
+      RequireTransaction(db);
 
       // The name is one of the constants above, never anything built from input; the
       // parameter keeps the statement from being assembled by interpolation.
       await db.Database.ExecuteSqlInterpolatedAsync(
         $"SELECT pg_advisory_xact_lock(hashtext({name}));", ct);
+    }
+
+    /// <summary>
+    /// An advisory transaction lock taken outside a transaction is released by the statement that
+    /// took it, so it protects nothing — a caller would believe it is serialised when it is not.
+    /// Every write path opens its transaction first; this makes a path that forgets fail loudly
+    /// instead of racing. The in-memory provider the tests use has no advisory locks and no
+    /// transactions, so the rule applies only to a relational provider.
+    /// </summary>
+    private static void RequireTransaction(VmsMapDbContext db)
+    {
+      if (db.Database.CurrentTransaction is null)
+        throw new InvalidOperationException(
+          "An advisory lock protects nothing outside a transaction: open one before taking the lock");
     }
   }
 }
