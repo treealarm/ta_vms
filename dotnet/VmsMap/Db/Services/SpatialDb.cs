@@ -677,12 +677,19 @@ namespace VmsMap.Db
     {
       RequireLatLon(lat, lon, "camera");
 
+      await using var tx = await BeginTransactionAsync(ct);
+
+      // The reference is read under the camera's placement lock, the same key a placement write
+      // takes: promoting another picture and this move cannot then act on two different rows. Read
+      // outside the lock, the move could write the device's point onto a picture that stopped
+      // being the reference before the write.
+      await MapLocks.AcquireCameraPlacementAsync(_db, cameraId, ct);
+
       var reference = await _db.CameraPlacements.AsNoTracking()
         .FirstOrDefaultAsync(p => p.camera_id == cameraId && p.is_reference, ct);
       if (reference is null)
         return false;
 
-      await using var tx = await BeginTransactionAsync(ct);
       await _geoService.CreateGeo([
         PointFigure(reference.object_id, lat, lon, await ShapeOfAsync(reference.object_id, ct))]);
       if (headingDeg is { } heading)
