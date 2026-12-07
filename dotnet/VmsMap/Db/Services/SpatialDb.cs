@@ -558,6 +558,14 @@ namespace VmsMap.Db
 
       await using var tx = await BeginTransactionAsync(ct);
 
+      // The camera-state lock comes first because this call creates the camera's picture: a node
+      // whose `owner_id` names the canonical node. A removal reads the pictures an owner has under
+      // this same key before it deletes them, so the two serialise — a picture created here is
+      // either inside the set the removal takes, or made after it, when `EnsureCanonicalNodeAsync`
+      // below has put the owner back. The per-camera key alone does not conflict with the removal's
+      // keys, and reading and locking afterwards would let a picture outlive the node it names.
+      await MapLocks.AcquireCameraStateAsync(_db, ct);
+
       // Two placements of one camera on one canvas would both find no picture and each create
       // one; the canvas is derived, so nothing in the schema says otherwise. Serialising the
       // camera's placement writes makes the second call update the row the first created.

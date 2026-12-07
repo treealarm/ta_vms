@@ -4,6 +4,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Vms.Map;
+using VmsMap.Db;
+using VmsMap.Domain;
 
 namespace VmsMap.Tests;
 
@@ -95,5 +97,63 @@ public class PlacementRacePostgresTests
     var references = await race.First.CameraPlacements.AsNoTracking()
       .CountAsync(p => p.camera_id == TestCameras.One && p.is_reference);
     Assert.Equal(1, references);
+  }
+
+  // A placement writes a picture — a node whose `owner_id` names the camera's canonical node. The
+  // removal of that node reads the pictures its owner has before it deletes them, under the
+  // camera-state lock; the placement write has to take that same key before it reads, or a
+  // picture created between the removal's read and its delete outlives the node it names. The
+  // removal is stopped right after its replica read, and the placement write is shown waiting on
+  // the lock rather than slipping into that window.
+  [Fact]
+  public async Task APictureCreatedWhileItsOwnerIsRemovedWaitsForTheCameraStateLock()
+  {
+    await using var race = await MapRace.OpenAsync(fresh: true);
+    if (race is null)
+      return;
+
+    var first = MapPostgres.Spatial(race.First);
+    var second = MapPostgres.Spatial(race.Second);
+
+    var map = await first.UpsertSpaceAsync(MapSpace(), CancellationToken.None);
+    var plan = await first.UpsertSpaceAsync(PlanSpace(map.Id), CancellationToken.None);
+    await first.UpsertPlacementAsync(
+      Placement(TestCameras.One, map.Id, reference: true, 0.5, 0.5), CancellationToken.None);
+
+    var ownerPicture = await race.First.CameraPlacements.AsNoTracking()
+      .SingleAsync(p => p.camera_id == TestCameras.One);
+    var secondPid = await race.BackendPidAsync(race.Second);
+
+    race.StopAfter("replica-read", sql =>
+      sql.Contains("owner_id IS NOT NULL", StringComparison.OrdinalIgnoreCase));
+
+    var removal = Task.Run(() => first.RemoveSubtreeAsync(
+      [CameraObjectId.For(TestCameras.One)], CancellationToken.None));
+    await race.ReachedAsync("replica-read");
+
+    // The administrator places the camera on another canvas while its canonical node is being
+    // removed.
+    var picture = Task.Run(() => second.UpsertPlacementAsync(
+      Placement(TestCameras.One, plan.Id, reference: true, 0.2, 0.3), CancellationToken.None));
+
+    Assert.True(
+      await race.WaitForAdvisoryWaiterAsync(MapLocks.CameraState, Timeout, secondPid),
+      "the placement write did not wait on the camera-state lock");
+
+    race.Release("replica-read");
+    Assert.True(await removal.WaitAsync(Timeout) > 0);
+    await picture.WaitAsync(Timeout);
+
+    // The picture the removal saw is gone with its owner; the one created afterwards has an owner
+    // in the tree, because the placement put the canonical node back before it named it.
+    Assert.False(await race.First.Markers.AsNoTracking()
+      .AnyAsync(m => m.id == ownerPicture.object_id));
+    var markers = await race.First.Markers.AsNoTracking()
+      .Select(m => new { m.id, m.owner_id })
+      .ToListAsync();
+    var ids = markers.Select(m => m.id).ToHashSet();
+    Assert.DoesNotContain(markers, m => m.owner_id is { } owner && !ids.Contains(owner));
+    Assert.True(await race.First.CameraPlacements.AsNoTracking()
+      .AnyAsync(p => p.camera_id == TestCameras.One && p.object_id != ownerPicture.object_id));
   }
 }
