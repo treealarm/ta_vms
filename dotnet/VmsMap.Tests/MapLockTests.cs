@@ -8,6 +8,7 @@ namespace VmsMap.Tests;
 // The lock order is a correctness rule, not a convention: one handler that takes the alarm lock
 // before the camera-state lock deadlocks against every other writer. It is enforced by reading the
 // source, because a test that merely ran two writers would pass until the unlucky interleaving.
+// Which operation takes which key, and what each key protects, is docs/maps/locks.md.
 public class MapLockTests
 {
   // The fixtures these tests share.

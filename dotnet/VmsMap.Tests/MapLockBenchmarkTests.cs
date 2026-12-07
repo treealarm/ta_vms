@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 using VmsMap.Adapter;
 using VmsMap.Db;
 using VmsMap.Domain;
@@ -70,8 +71,26 @@ public class MapLockBenchmarkTests
   }
 
   private static string Stats(string name, double totalMs, List<double> each) =>
-    $"{name}: total={totalMs:0.0} ms, mean={each.Average():0.00} ms, " +
-    $"p95={Percentile(each, 0.95):0.00} ms, n={each.Count}";
+    $"{name}: total={totalMs:0.0} ms, throughput={each.Count / (totalMs / 1000):0.0} ops/s, " +
+    $"mean={each.Average():0.00} ms, p95={Percentile(each, 0.95):0.00} ms, " +
+    $"p99={Percentile(each, 0.99):0.00} ms, n={each.Count}";
+
+  private static async Task<long> AdvisoryWaitersAsync(NpgsqlConnection connection, string key)
+  {
+    await using var command = connection.CreateCommand();
+    command.CommandText = """
+      SELECT count(*)::bigint
+      FROM pg_locks
+      WHERE locktype = 'advisory'
+        AND objsubid = 1
+        AND granted = false
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND classid::bigint = ((hashtext(@name)::bigint >> 32) & 4294967295)
+        AND objid::bigint = (hashtext(@name)::bigint & 4294967295)
+      """;
+    command.Parameters.AddWithValue("name", key);
+    return (long)(await command.ExecuteScalarAsync())!;
+  }
 
   [Fact]
   public async Task BaselineBeforeNarrowing()
@@ -130,6 +149,29 @@ public class MapLockBenchmarkTests
     for (var i = 0; i < Writers; i++)
       replicas.Add((await MapPostgres.OpenAsync(counter))!);
 
+    // Sample the queue on the global key while the four writers run: one number for "an operation
+    // was waiting", another for the longest queue. This is presence, not the wait of one operation.
+    var observer = new NpgsqlConnection(MapPostgres.Dsn);
+    await observer.OpenAsync();
+    var sampling = 1;
+    var samples = 0;
+    var queued = 0;
+    var longestQueue = 0L;
+    var sampler = Task.Run(async () =>
+    {
+      while (Volatile.Read(ref sampling) == 1)
+      {
+        var waiters = await AdvisoryWaitersAsync(observer, MapLocks.CameraState);
+        samples++;
+        if (waiters > 0)
+        {
+          queued++;
+          longestQueue = Math.Max(longestQueue, waiters);
+        }
+        await Task.Delay(10);
+      }
+    });
+
     var concurrent = new List<double>(ObjectCount);
     var concurrentWatch = Stopwatch.StartNew();
     var tasks = new List<Task>();
@@ -156,9 +198,15 @@ public class MapLockBenchmarkTests
     }
     await Task.WhenAll(tasks);
     concurrentWatch.Stop();
+    Volatile.Write(ref sampling, 0);
+    await sampler;
+    await observer.DisposeAsync();
     foreach (var replica in replicas)
       await replica.DisposeAsync();
     Console.WriteLine(Stats("concurrent ChangeAsync (4 writers)", concurrentWatch.Elapsed.TotalMilliseconds, concurrent));
+    Console.WriteLine(
+      $"camera-state queue while 4 writers ran: {queued}/{samples} samples had a waiter " +
+      $"({100.0 * queued / Math.Max(samples, 1):0.0}%), longest queue {longestQueue}");
 
     // ── A batch with many objects: what one UpdateStates call costs in SQL ──────────────────
     // The concurrent replicas have changed rows this context tracked during the sequential run;

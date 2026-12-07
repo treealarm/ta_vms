@@ -180,4 +180,4 @@ P1 и P2 целиком перенесены в [`docs/plans/archive/ux-p1-audit
 [CLAUDE.md](../../CLAUDE.md) — правила фронтенда и «возможность конфигурации поставляется с путём
 в GUI»; [tests/demo/gui/README.md](../../tests/demo/gui/README.md) — как гонять живой GUI и ловушки
 MUI; [../maps/demo.md](../maps/demo.md) — что содержит демо-мир;
-[31-map-lock-audit.md](31-map-lock-audit.md) — предыдущий аудит того же рода.
+[map-lock-audit.md](../plans/archive/map-lock-audit.md) — предыдущий аудит того же рода.
