@@ -125,3 +125,11 @@ taken inside one.
    would take both. If no such path can be shown, it does not belong in this order yet.
 5. **An unchanged lock needs no new test.** Its row here and the existing regression tests are its
    protection; a test is owed for a change, not for a lock that stays.
+
+## Running the tests here
+
+The race tests need a real PostgreSQL: they read `pg_locks`, open two connections and hold one
+transaction while the other waits, so they return early when `VMS_MAP_TEST_DSN` is unset. The
+`tests` workflow (`.github/workflows/tests.yml`) starts a PostGIS service, creates the scratch
+database and sets the variable; a green run there is the evidence for these rows. A run without it
+— the Windows job among them — proves only that the in-memory tests pass.

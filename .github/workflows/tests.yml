@@ -1,0 +1,62 @@
+# The C# tests that need a real PostgreSQL. The Windows workflow cannot provide one on its runner,
+# so without VMS_MAP_TEST_DSN those tests return early — a green Windows run says nothing about the
+# advisory-lock races in VmsMap.Tests. This job starts a PostGIS service, creates the scratch
+# database and points VMS_MAP_TEST_DSN at it, so the spatial tests actually run.
+#
+# The scratch database is emptied and re-created by the tests themselves; nothing here needs a
+# volume or a second run to be repeatable.
+name: tests
+
+on:
+  pull_request:
+    paths:
+      - dotnet/**
+      - proto/**
+      - .github/workflows/tests.yml
+  push:
+    branches: [master]
+    paths:
+      - dotnet/**
+      - proto/**
+      - .github/workflows/tests.yml
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgis/postgis:latest
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      VMS_MAP_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_map_test;Username=postgres;Password=postgres"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # The migrator creates the schema, not the database: it stops with "no such database" when
+      # the catalog is missing (`VmsDbMigrator.MissingDatabaseMessage`).
+      - name: Create the scratch database
+        run: PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE ta_map_test'
+
+      - name: Test
+        run: dotnet test dotnet/VmsMap.Tests/VmsMap.Tests.csproj --nologo
