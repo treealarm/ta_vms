@@ -16,6 +16,7 @@ runbooks for doing something rather than changing something.
 | [maps/tracks.md](maps/tracks.md) | recorded observations of moving objects: detector `track_id`, `store_tracks`, the live track layer, retention |
 | [maps/control.md](maps/control.md) | the operator's Control tab and the action each kind of object answers with |
 | [maps/states-and-alarms.md](maps/states-and-alarms.md) | states, the journal, rights on tree nodes, alarms and their rings |
+| [maps/locks.md](maps/locks.md) | the map's advisory locks: the one acquisition order and the operation → lock matrix |
 | [maps/demo.md](maps/demo.md) | the optional demo world and how it is installed |
 | [maps/calibration.md](maps/calibration.md) | PTZ landmark calibration, fixed-camera ground calibration, master/slave aiming, the algorithms |
 | [architecture/distributed.md](architecture/distributed.md) | scaling a service, adding a node, anything that crosses machines |

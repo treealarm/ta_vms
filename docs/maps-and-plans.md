@@ -232,6 +232,7 @@ Each part is its own file, so a change to one of them does not need the others.
 | [tracks.md](maps/tracks.md) | recorded observations of moving objects: identity by detector `track_id`, `store_tracks`, the live track layer, retention |
 | [control.md](maps/control.md) | the operator's Control tab: the objects it lists and the action each kind answers with |
 | [states-and-alarms.md](maps/states-and-alarms.md) | states from their owners, the journal, rights on tree nodes, alarms on the map |
+| [locks.md](maps/locks.md) | the advisory locks behind the write paths: the one acquisition order and the operation → lock matrix |
 | [demo.md](maps/demo.md) | the optional `umd-datacenter` demo world and how it is installed |
 | [calibration.md](maps/calibration.md) | PTZ landmark calibration, fixed-camera ground calibration, master/slave aiming, and the algorithms behind them |
 | [25-ptz-mounts-and-self-guidance.md](future_plans/25-ptz-mounts-and-self-guidance.md) | what the fit and the guidance loop do not cover yet |

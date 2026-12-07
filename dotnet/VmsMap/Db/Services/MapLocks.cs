@@ -16,6 +16,10 @@ namespace VmsMap.Db
   /// alarm when it moves a node. Taking them in another order in one handler and this order in
   /// another is a deadlock, so no new code writes <c>pg_advisory_xact_lock</c> by hand — a grep test
   /// enforces that, and this class is the only place the lock names live.
+  /// <para>
+  /// Which operation takes which key, and what each key protects, is the matrix in
+  /// <c>docs/maps/locks.md</c>; a new write path belongs there before it writes a row.
+  /// </para>
   /// </summary>
   internal static class MapLocks
   {
