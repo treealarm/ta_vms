@@ -5,8 +5,8 @@
 > `docs/maps/locks.md`. Живой стек не нужен; конкурентные тесты идут на scratch-Postgres через
 > `VMS_MAP_TEST_DSN`, как остальные пространственные тесты.
 >
-> **Статус: план на утверждении; ревью 1–4 от 2026-12-07 учтены, реализация упрощена** (см. «Ход
-> работы»). Шаги отмечаются ✅ по мере исполнения, «Ход работы» — в конце.
+> **Статус: план утверждён 2026-12-07, M0 выполнен; ревью 1–4 учтены** (см. «Ход работы»). Шаги
+> отмечаются ✅ по мере исполнения, «Ход работы» — в конце.
 
 ## Задача
 
@@ -32,9 +32,9 @@
 | Ключ | Область | Кто берёт | Инвариант, записанный в коде |
 |---|---|---|---|
 | `ta_map_camera_state` | весь деплой | `ObjectStateWriter.MutateAsync`; `AlarmStore.BeginAsync`; все мутирующие операции `DeviceDiagramService`; `DeviceNodeService.RemoveCameraAsync`; `SpatialDb.RemoveSubtreeAsync`; `MapServiceImpl.CreateReplica`; `DemoSeeder.LockAsync` | read-modify-write набора состояний объекта; исключение удаления камеры с записями по её узлам |
-| `ta_map_camera_placement:{cameraId}` | камера | `SpatialDb.UpsertPlacementAsync`, `RemovePlacementAsync` | одна картинка камеры на холст (схема этого не выражает) |
+| `ta_map_camera_placement:{cameraId}` | камера | `SpatialDb.UpsertPlacementAsync`, `RemovePlacementAsync` | одна картинка камеры на холст (canvas производный, схема этого не выражает); эталон — частичный `UNIQUE` `camera_placement (camera_id) WHERE is_reference` |
 | `ta_map_alarm` | весь деплой | `StatesUpdateService.UpdateStates`/`RefreshAlarmsAsync`/`RefreshPlacementMirrorsAsync`/`UpdateStateDescrs`; `MapUpdateService.UpdateObjects`/`UpdateFigures`; `AlarmStore.BeginAsync`; `DeviceDiagramService`; `DeviceNodeService.RemoveCameraAsync`; `SpatialDb.RemoveSubtreeAsync`; `CreateReplica`; `DemoSeeder` | пересчёт `alarm_states` по замыканию предков не должен перемежаться с записью состояний и дерева |
-| `ta_map_device_diagram:{sourceKind}:{sourceId}` | устройство | `DeviceDiagramService`: `ReconcileDeviceAsync`, `PlaceDeviceDiagramAsync`, `BindAsync`, `UnbindAsync`; `DeviceNodeService.RemoveCameraAsync` | сверка, размещение, привязка и удаление диаграмм одного устройства исключают друг друга |
+| `ta_map_device_diagram:{sourceKind}:{sourceId}` | устройство | `DeviceDiagramService`: `ReconcileDeviceAsync`, `PlaceDeviceDiagramAsync`, `BindAsync`, `UnbindAsync`; `DeviceNodeService.RemoveCameraAsync` | сверка, размещение, привязка и удаление диаграмм одного устройства исключают друг друга; каноническая диаграмма на слот — `UNIQUE (source_kind, source_id, slot)` в схеме |
 | `ta_map_hierarchy` | весь деплой | **единственная точка** — `MapDb.UpdateHierarchyAsync` | чтение-проверка-запись дерева: цикл, существование родителя и владельца |
 | `DemoInstallKey` | весь деплой | `DemoSeeder` | одноразовая установка мира; к блокировкам целостности карты не относится |
 
@@ -45,31 +45,68 @@
 
 ### Инвентарь писателей
 
-`[?]` — требует проверки в M0/M1; строка остаётся в матрице, пока не закрыта.
+Все `[?]` закрыты в M0 (2026-12-07); инвариант каждой строки переносится в матрицу M1.
 
-| Путь | Пишет | Локи сейчас |
-|---|---|---|
-| `UpdateObjects` (gRPC, web `MapAdmin`) → `MapUpdateService.UpdateObjects` | `objects` (родитель/имя), пересчёт тревог | `alarm` → `hierarchy` |
-| `UpdateProperties` | `objects` (только перечитывает родителя/владельца/имя), `properties` | `hierarchy` (через `UpdateHierarchyAsync`) |
-| `UpdateFigures` (producers) → `MapUpdateService.UpdateFigures` | `objects`, `properties`, `geo_objects`, `track_points` | `alarm` → `hierarchy` |
-| `DeleteObjects` → `SpatialDb.RemoveSubtreeAsync` | `objects` и каскады: состояния, тревоги, события, треки, права, геометрия, диаграммы, размещения | `camera-state` → `alarm`; `device-diagram` **не берётся** `[?]` |
-| `CreateReplica` | `objects`, геометрия/свойства копии | `camera-state` → `alarm` → `hierarchy` |
-| `UpdateStates` (gRPC) → `StatesUpdateService.UpdateStates` | `object_states`, `object_state_values`, `alarm_states` | **только `alarm`**, без `camera-state` `[?]` |
-| `UpdateStateDescriptions` | `object_state_descriptions`, пересчёт всех `alarm_states` | `alarm` |
-| `RaiseAlarm`/`AcknowledgeAlarm`/`CloseAlarm`/`AcknowledgeSubtreeAlarms` | `alarms`, состояния объекта, `events`, `map_outbox` | `camera-state` → `alarm` → строка `FOR UPDATE` |
-| `AttachDeviceDiagram`/`BindDeviceDiagram`/`UnbindDeviceDiagram`, сверка диаграмм | `objects`, `diagrams`, `device_diagram*` | `camera-state` → `alarm` → `device-diagram` |
-| Событие «камера удалена» → `DeviceNodeService.RemoveCameraAsync` | `objects`, `device_node`, `diagrams`, `camera_placement` | `camera-state` → `alarm` → `device-diagram` |
-| Событие «камера изменилась» → `DeviceNodeService.EnsureCameraAsync` | `objects` (канонический узел), `device_node` | `hierarchy` |
-| Пространства: `UpsertSpaceAsync`, `RemoveSpaceAsync`, `SavePlanAsync`, `SetPlanCornersAsync`, `RemovePlanAsync`, `UpsertLandmarkAsync`, `RemoveLandmarkAsync`, `SetObservationsAsync` | `spaces`, `space_plan`, `files`, `geo_objects`, `landmark`, наблюдения | `hierarchy` только в `UpsertSpaceAsync`; удаление пространства → `camera-state` → `alarm`; остальные без локов `[?]` |
-| Размещения: `UpsertPlacementAsync`, `MoveReferencePointAsync`, `RemovePlacementAsync` | `camera_placement`, `objects`, `geo_objects` | `camera-placement` у upsert/remove; **`MoveReferencePointAsync` без него** `[?]` |
-| `SetNodeArming`/истечение обхода → `NodeArmingService` | `device_object_settings`, `object_arming`, `events`, `map_outbox` | своя транзакция, `MapLocks` не берутся `[?]` |
-| `UpdateDiagrams`/`DeleteDiagrams`/`UpdateDiagramTypes`/`DeleteDiagramTypes` | `diagrams`, `diagram_types*` | без локов `[?]` |
-| `UpdateRights`/`DeleteRights` | `rights` | без локов |
-| `UpdateEvents`/`UpdateValues`/`DeleteValues`/`UpdateTracks`/`PutFile` | `events`, значения, `track_points`, `files` | без локов |
-| `InstallDemo`/`RemoveDemo` → `DemoSeeder` | всё вышеперечисленное | `DemoInstallKey` → `camera-state` → `alarm` → `hierarchy`/`device-diagram` |
-| Фон: `CameraPresenceSweep` → `CameraStateWriter` → `ObjectStateWriter` | состояния камер | `camera-state` → `alarm` |
-| Фон: `DeviceEventReconciler` → `ObjectStateWriter` + `AlarmStore` (fault) | состояния, `alarms`, `device_node` | `camera-state` → `alarm`; строки `device_node` удерживает транзакция снимка |
-| Фон: `EventRouter`, запись треков | `events`, `track_points` | без локов |
+| Путь | Пишет | Инвариант | Локи сейчас |
+|---|---|---|---|
+| `UpdateObjects` (gRPC, web `MapAdmin`) → `MapUpdateService.UpdateObjects` | `objects` (родитель/имя), пересчёт тревог | дерево без циклов; имя и родитель — из запроса; агрегат предков пересчитан | `alarm` → `hierarchy` |
+| `UpdateProperties` | `objects` (только перечитывает родителя/владельца/имя), `properties` | свойства пишутся существующему узлу; родитель и владелец не меняются | `hierarchy` (через `UpdateHierarchyAsync`) |
+| `UpdateFigures` (web-редактор) → `MapUpdateService.UpdateFigures` | `objects`, `properties`, `geo_objects`, `track_points` | фигура и её узел описывают один объект; агрегат предков пересчитан | `alarm` → `hierarchy` |
+| `DeleteObjects` → `SpatialDb.RemoveSubtreeAsync` | `objects` и каскады: состояния, тревоги, события, треки, права, геометрия, диаграммы, размещения | удаляется ровно поддерево плюс реплики по `owner_id`; каскады не оставляют строк | `camera-state` → `alarm`; `device-diagram` **не берётся** — закрыто глобальной `camera-state` (H8) |
+| `CreateReplica` | `objects`, геометрия/свойства копии | реплика создаётся только у существующего владельца и не переживает его | `camera-state` → `alarm` → `hierarchy` |
+| `UpdateStates` (gRPC) → `StatesUpdateService.UpdateStates` | `object_states`, `object_state_values`, `alarm_states` | набор состояний объекта пишется целиком (не дельта); `alarm_states` согласован | **только `alarm`**, без `camera-state`; прямых вызывающих RPC в репозитории нет (H5) |
+| `UpdateStateDescriptions` | `object_state_descriptions`, пересчёт всех `alarm_states` | смена флага `alarm` меняет состав тревог и агрегат | `alarm` |
+| `RaiseAlarm`/`AcknowledgeAlarm`/`CloseAlarm`/`AcknowledgeSubtreeAlarms` | `alarms`, состояния объекта, `events`, `map_outbox` | переход тревоги, состояние, событие и outbox — один коммит; нет двух открытых с одним `dedup_key` | `camera-state` → `alarm` → строка `FOR UPDATE` |
+| `AttachDeviceDiagram`/`BindDeviceDiagram`/`UnbindDeviceDiagram`, сверка диаграмм | `objects`, `diagrams`, `device_diagram*` | одна каноническая диаграмма на устройство/слот; реплики соответствуют шаблону; диаграмма уходит с устройством | `camera-state` → `alarm` → `device-diagram` |
+| Событие «камера удалена» → `DeviceNodeService.RemoveCameraAsync` | `objects`, `device_node`, `diagrams`, `camera_placement` | не остаётся ни одной строки камеры: узлы, реплики, диаграммы, размещения, наблюдения | `camera-state` → `alarm` → `device-diagram` |
+| Событие «камера изменилась» → `DeviceNodeService.EnsureCameraAsync` | `objects` (канонический узел), `device_node` | канонический узел стоит под сервером; имя — из VmsCfg | `hierarchy` |
+| Пространства: `UpsertSpaceAsync`, `RemoveSpaceAsync`, `SavePlanAsync`, `SetPlanCornersAsync`, `RemovePlanAsync`, `UpsertLandmarkAsync`, `RemoveLandmarkAsync`, `SetObservationsAsync` | `spaces`, `space_plan`, `files`, `geo_objects`, `landmark`, наблюдения | пространство, план и ориентир — узлы одного дерева; этаж и координаты согласованы с родителем | `hierarchy` в `UpsertSpaceAsync` и `UpsertLandmarkAsync` (через `UpdateHierarchyAsync`, транзакция открыта до лока); удаление пространства/ориентира → `camera-state` → `alarm`; `SavePlan`/`SetPlanCorners`/`RemovePlan`/`SetObservations` без advisory-локов — меняют только свои строки |
+| Размещения: `UpsertPlacementAsync`, `MoveReferencePointAsync`, `RemovePlacementAsync` | `camera_placement`, `objects`, `geo_objects` | один эталон на камеру (частичный `UNIQUE`); одна картинка на холст (схемой не выражено); эталон и heading согласованы | `camera-placement` у upsert/remove; **`MoveReferencePointAsync` без него** — эталон читается до транзакции (H4) |
+| `SetNodeArming`/истечение обхода → `NodeArmingService` | `device_object_settings`, `object_arming`, `events`, `map_outbox` | последнее решение оператора не затирается истечением; срок — только у disarm; журнал и outbox — один коммит | своя транзакция, `MapLocks` не берутся; `FOR UPDATE` нет: `ExpireDevice`/`ExpireContainer` читают до транзакции, `SetContainer` — `AsNoTracking`; sweep забирает строки `FOR UPDATE SKIP LOCKED` (H10) |
+| `UpdateDiagrams`/`DeleteDiagrams`/`UpdateDiagramTypes`/`DeleteDiagramTypes` | `diagrams`, `diagram_types*` (строки `objects` не пишут) | регион ребёнка принадлежит типу родителя; тип не меняется под детьми, которых не описывает | без advisory-локов; проверки регионов читают `objects` и `diagrams` без лока — TOCTOU, кандидат в матрицу M1 |
+| `UpdateRights`/`DeleteRights` | `rights` | право на узле наследуется вниз по дереву | без локов |
+| `UpdateEvents`/`UpdateValues`/`DeleteValues`/`UpdateTracks`/`PutFile` | `events`, значения, `track_points`, `files` | append-only или принадлежность владельцу; пересчётов нет | без локов |
+| `InstallDemo`/`RemoveDemo` → `DemoSeeder` | всё вышеперечисленное | одноразовая установка согласованного мира | `DemoInstallKey` → `camera-state` → `alarm` → `hierarchy`/`device-diagram` |
+| Фон: `CameraPresenceSweep` → `CameraStateWriter` → `ObjectStateWriter` | состояния камер | состояния соответствуют событиям; read-modify-write набора | `camera-state` → `alarm` |
+| Фон: `DeviceEventReconciler` → `ObjectStateWriter` + `AlarmStore` (fault) | состояния, `alarms`, `device_node` | состояния и тревоги частей — по последнему снимку (курсор) | `camera-state` → `alarm`; строки `device_node` удерживает транзакция снимка |
+| Фон: `EventRouter`, запись треков | `events`, `track_points` | append-only | без локов |
+
+### Механизмы записи (M0)
+
+- **EF Core `SaveChanges`** — основная запись строк карты во всех сервисах.
+- **Сырой SQL** — только там, где EF не выражает: `OutboxPublisher` (удаление `map_outbox`),
+  `EventsWriter`/`EventsService` (пакетная запись `events`), `AlarmStore` (`FOR UPDATE` строки
+  тревоги), `DeviceEventWriter` (`FOR UPDATE` строки `device_node`), `ArmingBypassSweep`
+  (`FOR UPDATE SKIP LOCKED` строк `device_object_settings`/`object_arming`).
+- **`ExecuteDelete`** — `ValuesService`, `RightService`, `MapDb.RemoveAsync`, `TrackRetentionService`,
+  `OutboxPublisher`; каскады схемы (`ON DELETE CASCADE`) уносят состояния, тревоги, события, треки,
+  права, геометрию, диаграммы и размещения вместе с `objects`.
+- **Dapper нет, триггеров нет** (в миграциях только ограничения, индексы и каскады).
+- **За пределами `VmsMap` `ta_map` никто не пишет**: `web_srv` вызывает gRPC, тесты и demo-GUI —
+  клиенты. Внешних сервисных писателей (analytics, `video_a`, `video_srv`) для write-RPC нет.
+
+### Границы транзакций (M0)
+
+Все текущие точки захвата открывают транзакцию до лока или присоединяются к внешней, и защищаемые
+операции идут на том же `DbContext`: `ObjectStateWriter.MutateAsync`, `MapUpdateService`,
+`MapDb.UpdateHierarchyAsync`, `SpatialDb.RemoveSubtreeAsync`/`UpsertPlacementAsync`/
+`RemovePlacementAsync`, `AlarmStore.BeginAsync` (берёт локи и при внешней транзакции),
+`DeviceDiagramService` (все четыре точки), `DeviceNodeService.RemoveCameraAsync`/`EnsureCameraAsync`,
+`CreateReplica`, `DemoSeeder`, `StatesUpdateService` (включая `UpdateStateDescriptions` и
+`RefreshAlarmsAsync`). Нарушений нет. Проверки «лок без транзакции» в `MapLocks` пока нет — её
+добавляет правило 3 вместе с тестами M2; сегодня это держится на дисциплине вызывающих.
+
+### Частоты (M0)
+
+| Путь | Частота |
+|---|---|
+| `camera-state` + `alarm` (состояния) | на каждое событие состояния камеры/устройства: `CameraPresenceSubscriber` (дренаж 1 с), `CameraPresenceSweep` (тик 30 с, полный обход 5 мин — пишет только изменения), события устройства, тревоги |
+| `alarm` (агрегация) | каждое изменение состояний и тревог, `UpdateStateDescriptions`, правки дерева с пересчётом |
+| `hierarchy` | правки дерева из GUI; создание узла камеры при изменении конфигурации — только при реальном изменении имени/родителя |
+| `camera-placement` | сохранение/удаление размещения оператором |
+| `device-diagram` | изменение диаграмм устройства: сверка при изменении камеры (`IsSettled` — без лока), attach/bind/unbind, удаление камеры |
+| `DemoInstallKey` | установка/удаление демо-мира |
+| Без локов (фон) | `AlarmSweepService` 3 с, `ArmingBypassSweep` 15 с (до 200 строк за проход), `OutboxPublisher` 400 мс, `MapWatchPoller` 1 с, `CameraGeoFollower` 5 с |
 
 ## Правила
 
@@ -142,13 +179,13 @@
 | H1 `camera-state` | Можно ли свести к ключу по объекту. Сценарии: независимые объекты; два писателя одного; пересекающиеся пакеты; пакет против одиночной операции на объекте из его набора. Полный набор ключей — заранее, захват — одним запросом в сортированном порядке, без расширения набора. Голодание — заметка, не критерий. | M2 тесты, M3 решение |
 | H2 `alarm` | Требует ли алгоритм агрегации глобальной сериализации или достаточно блокировок общих строк/ветвей. Решает алгоритм и тест, не топология дерева. | M2 — один дешёвый тест на потерю счётчика; иначе M3 — решение в матрице |
 | H3 `hierarchy` | Какие конкурентные изменения дерева действительно конфликтуют и какие гарантии уже дают FK/блокировки строк. | M2 — один дешёвый тест на удаление родителя; иначе M3 — решение в матрице |
-| H4 `MoveReferencePointAsync` | Не берёт `camera-placement`, хотя меняет эталонную строку и геометрию. Проверить потерю обновления и две эталонные строки. | M2, фикс если подтвердится |
-| H5 `UpdateStates` | Сначала контракт: полный авторитетный набор или дельта. Собрать производителей; проверить `ChangeAsync` + `UpdateStates` одного объекта. Маршрутизация — только после контракта. | M0, M2 |
+| H4 `MoveReferencePointAsync` | Не берёт `camera-placement`, хотя меняет эталонную строку и геометрию. Проверить потерю обновления и две эталонные строки. | M0 — подтверждено по коду (эталон читается до транзакции); M2 — тест |
+| H5 `UpdateStates` | Контракт: полный авторитетный набор (значения заменяются), не дельта. Прямых вызывающих RPC в репозитории нет; состояние пишут `ObjectStateWriter`/`CameraStateWriter` под `camera-state`. | M0 — контракт зафиксирован; M2 — тест `ChangeAsync` + `UpdateStates` одного объекта |
 | H6 `device-diagram` | При текущей глобальной `camera-state` избыточен как самостоятельная защита; нужен ли он в целевой схеме H1. Тест необходимости — только в конфигурации H1. | M3, вместе с H1 |
-| H7 `MapUpdateService.Delete` | Возможный мёртвый путь. Проверить вызовы (DI, делегаты, тесты) и удалить, а не чинить. | M0 |
-| H8 `RemoveSubtreeAsync` | Не берёт `device-diagram`; сегодня закрыто глобальной `camera-state`. Учесть в дизайне H1. | M3 |
+| H7 `MapUpdateService.Delete` | **Закрыто в M0: путь живой.** Вызовы: `SpatialDb.RemoveSubtreeAsync`, `DeviceDiagramService.UnbindAsync`, `DeviceNodeService.RemoveCameraAsync`, `DeviceDiagramReconciler`, `DemoSeeder` — все под локи и транзакцию вызывающего. | M0 — решения не требует |
+| H8 `RemoveSubtreeAsync` | Не берёт `device-diagram`; сегодня закрыто глобальной `camera-state`. Динамический набор (поддерево + реплики) вычисляется после захвата, поэтому H1 обязан проверить именно этот путь. | M3, вместе с H1 |
 | H9 `UpdateStateDescriptions` | Достаточно ли одного `alarm` при смене флага тревоги; один дешёвый тест, иначе запись в матрице. | M2 |
-| H10 `NodeArmingService` | **Приоритет.** В коде уже видны: `ExpireDeviceAsync`/`ExpireContainerAsync` читают настройки до транзакции, `SetContainerAsync` — через `AsNoTracking`, `GetAsync`/`SetArmingAsync` без `FOR UPDATE`. Проверить `ExpireBypassAsync` ↔ `SetAsync` одного объекта: последнее решение оператора не должно затираться истечением. | M2, фикс если подтвердится |
+| H10 `NodeArmingService` | **Приоритет.** В коде уже видны: `ExpireDeviceAsync`/`ExpireContainerAsync` читают настройки до транзакции, `SetContainerAsync` — через `AsNoTracking`, `GetAsync`/`SetArmingAsync` без `FOR UPDATE`. Проверить `ExpireBypassAsync` ↔ `SetAsync` одного объекта: последнее решение оператора не должно затираться истечением. | M0 — подтверждено по коду; M2 — тест, фикс если подтвердится |
 
 **H1, обязательный сценарий.** Пакетная операция — включая `RemoveSubtreeAsync`, где набор
 удаляемых объектов вычисляется динамически и включает реплики по `owner_id`, — конкурирует с
@@ -164,16 +201,17 @@
 ### M0 — Инвентаризация
 
 - ✅ Таблица блокировок, точек захвата и исходная матрица писателей собраны по коду (2026-12-07).
-- ⬜ Закрыть `[?]`: вызывающие `UpdateStates` (web, analytics, `video_a`) и контракт H5; вызовы
-  `MapUpdateService.Delete`; пишут ли `UpdateDiagrams`/`DeleteDiagrams` строки `objects`;
-  `MoveReferencePointAsync` и эталон; `FOR UPDATE` в `NodeArmingService`.
-- ⬜ Искать писателей по механизмам: `SaveChanges(Async)`, `ExecuteUpdate`/`ExecuteDelete`, сырой
-  SQL, Dapper, подписчики, триггеры и каскады, общие репозитории; отдельно — запись в `ta_map` за
-  пределами `VmsMap`.
-- ⬜ Для каждой точки захвата проверить по коду: транзакция открыта до лока, защищаемые операции на
-  том же соединении.
-- ⬜ Записать частоты фоновых и основных пользовательских путей.
-- **Приёмка:** ни одного `[?]`; у каждой строки заполнены «пишет», «инвариант», «лок сейчас».
+- ✅ Закрыты `[?]` (2026-12-07): контракт `UpdateStates` — полный набор, прямых RPC-вызовов нет
+  (H5); `MapUpdateService.Delete` жив, 5 production-вызовов (H7); `UpdateDiagrams`/`DeleteDiagrams`
+  строки `objects` не пишут; `MoveReferencePointAsync` без `camera-placement`, эталон читается до
+  транзакции (H4); `FOR UPDATE` в `NodeArmingService` нет, sweep использует
+  `FOR UPDATE SKIP LOCKED` (H10).
+- ✅ Писатели проверены по механизмам и по записи в `ta_map` за пределами `VmsMap` (2026-12-07):
+  см. «Механизмы записи».
+- ✅ Транзакционные границы всех точек захвата проверены по коду (2026-12-07): нарушений нет,
+  проверка в `MapLocks` ещё не добавлена.
+- ✅ Частоты фоновых и пользовательских путей записаны (2026-12-07).
+- **Приёмка:** ✅ ни одного `[?]`; у каждой строки заполнены «пишет», «инвариант», «лок сейчас».
 
 ### M1 — Матрица в `docs/maps/locks.md`
 
@@ -266,6 +304,10 @@
 - **Коллизии `hashtext`** (32-битный ключ) сериализуют чужие камеры, но не ломают исключение;
   зафиксировать ограничение.
 - **Отмена и голодание** — тесты освобождения при отмене и заметка о голодании после H1.
+- **Проверки диаграмм без лока.** `UpdateDiagrams`/`UpdateDiagramTypes` читают `objects` и
+  `diagrams` для проверки регионов, но advisory-лок не берут: два конкурентных запроса (смена типа
+  родителя и перенос ребёнка) могут оба пройти проверку. Схема регион не защищает. Строка матрицы
+  M1; изменение — только если попадёт в отдельную гипотезу после утверждения.
 - **Цель 100 000 камер** — вне этого плана; полный стенд в `17-scale-bench-100k`.
 
 ## Ход работы
@@ -290,3 +332,9 @@
   глобальный ключ не конфликтует с per-object и смешанная схема без протокола не допускается.
   В методике `pg_locks` уточнены `objsubid = 1`, `granted` и фильтры по `pid`/базе, а `classid`/
   `objid` считаются в SQL. В M2 сказано, что benchmark не определяет необходимость лока.
+- **2026-12-07, M0.** План закоммичен на ветке `map-lock-audit`. Закрыты `[?]`: H5 (полный набор,
+  прямых RPC-вызовов нет), H7 (путь живой), H4/H10 (подтверждены по коду), диаграммы не пишут
+  `objects`. Проверены механизмы записи (сырой SQL, `ExecuteDelete`, каскады; ноль триггеров и
+  писателей вне `VmsMap`), транзакционные границы всех точек захвата (нарушений нет, guard в
+  `MapLocks` ещё не стоит) и частоты фоновых путей. В матрицу M1 вынесен TOCTOU проверок регионов
+  диаграмм.
