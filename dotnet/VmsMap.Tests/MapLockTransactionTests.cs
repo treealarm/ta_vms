@@ -83,6 +83,41 @@ public class MapLockTransactionTests
   }
 
   [Fact]
+  public async Task TheGlobalCameraStateKeyDoesNotConflictWithAPerObjectKey()
+  {
+    await using var race = await MapRace.OpenAsync(fresh: true);
+    if (race is null)
+      return;
+
+    // A hypothetical per-object key, as a narrowed camera-state would use. The test holds it the
+    // way a single-object writer would; the point is what it does against the real global key.
+    var perObject = $"ta_map_camera_state:{Guid.NewGuid()}";
+    var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    await using var global = await race.First.Database.BeginTransactionAsync();
+    await MapLocks.AcquireCameraStateAsync(race.First);
+
+    var single = Task.Run(async () =>
+    {
+      await using var tx = await race.Second.Database.BeginTransactionAsync();
+      await race.Second.Database.ExecuteSqlInterpolatedAsync(
+        $"SELECT pg_advisory_xact_lock(hashtext({perObject}));");
+      held.TrySetResult();
+      await release.Task;
+      await tx.RollbackAsync();
+    });
+
+    // If the two keys conflicted, this would hang until the command timeout and the test would fail.
+    await held.Task.WaitAsync(Timeout);
+    Assert.Equal(1, await race.AdvisoryLocksAsync(MapLocks.CameraState, granted: true));
+    Assert.Equal(1, await race.AdvisoryLocksAsync(perObject, granted: true));
+
+    release.TrySetResult();
+    await single.WaitAsync(Timeout);
+  }
+
+  [Fact]
   public async Task ACancelledAcquisitionTakesNoLock()
   {
     await using var race = await MapRace.OpenAsync(fresh: true);

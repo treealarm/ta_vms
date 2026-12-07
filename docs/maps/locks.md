@@ -52,6 +52,29 @@ acquired through `MapLocks` only, and a caller that joins an outer transaction m
 again — it is the same lock. `MapLocks` refuses to take a key when no transaction is open: an
 advisory transaction lock taken outside one is released by its own statement and protects nothing.
 
+## Why the keys are not finer
+
+A per-object `camera-state` would let independent objects stop waiting for each other. The writers
+that hold it include the batch paths: `RemoveSubtreeAsync` computes the subtree plus the replicas it
+owns, `AcknowledgeSubtreeAlarms` walks a subtree, and the device diagram lifecycle touches a
+device's node, its parts and their replicas. In each, the set of objects is known only after a read,
+and that read itself has to be serialised with the writers that can add to the set — that is what
+the lock is for. Acquiring a per-object set "ahead" is therefore not possible without a second read
+and a re-check, or a shared/exclusive gate over a dynamic set; both are more machinery than one key.
+
+A mixed scheme does not help: advisory keys on different names do not conflict, so a batch path
+holding the global key and a single-object path holding `ta_map_camera_state:{objectId}` exclude
+nothing (`MapLockTransactionTests.TheGlobalCameraStateKeyDoesNotConflictWithAPerObjectKey`). The
+global key therefore stays for every writer, not only for the batch ones.
+
+`alarm` and `hierarchy` have the same shape. The alarm aggregation is over the ancestors' closure,
+which is a read of the tree; a cycle is a property of the whole tree. Both are event- or
+configuration-rate paths, not per-camera hot paths, so one key is affordable. `device-diagram` is
+device-scoped and stays: under the global `camera-state` it is redundant as a second guard, but it
+is the key that would carry the device's exclusion if `camera-state` were ever narrowed, and it
+costs one round trip per diagram change. The decision reopens with a concrete protocol, not by
+adding half of one.
+
 ## The operations
 
 `Read set` and `Write set` name the tables, not every column. `Database protection` says what the
