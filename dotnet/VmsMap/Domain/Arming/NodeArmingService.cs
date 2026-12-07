@@ -313,7 +313,17 @@ namespace VmsMap.Domain.Arming
       var restoreMode = current.RestoreMode ?? ArmMode.Inherit;
 
       await using var tx = await BeginTransactionAsync(ct);
-      await _objectSettings.SetArmingAsync(node.CanonicalId, restoreMode, null, null, ct);
+
+      // The read above is only the candidate. The write is conditional on the row still being the
+      // one that was read: an operator who extended or changed the exclusion in between owns the
+      // decision, and the expiry must not overwrite it with the mode it was about to restore.
+      if (!await TryExpireDeviceAsync(node.CanonicalId, current, restoreMode, ct))
+      {
+        if (tx is not null)
+          await tx.CommitAsync(ct);
+        return false;
+      }
+
       await WriteJournalAsync(
         node.CanonicalId, SystemActor, restoreMode, until, expired: true, ct);
       if (tx is not null)
@@ -323,6 +333,37 @@ namespace VmsMap.Domain.Arming
       _logger.LogInformation(
         "Bypass of '{ObjectId}' expired: restored '{Mode}'", node.CanonicalId, restoreMode);
       return true;
+    }
+
+    /// <summary>
+    /// Clears the bypass only if the row still carries the values the expiry read. False means the
+    /// operator changed the row first; the expiry then has nothing to restore. On the in-memory
+    /// provider the tests use there is no conditional update, and the old write is the answer.
+    /// </summary>
+    private async Task<bool> TryExpireDeviceAsync(
+      string objectId, DeviceObjectSettings current, string restoreMode, CancellationToken ct)
+    {
+      if (!_db.Database.IsRelational())
+      {
+        await _objectSettings.SetArmingAsync(objectId, restoreMode, null, null, ct);
+        return true;
+      }
+
+      var guid = Utils.ConvertObjectIdToGuid(objectId)!.Value;
+      var query = _db.DeviceObjectSettings.Where(row =>
+        row.object_id == guid
+        && row.arm_mode == ArmMode.Disarmed
+        && row.bypass_until == current.BypassUntil);
+      query = current.RestoreMode is null
+        ? query.Where(row => row.restore_mode == null)
+        : query.Where(row => row.restore_mode == current.RestoreMode);
+
+      return await query.ExecuteUpdateAsync(
+        setters => setters
+          .SetProperty(row => row.arm_mode, restoreMode)
+          .SetProperty(row => row.bypass_until, (DateTime?)null)
+          .SetProperty(row => row.restore_mode, (string?)null),
+        ct) == 1;
     }
 
     private async Task<bool> ExpireContainerAsync(Node node, DateTime now, CancellationToken ct)
@@ -341,9 +382,15 @@ namespace VmsMap.Domain.Arming
 
       await using var tx = await BeginTransactionAsync(ct);
 
-      // The row definitely leaves its bypassed state, so the subscribers must re-derive the
-      // devices under this node: an open contact has to alarm as soon as the exclusion ends.
-      await WriteArmingAsync(guid, value, null, null, ct);
+      // As on the device path, the row has to still be the one that was read: an operator's newer
+      // decision is not something the expiry may overwrite.
+      if (!await TryExpireArmingAsync(guid, stored, value, ct))
+      {
+        if (tx is not null)
+          await tx.CommitAsync(ct);
+        return false;
+      }
+
       await WriteJournalAsync(
         node.CanonicalId, SystemActor, restoreMode, until, expired: true, ct);
       _db.MapOutbox.Add(new DBMapOutbox
@@ -354,12 +401,47 @@ namespace VmsMap.Domain.Arming
       });
       await _db.SaveChangesAsync(ct);
 
+      // The row left its bypassed state, so the subscribers must re-derive the devices under this
+      // node: an open contact has to alarm as soon as the exclusion ends.
       if (tx is not null)
         await tx.CommitAsync(ct);
 
       _logger.LogInformation(
         "Bypass of '{ObjectId}' expired: restored '{Mode}'", node.CanonicalId, restoreMode);
       return true;
+    }
+
+    /// <summary>
+    /// Restores the own mode only if the row still carries the values the expiry read; false means
+    /// the operator changed it first. `inherit` is the absence of the row, so it is a conditional
+    /// delete on the same terms.
+    /// </summary>
+    private async Task<bool> TryExpireArmingAsync(
+      Guid guid, ContainerArmingRow stored, bool? value, CancellationToken ct)
+    {
+      if (!_db.Database.IsRelational())
+      {
+        await WriteArmingAsync(guid, value, null, null, ct);
+        return true;
+      }
+
+      var query = _db.ObjectArming.Where(row =>
+        row.object_id == guid
+        && row.armed == stored.Armed
+        && row.bypass_until == stored.BypassUntil);
+      query = stored.RestoreMode is null
+        ? query.Where(row => row.restore_mode == null)
+        : query.Where(row => row.restore_mode == stored.RestoreMode);
+
+      if (value is null)
+        return await query.ExecuteDeleteAsync(ct) == 1;
+
+      return await query.ExecuteUpdateAsync(
+        setters => setters
+          .SetProperty(row => row.armed, value.Value)
+          .SetProperty(row => row.bypass_until, (DateTime?)null)
+          .SetProperty(row => row.restore_mode, (string?)null),
+        ct) == 1;
     }
 
     private Task WriteJournalAsync(
