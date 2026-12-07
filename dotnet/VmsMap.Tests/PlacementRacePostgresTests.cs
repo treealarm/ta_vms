@@ -122,13 +122,15 @@ public class PlacementRacePostgresTests
 
     var ownerPicture = await race.First.CameraPlacements.AsNoTracking()
       .SingleAsync(p => p.camera_id == TestCameras.One);
+    var canonicalId = CameraObjectId.For(TestCameras.One);
+    var canonicalGuid = Guid.Parse(canonicalId);
     var secondPid = await race.BackendPidAsync(race.Second);
 
     race.StopAfter("replica-read", sql =>
       sql.Contains("owner_id IS NOT NULL", StringComparison.OrdinalIgnoreCase));
 
     var removal = Task.Run(() => first.RemoveSubtreeAsync(
-      [CameraObjectId.For(TestCameras.One)], CancellationToken.None));
+      [canonicalId], CancellationToken.None));
     await race.ReachedAsync("replica-read");
 
     // The administrator places the camera on another canvas while its canonical node is being
@@ -144,16 +146,22 @@ public class PlacementRacePostgresTests
     Assert.True(await removal.WaitAsync(Timeout) > 0);
     await picture.WaitAsync(Timeout);
 
-    // The picture the removal saw is gone with its owner; the one created afterwards has an owner
-    // in the tree, because the placement put the canonical node back before it named it.
+    // The picture the removal saw is gone with its owner; the one created afterwards names that
+    // owner and no other, and the placement put the canonical node back before naming it.
     Assert.False(await race.First.Markers.AsNoTracking()
       .AnyAsync(m => m.id == ownerPicture.object_id));
+    var created = await race.First.CameraPlacements.AsNoTracking()
+      .SingleAsync(p => p.camera_id == TestCameras.One && p.object_id != ownerPicture.object_id);
+    var pictureMarker = await race.First.Markers.AsNoTracking()
+      .SingleAsync(m => m.id == created.object_id);
+    Assert.Equal(canonicalGuid, pictureMarker.owner_id);
+    Assert.True(await race.First.Markers.AsNoTracking().AnyAsync(m => m.id == canonicalGuid));
+
+    // And every owner in the tree is a node that exists: the invariant the race would have broken.
     var markers = await race.First.Markers.AsNoTracking()
       .Select(m => new { m.id, m.owner_id })
       .ToListAsync();
     var ids = markers.Select(m => m.id).ToHashSet();
     Assert.DoesNotContain(markers, m => m.owner_id is { } owner && !ids.Contains(owner));
-    Assert.True(await race.First.CameraPlacements.AsNoTracking()
-      .AnyAsync(p => p.camera_id == TestCameras.One && p.object_id != ownerPicture.object_id));
   }
 }
