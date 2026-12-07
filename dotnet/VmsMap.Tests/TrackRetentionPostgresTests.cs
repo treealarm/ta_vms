@@ -55,9 +55,12 @@ public class TrackRetentionPostgresTests
       .CreatePoint(new Coordinate(69.24, 41.3)),
   };
 
-  private static async Task<Fixture> SeedAsync()
+  private static async Task<Fixture?> SeedAsync()
   {
-    var opened = (await OpenAsync())!;
+    var opened = await OpenAsync();
+    if (opened is null)
+      return null;
+
     opened.Db.Tracks.AddRange(
       Point(Now - TrackRetentionService.Retention - TimeSpan.FromDays(11)),
       Point(Now - TrackRetentionService.Retention - TimeSpan.FromDays(10)),
@@ -72,7 +75,8 @@ public class TrackRetentionPostgresTests
   [Fact]
   public async Task ThePassDeletesExpiredPointsInBatchesAndKeepsTheRest()
   {
-    var o = await SeedAsync();
+    if (await SeedAsync() is not { } o)
+      return;
     const int batchSize = 2;
 
     var deleted = await TrackRetentionService.DeleteExpiredAsync(

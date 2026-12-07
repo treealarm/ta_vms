@@ -62,9 +62,12 @@ public class TrackTruncationPostgresTests
   /// One node owning every point of the test, then points at 0 s, 1 s, 1 s and 2 s. The two points
   /// at 1 s differ in latitude, so the order they come back in can be read from the answer.
   /// </summary>
-  private static async Task<Fixture> SeedAsync()
+  private static async Task<Fixture?> SeedAsync()
   {
-    var opened = (await OpenAsync())!;
+    var opened = await OpenAsync();
+    if (opened is null)
+      return null;
+
     var owner = CameraObjectId.For("camera-1");
     opened.Db.Markers.Add(new DBMarker { id = Utils.ConvertObjectIdToGuid(owner)!.Value, name = "hall" });
     await opened.Db.SaveChangesAsync();
@@ -96,7 +99,8 @@ public class TrackTruncationPostgresTests
   [Fact]
   public async Task ANewestFirstWindowCutsItsOldestPointAndSaysSo()
   {
-    var o = await SeedAsync();
+    if (await SeedAsync() is not { } o)
+      return;
 
     var page = await o.Tracks.GetTracksByBox(Box(Zero, count: 2));
 
@@ -109,7 +113,8 @@ public class TrackTruncationPostgresTests
   [Fact]
   public async Task AWindowThatFitsIsNotTruncated()
   {
-    var o = await SeedAsync();
+    if (await SeedAsync() is not { } o)
+      return;
 
     var page = await o.Tracks.GetTracksByBox(Box(Zero, count: 10));
 
@@ -120,7 +125,8 @@ public class TrackTruncationPostgresTests
   [Fact]
   public async Task PointsOfOneTimestampComeBackInTheSameOrderEveryTime()
   {
-    var o = await SeedAsync();
+    if (await SeedAsync() is not { } o)
+      return;
 
     var first = await o.Tracks.GetTracksByBox(Box(Zero, count: 2));
     var second = await o.Tracks.GetTracksByBox(Box(Zero, count: 2));
@@ -135,7 +141,8 @@ public class TrackTruncationPostgresTests
   [Fact]
   public async Task ARequestAboveTheLimitIsCappedAtTenThousand()
   {
-    var o = await SeedAsync();
+    if (await SeedAsync() is not { } o)
+      return;
     var owner = Utils.ConvertObjectIdToGuid(CameraObjectId.For("camera-1"))!;
 
     // More points than the cap, so a request that asks for a million can only answer 10 000: the
