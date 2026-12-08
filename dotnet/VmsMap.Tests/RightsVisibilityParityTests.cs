@@ -20,6 +20,11 @@ public class RightsVisibilityParityTests
   private const string PlanName = "plan";
   private const string OtherPlanName = "other-plan";
   private const string PlainChildName = "rack";
+  private const string PanelName = "panel";
+  private const string ZoneName = "zone";
+  private const string PanelSource = "bacnet";
+  private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
+  private const string ZoneToken = "1";
   private const string AliceName = "alice";
   private const string BobName = "bob";
   private const string AnyUserName = "anyone";
@@ -64,6 +69,31 @@ public class RightsVisibilityParityTests
 
   private static CallerContext Caller(string? user = null, params string[] roles) =>
     new(user, roles, Unrestricted: false);
+
+  /// <summary>A panel at the root with one zone, with the device_node rows that make them a family.</summary>
+  private static async Task<(BaseMarkerDTO Panel, BaseMarkerDTO Zone)> PanelAsync(Services s)
+  {
+    var panel = await Node(s.Map, PanelName);
+    var zone = await Node(s.Map, ZoneName, panel.id);
+    await s.Db.DeviceNodes.AddRangeAsync(
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(panel.id!),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.DevicePart,
+      },
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(zone.id!),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.ZonePart,
+        part_token = ZoneToken,
+      });
+    await s.Db.SaveChangesAsync();
+    return (panel, zone);
+  }
 
   /// <summary>
   /// The scope resolved against every node: the set of ids a journal query would let through.
@@ -194,6 +224,47 @@ public class RightsVisibilityParityTests
     Assert.Contains(camera.id!, visible);
     Assert.Contains(part.id!, visible);
     Assert.DoesNotContain(plainChild.id!, visible);
+  }
+
+  [Fact]
+  public async Task AGeoPictureAnchorsTheWholePanelFamily()
+  {
+    var s = Create();
+    var plan = await Node(s.Map, PlanName);
+    var (panel, zone) = await PanelAsync(s);
+    var picture = await Node(s.Map, PanelName, plan.id, ownerId: panel.id);
+    s.Db.GeoObjects.Add(new DBGeoObject
+    {
+      id = Guid.Parse(picture.id!),
+      figure = new NetTopologySuite.Geometries.Point(0, 0),
+    });
+    await s.Db.SaveChangesAsync();
+    // A grant on the plan where the panel is drawn reaches the canonical panel and its zone:
+    // a panel has no reference placement, so any picture with geometry is the anchor.
+    await Grant(s.Db, plan, OperatorsRole, RightActions.View);
+
+    var visible = await AssertParity(s, Caller(null, OperatorsRole));
+
+    Assert.Contains(picture.id!, visible);
+    Assert.Contains(panel.id!, visible);
+    Assert.Contains(zone.id!, visible);
+  }
+
+  [Fact]
+  public async Task ADiagramPictureOfAPanelAnchorsNothing()
+  {
+    var s = Create();
+    var plan = await Node(s.Map, PlanName);
+    var (panel, zone) = await PanelAsync(s);
+    // The same picture without geometry: a drawing on a diagram names no place.
+    var picture = await Node(s.Map, PanelName, plan.id, ownerId: panel.id);
+    await Grant(s.Db, plan, OperatorsRole, RightActions.View);
+
+    var visible = await AssertParity(s, Caller(null, OperatorsRole));
+
+    Assert.Contains(picture.id!, visible);
+    Assert.DoesNotContain(panel.id!, visible);
+    Assert.DoesNotContain(zone.id!, visible);
   }
 
   [Fact]

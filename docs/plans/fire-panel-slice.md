@@ -59,6 +59,14 @@
   `DeviceEventSubscriber`, `AlarmStore` не изменили поведения — 725 Postgres-тестов VmsMap это
   подтверждают. Найдено и исправлено при ревью: `BacnetSnapshotPublisher.StopAsync` теперь
   досылает очередь вместо мгновенной отмены.
+- ☑ Второе ревью (2026-12-08). Исправлено четыре замечания и одна находка живого стенда:
+  `GetVisibleNodesAsync` получил якоря панели на её гео-реплики (журнал и `AllowedAsync` снова
+  согласованы), `ContextScopeQuery.ResolveAsync` требует `geo_objects` так же, как SQL-ветка,
+  publisher сообщает о потерянном снимке через `itemDropped` (при `DropWrite` `TryWrite` всегда
+  `true`), пустой `objectList` или `Present_Value` — неудачный проход, а не полный снимок;
+  адрес панели резолвит имя хоста и берёт порт из конфигурации (третий аргумент
+  `BacnetAddress` — номер сети, не порт). `VmsMap.Tests` — 729 зелёных на Postgres,
+  `VmsBacnet.Tests` — 21; стенд `all` зелёный заново.
 
 ## Решения
 

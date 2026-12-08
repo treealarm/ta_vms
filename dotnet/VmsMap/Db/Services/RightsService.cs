@@ -509,8 +509,9 @@ namespace VmsMap.Db
 
       // A device node stands under its server, where a right granted on the space it is drawn in
       // cannot reach it. Its reference replica stands in that space, so the device is visible
-      // when the replica is. The anchor is one hop: the device node itself, never its children,
-      // and it is judged by the plain rule above, never by another anchor.
+      // when the replica is. The anchor is one hop: a node is set visible, never its children,
+      // and it is judged by the plain rule above, never by another anchor. A panel has no
+      // reference placement; any picture of it with geometry anchors it and its zones.
       foreach (var anchor in tree.Anchors)
       {
         if (visible[anchor.ReferenceIndex])
@@ -603,19 +604,40 @@ namespace VmsMap.Db
         }
       }
 
-      var anchors = await (from device in _db.DeviceNodes.AsNoTracking()
+      var anchors = new List<(Guid Node, Guid Reference)>();
+
+      var cameras = await (from device in _db.DeviceNodes.AsNoTracking()
                            join placement in _db.CameraPlacements.AsNoTracking()
                              on device.source_id equals placement.camera_id
                            where placement.is_reference
                            select new { device.object_id, reference_id = placement.object_id })
         .ToListAsync(ct);
+      anchors.AddRange(cameras.Select(row => (row.object_id, row.reference_id)));
+
+      // A panel has no reference placement, so any picture of it that carries geometry anchors
+      // the whole family: the canonical node and each zone. A diagram picture names no place and
+      // is not an anchor. The member join mirrors AllowedAsync, which decides every node of the
+      // family by the same replicas.
+      var panels = await (from device in _db.DeviceNodes.AsNoTracking()
+                          where device.source_kind != DeviceObjectId.CameraSource
+                                && device.part_kind == DeviceObjectId.DevicePart
+                          join replica in _db.Markers.AsNoTracking()
+                            on device.object_id equals replica.owner_id
+                          join geo in _db.GeoObjects.AsNoTracking()
+                            on replica.id equals geo.id
+                          join member in _db.DeviceNodes.AsNoTracking()
+                            on new { device.source_kind, device.source_id }
+                            equals new { member.source_kind, member.source_id }
+                          select new { member.object_id, reference_id = replica.id })
+        .ToListAsync(ct);
+      anchors.AddRange(panels.Select(row => (row.object_id, row.reference_id)));
 
       var anchorArray = new DeviceAnchor[anchors.Count];
       var anchorCount = 0;
-      foreach (var anchor in anchors)
+      foreach (var (node, reference) in anchors)
       {
-        if (index.TryGetValue(anchor.object_id, out var deviceIndex)
-          && index.TryGetValue(anchor.reference_id, out var referenceIndex))
+        if (index.TryGetValue(node, out var deviceIndex)
+          && index.TryGetValue(reference, out var referenceIndex))
         {
           anchorArray[anchorCount++] = new DeviceAnchor(deviceIndex, referenceIndex);
         }

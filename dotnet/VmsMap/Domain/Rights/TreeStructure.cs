@@ -6,8 +6,9 @@ namespace VmsMap.Domain
 {
   // The shape of the tree, loaded once per process and reused by the journal's visibility pass.
   // It is the part of GetVisibleNodesAsync that does not depend on the caller: which nodes exist,
-  // parent->child and owner->replica edges, and the one-hop anchor from a device node to its
-  // camera's reference placement. Rights are not here: they are rows on nodes and are read on
+  // parent->child and owner->replica edges, and the one-hop anchors from a device node to the
+  // pictures that stand for it: a camera's reference placement, a panel's pictures with
+  // geometry. Rights are not here: they are rows on nodes and are read on
   // every request, so a revoked grant takes effect at once.
   //
   // Nodes are addressed by index. A request maps its rights rows and anchors through TryGetIndex
@@ -58,6 +59,9 @@ namespace VmsMap.Domain
 
   // A device node stands under its server, where a right on the space it is drawn in cannot reach
   // it. Its reference replica stands in that space, so the device is visible when the replica is.
-  // The anchor is one hop and never spreads to the device's children. Both are NodeIds indices.
+  // A non-camera device has no reference placement: every picture of it with geometry anchors it
+  // and each of its parts, and a diagram picture, having none, anchors nothing. The anchor is one
+  // hop and never spreads to the device's children on its own -- a part of a panel is anchored in
+  // its own row. Both are NodeIds indices.
   public readonly record struct DeviceAnchor(int DeviceIndex, int ReferenceIndex);
 }

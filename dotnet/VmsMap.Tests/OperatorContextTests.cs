@@ -254,6 +254,54 @@ public class OperatorContextTests
   }
 
   [Fact]
+  public async Task ADiagramPictureBringsNoNonCameraFamily()
+  {
+    var s = Create();
+    var canvas = await SpaceAsync(s, CanvasName);
+
+    var panel = DeviceObjectId.ForBacnetPanel(PanelSourceId);
+    var zone = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+    await s.Map.UpdateHierarchyAsync([
+      new BaseMarkerDTO { id = panel, name = PanelName },
+      new BaseMarkerDTO { id = zone, parent_id = panel, name = ZoneName },
+    ]);
+    s.Db.DeviceNodes.AddRange(
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(panel),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.DevicePart,
+      },
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(zone),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.ZonePart,
+        part_token = ZoneToken,
+      });
+
+    // A picture on a diagram draws the panel but names no place: no geo_objects row.
+    await s.Map.UpdateHierarchyAsync([
+      new BaseMarkerDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        parent_id = canvas,
+        owner_id = panel,
+        name = PanelName,
+      },
+    ]);
+    await s.Db.SaveChangesAsync();
+
+    var scope = await s.Scope.ResolveAsync(
+      Guid.Parse(canvas), includeDescendants: true, includeDevices: true, default);
+
+    Assert.DoesNotContain(Guid.Parse(panel), scope);
+    Assert.DoesNotContain(Guid.Parse(zone), scope);
+  }
+
+  [Fact]
   public async Task ANonReferencePlacementAddsNoDevice()
   {
     var s = Create();

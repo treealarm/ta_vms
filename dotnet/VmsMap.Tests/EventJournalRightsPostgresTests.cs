@@ -26,6 +26,12 @@ public class EventJournalRightsPostgresTests
   private const string HiddenName = "hidden camera";
   private const string SensorName = "sensor";
   private const string HiddenEventName = "hidden";
+  private const string PanelName = "panel";
+  private const string ZoneName = "zone";
+  private const string PictureName = "panel picture";
+  private const string PanelSource = "bacnet";
+  private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
+  private const string ZoneToken = "1";
   private const int PageSize = 2;
 
   private static CallerContext Caller(string user = AliceName) =>
@@ -318,6 +324,81 @@ public class EventJournalRightsPostgresTests
     var page = await new EventsService(db, new MapDb(db)).GetEventsPageAsync(
       new SearchEventFilterDTO { count = PageSize }, scope, default);
     Assert.DoesNotContain(page.Events, e => e.id == newEvent.ToString());
+
+    await transaction.CommitAsync();
+  }
+
+  [Fact]
+  public async Task AGeoPicturePutsTheWholePanelInAFreshExcludeScope()
+  {
+    await using var connection = await MapPostgres.OpenAsync(fresh: true);
+    if (connection is null)
+      return;
+
+    var db = connection.Db;
+    var rights = new RightsService(db);
+    await rights.SetModeAsync(RightsMode.Enforced, default);
+
+    // A granted space with nine children and two nodes nobody may see: with the picture, the
+    // panel and the zone, more than half the tree is visible, so the fresh scope is Exclude.
+    var space = await NodeAsync(db, "space");
+    for (var i = 0; i < 9; i++)
+      await NodeAsync(db, CameraName, space);
+    var hiddenSpace = await NodeAsync(db, "hidden");
+    await NodeAsync(db, HiddenName, hiddenSpace);
+    await GrantAsync(db, space, AliceName, RightActions.View);
+
+    var panel = Guid.NewGuid();
+    db.Markers.Add(new DBMarker { id = panel, name = PanelName });
+    await db.SaveChangesAsync();
+    db.DeviceNodes.Add(new DBDeviceNode
+    {
+      object_id = panel,
+      source_kind = PanelSource,
+      source_id = PanelSourceId,
+      part_kind = DeviceObjectId.DevicePart,
+    });
+    await db.SaveChangesAsync();
+
+    var zone = Guid.NewGuid();
+    db.Markers.Add(new DBMarker { id = zone, name = ZoneName, parent_id = panel });
+    await db.SaveChangesAsync();
+    db.DeviceNodes.Add(new DBDeviceNode
+    {
+      object_id = zone,
+      source_kind = PanelSource,
+      source_id = PanelSourceId,
+      part_kind = DeviceObjectId.ZonePart,
+      part_token = ZoneToken,
+    });
+    await db.SaveChangesAsync();
+
+    var picture = Guid.NewGuid();
+    db.Markers.Add(new DBMarker
+    {
+      id = picture,
+      name = PictureName,
+      parent_id = space,
+      owner_id = panel,
+    });
+    await db.SaveChangesAsync();
+    db.GeoObjects.Add(new DBGeoObject
+    {
+      id = picture,
+      figure = new NetTopologySuite.Geometries.Point(0, 0) { SRID = 4326 },
+    });
+    await db.SaveChangesAsync();
+
+    await using var transaction = await db.Database.BeginTransactionAsync(
+      IsolationLevel.RepeatableRead);
+    var scope = await rights.GetVisibleNodesAsync(Caller(), default);
+
+    // The picture is visible through its space and anchors the canonical panel and its zone, so
+    // the shorter form hides the two nodes nobody may see and nothing else.
+    Assert.Equal(NodeScopeKind.Exclude, scope.Kind);
+    Assert.Contains(hiddenSpace, scope.Ids);
+    Assert.DoesNotContain(panel, scope.Ids);
+    Assert.DoesNotContain(zone, scope.Ids);
 
     await transaction.CommitAsync();
   }

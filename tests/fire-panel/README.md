@@ -111,6 +111,10 @@ leave it unset.
 - [panels.bench.json](panels.bench.json) — the panel above, for the bench.
 - [compose.bench.yml](compose.bench.yml) — mounts the bench list over the empty one.
 
+`host` may be a DNS name the adapter can resolve: the compose adapter reaches the simulator by
+its service name. A local (F5/`dev_stack.py`) adapter runs outside that network, so its own
+`panels.json` copy names `127.0.0.1`; the BACnet/IP address itself carries an IPv4 literal.
+
 `VmsBacnet` also needs `BACNET_SRV_PORT`, `BACNET_POLL_INTERVAL_SECONDS`, `PUBSUB_NAME` and
 `APP_ID`; it refuses to start without them.
 

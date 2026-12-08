@@ -16,4 +16,8 @@
     <ProjectReference Include="..\VmsLog\VmsLog.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="VmsBacnet.Tests" />
+  </ItemGroup>
+
 </Project>

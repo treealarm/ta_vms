@@ -182,10 +182,12 @@ namespace VmsMap.Domain.Context
         }
 
         // A non-camera device is brought in by any of its geographic replicas standing in the
-        // area: the panel has no reference placement, and a diagram picture is not a place.
-        var owners = await _db.Markers.AsNoTracking()
-          .Where(m => area.Contains(m.id) && m.owner_id != null)
-          .Select(m => m.owner_id!.Value)
+        // area: the panel has no reference placement, and a diagram picture is not a place. The
+        // geo_objects join is what the SQL branch uses for the same rule.
+        var owners = await (from m in _db.Markers.AsNoTracking()
+                            join g in _db.GeoObjects.AsNoTracking() on m.id equals g.id
+                            where area.Contains(m.id) && m.owner_id != null
+                            select m.owner_id!.Value)
           .Distinct()
           .ToListAsync(ct);
         if (owners.Count > 0)
