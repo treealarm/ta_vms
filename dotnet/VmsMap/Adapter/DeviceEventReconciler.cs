@@ -305,6 +305,27 @@ namespace VmsMap.Adapter
         .Select(p => (Kind: p.Kind!, Token: p.Token!, Name: p.Name))
         .ToList();
 
+      // The panel's own cursor orders the whole snapshot: an older one must not rename anything,
+      // add a zone to the manifest, or flip the connection state. The check runs before
+      // EnsureDeviceAsync for exactly that reason; the per-zone cursors below stay as a second
+      // guard.
+      var lastPanel = await _db.DeviceNodes.AsNoTracking()
+        .Where(n => n.source_kind == DeviceObjectId.BacnetSource
+                    && n.source_id == panelId
+                    && n.part_kind == DeviceObjectId.DevicePart)
+        .Select(n => new { n.last_epoch, n.last_seq, n.last_observed_at })
+        .FirstOrDefaultAsync(ct);
+      if (lastPanel is not null
+          && !DeviceCursor.Accept(
+            lastPanel.last_epoch, lastPanel.last_seq, lastPanel.last_observed_at,
+            message.Epoch, seq: null, message.ObservedAt))
+      {
+        _logger.LogDebug(
+          "Dropped a stale BACnet snapshot for panel {PanelId} observed at {ObservedAt}",
+          panelId, message.ObservedAt);
+        return;
+      }
+
       if (message.Reachable)
       {
         await _nodes.EnsureDeviceAsync(
@@ -342,6 +363,10 @@ namespace VmsMap.Adapter
             ct);
           if (changed)
             await WriteConnectionEventAsync(panelRow, "offline", message, ct);
+
+          // The outage is a statement about the panel, so it orders future snapshots like any
+          // other: a late online sweep must not undo it.
+          AdvanceCursor(panelRow, message);
         }
 
         await _db.SaveChangesAsync(ct);
@@ -361,6 +386,8 @@ namespace VmsMap.Adapter
           ct);
         if (changed)
           await WriteConnectionEventAsync(panelRow, "online", message, ct);
+
+        AdvanceCursor(panelRow, message);
       }
 
       var absent = new List<Guid>();
