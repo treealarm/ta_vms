@@ -1531,7 +1531,10 @@
       "moveToFind": "Найти пространство или контейнер",
       "moveToNothing": "Ничего не найдено",
       "nodeInTree": "Узел в дереве",
-      "cameraSettings": "Настройки камеры"
+      "cameraSettings": "Настройки камеры",
+      "searchNodes": "Поиск по дереву…",
+      "searchNone": "Ничего не найдено",
+      "searching": "Поиск…"
     },
     "dictionaries": {
       "title": "Справочники",
@@ -1558,6 +1561,7 @@
         "diagram": "Диаграмма",
         "landmark": "Ориентир",
         "camera": "Камера",
+        "device": "Устройство",
         "part": "Часть",
         "figure": "Фигура",
         "object": "Объект"

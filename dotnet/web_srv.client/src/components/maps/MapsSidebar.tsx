@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Box, Chip, IconButton, List, ListItemButton, ListItemText, Stack, Tab, Tabs, Tooltip, Typography,
+  Box, Chip, IconButton, InputAdornment, List, ListItemButton, ListItemText, Stack, Tab, Tabs,
+  TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import PlaceIcon from '@mui/icons-material/Place'
+import SearchIcon from '@mui/icons-material/Search'
 import DashboardCustomizeIcon from '@mui/icons-material/DashboardCustomize'
 import { useTranslation } from 'react-i18next'
 import { listControlObjects } from '../../api/controlApi'
+import { mapApi } from '../../api/mapApi'
 import type { ControlObjectDto, SpaceDto } from '../../dto/dtos'
 import type { MapMarker } from '../../dto/mapDtos'
 import { useAppDispatch, useAppSelector } from '../../store'
@@ -386,6 +389,45 @@ function NodesTree({ markers, space, onOpenSpace, revealed }: {
   const childrenByParent = useAppSelector((s) => s.objects.childrenByParent)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
+  // A panel, like a camera, is a branch of its own and is not drawn in any space yet: the tab
+  // lists only this space's children, so the node is found by searching the logical tree and
+  // dragged onto the canvas from the result.
+  const [query, setQuery] = useState('')
+  const [found, setFound] = useState<MapMarker[] | null>(null)
+  const [searching, setSearching] = useState(false)
+
+  useEffect(() => {
+    const text = query.trim()
+    if (text.length < 2) {
+      setFound(null)
+      setSearching(false)
+      return
+    }
+
+    setSearching(true)
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const answer = await mapApi.searchDeviceNodes(text)
+          const here = new Set(markers.map((marker) => marker.id))
+          if (!cancelled) {
+            setFound((answer.markers ?? []).filter((marker) =>
+              (marker.nodeKind === 'device' || marker.nodeKind === 'camera')
+              && marker.id !== space.id
+              && !here.has(marker.id)))
+          }
+        } catch {
+          if (!cancelled) setFound([])
+        } finally {
+          if (!cancelled) setSearching(false)
+        }
+      })()
+    }, 300)
+
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [query, markers, space.id])
+
   // The space's own page is what the tree grows from; a row's page is read when it is opened.
   useEffect(() => {
     if (space.id && !childrenByParent[space.id]?.loaded) {
@@ -502,6 +544,52 @@ function NodesTree({ markers, space, onOpenSpace, revealed }: {
           </span>
         </Tooltip>
       </Stack>
+      <Box sx={{ px: 1.5, pb: 0.5 }}>
+        <TextField
+          size="small"
+          fullWidth
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={t('maps.editor.searchNodes')}
+          InputProps={{
+            startAdornment: (
+              <InputAdornment position="start">
+                <SearchIcon fontSize="small" />
+              </InputAdornment>
+            ),
+          }}
+        />
+      </Box>
+      {found !== null ? (
+        <List dense disablePadding>
+          {found.map((marker) => (
+            <ListItemButton
+              key={marker.id}
+              draggable
+              onDragStart={(event) => {
+                event.dataTransfer.setData(NODE_DRAG_TYPE, marker.id)
+                event.dataTransfer.effectAllowed = 'copy'
+              }}
+              onClick={() => setSelection({ kind: 'node', id: marker.id })}
+              sx={{ cursor: 'grab', pl: 0.5 }}
+            >
+              <Box sx={{ width: 24, flexShrink: 0 }} />
+              <KindIcon kind={marker.nodeKind} />
+              <ListItemText
+                primary={marker.name || marker.id}
+                primaryTypographyProps={{ noWrap: true, variant: 'body2', title: marker.name || marker.id }}
+                secondary={t(`maps.node.kind.${marker.nodeKind ?? 'object'}`)}
+                secondaryTypographyProps={{ variant: 'caption' }}
+              />
+            </ListItemButton>
+          ))}
+          {found.length === 0 && (
+            <Typography variant="body2" color="text.secondary" sx={{ p: 1.5 }}>
+              {searching ? t('maps.editor.searching') : t('maps.editor.searchNone')}
+            </Typography>
+          )}
+        </List>
+      ) : (
       <List dense disablePadding>
         {rows.map(({ marker, depth }) => {
           const open = expanded.has(marker.id)
@@ -579,6 +667,7 @@ function NodesTree({ markers, space, onOpenSpace, revealed }: {
           <Typography variant="body2" color="text.secondary" sx={{ p: 1.5 }}>{t('maps.editor.noNodes')}</Typography>
         )}
       </List>
+      )}
     </>
   )
 }

@@ -1517,7 +1517,10 @@
       "moveToFind": "Find a space or container",
       "moveToNothing": "Nothing matches",
       "nodeInTree": "Node in the tree",
-      "cameraSettings": "Camera settings"
+      "cameraSettings": "Camera settings",
+      "searchNodes": "Search the tree…",
+      "searchNone": "Nothing found",
+      "searching": "Searching…"
     },
     "dictionaries": {
       "title": "Dictionaries",
@@ -1544,6 +1547,7 @@
         "diagram": "Diagram",
         "landmark": "Landmark",
         "camera": "Camera",
+        "device": "Device",
         "part": "Part",
         "figure": "Figure",
         "object": "Object"

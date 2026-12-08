@@ -1510,7 +1510,10 @@
       "moveToFind": "查找空间或容器",
       "moveToNothing": "无匹配项",
       "nodeInTree": "树中的节点",
-      "cameraSettings": "摄像机设置"
+      "cameraSettings": "摄像机设置",
+      "searchNodes": "搜索树…",
+      "searchNone": "未找到",
+      "searching": "搜索中…"
     },
     "dictionaries": {
       "title": "字典",
@@ -1537,6 +1540,7 @@
         "diagram": "图",
         "landmark": "标志点",
         "camera": "摄像机",
+        "device": "设备",
         "part": "部件",
         "figure": "图形",
         "object": "对象"

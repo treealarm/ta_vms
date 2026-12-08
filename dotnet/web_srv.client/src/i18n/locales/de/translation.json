@@ -1517,7 +1517,10 @@
       "moveToFind": "Bereich oder Container suchen",
       "moveToNothing": "Keine Treffer",
       "nodeInTree": "Knoten im Baum",
-      "cameraSettings": "Kameraeinstellungen"
+      "cameraSettings": "Kameraeinstellungen",
+      "searchNodes": "Baum durchsuchen…",
+      "searchNone": "Nichts gefunden",
+      "searching": "Suche…"
     },
     "dictionaries": {
       "title": "Wörterbücher",
@@ -1544,6 +1547,7 @@
         "diagram": "Diagramm",
         "landmark": "Orientierungspunkt",
         "camera": "Kamera",
+        "device": "Gerät",
         "part": "Teil",
         "figure": "Figur",
         "object": "Objekt"
