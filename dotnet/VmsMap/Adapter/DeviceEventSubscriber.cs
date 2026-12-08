@@ -67,7 +67,13 @@ namespace VmsMap.Adapter
       if (evt is null || string.IsNullOrWhiteSpace(evt.SourceId) || string.IsNullOrWhiteSpace(evt.Token))
         return TopicResponseAction.Drop;
 
-      // A device that emitted an event is on the network: positive evidence for presence, never a
+      // The event stream is the camera adapter's: a BACnet panel publishes snapshots only. Presence
+      // is a camera fact, and EnsureAsync reads VmsCfg, so a non-camera event must not reach either.
+      var sourceKind = evt.SourceKind ?? DeviceObjectId.CameraSource;
+      if (!string.Equals(sourceKind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
+        return TopicResponseAction.Drop;
+
+      // A camera that emitted an event is on the network: positive evidence for presence, never a
       // negative one. The evaluation re-reads the video state and asks ONVIF where it matters.
       _presence.Enqueue(evt.SourceId);
 
@@ -77,7 +83,7 @@ namespace VmsMap.Adapter
         var nodes = scope.ServiceProvider.GetRequiredService<DeviceNodeService>();
 
         var objectId = await nodes.EnsureAsync(
-          evt.SourceKind ?? DeviceObjectId.CameraSource,
+          sourceKind,
           evt.SourceId!,
           evt.PartKind ?? string.Empty,
           evt.Token!,
@@ -111,9 +117,14 @@ namespace VmsMap.Adapter
       if (snapshot is null || string.IsNullOrWhiteSpace(snapshot.SourceId))
         return TopicResponseAction.Drop;
 
+      var sourceKind = snapshot.SourceKind ?? DeviceObjectId.CameraSource;
+      var isCamera = string.Equals(
+        sourceKind, DeviceObjectId.CameraSource, StringComparison.Ordinal);
+
       // A camera that answered the sweep is present. An unanswered one says nothing: unreachable is
-      // not absent, and it is not a reason to re-evaluate presence either.
-      if (snapshot.Reachable)
+      // not absent, and it is not a reason to re-evaluate presence either. A BACnet panel has no
+      // camera video state to evaluate.
+      if (snapshot.Reachable && isCamera)
         _presence.Enqueue(snapshot.SourceId);
 
       try
@@ -124,12 +135,13 @@ namespace VmsMap.Adapter
 
         // After the device, in the same order the plan fixes: the model was stored, the parts were
         // brought into the tree, and only then are the replicas in a diagram the administrator
-        // placed brought in line with them. A device with no diagram costs one query here.
-        if (snapshot.Reachable)
+        // placed brought in line with them. Diagrams are a camera feature; a device with no
+        // diagram costs one query here.
+        if (snapshot.Reachable && isCamera)
         {
           var diagrams = scope.ServiceProvider.GetRequiredService<IDeviceDiagramService>();
           await diagrams.ReconcileDeviceAsync(
-            snapshot.SourceKind ?? DeviceObjectId.CameraSource,
+            sourceKind,
             snapshot.SourceId!,
             IDeviceDiagramService.DefaultSlot,
             ct);

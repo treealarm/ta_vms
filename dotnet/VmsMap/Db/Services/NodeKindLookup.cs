@@ -52,8 +52,9 @@ namespace VmsMap.Db
         .ToListAsync(ct))
         kinds[id] = NodeKind.Figure;
 
-      // A device node is the camera when its row is the device itself; any other row of the same
-      // registry is one of its parts. A picture created for a placement is the camera too.
+      // A device node is the camera when its row is the camera itself, and a device for any other
+      // source kind; any row with a part kind is one of that device's parts. A picture created for
+      // a placement inherits its owner's kind below.
       foreach (var id in await db.DeviceNodes.AsNoTracking()
         .Where(n => allGuids.Contains(n.object_id)
                     && n.source_kind == DeviceObjectId.CameraSource
@@ -64,8 +65,15 @@ namespace VmsMap.Db
 
       foreach (var id in await db.DeviceNodes.AsNoTracking()
         .Where(n => allGuids.Contains(n.object_id)
-                    && !(n.source_kind == DeviceObjectId.CameraSource
-                         && n.part_kind == DeviceObjectId.DevicePart))
+                    && n.source_kind != DeviceObjectId.CameraSource
+                    && n.part_kind == DeviceObjectId.DevicePart)
+        .Select(n => n.object_id)
+        .ToListAsync(ct))
+        kinds[id] = NodeKind.Device;
+
+      foreach (var id in await db.DeviceNodes.AsNoTracking()
+        .Where(n => allGuids.Contains(n.object_id)
+                    && n.part_kind != DeviceObjectId.DevicePart)
         .Select(n => n.object_id)
         .ToListAsync(ct))
         kinds[id] = NodeKind.Part;

@@ -97,10 +97,13 @@ namespace VmsMap.Db
       var anchors = await ReferenceAnchorsAsync(original.Keys.ToHashSet(), ct);
       if (anchors.Count > 0)
       {
-        var anchorAllowed = await WalkAsync(anchors.Values.ToHashSet(), action, subjects, mode, ct);
-        foreach (var (node, anchor) in anchors)
+        var anchorIds = anchors.Values.SelectMany(list => list).ToHashSet();
+        var anchorAllowed = await WalkAsync(anchorIds, action, subjects, mode, ct);
+        foreach (var (node, list) in anchors)
         {
-          if (anchorAllowed.Contains(anchor))
+          // Any geographic replica the caller may see opens the device: a panel drawn on two plans
+          // is the same device on both, and access to one of them is access to all of it.
+          if (list.Any(anchorAllowed.Contains))
             result.Add(original[node]);
         }
       }
@@ -109,20 +112,52 @@ namespace VmsMap.Db
     }
 
     /// <summary>
-    /// The reference replica of every requested device node: the node whose space a device's rights
-    /// belong to. A part is a device row too, and resolves through the same camera id.
+    /// The geographic replicas a requested device node's rights may come from. A camera keeps its
+    /// single reference placement. A non-camera device — the panel and each of its zones — anchors
+    /// on every replica of the canonical device that carries geometry; a diagram picture does not
+    /// stand for a place and is not an anchor.
     /// </summary>
-    private async Task<Dictionary<Guid, Guid>> ReferenceAnchorsAsync(
+    private async Task<Dictionary<Guid, List<Guid>>> ReferenceAnchorsAsync(
       HashSet<Guid> requested,
       CancellationToken ct)
     {
-      var rows = await (from node in _db.DeviceNodes.AsNoTracking()
-                        join placement in _db.CameraPlacements.AsNoTracking()
-                          on node.source_id equals placement.camera_id
-                        where requested.Contains(node.object_id) && placement.is_reference
-                        select new { node.object_id, anchor = placement.object_id }).ToListAsync(ct);
+      var result = new Dictionary<Guid, List<Guid>>();
 
-      return rows.ToDictionary(row => row.object_id, row => row.anchor);
+      var cameras = await (from node in _db.DeviceNodes.AsNoTracking()
+                           join placement in _db.CameraPlacements.AsNoTracking()
+                             on node.source_id equals placement.camera_id
+                           where requested.Contains(node.object_id)
+                                 && node.source_kind == DeviceObjectId.CameraSource
+                                 && placement.is_reference
+                           select new { node.object_id, anchor = placement.object_id }).ToListAsync(ct);
+      foreach (var row in cameras)
+        AddAnchor(result, row.object_id, row.anchor);
+
+      var devices = await (from node in _db.DeviceNodes.AsNoTracking()
+                           join device in _db.DeviceNodes.AsNoTracking()
+                             on new { node.source_kind, node.source_id }
+                             equals new { device.source_kind, device.source_id }
+                           where requested.Contains(node.object_id)
+                                 && node.source_kind != DeviceObjectId.CameraSource
+                                 && device.part_kind == DeviceObjectId.DevicePart
+                           from replica in _db.Markers.AsNoTracking()
+                           where replica.owner_id == device.object_id
+                           from geo in _db.GeoObjects.AsNoTracking()
+                           where geo.id == replica.id
+                           select new { node.object_id, anchor = replica.id }).ToListAsync(ct);
+      foreach (var row in devices)
+        AddAnchor(result, row.object_id, row.anchor);
+
+      return result;
+    }
+
+    private static void AddAnchor(
+      Dictionary<Guid, List<Guid>> anchors, Guid node, Guid anchor)
+    {
+      if (!anchors.TryGetValue(node, out var list))
+        anchors[node] = list = [];
+      if (!list.Contains(anchor))
+        list.Add(anchor);
     }
 
     /// <summary>
@@ -238,9 +273,27 @@ namespace VmsMap.Db
         .ToDictionary(g => g.Key, g => g.Select(o => o.id).ToList());
       // And the other way round: a right that reached a picture reached the camera. That is how a
       // right granted on a space -- where only a replica stands -- arrives at the canonical node
-      // under the server, and from there at the camera's parts.
+      // under the server, and from there at the camera's parts. A non-camera device is stricter:
+      // only a replica with geometry is a claim on the physical panel, not a diagram drawing.
+      var nonCameraDevices = (await _db.DeviceNodes.AsNoTracking()
+        .Where(n => n.source_kind != DeviceObjectId.CameraSource
+                    && n.part_kind == DeviceObjectId.DevicePart)
+        .Select(n => n.object_id)
+        .ToListAsync(ct)).ToHashSet();
+      var ownedByDevices = objects
+        .Where(o => o.owner_id.HasValue && nonCameraDevices.Contains(o.owner_id.Value))
+        .Select(o => o.id)
+        .ToList();
+      HashSet<Guid> geoReplicas = ownedByDevices.Count == 0
+        ? []
+        : (await _db.GeoObjects.AsNoTracking()
+            .Where(g => ownedByDevices.Contains(g.id))
+            .Select(g => g.id)
+            .ToListAsync(ct)).ToHashSet();
+
       var owners = objects
         .Where(o => o.owner_id.HasValue)
+        .Where(o => !nonCameraDevices.Contains(o.owner_id!.Value) || geoReplicas.Contains(o.id))
         .ToDictionary(o => o.id, o => o.owner_id!.Value);
 
       var actions = new Dictionary<Guid, HashSet<string>>();

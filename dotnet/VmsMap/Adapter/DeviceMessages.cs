@@ -30,7 +30,8 @@ namespace VmsMap.Adapter
     DateTimeOffset ObservedAt,
     string? Epoch,
     DeviceInfoMessage? Device,
-    IReadOnlyList<DeviceSnapshotPartMessage>? Parts);
+    IReadOnlyList<DeviceSnapshotPartMessage>? Parts,
+    string? Name = null);
 
   /// <summary>
   /// What the device says about itself, or null when the sweep could not ask it. The difference
@@ -47,7 +48,9 @@ namespace VmsMap.Adapter
     string? IdleState,
     JsonElement? Contact,
     JsonElement? Active,
-    bool Present);
+    bool Present,
+    string? Name = null,
+    string? State = null);
 
   internal static class DevicePayload
   {
@@ -62,6 +65,9 @@ namespace VmsMap.Adapter
 
     public static bool IsRelay(string? partKind) =>
       string.Equals(partKind, DeviceObjectId.RelayPart, StringComparison.Ordinal);
+
+    public static bool IsZone(string? partKind) =>
+      string.Equals(partKind, DeviceObjectId.ZonePart, StringComparison.Ordinal);
 
     public static string? Text(JsonElement? value) =>
       value is { ValueKind: JsonValueKind.String } ? value.Value.GetString() : null;

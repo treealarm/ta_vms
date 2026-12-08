@@ -67,28 +67,12 @@ namespace VmsMap.Adapter
 
       // The periodic reconcile runs this for every camera; a write that changes nothing would bump
       // the row's xmin and make the watch stream report a change that did not happen.
-      var canonicalGuid = Utils.ConvertObjectIdToGuid(canonicalId);
-      var parentGuid = Utils.ConvertObjectIdToGuid(parentId);
-      var marker = canonicalGuid is null
-        ? null
-        : await _db.Markers.AsNoTracking()
-            .FirstOrDefaultAsync(m => m.id == canonicalGuid.Value, ct);
-
-      if (marker is null || marker.name != camera.Name || marker.parent_id != parentGuid)
-      {
-        await _mapService.UpdateHierarchyAsync([
-          new BaseMarkerDTO
-          {
-            id = canonicalId,
-            parent_id = parentId,
-            name = camera.Name,
-          }
-        ]);
-      }
+      await EnsureMarkerAsync(canonicalId, parentId, camera.Name, ct);
 
       // Now that the object exists, the index row can point at it. This also saves a row that was
       // missing without touching a node that was already right.
-      await EnsureDeviceNodeRowAsync(canonicalId, camera.CameraId, ct);
+      await EnsureDeviceNodeRowAsync(
+        canonicalId, DeviceObjectId.CameraSource, camera.CameraId, ct);
       await _db.SaveChangesAsync(ct);
 
       if (tx is not null)
@@ -315,25 +299,10 @@ namespace VmsMap.Adapter
 
       var partId = DeviceObjectId.For(DeviceObjectId.CameraSource, sourceId, partKind, partToken);
       var partGuid = Utils.ConvertObjectIdToGuid(partId);
-      var parentGuid = Utils.ConvertObjectIdToGuid(CameraObjectId.For(sourceId));
       if (partGuid is null)
         return null;
 
-      var marker = await _db.Markers.AsNoTracking()
-        .FirstOrDefaultAsync(m => m.id == partGuid.Value, ct);
-
-      if (marker is null || marker.name != name || marker.parent_id != parentGuid)
-      {
-        await _mapService.UpdateHierarchyAsync([
-          new BaseMarkerDTO
-          {
-            id = partId,
-            parent_id = CameraObjectId.For(sourceId),
-            name = name,
-          }
-        ]);
-      }
-
+      await EnsureMarkerAsync(partId, CameraObjectId.For(sourceId), name, ct);
       await EnsurePartRowAsync(
         DeviceObjectId.CameraSource, sourceId, partKind, partToken, partGuid.Value, ct);
       return partId;
@@ -399,7 +368,7 @@ namespace VmsMap.Adapter
     }
 
     private async Task EnsureDeviceNodeRowAsync(
-      string canonicalId, string cameraId, CancellationToken ct)
+      string canonicalId, string sourceKind, string sourceId, CancellationToken ct)
     {
       var guid = Utils.ConvertObjectIdToGuid(canonicalId);
       if (guid is null)
@@ -411,18 +380,92 @@ namespace VmsMap.Adapter
         _db.DeviceNodes.Add(new DBDeviceNode
         {
           object_id = guid.Value,
-          source_kind = DeviceObjectId.CameraSource,
-          source_id = cameraId,
+          source_kind = sourceKind,
+          source_id = sourceId,
           part_kind = DeviceObjectId.DevicePart,
           part_token = string.Empty,
         });
       }
       else
       {
-        row.source_kind = DeviceObjectId.CameraSource;
-        row.source_id = cameraId;
+        row.source_kind = sourceKind;
+        row.source_id = sourceId;
         row.part_kind = DeviceObjectId.DevicePart;
         row.part_token = string.Empty;
+      }
+    }
+
+    /// <summary>
+    /// Creates or refreshes a non-camera device from its manifest: the canonical node at the root
+    /// and one node per part under it. A camera has a server to stand under; a BACnet panel has no
+    /// server identity, so its branch is its own. Idempotent, like the camera path.
+    /// </summary>
+    public async Task<string?> EnsureDeviceAsync(
+      string sourceKind,
+      string sourceId,
+      string? name,
+      IReadOnlyList<(string Kind, string Token, string? Name)> parts,
+      CancellationToken ct)
+    {
+      if (string.IsNullOrWhiteSpace(sourceKind) || string.IsNullOrWhiteSpace(sourceId))
+        return null;
+
+      var canonicalId = DeviceObjectId.For(
+        sourceKind, sourceId, DeviceObjectId.DevicePart, string.Empty);
+      if (Utils.ConvertObjectIdToGuid(canonicalId) is null)
+        return null;
+
+      await using var tx = _db.Database.IsRelational()
+        ? await _db.Database.BeginTransactionAsync(ct)
+        : null;
+
+      var display = string.IsNullOrWhiteSpace(name) ? sourceId : name!;
+      await EnsureMarkerAsync(canonicalId, parentId: null, display, ct);
+      await EnsureDeviceNodeRowAsync(canonicalId, sourceKind, sourceId, ct);
+      await _db.SaveChangesAsync(ct);
+
+      foreach (var part in parts)
+      {
+        if (string.IsNullOrWhiteSpace(part.Kind) || string.IsNullOrWhiteSpace(part.Token))
+          continue;
+
+        var partId = DeviceObjectId.For(sourceKind, sourceId, part.Kind, part.Token);
+        var partGuid = Utils.ConvertObjectIdToGuid(partId);
+        if (partGuid is null)
+          continue;
+
+        var partName = string.IsNullOrWhiteSpace(part.Name)
+          ? $"{display} / {part.Token}"
+          : part.Name!;
+        await EnsureMarkerAsync(partId, canonicalId, partName, ct);
+        await EnsurePartRowAsync(
+          sourceKind, sourceId, part.Kind, part.Token, partGuid.Value, ct);
+      }
+
+      await _db.SaveChangesAsync(ct);
+      if (tx is not null)
+        await tx.CommitAsync(ct);
+
+      return canonicalId;
+    }
+
+    /// <summary>Writes the marker only when its name or parent actually changed.</summary>
+    private async Task EnsureMarkerAsync(
+      string id, string? parentId, string name, CancellationToken ct)
+    {
+      var guid = Utils.ConvertObjectIdToGuid(id);
+      if (guid is null)
+        return;
+
+      var parentGuid = Utils.ConvertObjectIdToGuid(parentId);
+      var marker = await _db.Markers.AsNoTracking()
+        .FirstOrDefaultAsync(m => m.id == guid.Value, ct);
+
+      if (marker is null || marker.name != name || marker.parent_id != parentGuid)
+      {
+        await _mapService.UpdateHierarchyAsync([
+          new BaseMarkerDTO { id = id, parent_id = parentId, name = name }
+        ]);
       }
     }
   }

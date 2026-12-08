@@ -21,6 +21,11 @@ public class DeviceNodeServiceTests
   private const string ServerId = "srv1";
   private const string PartToken = "input1";
   private const string BuildingName = "building";
+  private const string PanelSource = "bacnet";
+  private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
+  private const string PanelName = "fire panel";
+  private const string ZoneName = "zone 101";
+  private const string ZoneToken = "1";
 
   private sealed record Services(VmsMapDbContext Db, MapDb Map, DeviceNodeService Nodes);
 
@@ -60,6 +65,82 @@ public class DeviceNodeServiceTests
 
   private static Guid ServerGuid(string serverId) =>
     Guid.Parse(ObjectIdGenerator.GenerateObjectId(serverId, "server"));
+
+  [Fact]
+  public async Task ANonCameraDeviceStandsAtTheRootWithItsZones()
+  {
+    var s = Create();
+    var panelId = DeviceObjectId.ForBacnetPanel(PanelSourceId);
+    var zoneId = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+
+    await s.Nodes.EnsureDeviceAsync(
+      PanelSource, PanelSourceId, PanelName,
+      [(DeviceObjectId.ZonePart, ZoneToken, ZoneName)], default);
+
+    var panel = await s.Db.Markers.SingleAsync(m => m.id == Guid.Parse(panelId));
+    Assert.Equal(PanelName, panel.name);
+    Assert.Null(panel.parent_id);
+
+    var zone = await s.Db.Markers.SingleAsync(m => m.id == Guid.Parse(zoneId));
+    Assert.Equal(ZoneName, zone.name);
+    Assert.Equal(Guid.Parse(panelId), zone.parent_id);
+
+    var rows = await s.Db.DeviceNodes.OrderBy(n => n.part_kind).ToListAsync();
+    Assert.Equal(2, rows.Count);
+    Assert.Contains(rows, n => n.object_id == Guid.Parse(panelId)
+                               && n.source_kind == PanelSource
+                               && n.part_kind == DeviceObjectId.DevicePart);
+    Assert.Contains(rows, n => n.object_id == Guid.Parse(zoneId)
+                               && n.source_kind == PanelSource
+                               && n.part_kind == DeviceObjectId.ZonePart
+                               && n.part_token == ZoneToken);
+
+    var kinds = await NodeKindLookup.ResolveAsync(s.Db, [panelId, zoneId], default);
+    Assert.Equal(NodeKind.Device, kinds[panelId]);
+    Assert.Equal(NodeKind.Part, kinds[zoneId]);
+  }
+
+  [Fact]
+  public async Task EnsuringANonCameraDeviceTwiceChangesNothing()
+  {
+    var s = Create();
+    var parts = new (string Kind, string Token, string? Name)[]
+      { (DeviceObjectId.ZonePart, ZoneToken, ZoneName) };
+
+    await s.Nodes.EnsureDeviceAsync(PanelSource, PanelSourceId, PanelName, parts, default);
+    await s.Nodes.EnsureDeviceAsync(PanelSource, PanelSourceId, PanelName, parts, default);
+
+    Assert.Equal(2, await s.Db.DeviceNodes.CountAsync());
+    Assert.Equal(2, await s.Db.Markers.CountAsync(m => m.name == PanelName || m.name == ZoneName));
+  }
+
+  [Fact]
+  public async Task ACameraEventPathDoesNotCreateANonCameraDevice()
+  {
+    var s = Create();
+
+    var id = await s.Nodes.EnsureAsync(
+      PanelSource, PanelSourceId, DeviceObjectId.ZonePart, ZoneToken, default);
+
+    Assert.Null(id);
+    Assert.Empty(await s.Db.DeviceNodes.ToListAsync());
+  }
+
+  [Fact]
+  public async Task ACanonicalPanelCannotBeMovedUnderASpace()
+  {
+    var s = Create();
+    var space = await Node(s.Map, BuildingName);
+    var panelId = DeviceObjectId.ForBacnetPanel(PanelSourceId);
+    await s.Nodes.EnsureDeviceAsync(
+      PanelSource, PanelSourceId, PanelName,
+      [(DeviceObjectId.ZonePart, ZoneToken, ZoneName)], default);
+
+    await Assert.ThrowsAsync<ArgumentException>(() =>
+      s.Map.UpdateHierarchyAsync([
+        new BaseMarkerDTO { id = panelId, parent_id = space.id, name = PanelName }
+      ]));
+  }
 
   [Fact]
   public async Task AnUnplacedCameraHangsUnderItsServerNode()

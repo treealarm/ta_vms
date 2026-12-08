@@ -79,6 +79,18 @@ namespace VmsMap.Db
                   + $"'{Utils.ConvertGuidToObjectId(child)}' cannot be moved there");
             }
             break;
+
+          case NodeKind.Device:
+            // A non-camera device has no server identity: its canonical node is a root, and only
+            // its replicas may stand inside a space or a plan.
+            if (existing.TryGetValue(child, out var deviceRow) && deviceRow.owner_id is null
+                && parent is not null)
+            {
+              throw new ArgumentException(
+                  $"A device's own node is a root; node '{Utils.ConvertGuidToObjectId(child)}' "
+                  + "cannot be moved under another node");
+            }
+            break;
         }
       }
     }

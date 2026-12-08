@@ -12,7 +12,9 @@ namespace VmsMap.Domain
     Space,
     Landmark,
     Camera,
-    /// One part of a device -- a digital input or a relay -- as a node of its own.
+    /// A non-camera device -- a BACnet fire panel today -- as a canonical node of its own.
+    Device,
+    /// One part of a device -- a digital input, a relay or a life-safety zone -- as its own node.
     Part,
     Diagram,
     Figure,
@@ -49,6 +51,10 @@ namespace VmsMap.Domain
     private static readonly IReadOnlyList<string> PartActions =
       [View, Edit, ViewLive, Control, Acknowledge];
 
+    // A non-camera device is read-only at the hardware level; the operator sees and acknowledges
+    // its alarms, and the administrator places or removes it. No arming or live control.
+    private static readonly IReadOnlyList<string> DeviceActions = [View, Edit, Acknowledge];
+
     // A container is watched and guarded as a whole. `view_live` is the read over the devices that
     // stand in it -- the Control list and the wall cells -- and `control` is the write that puts it
     // on guard. They stay independent, and `control` on a floor or a zone is deliberately not the
@@ -58,6 +64,7 @@ namespace VmsMap.Domain
     public static IReadOnlyList<string> For(NodeKind kind) => kind switch
     {
       NodeKind.Camera => CameraActions,
+      NodeKind.Device => DeviceActions,
       NodeKind.Part => PartActions,
       NodeKind.Space or NodeKind.Figure or NodeKind.Object or NodeKind.Diagram => ContainerActions,
       _ => Common,
@@ -71,6 +78,7 @@ namespace VmsMap.Domain
       NodeKind.Space => "space",
       NodeKind.Landmark => "landmark",
       NodeKind.Camera => "camera",
+      NodeKind.Device => "device",
       NodeKind.Part => "part",
       NodeKind.Diagram => "diagram",
       NodeKind.Figure => "figure",

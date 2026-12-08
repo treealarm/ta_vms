@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using NetTopologySuite.Geometries;
 using VmsMap.Db;
 using VmsMap.Domain;
 
@@ -24,6 +25,12 @@ public class RightsServiceTests
   private const string AdminRole = "admin";
   private const string OperatorsRole = "operators";
   private const string GuardsRole = "guards";
+  private const string PanelSource = "bacnet";
+  private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
+  private const string PanelName = "panel";
+  private const string ZoneName = "zone";
+  private const string ZoneToken = "1";
+  private const string PointName = "panel point";
 
   private sealed record Services(VmsMapDbContext Db, MapDb Map, RightsService Rights);
 
@@ -64,6 +71,56 @@ public class RightsServiceTests
   private static CallerContext Caller(string? user = null, params string[] roles) =>
     new(user, roles, Unrestricted: false);
 
+  private static async Task<(string Panel, string Zone)> PanelAsync(
+    Services s, BaseMarkerDTO space, bool withGeometry)
+  {
+    var panel = DeviceObjectId.ForBacnetPanel(PanelSourceId);
+    var zone = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+
+    await s.Map.UpdateHierarchyAsync([
+      new BaseMarkerDTO { id = panel, name = PanelName },
+      new BaseMarkerDTO { id = zone, parent_id = panel, name = ZoneName },
+    ]);
+    s.Db.DeviceNodes.AddRange(
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(panel),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.DevicePart,
+      },
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(zone),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.ZonePart,
+        part_token = ZoneToken,
+      });
+
+    var replica = Guid.NewGuid();
+    await s.Map.UpdateHierarchyAsync([
+      new BaseMarkerDTO
+      {
+        id = replica.ToString(),
+        parent_id = space.id,
+        owner_id = panel,
+        name = PointName,
+      },
+    ]);
+    if (withGeometry)
+    {
+      s.Db.GeoObjects.Add(new DBGeoObject
+      {
+        id = replica,
+        figure = new Point(0, 0) { SRID = 4326 },
+      });
+    }
+
+    await s.Db.SaveChangesAsync();
+    return (panel, zone);
+  }
+
   private static Task<HashSet<string>> rightsAllowed(
     Services s, IReadOnlyCollection<string> ids, string action, CallerContext caller) =>
     s.Rights.AllowedAsync(ids, action, caller, default);
@@ -99,6 +156,71 @@ public class RightsServiceTests
 
     Assert.Contains(picture.id!, visible);
     Assert.Empty(await s.Rights.VisibleAsync([picture.id!], Caller(BobName), default));
+  }
+
+  [Fact]
+  public async Task AGeographicReplicaOfAPanelAnchorsThePanelAndItsZones()
+  {
+    var s = Create();
+    var building = await Node(s.Map, BuildingName);
+    var space = await Node(s.Map, PlanName, building.id);
+    var (panel, zone) = await PanelAsync(s, space, withGeometry: true);
+    await Grant(s.Db, building, AliceName, RightActions.View);
+
+    var visible = await s.Rights.VisibleAsync([panel, zone], Caller(AliceName), default);
+
+    Assert.Contains(panel, visible);
+    Assert.Contains(zone, visible);
+    Assert.Empty(await s.Rights.VisibleAsync([panel, zone], Caller(BobName), default));
+  }
+
+  [Fact]
+  public async Task OneGeographicReplicaIsEnoughForTheWholePanel()
+  {
+    var s = Create();
+    var first = await Node(s.Map, BuildingName);
+    var firstSpace = await Node(s.Map, PlanName, first.id);
+    var second = await Node(s.Map, "other building");
+    var secondSpace = await Node(s.Map, "other plan", second.id);
+    var (panel, zone) = await PanelAsync(s, firstSpace, withGeometry: true);
+    var secondPoint = Guid.NewGuid();
+    await s.Map.UpdateHierarchyAsync([
+      new BaseMarkerDTO
+      {
+        id = secondPoint.ToString(),
+        parent_id = secondSpace.id,
+        owner_id = panel,
+        name = "second point",
+      },
+    ]);
+    s.Db.GeoObjects.Add(new DBGeoObject
+    {
+      id = secondPoint,
+      figure = new Point(0, 0) { SRID = 4326 },
+    });
+    await s.Db.SaveChangesAsync();
+
+    // The grant is on the second space only; the first replica must not be needed.
+    await Grant(s.Db, second, AliceName, RightActions.View);
+
+    var visible = await s.Rights.VisibleAsync([panel, zone], Caller(AliceName), default);
+
+    Assert.Contains(panel, visible);
+    Assert.Contains(zone, visible);
+  }
+
+  [Fact]
+  public async Task ADiagramReplicaOfAPanelIsNotAnAnchor()
+  {
+    var s = Create();
+    var building = await Node(s.Map, BuildingName);
+    var space = await Node(s.Map, PlanName, building.id);
+    var (panel, zone) = await PanelAsync(s, space, withGeometry: false);
+    await Grant(s.Db, building, AliceName, RightActions.View);
+
+    Assert.Empty(await s.Rights.VisibleAsync([panel, zone], Caller(AliceName), default));
+    Assert.DoesNotContain(panel, (await s.Rights.GetEffectiveAsync(Caller(AliceName), default))
+      .Select(n => n.object_id));
   }
 
   [Fact]
