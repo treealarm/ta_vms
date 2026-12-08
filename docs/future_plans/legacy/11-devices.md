@@ -1,5 +1,10 @@
 # Устройства: модель, размещение и новые типы
 
+> **Решение 2026-12-08 (пользователь).** Тема закрыта и перенесена в `legacy/`: вертикальный срез
+> BACnet-панели прошёл, а оставшиеся пункты — `device_class`, общее `device_placement`, радар и
+> вынос общего — отдельного плана не ведут. Вернуться к ним можно, когда появится конкретная
+> потребность; пока это история решённой и проверенной темы, а не бэклог.
+
 Три темы, которые ходят вместе: что уже решено в модели устройств, как перейти от
 камеро-специфичного размещения к общему и что понадобится, когда появится второй тип устройства.
 Сюда сведены прежние `devices-and-nodes.md`, `generic-device-placement.md` и
@@ -36,7 +41,7 @@
   контакта, о котором оно и говорит. Демо-мир ставит поведение своих датчиков сам
   (`DemoDeviceSettings`), имена частей остаются в VmsCfg. Решение 2026-11-13 (ветка
   `device-object-settings`); legacy-колонки VmsCfg убираются в
-  [23-remove-vmscfg-legacy-arming.md](23-remove-vmscfg-legacy-arming.md).
+  [23-remove-vmscfg-legacy-arming.md](../23-remove-vmscfg-legacy-arming.md).
 - **Части устройства — не отдельные устройства.** Потоки, цифровые входы и реле — части одной
   камеры; манифест частей приходит от `VmsOnvif` в `device-snapshot`, узлы частей заводит
   `EnsurePartsAsync` (`DeviceEventReconciler`). В дереве у части свой узел (`part_kind`), но узел
@@ -46,8 +51,8 @@
   ли устройство часть; `reachable` — ответило ли оно в последнем обходе. Пропажа части из манифеста
   даёт тревогу `source='fault'`, которая ждёт сброса оператором; вернувшаяся часть снимает условие,
   но не тревогу. Неисправность разобрана в
-  [device-fault-state.md](../plans/archive/device-fault-state.md); остальное по пожарной панели —
-  в [13-fire-alarm-integration.md](legacy/13-fire-alarm-integration.md).
+  [device-fault-state.md](../../plans/archive/device-fault-state.md); остальное по пожарной панели —
+  в [13-fire-alarm-integration.md](13-fire-alarm-integration.md).
 - **Удаление устройства удаляет всё**: камеру с частями, реплики, размещения, наблюдения,
   события, состояния и тревоги. Пересоздание камеры даёт новый GUID и чистое дерево.
 - **Что такое устройство, говорит `device_node`**, а `owner_id` отвечает только на вопрос
@@ -72,7 +77,7 @@
 
 - **План и диаграмма остаются двумя сущностями**, необязательной географической рамки у диаграммы
   не будет (решение 2026-11-03, записано в
-  [`../plans/archive/m2.2-demo-configuration.md`](../plans/archive/m2.2-demo-configuration.md)).
+  [`../plans/archive/m2.2-demo-configuration.md`](../../plans/archive/m2.2-demo-configuration.md)).
 - **Nodes показывает все логические узлы**, включая канонические узлы устройств и частей; вариант
   «скрывать» отменён (2026-11-05).
 - **Картинка камеры на другом плане имеет реальные координаты** — иначе план не покажет камеру
@@ -137,7 +142,7 @@ range_m      double precision NOT NULL DEFAULT 30
 **Рекомендация:** вариант 2, но не раньше второго типа устройства: сначала сделать второй тип
 руками «по аналогии», увидеть реальные различия, затем мигрировать `camera_placement` в
 `device_placement` с `props` и JSON-схемой, оставив view для совместимости. Срез панели
-([13-fire-alarm-integration.md](legacy/13-fire-alarm-integration.md)) — и есть этот второй пример:
+([13-fire-alarm-integration.md](13-fire-alarm-integration.md)) — и есть этот второй пример:
 точечное размещение через `geo_objects`, без новой таблицы, покажет, что действительно общее.
 
 Открытые вопросы:
@@ -178,8 +183,8 @@ range_m      double precision NOT NULL DEFAULT 30
 состояния и тревоги. На карте панель встаёт
 обычной точкой через `geo_objects` — без камерной геометрии и без общей `device_placement`: срез
 проверяет путь до карты, не вводя общую таблицу. Эксперимент записан в
-[13-fire-alarm-integration.md](legacy/13-fire-alarm-integration.md) («Первый эксперимент»). Радар
-([30-onvifsim-virtual-radar.md](30-onvifsim-virtual-radar.md)) остаётся вторым примером: у него
+[13-fire-alarm-integration.md](13-fire-alarm-integration.md) («Первый эксперимент»). Радар
+([30-onvifsim-virtual-radar.md](../30-onvifsim-virtual-radar.md)) остаётся вторым примером: у него
 размещение и геометрия как раз самое информативное, и его очередь после панели.
 
 **Результат среза (2026-12-08).** Панель прошла путь целиком: `VmsBacnet` читает зоны по BACnet/IP
@@ -190,7 +195,7 @@ range_m      double precision NOT NULL DEFAULT 30
 перетаскиванием. Общий путь оказался пригоден без `device_class`, `device_placement` и
 универсального Device Layer. Камерными остались: конфигурация в VmsCfg, `EnsureAsync`,
 `RemoveCameraAsync`, `camera_placement`, живой поток и ONVIF. Статус, ограничения и стенд —
-[plans/fire-panel-slice.md](../plans/fire-panel-slice.md).
+[plans/fire-panel-slice.md](../../plans/fire-panel-slice.md).
 
 Что понадобится размещаемому типу — радару «по аналогии»:
 

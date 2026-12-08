@@ -2,7 +2,7 @@
 
 > Ветка `fire-panel-slice` от `master` (`5a5940ea`). Источник —
 > [13-fire-alarm-integration.md](../future_plans/legacy/13-fire-alarm-integration.md) («Первый эксперимент»
-> и «Стенд») и §4 [11-devices.md](../future_plans/11-devices.md).
+> и «Стенд») и §4 [11-devices.md](../future_plans/legacy/11-devices.md).
 >
 > **Цель.** Панель проходит полный жизненный цикл: обнаружение → канонический узел → зоны как
 > части → состояния и события → права → тревоги → точка на карте через `geo_objects` → потеря и
