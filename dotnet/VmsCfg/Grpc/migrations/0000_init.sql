@@ -2,6 +2,9 @@
 -- migrations that grew it one feature at a time are folded into this file and the database is
 -- recreated instead of upgraded (docs/plans/square-merge/m2.4a-foundation.md).
 --
+-- Folded again on 2026-12-08, before the first commercial release. From that release on, a schema
+-- change is a new numbered file beside this one and the baseline is left alone.
+--
 -- Camera and storage ids are UUIDs: a camera's human-readable name is camera_setup.name, and a
 -- storage's is its root_path. Proto and JSON keep carrying them as strings -- the DB layer is the
 -- only place that knows the type.
@@ -89,7 +92,12 @@ CREATE TABLE camera_setup (
   -- Take the camera's place on the map from the device's own ONVIF position instead of the
   -- administrator's placement. Off by default: a hand-placed camera, calibrated or aimed by
   -- survey, must not drift because the device answers with a coordinate of its own.
-  geo_from_device         boolean          NOT NULL DEFAULT false
+  geo_from_device         boolean          NOT NULL DEFAULT false,
+
+  -- Record where a camera's analytics saw moving objects and keep that history for the map.
+  -- On by default: a camera without a ground calibration produces no track, so the default is
+  -- silent until the camera can contribute something. Turning it off is one switch per camera.
+  store_tracks            boolean          NOT NULL DEFAULT true
 );
 
 CREATE INDEX idx_camera_setup_name ON camera_setup (name, camera_id);
@@ -261,9 +269,16 @@ CREATE TABLE onvif_event_subscription (
   message_limit        integer NOT NULL DEFAULT 1024
 );
 
+-- A camera is armed the way a sensor is: an explicit mode, otherwise the zone it stands in,
+-- otherwise not at all. `armed` stays the effective flag every other service reads, so the map
+-- derives it for the cameras that inherit. The mode itself now belongs to VmsMap's
+-- device_object_settings; this column is the migration source for that move and goes away after
+-- the installations have run on this release (docs/future_plans/23-remove-vmscfg-legacy-arming.md).
 CREATE TABLE camera_states (
   camera_id uuid    PRIMARY KEY REFERENCES camera_setup(camera_id) ON DELETE CASCADE,
-  armed     boolean NOT NULL DEFAULT false
+  armed     boolean NOT NULL DEFAULT false,
+  arm_mode  text    NOT NULL DEFAULT 'inherit'
+            CHECK (arm_mode IN ('inherit', 'armed', 'disarmed'))
 );
 
 -- What the operator says about a camera's digital inputs and relays. A camera stays one row of

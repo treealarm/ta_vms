@@ -20,3 +20,17 @@ list is wrong by construction.
 
 `DbMigrator` migrates the schema *inside* an existing database; it does not create one. A missing
 database now fails fast with a message naming it, instead of retrying "Postgres not ready" forever.
+
+## Schema files: folded into the baseline until the first commercial release
+
+There has been no commercial release yet, so no database outside a development machine carries a
+schema worth preserving. While that holds, every change to a service's schema is written into its
+`Grpc/migrations/0000_init.sql` and the database is recreated instead of upgraded; the numbered
+files beside it stay folded into the baseline. On 2026-12-08 `VmsCfg` and `VmsMap` were folded this
+way; `VmsFs` and `VmsAnalyticsSingleton` already had a single file.
+
+**From the first commercial release on, the baseline is frozen.** Each schema change is then a new
+`000N_<name>.sql` beside it, applied in filename order and recorded in `schema_migrations`;
+editing `0000_init.sql` would leave every existing installation on the old schema without a
+migration to move it. The migrator's refusal of a pre-baseline database (`VmsDbMigrator`) exists
+for exactly that boundary and stays in place.

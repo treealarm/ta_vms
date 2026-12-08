@@ -33,8 +33,7 @@ stands through — has a row in `object_arming`, written by `SetNodeArming`
 (`PUT api/control/objects/{id}/arming`, modes `armed`/`disarmed`/`inherit`). The row is the node's
 own decision (`armed` boolean); `inherit` is its absence. It is the map's typed state, not one of an
 object's free-form properties: a property was editable on the object's form, without the journal
-entry and the alarm re-check an arming change owes, and the migration
-(`0002_object_arming.sql`) moved every `properties.armed` row into it. The zone is **not**
+entry and the alarm re-check an arming change owes, which is why the table replaced it. The zone is **not**
 written onto the sensors: each one resolves it, and an alarm names the zone that settled its device
 (`armingSourceObjectId`). A container nothing stands through — a diagram of a camera's parts, a
 decorative figure, the server node — is not armable, because a property there would be read by
