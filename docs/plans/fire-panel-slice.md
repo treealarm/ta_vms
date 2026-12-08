@@ -1,7 +1,7 @@
 # Вертикальный срез второго типа устройства: пожарная панель BACnet
 
 > Ветка `fire-panel-slice` от `master` (`5a5940ea`). Источник —
-> [13-fire-alarm-integration.md](../future_plans/13-fire-alarm-integration.md) («Первый эксперимент»
+> [13-fire-alarm-integration.md](../future_plans/legacy/13-fire-alarm-integration.md) («Первый эксперимент»
 > и «Стенд») и §4 [11-devices.md](../future_plans/11-devices.md).
 >
 > **Цель.** Панель проходит полный жизненный цикл: обнаружение → канонический узел → зоны как
@@ -39,20 +39,26 @@
   зоны через маршрутизатор симулятора, публикует снимок через Dapr, VmsMap заводит корневую панель
   `FirePanel-1` и зоны `Zone-101`/`Zone-102` с `CONNECTED`/`NORM`. 12 тестов сервиса. Обвязка:
   dev compose + sidecar, `.env`, `dapr.yaml`, launch/tasks, solution, CI, `../ta_install`.
-  Docker-образ `vmsbacnet` — сборка проверяется отдельно в M5 (в обвязке она уже описана).
+  Docker-образ `ta_vms-vmsbacnet:latest` собран (356 MB).
 - ☑ M5. Стенд и полный набор сценариев. Проверено 2026-12-08 на живом стеке (bacnetsim, VmsBacnet,
   VmsMap, VmsCfg, web-vms, Keycloak): `provision`, `alarm`, `prealarm`, `fault`, `point`, `rights`,
   `outage`, `delete` проходят по отдельности. Проверки читают карту через REST шлюза, то есть тем
   же путём, что браузер. Повторная доставка снимка, устаревший `observed_at`, перезапуск VmsMap и
   адаптера, ошибка чтения одной зоны — покрыты тестами VmsMap/VmsBacnet, не стендом: водитель не
-  управляет жизненным циклом процессов. Сквозной прогон `all` — в M7 (после M6, чтобы не гонять
-  его дважды).
+  управляет жизненным циклом процессов. Сквозной прогон `all` — зелёный 2026-12-08, все восемь
+  сценариев подряд.
 - ☑ M6. Карта и GUI. Проверено 2026-12-08 в браузере (Playwright, headless Chrome): поиск в
   `MapsSidebar`/`NodesTree` находит корневую панель, перетаскивание строки на карту создаёт реплику
   с точкой (`geo_objects`), пространство сразу считает её тревогу (`childrenAlarms=1`), инспектор
   показывает `FirePanel-1 rep1 · Device`. `nodeKind='device'` переведён на все пять локалей.
   Камерные панели не менялись. Скриншот — `/tmp/fire-gui/map.png` (вне репозитория).
-- ☐ M7. Сквозной прогон, документы, ревью, `legacy/`.
+- ☑ M7. Сквозной прогон, документы, ревью, `legacy/`. Проверено 2026-12-08: `all` зелёный;
+  11 §4, `maps/devices.md`, `maps/states-and-alarms.md` обновлены результатом и ограничениями;
+  13 перенесён в `future_plans/legacy/`, ссылки поправлены, строка из индекса убрана. Ревью
+  «камера vs панель»: камерные ветки `EnsureAsync`, `RightsService`, `NodeKindLookup`,
+  `DeviceEventSubscriber`, `AlarmStore` не изменили поведения — 725 Postgres-тестов VmsMap это
+  подтверждают. Найдено и исправлено при ревью: `BacnetSnapshotPublisher.StopAsync` теперь
+  досылает очередь вместо мгновенной отмены.
 
 ## Решения
 

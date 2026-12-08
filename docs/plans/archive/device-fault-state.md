@@ -2,7 +2,7 @@
 
 > Ветка `feature/device-fault-state` от `master` (`5b714deb`).
 >
-> Исходник — `docs/future_plans/13-fire-alarm-integration.md`, только те части, которые касаются
+> Исходник — `docs/future_plans/legacy/13-fire-alarm-integration.md`, только те части, которые касаются
 > неисправности устройства и защёлки. Остальное (адаптер панели, протоколы, зоны/шлейфы, пожарные
 > состояния и приоритеты) остаётся в future plan и в этот объём не входит.
 >
@@ -387,7 +387,7 @@
   неисправность, `present` на реплике через `owner_id`, отсутствие `ALARM`/агрегации.
 - `docs/maps/control.md`: `present=false` читается в дереве/панели; сброс — действие тревоги
   (`acknowledge`), не `control`.
-- `docs/future_plans/13-fire-alarm-integration.md`: сократить до оставшегося (адаптер панели,
+- `docs/future_plans/legacy/13-fire-alarm-integration.md`: сократить до оставшегося (адаптер панели,
   протоколы, зоны/шлейфы, пожарные состояния/приоритеты, cause-and-effect, `device_class`,
   настраиваемая защёлка); добавить строку, что неисправность части и защёлка fault сделаны, со
   ссылкой на этот план. Строку в `docs/future_plans/README.md` обновить.

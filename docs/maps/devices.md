@@ -47,6 +47,32 @@ there is no `GetRelayState` at all.
   events above.
 
 
+## A device that is not a camera
+
+A BACnet fire panel is the second device on the map, and the first that is not a camera. The parts
+are shared; only the edges are its own.
+
+- **Registry and tree.** `device_node` names it `source_kind='bacnet'`, `source_id` the panel's
+  stable key; its zones are parts under `part_kind='zone'`, and the panel's canonical node sits at
+  the root, because a BACnet panel has no server identity to stand under. The node id derives from
+  the source kind, the source id and the part, like a camera's.
+- **Pictures.** A panel is placed as ordinary replicas (`objects.owner_id`) with a point in
+  `geo_objects`; it has no `camera_placement`, no heading and no field of view. Every geographic
+  replica is a place the panel stands in, so every one anchors rights (a right on any of their
+  spaces reaches the panel and its zones) and carries the panel's `alarm_states` row. A replica
+  without geometry — a diagram picture — anchors nothing and carries no row.
+- **States and alarms.** Only the adapter writes what the device reports; the tree aggregates.
+  `FIRE_ALARM` is the only fire state whose dictionary flag is raised, so only a real fire reaches
+  `children_alarms` and colours a space. `FIRE_PREALARM` and the panel's `FIRE_FAULT` are the zone's
+  own indication. Losing the connection is `FIRE_PANEL_OFFLINE` on the panel, not a closure.
+- **Deletion** is the administrator's ordinary subtree removal, which takes the parts, pictures,
+  geometry, states, alarms and journal rows with it; the camera-specific removal is VmsCfg's path
+  and is not reused.
+
+The adapter and the slice's limits — polling instead of COV, the simulator's `Present_Value`
+profile, Reset staying on the panel — are recorded in
+[../plans/fire-panel-slice.md](../plans/fire-panel-slice.md) and the bench's README.
+
 ## Detections on the map
 
 The operator's map shows the live detections of every fixed camera mapped onto the ground whose

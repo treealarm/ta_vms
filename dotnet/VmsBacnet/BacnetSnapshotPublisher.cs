@@ -51,9 +51,11 @@ public sealed class BacnetSnapshotPublisher : IHostedService, IDeviceSnapshotSin
     return Task.CompletedTask;
   }
 
+  private Task? _loop;
+
   public Task StartAsync(CancellationToken cancellationToken)
   {
-    _ = PublishLoopAsync(_cts.Token);
+    _loop = PublishLoopAsync(_cts.Token);
     return Task.CompletedTask;
   }
 
@@ -85,10 +87,22 @@ public sealed class BacnetSnapshotPublisher : IHostedService, IDeviceSnapshotSin
     catch (OperationCanceledException) { }
   }
 
-  public Task StopAsync(CancellationToken cancellationToken)
+  /// <summary>
+  /// Drains what was already produced, then stops: the last complete sweep is worth publishing, and
+  /// the sweep in flight ends through the host's own shutdown token.
+  /// </summary>
+  public async Task StopAsync(CancellationToken cancellationToken)
   {
-    _cts.Cancel();
-    return Task.CompletedTask;
+    _queue.Writer.TryComplete();
+    try
+    {
+      if (_loop is not null)
+        await _loop.WaitAsync(cancellationToken);
+    }
+    catch (OperationCanceledException)
+    {
+      _cts.Cancel();
+    }
   }
 
   public void Dispose() => _cts.Dispose();

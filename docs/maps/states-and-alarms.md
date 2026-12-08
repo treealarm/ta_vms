@@ -84,6 +84,18 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   inactive; an active fault is acknowledged with an optional comment like any row. Both actions
   need the same `acknowledge` right on the node. The returned fault's `ack_blocked_reason` is
   `reset_required`, which is how a button knows to say "Reset fault".
+- **A fire alarm is latched by the panel, not by VmsMap.** A BACnet panel reports `FIRE_ALARM`,
+  `FIRE_PREALARM` or `FIRE_FAULT` on its zones, and the map writes an `alarms` row with
+  `source='fire'` under the keys `fire:alarm:`, `fire:prealarm:` and `fire:fault:`
+  (`fire:alarm:` is critical; the other two are warnings). Only `FIRE_ALARM` is flagged in the
+  dictionary, so only a real fire is counted in `children_alarms`; a pre-alarm and the panel's
+  fault colour their zone and stop there. When the panel reports quiet the row becomes `returned`
+  with `cleared_at` and is **never closed automatically**: the panel's latch and its
+  `LifeSafetyOperation` reset are the panel's, and an operator closes the row. The panel's own
+  fault is `source='fire'` and does not replace the map's `source='fault'` for a part that stopped
+  reporting; the two can be open on one node. Loss of the connection is `FIRE_PANEL_OFFLINE` on the
+  panel (`alarm=false`, never a fault and never a closure) — returning does not clear a fire the
+  panel still reports.
 - **`ALARM` is the condition; acknowledgement is the operator's mark.** A live condition on an
   armed node may be acknowledged, but only with a comment; the ack never removes `ALARM`, and
   closing is what does. The row carries why the action is unavailable (`ack_blocked_reason`) so

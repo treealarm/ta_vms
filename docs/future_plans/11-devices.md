@@ -47,7 +47,7 @@
   даёт тревогу `source='fault'`, которая ждёт сброса оператором; вернувшаяся часть снимает условие,
   но не тревогу. Неисправность разобрана в
   [device-fault-state.md](../plans/archive/device-fault-state.md); остальное по пожарной панели —
-  в [13-fire-alarm-integration.md](13-fire-alarm-integration.md).
+  в [13-fire-alarm-integration.md](legacy/13-fire-alarm-integration.md).
 - **Удаление устройства удаляет всё**: камеру с частями, реплики, размещения, наблюдения,
   события, состояния и тревоги. Пересоздание камеры даёт новый GUID и чистое дерево.
 - **Что такое устройство, говорит `device_node`**, а `owner_id` отвечает только на вопрос
@@ -137,7 +137,7 @@ range_m      double precision NOT NULL DEFAULT 30
 **Рекомендация:** вариант 2, но не раньше второго типа устройства: сначала сделать второй тип
 руками «по аналогии», увидеть реальные различия, затем мигрировать `camera_placement` в
 `device_placement` с `props` и JSON-схемой, оставив view для совместимости. Срез панели
-([13-fire-alarm-integration.md](13-fire-alarm-integration.md)) — и есть этот второй пример:
+([13-fire-alarm-integration.md](legacy/13-fire-alarm-integration.md)) — и есть этот второй пример:
 точечное размещение через `geo_objects`, без новой таблицы, покажет, что действительно общее.
 
 Открытые вопросы:
@@ -160,11 +160,11 @@ range_m      double precision NOT NULL DEFAULT 30
 | Слой | Что общее | Что пока камерное | Файл |
 |---|---|---|---|
 | Реестр | `device_node` (`source_kind`, `source_id`, `part_kind`, `part_token`); `DeviceObjectId.For(sourceKind, sourceId, partKind, partToken)` | `ForCamera` — удобная обёртка над той же схемой | `VmsMap/Domain/DeviceObjectId.cs`, `DeviceNodeService.cs` |
-| Транспорт | `SourceKind`/`SourceId` в `device-event` и `device-snapshot` | `DeviceEventSubscriber` подставляет `camera` при отсутствии типа; `DeviceEventReconciler` отбрасывает всё, кроме `camera` | `VmsMap/Adapter/DeviceEvent*.cs` |
-| Создание узлов | — | `EnsureCameraAsync`; `EnsureAsync` возвращает `null` для не-камеры | `DeviceNodeService.cs` |
-| Удаление | — | `RemoveCameraAsync`: камера, части, реплики, размещения, наблюдения, диаграммы | `DeviceNodeService.cs` |
+| Транспорт | `SourceKind`/`SourceId` в `device-event` и `device-snapshot`; `DeviceEventReconciler` разбирает `camera` и `bacnet` | `DeviceEventSubscriber` подставляет `camera` при отсутствии типа и гоняет presence/диаграммы только для камеры | `VmsMap/Adapter/DeviceEvent*.cs` |
+| Создание узлов | `EnsureDeviceAsync` — канонический узел и части любого не-камерного типа | `EnsureAsync` остаётся камерным (панель не проходит через `ICameraCatalog`) | `DeviceNodeService.cs` |
+| Удаление | `RemoveSubtreeAsync` — административное удаление любого узла с репликами и геометрией | `RemoveCameraAsync`: камера, части, реплики, размещения, наблюдения, диаграммы — путь VmsCfg | `DeviceNodeService.cs` |
 | Конфигурация | — | `cameras` в VmsCfg; `server-config-changed`; манифест частей — `device-snapshot` от VmsOnvif | `VmsMap/Adapter/`, `VmsOnvif` |
-| Размещение | — | `camera_placement`, `DBCameraPlacement`, `CameraPlacementDto`, панель в `PlacementPanels.tsx`; `SpatialDb` держит `ICameraCatalog` и `CameraObjectId` | `VmsMap/Db/Services/SpatialDb.cs`, `web_srv.client` |
+| Размещение | не-камерное устройство встаёт репликой с точкой в `geo_objects`, как любой рисунок | `camera_placement`, `DBCameraPlacement`, `CameraPlacementDto`, панель в `PlacementPanels.tsx`; `SpatialDb` держит `ICameraCatalog` и `CameraObjectId` | `VmsMap/Db/Services/SpatialDb.cs`, `web_srv.client` |
 | Состояния | механика и агрегация по дереву — `object_states`/`alarm_states` | имена (`CONNECTED`, `SENSOR_OPEN`, `fault`) — соглашение адаптера, а не объявление типа | `VmsMap/Adapter/`, `StatesUpdateService` |
 | Живой поток | — | MediaMTX/WHEP, ONVIF (PTZ-актёры), кадры для аналитики | `VmsOnvif`, `video_srv` |
 | Диаграммы | `DeviceDiagramService`/`Reconciler` принимают `sourceKind`/`sourceId` | — | `VmsMap/Adapter/DeviceDiagram*.cs` |
@@ -178,9 +178,19 @@ range_m      double precision NOT NULL DEFAULT 30
 состояния и тревоги. На карте панель встаёт
 обычной точкой через `geo_objects` — без камерной геометрии и без общей `device_placement`: срез
 проверяет путь до карты, не вводя общую таблицу. Эксперимент записан в
-[13-fire-alarm-integration.md](13-fire-alarm-integration.md) («Первый эксперимент»). Радар
+[13-fire-alarm-integration.md](legacy/13-fire-alarm-integration.md) («Первый эксперимент»). Радар
 ([30-onvifsim-virtual-radar.md](30-onvifsim-virtual-radar.md)) остаётся вторым примером: у него
 размещение и геометрия как раз самое информативное, и его очередь после панели.
+
+**Результат среза (2026-12-08).** Панель прошла путь целиком: `VmsBacnet` читает зоны по BACnet/IP
+и публикует снимок; `EnsureDeviceAsync` заводит корневую панель и зоны; зоны несут `FIRE_*`,
+панель — `CONNECTED`/`FIRE_PANEL_OFFLINE`; тревоги `source='fire'` зеркалятся на все географические
+реплики и агрегируются в пространство; права считаются по любой реплике с геометрией;
+административное удаление уносит ветку; в GUI панель находится поиском в `MapsSidebar` и ставится
+перетаскиванием. Общий путь оказался пригоден без `device_class`, `device_placement` и
+универсального Device Layer. Камерными остались: конфигурация в VmsCfg, `EnsureAsync`,
+`RemoveCameraAsync`, `camera_placement`, живой поток и ONVIF. Статус, ограничения и стенд —
+[plans/fire-panel-slice.md](../plans/fire-panel-slice.md).
 
 Что понадобится размещаемому типу — радару «по аналогии»:
 
