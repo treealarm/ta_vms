@@ -1,24 +1,46 @@
-"""Drive the SME BACnetSim fire panel and read it back over BACnet.
+"""Drive the SME BACnetSim fire panel and check what VmsMap makes of it.
 
-M0 commands: state, read, set, reset, dcc. The lifecycle scenarios (alarm, prealarm, fault, outage,
-point, rights, delete, all) arrive with the VmsMap and VmsBacnet milestones.
+The simulator is driven over its HTTP API; the adapter reads only BACnet/IP. The checks read the
+map back through the gateway (web_srv.Server REST), so every scenario proves the same path the
+browser uses. Requires the bench stack from README.md: bacnetsim, postgres, rabbitmq, VmsBacnet,
+VmsMap, VmsCfg and web-vms, with the adapter polling the bench panel list.
 
 Run from the repository root:
 
     python3 tests/fire-panel/fire_panel_bench.py state
-    python3 tests/fire-panel/fire_panel_bench.py set Smoke-101 alarm
-    python3 tests/fire-panel/fire_panel_bench.py reset
+    python3 tests/fire-panel/fire_panel_bench.py alarm
+    python3 tests/fire-panel/fire_panel_bench.py all
 """
 
 import argparse
+import contextlib
+import os
 import sys
+import time
+import uuid
 
 import bacnet
 import panel
 import simapi
+import vmsapi
 
 STATES = ("quiet", "pre-alarm", "alarm", "fault")
 
+# The adapter's own interval, so a scenario waits as long as the product needs and no longer.
+POLL = int(os.environ.get("BACNET_POLL_INTERVAL_SECONDS", "10"))
+
+FIRE_ALARM = "FIRE_ALARM"
+FIRE_PREALARM = "FIRE_PREALARM"
+FIRE_FAULT = "FIRE_FAULT"
+FIRE_PANEL_OFFLINE = "FIRE_PANEL_OFFLINE"
+NORM = "NORM"
+CONNECTED = "CONNECTED"
+
+SMOKE = "Smoke-101"
+ZONE_101 = "1"
+
+
+# ── Simulator side ─────────────────────────────────────────────────────────────
 
 def show_state():
     objects = simapi.life_safety_objects()
@@ -59,8 +81,349 @@ def reset_panel():
     print("reset: all points and zones quiet")
 
 
+# ── Checks ─────────────────────────────────────────────────────────────────────
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+    print(f"ok: {message}")
+
+
+def wait_until(what, check, timeout=None, interval=1.0):
+    """Polls `check` until it is true; the timeout is in polls, not a magic number."""
+    timeout = timeout or max(60, 3 * POLL + 30)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        answer = check()
+        if answer:
+            return answer
+        time.sleep(interval)
+    raise SystemExit(f"FAIL: timed out after {timeout:.0f}s waiting for {what}")
+
+
+class Bench:
+    """The panel, its zones and the REST gateway, all resolved once."""
+
+    def __init__(self):
+        self.vms = vmsapi.Vms().login()
+        marker = wait_until(
+            f"the map to know {panel.DEVICE_NAME}",
+            lambda: self.vms.by_name(panel.DEVICE_NAME))
+        self.panel = marker["id"]
+        self.device = marker["deviceId"]
+        self.zones = {}
+        for zone in panel.ZONES:
+            found = wait_until(
+                f"the map to know {zone.name}", lambda z=zone: self.vms.by_name(z.name))
+            self.zones[zone.token] = found["id"]
+
+    def states(self, object_id):
+        return self.vms.states([object_id]).get(object_id, set())
+
+    def zone_states(self, token):
+        return self.states(self.zones[token])
+
+    def panel_states(self):
+        return self.states(self.panel)
+
+    def alarms(self, zone_id=None):
+        return [
+            alarm for alarm in self.vms.alarms()
+            if alarm.get("source") == "fire"
+            and (zone_id is None or alarm.get("objectId") == zone_id)
+        ]
+
+    def active_fire(self, zone_id):
+        """The critical fire alarm, not the pre-alarm or fault rows on the same zone."""
+        for alarm in self.alarms(zone_id):
+            if alarm.get("dedupKey", "").startswith("fire:alarm:") \
+                    and alarm.get("status") in ("active", "acknowledged"):
+                return alarm
+        return None
+
+
+def close_returned(bench, zone_id=None):
+    """Operator closes every returned fire alarm; the panel's own reset never closes a row."""
+    for alarm in bench.alarms(zone_id):
+        if alarm.get("status") == "returned":
+            bench.vms.close_alarm(alarm["id"], "false_alarm", "bench reset")
+
+
+@contextlib.contextmanager
+def space(bench, purpose):
+    created = bench.vms.create_space(f"bench {purpose} {uuid.uuid4().hex[:8]}")
+    try:
+        yield created["id"]
+    finally:
+        try:
+            bench.vms.delete_space(created["id"])
+        except vmsapi.VmsError as error:
+            print(f"warning: could not remove the bench space: {error}", file=sys.stderr)
+
+
+def expect_zone(bench, token, state, timeout=None):
+    zone = next(z for z in panel.ZONES if z.token == token)
+    return wait_until(
+        f"zone {zone.name} to report {state}",
+        lambda: state in bench.zone_states(token), timeout)
+
+
+def quiet_start(bench):
+    """A scenario starts from a panel that reports nothing and has no open fire rows."""
+    reset_panel()
+    for zone in panel.ZONES:
+        expect_zone(bench, zone.token, NORM)
+    close_returned(bench)
+    require(not bench.alarms(), "no fire alarm is open before the scenario")
+
+
+# ── Scenarios ──────────────────────────────────────────────────────────────────
+
+def scenario_provision(bench):
+    require(bool(bench.panel), f"the panel node exists ({bench.panel})")
+    require(len(bench.zones) == len(panel.ZONES),
+            f"all {len(panel.ZONES)} zones exist as parts")
+    node = bench.vms.by_name(panel.DEVICE_NAME)
+    require(node.get("nodeKind") == "device", "the panel node kind is device")
+    require(node.get("sourceKind") == "bacnet", "the panel source kind is bacnet")
+    require(CONNECTED in bench.panel_states(), "the panel reports CONNECTED")
+
+
+def scenario_alarm(bench):
+    quiet_start(bench)
+    simapi.set_life_safety(panel.point_key(SMOKE), "alarm")
+
+    expect_zone(bench, ZONE_101, FIRE_ALARM)
+    require(FIRE_ALARM not in bench.panel_states(),
+            "the panel is not itself in FIRE_ALARM: the zone is")
+
+    alarm = bench.active_fire(bench.zones[ZONE_101])
+    require(alarm is not None, "an open fire alarm exists on the zone")
+    require(alarm["severity"] == "critical", "the fire alarm is critical")
+    require(alarm.get("deviceId") == bench.device,
+            "the alarm names the panel as its device")
+    require(alarm["dedupKey"].startswith("fire:alarm:"),
+            "the alarm is the alarm key, not pre-alarm or fault")
+
+    with space(bench, "alarm") as space_id:
+        replica = bench.vms.create_replica(bench.panel, space_id)["id"]
+        bench.vms.put_point(replica, space_id, "panel picture")
+
+        require(bench.vms.alarmed([replica])[replica]["children"] >= 1,
+                "the picture carries the zone's alarm as its own children")
+        require(bench.vms.alarmed([space_id])[space_id]["children"] >= 1,
+                "the space counts the alarmed picture")
+
+    # The panel is the latch: VmsMap only records that the condition went away.
+    reset_panel()
+    expect_zone(bench, ZONE_101, NORM)
+    returned = bench.alarms(bench.zones[ZONE_101])
+    require(len(returned) == 1, "the same alarm row remains after the reset")
+    require(returned[0]["status"] == "returned", "the alarm is returned, not closed")
+    require(not returned[0].get("closedAt"), "the returned alarm has no closed_at")
+    close_returned(bench, bench.zones[ZONE_101])
+
+
+def scenario_prealarm(bench):
+    quiet_start(bench)
+    simapi.set_life_safety(panel.point_key(SMOKE), "pre-alarm")
+
+    expect_zone(bench, ZONE_101, FIRE_PREALARM)
+    alarm = bench.alarms(bench.zones[ZONE_101])
+    require(len(alarm) == 1 and alarm[0]["severity"] == "warning",
+            "the pre-alarm is a warning row")
+    require(alarm[0]["dedupKey"].startswith("fire:prealarm:"),
+            "the pre-alarm has its own key")
+    require(bench.active_fire(bench.zones[ZONE_101]) is None,
+            "a pre-alarm is not a critical fire alarm")
+    require(not bench.vms.alarmed([bench.panel]).get(bench.panel, {}).get("children"),
+            "a pre-alarm does not aggregate to the panel")
+
+    reset_panel()
+    expect_zone(bench, ZONE_101, NORM)
+    close_returned(bench, bench.zones[ZONE_101])
+
+
+def scenario_fault(bench):
+    quiet_start(bench)
+    simapi.set_life_safety(panel.point_key(SMOKE), "fault")
+
+    expect_zone(bench, ZONE_101, FIRE_FAULT)
+    require(FIRE_ALARM not in bench.zone_states(ZONE_101),
+            "the panel's fault report is not a fire alarm")
+    alarm = bench.alarms(bench.zones[ZONE_101])
+    require(len(alarm) == 1 and alarm[0]["dedupKey"].startswith("fire:fault:"),
+            "the fault is reported under the fault key")
+    require(alarm[0]["severity"] == "warning", "the fire fault is a warning")
+    # The map's own source='fault' (a part that stops reporting) is a different row; this one is
+    # the panel saying a zone is faulty and must not be mistaken for it.
+    require(not any(a["source"] == "fault" for a in bench.alarms(bench.zones[ZONE_101])),
+            "the panel's fault is source fire, not the map's own fault")
+
+    reset_panel()
+    expect_zone(bench, ZONE_101, NORM)
+    close_returned(bench, bench.zones[ZONE_101])
+
+
+def scenario_point(bench):
+    """A picture placed after the alarm must show it without waiting for a state change."""
+    quiet_start(bench)
+    simapi.set_life_safety(panel.point_key(SMOKE), "alarm")
+    expect_zone(bench, ZONE_101, FIRE_ALARM)
+
+    with space(bench, "point") as space_id:
+        replica = bench.vms.create_replica(bench.panel, space_id)["id"]
+        before = bench.vms.alarmed([space_id]).get(space_id)
+        require(not before or before["children"] == 0,
+                "a diagram picture without geometry does not alarm its space")
+
+        bench.vms.put_point(replica, space_id, "late panel picture")
+        after = bench.vms.alarmed([space_id])[space_id]
+        require(after["children"] >= 1,
+                "the point placed after the fire carries it at once")
+
+    reset_panel()
+    expect_zone(bench, ZONE_101, NORM)
+    close_returned(bench, bench.zones[ZONE_101])
+
+
+def scenario_rights(bench):
+    """A right on one space reaches the panel through that space's picture, and only through it."""
+    quiet_start(bench)
+    subject = f"bench-{uuid.uuid4().hex[:8]}"
+    other = f"bench-{uuid.uuid4().hex[:8]}"
+
+    with space(bench, "rights") as granted, space(bench, "diagram") as diagram:
+        picture = bench.vms.create_replica(bench.panel, granted)["id"]
+        bench.vms.put_point(picture, granted, "panel picture")
+
+        # A picture with no geometry is not a place the device stands in, so it grants nothing.
+        bench.vms.create_replica(bench.panel, diagram)
+
+        bench.vms.put_rights([
+            {"objectId": granted, "subject": subject, "action": "view"},
+            {"objectId": diagram, "subject": other, "action": "view"},
+        ])
+
+        effective = bench.vms.effective(subject)
+        for name, object_id in (
+            ("the panel", bench.panel),
+            ("Zone-101", bench.zones[ZONE_101]),
+            ("Zone-102", bench.zones["2"]),
+            ("the picture", picture),
+            ("the space", granted),
+        ):
+            require("view" in effective.get(object_id, set()),
+                    f"a view right on the space reaches {name}")
+
+        without = bench.vms.effective(other)
+        require("view" in without.get(diagram, set()),
+                "the other subject sees the space it was granted")
+        require(bench.panel not in without,
+                "a diagram picture without geometry grants no access to the panel")
+
+
+def scenario_outage(bench):
+    """Losing the connection is a panel state; it is neither a fault nor a cleared alarm."""
+    quiet_start(bench)
+    simapi.set_life_safety(panel.point_key(SMOKE), "alarm")
+    expect_zone(bench, ZONE_101, FIRE_ALARM)
+    alarm = bench.active_fire(bench.zones[ZONE_101])
+    require(alarm is not None, "the fire alarm is open before the outage")
+
+    simapi.set_dcc("disable")
+    try:
+        wait_until(
+            "the panel to report FIRE_PANEL_OFFLINE",
+            lambda: FIRE_PANEL_OFFLINE in bench.panel_states(),
+            timeout=4 * POLL + 90)
+        require(CONNECTED not in bench.panel_states(),
+                "an offline panel is not connected")
+        require(FIRE_ALARM in bench.zone_states(ZONE_101),
+                "the zone keeps its fire state while the panel is unreachable")
+        still = bench.active_fire(bench.zones[ZONE_101])
+        require(still is not None, "the fire alarm stays open while the panel is unreachable")
+        require(not any(a["source"] == "fault" for a in bench.alarms()),
+                "connection loss is not the map's own fault")
+    finally:
+        simapi.set_dcc("enable")
+
+    wait_until(
+        "the panel to come back online",
+        lambda: CONNECTED in bench.panel_states()
+                and FIRE_PANEL_OFFLINE not in bench.panel_states(),
+        timeout=4 * POLL + 90)
+    require(FIRE_ALARM in bench.zone_states(ZONE_101),
+            "recovery does not clear a fire the panel still reports")
+    require(bench.active_fire(bench.zones[ZONE_101]) is not None,
+            "recovery does not close the fire alarm")
+
+    reset_panel()
+    expect_zone(bench, ZONE_101, NORM)
+    close_returned(bench, bench.zones[ZONE_101])
+
+
+def scenario_delete(bench):
+    """Deleting the node must take its parts, pictures and rows; the config decides revival."""
+    quiet_start(bench)
+    simapi.set_life_safety(panel.point_key(SMOKE), "alarm")
+    expect_zone(bench, ZONE_101, FIRE_ALARM)
+
+    with space(bench, "delete") as space_id:
+        picture = bench.vms.create_replica(bench.panel, space_id)["id"]
+        bench.vms.put_point(picture, space_id, "delete picture")
+        require(bench.vms.marker(picture) is not None, "the picture exists before deletion")
+
+        # An unreachable panel keeps publishing snapshots, but they must not re-create the node:
+        # only a successful manifest may.
+        simapi.set_dcc("disable")
+        try:
+            wait_until(
+                "the panel to report FIRE_PANEL_OFFLINE",
+                lambda: FIRE_PANEL_OFFLINE in bench.panel_states(),
+                timeout=4 * POLL + 90)
+
+            bench.vms.delete_objects([bench.panel])
+            require(bench.vms.by_name(panel.DEVICE_NAME) is None,
+                    "the panel node is gone")
+            require(all(bench.vms.by_name(z.name) is None for z in panel.ZONES),
+                    "the zones are gone with the panel")
+            require(not bench.alarms(), "the fire alarms are gone with the nodes")
+            require(bench.vms.marker(picture) is None,
+                    "the picture is gone with the panel")
+
+            time.sleep(2 * POLL + 5)
+            require(bench.vms.by_name(panel.DEVICE_NAME) is None,
+                    "unreachable snapshots do not re-create the deleted panel")
+        finally:
+            simapi.set_dcc("enable")
+
+    # While the panel is in the adapter's configuration a successful snapshot brings it back.
+    wait_until(
+        f"{panel.DEVICE_NAME} to be re-created while it is configured",
+        lambda: bench.vms.by_name(panel.DEVICE_NAME),
+        timeout=4 * POLL + 90)
+    print("note: clearing panels.json and restarting VmsBacnet is what makes a deletion hold")
+    reset_panel()
+    expect_zone(bench, ZONE_101, NORM)
+    close_returned(bench)
+
+
+SCENARIOS = {
+    "provision": scenario_provision,
+    "alarm": scenario_alarm,
+    "prealarm": scenario_prealarm,
+    "fault": scenario_fault,
+    "point": scenario_point,
+    "rights": scenario_rights,
+    "outage": scenario_outage,
+    "delete": scenario_delete,
+}
+
+
 def main(argv):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("state", help="the simulator's own life-safety view")
@@ -71,7 +434,10 @@ def main(argv):
     sub.add_parser("reset", help="quiet every point, then reset points and zones")
     dcc_parser = sub.add_parser("dcc", help="enable or disable BACnet communication on the panel")
     dcc_parser.add_argument("state", choices=("enable", "disable", "disable-initiation"))
-    sub.add_parser("all", help="the full lifecycle (needs VmsMap and VmsBacnet)")
+
+    for name in SCENARIOS:
+        sub.add_parser(name, help=SCENARIOS[name].__doc__ or name)
+    sub.add_parser("all", help="the full lifecycle, in order")
 
     args = parser.parse_args(argv)
     if args.command == "state":
@@ -85,8 +451,13 @@ def main(argv):
     elif args.command == "dcc":
         simapi.set_dcc(args.state)
         print(f"panel communication: {args.state}")
-    elif args.command == "all":
-        raise SystemExit("the lifecycle scenarios arrive with the VmsMap and VmsBacnet milestones")
+    else:
+        bench = Bench()
+        order = list(SCENARIOS) if args.command == "all" else [args.command]
+        for name in order:
+            print(f"\n== {name}")
+            SCENARIOS[name](bench)
+        print("\nall scenarios passed" if args.command == "all" else "\nscenario passed")
     return 0
 
 

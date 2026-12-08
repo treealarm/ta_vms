@@ -40,6 +40,32 @@ python3 tests/fire-panel/fire_panel_bench.py dcc disable    # BACnet outage, HTT
 python3 tests/fire-panel/fire_panel_bench.py dcc enable
 ```
 
+The lifecycle scenarios read the product back through the gateway (web_srv.Server REST), the same
+path the browser uses, so the whole stack must be up: VmsBacnet, VmsMap, VmsCfg, web-vms and the
+Keycloak they log in to. The defaults are the dev ones (`http://127.0.0.1:5134`, `admin`/`admin`).
+
+```sh
+python3 tests/fire-panel/fire_panel_bench.py provision      # panel and zones exist, CONNECTED
+python3 tests/fire-panel/fire_panel_bench.py alarm          # FIRE_ALARM, critical fire row, picture and space
+python3 tests/fire-panel/fire_panel_bench.py prealarm       # warning, not aggregated
+python3 tests/fire-panel/fire_panel_bench.py fault          # panel-reported fault, not source='fault'
+python3 tests/fire-panel/fire_panel_bench.py point          # a point placed after the fire shows it at once
+python3 tests/fire-panel/fire_panel_bench.py rights         # a right on one space reaches the whole family
+python3 tests/fire-panel/fire_panel_bench.py outage         # FIRE_PANEL_OFFLINE, fire survives recovery
+python3 tests/fire-panel/fire_panel_bench.py delete         # cascade, and unreachable snapshots do not revive
+python3 tests/fire-panel/fire_panel_bench.py all            # all of the above, in order
+```
+
+Each scenario starts from a quiet panel (a reset plus closing returned fire rows), creates its own
+uniquely named space, and removes it on the way out. `POLL` is read from
+`BACNET_POLL_INTERVAL_SECONDS`, so the waits follow the adapter's own interval. The driver does not
+restart processes: repeated delivery, a stale `observed_at`, a VmsMap or adapter restart and a
+single zone read failure are covered by the VmsMap and VmsBacnet test suites.
+
+`delete` demonstrates the documented boundary: while the panel is still in `panels.json`, the next
+successful snapshot after recovery re-creates the deleted node. Clearing the configuration and
+restarting the adapter is what makes a deletion hold.
+
 `reset` matters because the simulator latches `Present_Value`: setting tracking back to `quiet` does
 not clear the reported value, and a zone's tracking follows its members' `Present_Value`. The driver
 sets every point quiet, then sends `LifeSafetyOperation` reset to the points, then to the zones.
@@ -58,6 +84,11 @@ part of `dotnet/ta_vms.sln` and is not production code.
   `analogInput` subscription succeeds. The adapter therefore polls `Present_Value`.
 - `POST /api/devices/1002/dcc {"state":"disable"}` makes BACnet reads fail while HTTP stays
   available; `enable` recovers. This is the connection-loss scenario.
+- The lifecycle scenarios below passed against the live stack on the same day: a zone alarm
+  reaches the panel's counter, every picture and its space; a pre-alarm and the panel's fault do
+  not; the alarm returns rather than closes; the picture placed after the fire shows it; a right on
+  one space reaches the panel, its zones and its pictures; connection loss leaves the fire open;
+  deletion takes the parts, pictures, alarms and states, and only a successful snapshot revives it.
 
 ## The adapter in the dev stack
 
