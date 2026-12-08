@@ -1,0 +1,10 @@
+[
+  {
+    "name": "FirePanel-1",
+    "device_instance": 1002,
+    "network": 100,
+    "address": "01",
+    "host": "bacnetsim",
+    "port": 47808
+  }
+]

@@ -109,7 +109,7 @@ range_m      double precision NOT NULL DEFAULT 30
    ```sql
    CREATE TABLE device_placement (
      object_id    uuid PRIMARY KEY REFERENCES objects (id) ON DELETE CASCADE,
-     source_kind  varchar NOT NULL,   -- 'camera' | 'fire_panel' | ...
+     source_kind  varchar NOT NULL,   -- 'camera' | 'bacnet' | ...
      source_id    uuid NOT NULL,      -- id устройства в его плоскости
      is_reference boolean NOT NULL DEFAULT true,
      height_m     double precision NOT NULL DEFAULT 0,
@@ -173,8 +173,9 @@ range_m      double precision NOT NULL DEFAULT 30
 Тип-нейтрально уже всё остальное: дерево — `objects`; рисунок — `geo_objects`; «оригинал или
 отображение» — `objects.owner_id`.
 
-Первый второй тип — **пожарная панель** (`source_kind` — `fire_panel` или `bacnet`, открытый
-вопрос в 13): у неё есть части и иерархия, свои состояния и тревоги. На карте панель встаёт
+Первый второй тип — **пожарная панель** (`source_kind='bacnet'`, решение 2026-12-08; `fire_panel`
+остаётся предметным классом, `device_class` не вводится): у неё есть части и иерархия, свои
+состояния и тревоги. На карте панель встаёт
 обычной точкой через `geo_objects` — без камерной геометрии и без общей `device_placement`: срез
 проверяет путь до карты, не вводя общую таблицу. Эксперимент записан в
 [13-fire-alarm-integration.md](13-fire-alarm-integration.md) («Первый эксперимент»). Радар

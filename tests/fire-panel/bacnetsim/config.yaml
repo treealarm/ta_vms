@@ -1,0 +1,29 @@
+# SME BACnetSim bench for the fire-panel slice. Dev/test only.
+#
+# The panel is device 1002 on virtual network 100 behind the simulator's router
+# (device 4194000). The adapter addresses the router at bacnetsim:47808 with
+# DNET=100, DADR=01; the HTTP API is for the scenario driver, never for VmsBacnet.
+network:
+  ip: auto
+  port: 47808
+  network_number: 1
+  virtual_network: 100
+  mode: normal
+  router:
+    device_id: 4194000
+
+simulation:
+  tick_seconds: 0.5
+  time_scale: 1.0
+  history_size: 600
+
+devices:
+  - device_id: 1002
+    name: FirePanel-1
+    objects:
+      - {type: lsp, name: Smoke-101, description: Smoke detector}
+      - {type: lsp, name: Heat-101, value: quiet, mode: "on", accepted_modes: ["on", "off", "test"], silenced: unsilenced}
+      - {type: lsz, name: Zone-101, zone_members: [Smoke-101, Heat-101]}
+      - {type: lsp, name: Heat-102, value: quiet, mode: "on", accepted_modes: ["on", "off", "test"], silenced: unsilenced}
+      - {type: lsz, name: Zone-102, zone_members: [Heat-102]}
+      - {type: ai, name: RoomTemp, value: 21.0, cov_increment: 0.1}

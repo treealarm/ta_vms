@@ -753,3 +753,27 @@ services:
     network_mode: "service:web_vms"
     depends_on:
       - web_vms
+
+  # SME BACnetSim: a virtual BACnet/IP fire panel behind its own router on virtual network
+  # 100. Dev/test bench only — it never ships in ../ta_install. The adapter speaks standard
+  # BACnet/IP to 47808; the scenario driver uses the HTTP API on 8091. Bridge networking is
+  # enough because the panel is configured by address, not discovered with Who-Is.
+  bacnetsim:
+    profiles: [bacnet]
+    image: ghcr.io/smartedge-tech-dev/sme-bacnet-sim:latest
+    # The image has no entrypoint, so the module is named explicitly.
+    command:
+      - "python"
+      - "-m"
+      - "sme_bacnet_sim"
+      - "-c"
+      - "/config/config.yaml"
+      - "--host"
+      - "0.0.0.0"
+      - "--http-port"
+      - "8080"
+    ports:
+      - "8091:8080"
+      - "47808:47808/udp"
+    volumes:
+      - "./tests/fire-panel/bacnetsim/config.yaml:/config/config.yaml:ro"
