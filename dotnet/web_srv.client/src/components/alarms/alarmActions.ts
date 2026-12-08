@@ -8,11 +8,11 @@ import type { MapAlarm, MapMarker } from '../../dto/mapDtos'
  */
 export function alarmsForNode(alarms: MapAlarm[], node: MapMarker): MapAlarm[] {
   const canonicalId = node.ownerId ?? node.id
-  return alarms.filter((alarm) =>
-    node.nodeKind === 'camera'
-      ? !!node.cameraId && alarm.cameraId === node.cameraId
-      : alarm.objectId === canonicalId,
-  )
+  if (node.nodeKind === 'camera')
+    return alarms.filter((alarm) => !!node.cameraId && alarm.cameraId === node.cameraId)
+  if (node.nodeKind === 'device')
+    return alarms.filter((alarm) => !!node.deviceId && alarm.deviceId === node.deviceId)
+  return alarms.filter((alarm) => alarm.objectId === canonicalId)
 }
 
 /** A fault: the device stopped reporting a part. It is not the ALARM state and has its own action. */

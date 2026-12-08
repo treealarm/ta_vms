@@ -139,6 +139,7 @@ public class DeviceEventWriterTests
 
     var reconciler = new DeviceEventReconciler(
       db, nodes, stateWriter, eventsWriter, new DeviceEventTranslator(), sensorAlarms, faults,
+      new FireStateTranslator(), new FireAlarmService(db, alarms),
       NullLogger<DeviceEventReconciler>.Instance);
 
     var objectId = await nodes.EnsureAsync(

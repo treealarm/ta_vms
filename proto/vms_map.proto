@@ -313,6 +313,10 @@ message Marker {
   // other node — a camera, a space, a plain figure. The field is the truth the tree and the panel
   // render; it is not a state and does not depend on whether a fault alarm is open.
   optional bool present = 9;
+  // The device family this node belongs to: "camera" and its id, or a BACnet panel's source kind
+  // and id for the panel and its zones. Empty on a node that is not a device or a replica of one.
+  string source_kind = 10;
+  string device_id = 11;
 }
 
 message MarkerList {
@@ -506,6 +510,9 @@ message Figure {
   Visual visual = 13;
   // A device part's presence, as Marker.present; absent on every other figure.
   optional bool present = 14;
+  // The device family of the figure, as Marker.source_kind / device_id.
+  string source_kind = 15;
+  string device_id = 16;
 }
 
 message Figures {
@@ -1124,7 +1131,7 @@ message Alarm {
   // The VmsCfg event_subscriptions row a subscription-sourced alarm belongs to; empty for the
   // sensor and retention sources.
   string subscription_id = 4;
-  string source = 5;       // "sensor" | "retention" | "subscription" | "fault"
+  string source = 5;       // "sensor" | "retention" | "subscription" | "fault" | "fire"
   string dedup_key = 6;
   // Whether the physical condition still holds. Acknowledgement does not change it.
   bool condition_active = 7;
@@ -1149,7 +1156,8 @@ message Alarm {
   // live condition on an armed node does not block it — it asks for a comment instead
   // (`ack_requires_comment`). The browser never guesses this.
   bool can_ack = 21;
-  // The node's name and its camera id, so a list row needs no second read.
+  // The node's name and its camera id, so a list row needs no second read. `camera_id` stays
+  // empty for a non-camera device: a BACnet panel's source id is not a camera id.
   string object_name = 22;
   string camera_id = 23;
   // The zone the alarm is accepted by: the node whose armed property settles this device's
@@ -1166,6 +1174,10 @@ message Alarm {
   // The alarm stands on a device part its device no longer reports. It is not live — its contact
   // state was cleared — and an operator may close it by hand, with a comment.
   bool device_absent = 27;
+  // The device family the alarm's node belongs to: "camera" or "bacnet" and the source id. The
+  // inspector groups a panel's zone alarms by this pair without treating the panel as a camera.
+  string source_kind = 28;
+  string device_id = 29;
 }
 
 // A keyset position: the last row of the previous page. Open pages order by (raised_at, id), the

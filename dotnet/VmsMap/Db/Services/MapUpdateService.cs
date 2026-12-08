@@ -104,6 +104,17 @@ namespace VmsMap.Db
       await MapLocks.AcquireAlarmAsync(_db);
       await _trackUpdateService.UpdateFigures(statMarkers);
 
+      // A point placed on a non-camera device after its alarm was raised must show it now, and a
+      // picture that lost its geometry must stop carrying the row. Camera pictures are handled by
+      // the placement writer's reference mirror.
+      var figureIds = statMarkers.figs
+        .Select(fig => fig.id)
+        .Where(id => !string.IsNullOrEmpty(id))
+        .Select(id => id!)
+        .ToList();
+      if (figureIds.Count > 0)
+        await _statesUpdateService.RefreshGeoReplicaMirrorsAsync(figureIds);
+
       var affected = statMarkers.figs
         .Select(f => f.parent_id)
         .Where(p => !string.IsNullOrEmpty(p))

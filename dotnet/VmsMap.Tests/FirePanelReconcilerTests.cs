@@ -1,0 +1,198 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using VmsMap.Adapter;
+using VmsMap.Clients;
+using VmsMap.Db;
+using VmsMap.Domain;
+using Xunit;
+
+namespace VmsMap.Tests;
+
+// The BACnet half of the device snapshot on the in-memory provider: the panel and zones appear,
+// the zone state drives FIRE_* and fire alarms, connection loss is not a fault or a clear, and a
+// zone that vanishes from a successful manifest is a fault rather than a deletion.
+public class FirePanelReconcilerTests
+{
+  private const string PanelSource = "bacnet";
+  private const string PanelId = "11111111-1111-1111-1111-111111111111";
+  private const string PanelName = "fire panel";
+  private const string ZoneName = "zone 101";
+  private const string ZoneToken = "1";
+  private const string Quiet = "0";
+  private const string Alarm = "2";
+  private const string OfflineEvent = "connection";
+
+  private sealed record Services(
+    VmsMapDbContext Db, DeviceEventReconciler Reconciler, Guid Panel, Guid Zone);
+
+  private static Services Create()
+  {
+    var options = new DbContextOptionsBuilder<VmsMapDbContext>()
+      .UseInMemoryDatabase(Guid.NewGuid().ToString("N"))
+      .Options;
+
+    var db = new VmsMapDbContext(options);
+    var map = new MapDb(db);
+    var stateService = new StateService(db);
+    var states = new StatesUpdateService(stateService, map, db);
+    var levels = new LevelService(db);
+    var tracks = new TracksUpdateService(map, new TrackService(db, levels), new GeoService(db, levels));
+    var updates = new MapUpdateService(db, map, tracks, states);
+    var nodes = TestWiring.DeviceNodes(db, map, updates);
+
+    var alarms = TestWiring.Alarms(db, map, states);
+    var reconciler = new DeviceEventReconciler(
+      db, nodes,
+      new ObjectStateWriter(db, stateService, states),
+      new EventsWriter(db, new EventsService(db, map)),
+      new DeviceEventTranslator(),
+      TestWiring.SensorAlarms(db, states, map),
+      new DeviceFaultService(db, alarms),
+      new FireStateTranslator(),
+      new FireAlarmService(db, alarms),
+      NullLogger<DeviceEventReconciler>.Instance);
+
+    return new Services(
+      db, reconciler,
+      Guid.Parse(DeviceObjectId.ForBacnetPanel(PanelId)),
+      Guid.Parse(DeviceObjectId.ForBacnetZone(PanelId, ZoneToken)));
+  }
+
+  private static DeviceSnapshotMessage Snapshot(
+    string epoch, DateTimeOffset observedAt, bool reachable, params DeviceSnapshotPartMessage[] parts) =>
+    new(PanelSource, PanelId, reachable, observedAt, epoch, null, parts, PanelName);
+
+  private static DeviceSnapshotPartMessage Zone(string state, bool present = true) =>
+    new(DeviceObjectId.ZonePart, ZoneToken, null, null, null, present, ZoneName, state);
+
+  private static DateTimeOffset At(int seconds) =>
+    new(2026, 12, 8, 12, 0, seconds, TimeSpan.Zero);
+
+  private static async Task<HashSet<string>> States(VmsMapDbContext db, Guid objectId)
+  {
+    var row = await db.ObjectStates.AsNoTracking().Include(s => s.states)
+      .FirstOrDefaultAsync(s => s.id == objectId);
+    return row is null
+      ? []
+      : row.states.Select(v => v.state).ToHashSet(StringComparer.Ordinal);
+  }
+
+  [Fact]
+  public async Task APanelSnapshotCreatesThePanelZonesStateAndAlarm()
+  {
+    var s = Create();
+    var epoch = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+
+    var panel = await s.Db.Markers.SingleAsync(m => m.id == s.Panel);
+    Assert.Equal(PanelName, panel.name);
+    Assert.Null(panel.parent_id);
+    Assert.Contains(CameraStateWriter.Connected, await States(s.Db, s.Panel));
+
+    Assert.Contains(FireStateTranslator.FireAlarm, await States(s.Db, s.Zone));
+    Assert.DoesNotContain(CameraStateWriter.Alarm, await States(s.Db, s.Zone));
+
+    var alarm = await s.Db.Alarms.SingleAsync(a =>
+      a.object_id == s.Zone && a.source == AlarmSource.Fire);
+    Assert.Equal(FireAlarmService.DedupKey("alarm", s.Zone), alarm.dedup_key);
+    Assert.Equal(AlarmSeverity.Critical, alarm.severity);
+    Assert.Equal(AlarmStatus.Active, alarm.status);
+
+    var events = await s.Db.Events.AsNoTracking().Select(e => e.event_name).ToListAsync();
+    Assert.Contains(FireStateTranslator.EventName, events);
+    Assert.Contains(OfflineEvent, events);
+  }
+
+  [Fact]
+  public async Task QuietReturnsTheFireAlarmWithoutClosingIt()
+  {
+    var s = Create();
+    var epoch = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), true, Zone(Quiet)), default);
+
+    Assert.Contains(FireStateTranslator.Norm, await States(s.Db, s.Zone));
+    var alarm = await s.Db.Alarms.SingleAsync(a =>
+      a.object_id == s.Zone && a.source == AlarmSource.Fire);
+    Assert.Equal(AlarmStatus.Returned, alarm.status);
+    Assert.False(alarm.condition_active);
+    Assert.Null(alarm.closed_at);
+  }
+
+  [Fact]
+  public async Task UnreachableMarksThePanelOfflineAndLeavesTheZones()
+  {
+    var s = Create();
+    var epoch = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), false), default);
+
+    Assert.Contains(FireStateTranslator.PanelOffline, await States(s.Db, s.Panel));
+    Assert.DoesNotContain(CameraStateWriter.Connected, await States(s.Db, s.Panel));
+    Assert.Contains(FireStateTranslator.FireAlarm, await States(s.Db, s.Zone));
+    Assert.True((await s.Db.DeviceNodes.SingleAsync(n => n.object_id == s.Zone)).present);
+
+    var alarm = await s.Db.Alarms.SingleAsync(a =>
+      a.object_id == s.Zone && a.source == AlarmSource.Fire);
+    Assert.Equal(AlarmStatus.Active, alarm.status);
+  }
+
+  [Fact]
+  public async Task RecoveryDoesNotCloseTheFireAlarm()
+  {
+    var s = Create();
+    var epoch = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), false), default);
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(3), true, Zone(Quiet)), default);
+
+    Assert.Contains(CameraStateWriter.Connected, await States(s.Db, s.Panel));
+    Assert.DoesNotContain(FireStateTranslator.PanelOffline, await States(s.Db, s.Panel));
+
+    var alarm = await s.Db.Alarms.SingleAsync(a =>
+      a.object_id == s.Zone && a.source == AlarmSource.Fire);
+    Assert.Equal(AlarmStatus.Returned, alarm.status);
+    Assert.Null(alarm.closed_at);
+  }
+
+  [Fact]
+  public async Task AZoneMissingFromTheManifestBecomesAFaultNotADeletion()
+  {
+    var s = Create();
+    var epoch = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), true), default);
+
+    var zone = await s.Db.DeviceNodes.SingleAsync(n => n.object_id == s.Zone);
+    Assert.False(zone.present);
+    Assert.NotNull(await s.Db.Markers.SingleOrDefaultAsync(m => m.id == s.Zone));
+    Assert.Contains(
+      await s.Db.Alarms.AsNoTracking()
+        .Where(a => a.object_id == s.Zone && a.source == AlarmSource.Fault)
+        .Select(a => a.status)
+        .ToListAsync(),
+      status => status == AlarmStatus.Active);
+  }
+
+  [Fact]
+  public async Task AnOlderSnapshotDoesNotOverwriteTheNewerState()
+  {
+    var s = Create();
+    var newer = Guid.NewGuid().ToString();
+    var older = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(newer, At(10), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(older, At(1), true, Zone(Quiet)), default);
+
+    Assert.Contains(FireStateTranslator.FireAlarm, await States(s.Db, s.Zone));
+  }
+}

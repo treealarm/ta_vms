@@ -211,6 +211,207 @@ namespace VmsMap.Db
       // reference replica instead. Mirroring the camera's row onto that one replica is what lets
       // the space count the alarm like any other child, without a row per picture.
       await MirrorToReferenceReplicasAsync(updates);
+
+      // A non-camera device has no reference replica: every geographic picture of it is a place
+      // the space must see the alarm in. Diagram pictures get no row.
+      await MirrorToGeoReplicasAsync(updates);
+    }
+
+    /// <summary>
+    /// Copies a non-camera device's alarm row onto every replica that carries geometry and takes
+    /// it off the rest. Each such replica is the device's presence in one space, so each space
+    /// counts the device once.
+    /// </summary>
+    private async Task MirrorToGeoReplicasAsync(
+      IReadOnlyDictionary<Guid, (bool Alarm, int Children)> updates)
+    {
+      if (updates.Count == 0)
+        return;
+
+      var panels = new Dictionary<Guid, (bool Alarm, int Children)>();
+      await using (var cmd = CreateCommand("""
+        SELECT dn.object_id
+        FROM device_node dn
+        WHERE dn.object_id = ANY(@ids)
+          AND dn.source_kind <> 'camera'
+          AND dn.part_kind = 'device';
+        """))
+      {
+        cmd.Parameters.Add(new NpgsqlParameter("ids", updates.Keys.ToArray()));
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+          var id = reader.GetGuid(0);
+          panels[id] = updates[id];
+        }
+      }
+
+      if (panels.Count == 0)
+        return;
+
+      var parents = await WriteGeoMirrorsAsync(panels);
+      if (parents.Count > 0)
+        await RecomputeAsync(parents);
+    }
+
+    /// <summary>
+    /// Writes each device's mirror onto its geographic replicas and removes the row from a replica
+    /// that has lost its geometry. Answers the parents whose counters changed.
+    /// </summary>
+    private async Task<HashSet<Guid>> WriteGeoMirrorsAsync(
+      IReadOnlyDictionary<Guid, (bool Alarm, int Children)> panels)
+    {
+      var replicas = new List<(Guid Id, Guid Owner, bool HasGeo, Guid? ParentId)>();
+      await using (var cmd = CreateCommand("""
+        SELECT o.id, o.owner_id, (g.id IS NOT NULL), o.parent_id
+        FROM objects o
+        LEFT JOIN geo_objects g ON g.id = o.id
+        WHERE o.owner_id = ANY(@owners);
+        """))
+      {
+        cmd.Parameters.Add(new NpgsqlParameter("owners", panels.Keys.ToArray()));
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+          replicas.Add((
+            reader.GetGuid(0),
+            reader.GetGuid(1),
+            reader.GetBoolean(2),
+            reader.IsDBNull(3) ? null : reader.GetGuid(3)));
+        }
+      }
+
+      if (replicas.Count == 0)
+        return [];
+
+      var parents = new HashSet<Guid>();
+      var stale = new List<Guid>();
+
+      foreach (var replica in replicas)
+      {
+        if (replica.ParentId is { } parent)
+          parents.Add(parent);
+
+        if (!panels.TryGetValue(replica.Owner, out var state))
+          continue;
+
+        if (!replica.HasGeo)
+        {
+          stale.Add(replica.Id);
+          continue;
+        }
+
+        await using var cmd = CreateCommand("""
+          INSERT INTO alarm_states (id, alarm, children_alarms) VALUES (@id, @alarm, @children)
+          ON CONFLICT (id) DO UPDATE SET
+            alarm = EXCLUDED.alarm,
+            children_alarms = EXCLUDED.children_alarms
+          WHERE alarm_states.alarm IS DISTINCT FROM EXCLUDED.alarm
+             OR alarm_states.children_alarms IS DISTINCT FROM EXCLUDED.children_alarms;
+          """);
+        cmd.Parameters.Add(new NpgsqlParameter("id", replica.Id));
+        cmd.Parameters.Add(new NpgsqlParameter("alarm", state.Alarm));
+        cmd.Parameters.Add(new NpgsqlParameter("children", state.Children));
+        await cmd.ExecuteNonQueryAsync();
+      }
+
+      if (stale.Count > 0)
+      {
+        await using var cmd = CreateCommand(
+          "DELETE FROM alarm_states WHERE id = ANY(@ids);");
+        cmd.Parameters.Add(new NpgsqlParameter("ids", stale.ToArray()));
+        await cmd.ExecuteNonQueryAsync();
+      }
+
+      return parents;
+    }
+
+    /// <summary>
+    /// Re-mirrors the replicas a figure write touched. Called inside the figure writer's alarm
+    /// lock: a point placed after the alarm must show it immediately, and a picture that lost its
+    /// geometry must stop carrying it.
+    /// </summary>
+    public async Task RefreshGeoReplicaMirrorsAsync(IReadOnlyCollection<string> nodeIds)
+    {
+      if (!_db.Database.IsRelational())
+        return;
+
+      var ids = nodeIds
+        .Select(Utils.ConvertObjectIdToGuid)
+        .Where(guid => guid.HasValue)
+        .Select(guid => guid!.Value)
+        .Distinct()
+        .ToList();
+      if (ids.Count == 0)
+        return;
+
+      var replicas = new List<(Guid Id, Guid Owner, bool HasGeo, Guid? ParentId)>();
+      await using (var cmd = CreateCommand("""
+        SELECT o.id, o.owner_id, (g.id IS NOT NULL), o.parent_id
+        FROM objects o
+        JOIN device_node d ON d.object_id = o.owner_id
+        LEFT JOIN geo_objects g ON g.id = o.id
+        WHERE o.id = ANY(@ids)
+          AND o.owner_id IS NOT NULL
+          AND d.source_kind <> 'camera'
+          AND d.part_kind = 'device';
+        """))
+      {
+        cmd.Parameters.Add(new NpgsqlParameter("ids", ids.ToArray()));
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+          replicas.Add((
+            reader.GetGuid(0),
+            reader.GetGuid(1),
+            reader.GetBoolean(2),
+            reader.IsDBNull(3) ? null : reader.GetGuid(3)));
+        }
+      }
+
+      if (replicas.Count == 0)
+        return;
+
+      var states = await QueryAlarmRowsAsync(
+        replicas.Select(replica => replica.Owner).Distinct().ToList());
+      var parents = new HashSet<Guid>();
+      var stale = new List<Guid>();
+
+      foreach (var replica in replicas)
+      {
+        if (replica.ParentId is { } parent)
+          parents.Add(parent);
+
+        if (!replica.HasGeo || !states.TryGetValue(replica.Owner, out var state))
+        {
+          stale.Add(replica.Id);
+          continue;
+        }
+
+        await using var cmd = CreateCommand("""
+          INSERT INTO alarm_states (id, alarm, children_alarms) VALUES (@id, @alarm, @children)
+          ON CONFLICT (id) DO UPDATE SET
+            alarm = EXCLUDED.alarm,
+            children_alarms = EXCLUDED.children_alarms
+          WHERE alarm_states.alarm IS DISTINCT FROM EXCLUDED.alarm
+             OR alarm_states.children_alarms IS DISTINCT FROM EXCLUDED.children_alarms;
+          """);
+        cmd.Parameters.Add(new NpgsqlParameter("id", replica.Id));
+        cmd.Parameters.Add(new NpgsqlParameter("alarm", state.Alarm));
+        cmd.Parameters.Add(new NpgsqlParameter("children", state.Children));
+        await cmd.ExecuteNonQueryAsync();
+      }
+
+      if (stale.Count > 0)
+      {
+        await using var cmd = CreateCommand(
+          "DELETE FROM alarm_states WHERE id = ANY(@ids);");
+        cmd.Parameters.Add(new NpgsqlParameter("ids", stale.ToArray()));
+        await cmd.ExecuteNonQueryAsync();
+      }
+
+      if (parents.Count > 0)
+        await RecomputeAsync(parents);
     }
 
     /// <summary>

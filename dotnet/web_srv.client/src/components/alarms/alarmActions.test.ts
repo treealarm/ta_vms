@@ -11,12 +11,19 @@ const CAMERA_NODE = 'camera-node'
 const PART_NODE = 'part-node'
 const REPLICA = 'replica'
 const SPACE = 'space'
+const PANEL_NODE = 'panel-node'
+const ZONE_NODE = 'zone-node'
+const PANEL_DEVICE_ID = 'panel-1'
+const FIRE_SOURCE = 'fire'
 const SENSOR_KEY = 'sensor:1'
 
 const camera: MapMarker = { id: CAMERA_NODE, cameraId: CAMERA_ID, nodeKind: 'camera' }
 const part: MapMarker = { id: PART_NODE, cameraId: CAMERA_ID, nodeKind: 'part' }
 const replica: MapMarker = { id: REPLICA, ownerId: PART_NODE, cameraId: CAMERA_ID, nodeKind: 'part' }
 const space: MapMarker = { id: SPACE, nodeKind: 'space' }
+const panel: MapMarker = {
+  id: PANEL_NODE, nodeKind: 'device', sourceKind: 'bacnet', deviceId: PANEL_DEVICE_ID,
+}
 
 const alarm = (objectId: string, extra: Partial<MapAlarm> = {}): MapAlarm => ({
   id: `${objectId}:${SENSOR_KEY}`,
@@ -33,6 +40,12 @@ const sensorAlarm = alarm(PART_NODE)
 const cameraAlarm = alarm(CAMERA_NODE, { source: 'retention' })
 const otherCameraAlarm = alarm('another-part', { cameraId: 'cam-2' })
 const all = [sensorAlarm, cameraAlarm, otherCameraAlarm]
+const panelAlarm = alarm(PANEL_NODE, {
+  source: FIRE_SOURCE, cameraId: undefined, deviceId: PANEL_DEVICE_ID,
+})
+const zoneAlarm = alarm(ZONE_NODE, {
+  source: FIRE_SOURCE, cameraId: undefined, deviceId: PANEL_DEVICE_ID,
+})
 
 const fault = (extra: Partial<MapAlarm> = {}): MapAlarm =>
   alarm(PART_NODE, { source: 'fault', ...extra })
@@ -52,6 +65,10 @@ describe('alarmsForNode', () => {
 
   it('a space has no device alarms', () => {
     expect(alarmsForNode(all, space)).toEqual([])
+  })
+
+  it('a device shows the alarms of its whole family, zones included', () => {
+    expect(alarmsForNode([...all, panelAlarm, zoneAlarm], panel)).toEqual([panelAlarm, zoneAlarm])
   })
 })
 

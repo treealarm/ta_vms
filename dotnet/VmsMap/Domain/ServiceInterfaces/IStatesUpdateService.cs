@@ -17,5 +17,9 @@ namespace VmsMap.Domain
     // which replica is the reference: the old picture's row goes and the new one's appears, so the
     // rooms on both sides recount. No state changed — only where the cameras are drawn.
     public Task RefreshPlacementMirrorsAsync(IReadOnlyCollection<string> cameraIds);
+
+    // Re-mirrors a non-camera device's alarm row onto the replicas a figure write touched: a point
+    // placed after the alarm shows it now, and a picture that lost its geometry drops the row.
+    public Task RefreshGeoReplicaMirrorsAsync(IReadOnlyCollection<string> nodeIds);
   }
 }

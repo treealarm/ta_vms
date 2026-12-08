@@ -42,6 +42,11 @@ public class OperatorContextTests
   private const string SpaceKindName = "space";
   private const string CameraKindName = "camera";
   private const string PartKindName = "part";
+  private const string PanelSource = "bacnet";
+  private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
+  private const string PanelName = "panel";
+  private const string ZoneName = "zone";
+  private const string ZoneToken = "1";
   private const int PageSize = 1;
   private const int WholePage = 0;
 
@@ -193,6 +198,59 @@ public class OperatorContextTests
     Assert.Contains(camera.Node, withDevices);
     Assert.Contains(camera.Input, withDevices);
     Assert.Contains(camera.Relay, withDevices);
+  }
+
+  [Fact]
+  public async Task AGeoReplicaBringsTheFamilyOfANonCameraDevice()
+  {
+    var s = Create();
+    var space = await SpaceAsync(s, SpaceName);
+
+    var panel = DeviceObjectId.ForBacnetPanel(PanelSourceId);
+    var zone = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+    await s.Map.UpdateHierarchyAsync([
+      new BaseMarkerDTO { id = panel, name = PanelName },
+      new BaseMarkerDTO { id = zone, parent_id = panel, name = ZoneName },
+    ]);
+    s.Db.DeviceNodes.AddRange(
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(panel),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.DevicePart,
+      },
+      new DBDeviceNode
+      {
+        object_id = Guid.Parse(zone),
+        source_kind = PanelSource,
+        source_id = PanelSourceId,
+        part_kind = DeviceObjectId.ZonePart,
+        part_token = ZoneToken,
+      });
+
+    var replica = Guid.NewGuid();
+    await s.Map.UpdateHierarchyAsync([
+      new BaseMarkerDTO
+      {
+        id = replica.ToString(),
+        parent_id = space,
+        owner_id = panel,
+        name = "panel point",
+      },
+    ]);
+    s.Db.GeoObjects.Add(new DBGeoObject
+    {
+      id = replica,
+      figure = new NetTopologySuite.Geometries.Point(0, 0) { SRID = 4326 },
+    });
+    await s.Db.SaveChangesAsync();
+
+    var scope = await s.Scope.ResolveAsync(
+      Guid.Parse(space), includeDescendants: true, includeDevices: true, default);
+
+    Assert.Contains(Guid.Parse(panel), scope);
+    Assert.Contains(Guid.Parse(zone), scope);
   }
 
   [Fact]

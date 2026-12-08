@@ -53,6 +53,7 @@ namespace VmsMap.Grpc
       var cameras = await CameraIdsAsync(children.Keys, ct);
       var kinds = await NodeKindLookup.ResolveAsync(_db, candidates, ct);
       var presence = await PresenceLookup.ResolveAsync(_db, candidates, ct);
+      var devices = await DeviceIdsAsync(candidates, ct);
 
       var guids = children.Keys
         .Select(Utils.ConvertObjectIdToGuid)
@@ -65,16 +66,28 @@ namespace VmsMap.Grpc
         ParentId = parentId,
         Parents =
         {
-          parents.Select(p => ToMarker(
-            p, false, null, kinds.GetValueOrDefault(p.id ?? string.Empty, NodeKind.Object),
-            PresentOf(presence, p.id ?? string.Empty)))
+          parents.Select(p =>
+          {
+            devices.TryGetValue(p.id ?? string.Empty, out var device);
+            return ToMarker(
+              p, false, null, kinds.GetValueOrDefault(p.id ?? string.Empty, NodeKind.Object),
+              PresentOf(presence, p.id ?? string.Empty),
+              sourceKind: device.SourceKind,
+              deviceId: device.DeviceId);
+          })
         },
         Children =
         {
-          children.Select(kv => ToMarker(
-            kv.Value, top.ContainsKey(kv.Key), cameras.GetValueOrDefault(kv.Key),
-            kinds.GetValueOrDefault(kv.Key, NodeKind.Object),
-            PresentOf(presence, kv.Key)))
+          children.Select(kv =>
+          {
+            devices.TryGetValue(kv.Key, out var device);
+            return ToMarker(
+              kv.Value, top.ContainsKey(kv.Key), cameras.GetValueOrDefault(kv.Key),
+              kinds.GetValueOrDefault(kv.Key, NodeKind.Object),
+              PresentOf(presence, kv.Key),
+              sourceKind: device.SourceKind,
+              deviceId: device.DeviceId);
+          })
         },
         StartId = guids.Count > 0 ? Utils.ConvertGuidToObjectId(guids.Min()) : string.Empty,
         EndId = guids.Count > 0 ? Utils.ConvertGuidToObjectId(guids.Max()) : string.Empty,
@@ -224,15 +237,22 @@ namespace VmsMap.Grpc
       var cameras = await CameraIdsAsync(markers.Keys, ct);
       var kinds = await NodeKindLookup.ResolveAsync(_db, markers.Keys, ct);
       var presence = await PresenceLookup.ResolveAsync(_db, markers.Keys, ct);
+      var devices = await DeviceIdsAsync(markers.Keys, ct);
 
       return new MapProto.MarkerList
       {
         Markers =
         {
-          markers.Select(kv => ToMarker(
-            kv.Value, top.ContainsKey(kv.Key), cameras.GetValueOrDefault(kv.Key),
-            kinds.GetValueOrDefault(kv.Key, NodeKind.Object),
-            PresentOf(presence, kv.Key)))
+          markers.Select(kv =>
+          {
+            devices.TryGetValue(kv.Key, out var device);
+            return ToMarker(
+              kv.Value, top.ContainsKey(kv.Key), cameras.GetValueOrDefault(kv.Key),
+              kinds.GetValueOrDefault(kv.Key, NodeKind.Object),
+              PresentOf(presence, kv.Key),
+              sourceKind: device.SourceKind,
+              deviceId: device.DeviceId);
+          })
         }
       };
     }
@@ -1083,6 +1103,7 @@ namespace VmsMap.Grpc
       var cameras = await CameraIdsAsync(requested, ct);
       var kinds = await NodeKindLookup.ResolveAsync(_db, requested, ct);
       var presence = await PresenceLookup.ResolveAsync(_db, requested, ct);
+      var devices = await DeviceIdsAsync(requested, ct);
       var visuals = await _visualService.GetListByIdsAsync(requested);
 
       var result = new MapProto.Figures { AddTracks = figures.add_tracks };
@@ -1104,6 +1125,8 @@ namespace VmsMap.Grpc
           CameraId = cameras.GetValueOrDefault(id) ?? string.Empty,
           Version = marker?.Version ?? figure.Version,
           NodeKind = NodeKindLookup.Name(kinds.GetValueOrDefault(id, NodeKind.Object)),
+          SourceKind = devices.GetValueOrDefault(id).SourceKind ?? string.Empty,
+          DeviceId = devices.GetValueOrDefault(id).DeviceId ?? string.Empty,
           Visual = visuals.TryGetValue(id, out var visual) ? ToProto(visual) : null,
         };
 
@@ -1155,9 +1178,58 @@ namespace VmsMap.Grpc
       };
     }
 
+    /// <summary>
+    /// The device family of each requested node or replica: itself when it is a device row, its
+    /// owner's when it is a replica. A BACnet panel and its zones both answer with the panel's
+    /// source id, so the inspector can group a zone's alarms under the panel.
+    /// </summary>
+    private async Task<Dictionary<string, (string SourceKind, string DeviceId)>> DeviceIdsAsync(
+      IReadOnlyCollection<string> ids, CancellationToken ct)
+    {
+      var result = new Dictionary<string, (string SourceKind, string DeviceId)>(StringComparer.Ordinal);
+      var requested = ids
+        .Select(Utils.ConvertObjectIdToGuid)
+        .Where(guid => guid.HasValue)
+        .Select(guid => guid!.Value)
+        .Distinct()
+        .ToList();
+      if (requested.Count == 0)
+        return result;
+
+      foreach (var row in await _db.DeviceNodes.AsNoTracking()
+        .Where(n => requested.Contains(n.object_id))
+        .Select(n => new { n.object_id, n.source_kind, n.source_id })
+        .ToListAsync(ct))
+      {
+        result[Utils.ConvertGuidToObjectId(row.object_id)] = (row.source_kind, row.source_id);
+      }
+
+      var owners = await _db.Markers.AsNoTracking()
+        .Where(m => requested.Contains(m.id) && m.owner_id != null)
+        .Select(m => new { m.id, m.owner_id })
+        .ToListAsync(ct);
+      var ownerIds = owners.Select(o => o.owner_id!.Value).Distinct().ToList();
+      if (ownerIds.Count == 0)
+        return result;
+
+      var ownerDevices = await _db.DeviceNodes.AsNoTracking()
+        .Where(n => ownerIds.Contains(n.object_id))
+        .Select(n => new { n.object_id, n.source_kind, n.source_id })
+        .ToListAsync(ct);
+      var byOwner = ownerDevices.ToDictionary(
+        d => d.object_id, d => (SourceKind: d.source_kind, DeviceId: d.source_id));
+      foreach (var owner in owners)
+      {
+        if (byOwner.TryGetValue(owner.owner_id!.Value, out var device))
+          result.TryAdd(Utils.ConvertGuidToObjectId(owner.id), device);
+      }
+
+      return result;
+    }
+
     private static MapProto.Marker ToMarker(
       BaseMarkerDTO marker, bool hasChildren, string? cameraId, NodeKind kind,
-      bool? present = null)
+      bool? present = null, string? sourceKind = null, string? deviceId = null)
     {
       var proto = new MapProto.Marker
       {
@@ -1169,6 +1241,8 @@ namespace VmsMap.Grpc
         CameraId = cameraId ?? string.Empty,
         Version = marker.Version,
         NodeKind = NodeKindLookup.Name(kind),
+        SourceKind = sourceKind ?? string.Empty,
+        DeviceId = deviceId ?? string.Empty,
       };
 
       // A part carries its presence; every other node leaves the field unset, so the browser can

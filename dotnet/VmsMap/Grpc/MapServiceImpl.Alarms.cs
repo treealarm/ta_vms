@@ -332,8 +332,12 @@ namespace VmsMap.Grpc
       return result;
     }
 
-    /// <summary>The names, camera ids and absent marks of a page's nodes, in one query each.</summary>
-    private async Task<Dictionary<Guid, (string Name, string? CameraId, bool DeviceAbsent)>>
+    /// <summary>
+    /// The names, device family and absent marks of a page's nodes, in one query each. A camera id
+    /// is filled only for a camera; a BACnet panel's source id travels as the device id.
+    /// </summary>
+    private async Task<Dictionary<Guid, (string Name, string? CameraId, bool DeviceAbsent,
+      string SourceKind, string? DeviceId)>>
       MetadataAsync(IReadOnlyCollection<DBAlarm> alarms, CancellationToken ct)
     {
       if (alarms.Count == 0)
@@ -350,7 +354,7 @@ namespace VmsMap.Grpc
       // does not list it.
       var devices = await _db.DeviceNodes.AsNoTracking()
         .Where(n => ids.Contains(n.object_id))
-        .Select(n => new { n.object_id, n.source_id, n.part_kind, n.present })
+        .Select(n => new { n.object_id, n.source_kind, n.source_id, n.part_kind, n.present })
         .ToDictionaryAsync(n => n.object_id, ct);
 
       return ids.ToDictionary(
@@ -361,7 +365,18 @@ namespace VmsMap.Grpc
           var absent = device is not null
             && !string.Equals(device.part_kind, DeviceObjectId.DevicePart, StringComparison.Ordinal)
             && !device.present;
-          return (names.GetValueOrDefault(id) ?? id.ToString(), device?.source_id, absent);
+          var sourceKind = device?.source_kind ?? string.Empty;
+          var deviceId = device?.source_id;
+          var cameraId = string.Equals(
+            sourceKind, DeviceObjectId.CameraSource, StringComparison.Ordinal)
+            ? deviceId
+            : null;
+          return (
+            names.GetValueOrDefault(id) ?? id.ToString(),
+            cameraId,
+            absent,
+            sourceKind,
+            deviceId);
         });
     }
 
@@ -370,7 +385,8 @@ namespace VmsMap.Grpc
       CallerContext caller,
       CancellationToken ct,
       bool? mayAcknowledge = null,
-      Dictionary<Guid, (string Name, string? CameraId, bool DeviceAbsent)>? metadata = null,
+      Dictionary<Guid, (string Name, string? CameraId, bool DeviceAbsent,
+        string SourceKind, string? DeviceId)>? metadata = null,
       Dictionary<string, string>? armingZones = null)
     {
       var permitted = mayAcknowledge
@@ -394,15 +410,19 @@ namespace VmsMap.Grpc
       string? name = null;
       string? cameraId = null;
       bool deviceAbsent = false;
+      string sourceKind = string.Empty;
+      string? deviceId = null;
       if (metadata is null)
       {
         var meta = await MetadataAsync([alarm], ct);
-        (name, cameraId, deviceAbsent) = meta.GetValueOrDefault(alarm.object_id);
+        (name, cameraId, deviceAbsent, sourceKind, deviceId) =
+          meta.GetValueOrDefault(alarm.object_id);
         name ??= Utils.ConvertGuidToObjectId(alarm.object_id);
       }
       else
       {
-        (name, cameraId, deviceAbsent) = metadata.GetValueOrDefault(alarm.object_id);
+        (name, cameraId, deviceAbsent, sourceKind, deviceId) =
+          metadata.GetValueOrDefault(alarm.object_id);
         name ??= Utils.ConvertGuidToObjectId(alarm.object_id);
       }
 
@@ -434,6 +454,8 @@ namespace VmsMap.Grpc
         DeviceAbsent = deviceAbsent,
         ObjectName = name ?? string.Empty,
         CameraId = cameraId ?? string.Empty,
+        SourceKind = sourceKind ?? string.Empty,
+        DeviceId = deviceId ?? string.Empty,
         // The zone the alarm is accepted by: the node whose armed property settles this device's
         // arming; empty while nothing above the device is armed.
         ArmingSourceObjectId = armingZones?.GetValueOrDefault(

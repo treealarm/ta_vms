@@ -13,6 +13,8 @@ namespace VmsMap.Adapter
     public const string FireAlarm = "FIRE_ALARM";
     public const string FirePrealarm = "FIRE_PREALARM";
     public const string FireFault = "FIRE_FAULT";
+    /// <summary>VMS lost the panel; not a panel-reported fault and not a fire alarm.</summary>
+    public const string PanelOffline = "FIRE_PANEL_OFFLINE";
     public const string EventName = "fire";
 
     public DeviceStateChange? Translate(string? presentValue)

@@ -83,6 +83,19 @@ namespace VmsMap.Domain.Context
            WHERE @scope_devices
              AND p.is_reference
              AND p.object_id IN (SELECT id FROM area)
+          UNION
+          SELECT dn.object_id
+            FROM objects replica
+            JOIN geo_objects g ON g.id = replica.id
+            JOIN device_node device
+              ON device.object_id = replica.owner_id
+             AND device.source_kind <> 'camera'
+             AND device.part_kind = 'device'
+            JOIN device_node dn
+              ON dn.source_kind = device.source_kind
+             AND dn.source_id = device.source_id
+           WHERE @scope_devices
+             AND replica.id IN (SELECT id FROM area)
         )
         """;
 
@@ -166,6 +179,32 @@ namespace VmsMap.Domain.Context
             .Select(n => n.object_id)
             .ToListAsync(ct);
           result.UnionWith(devices);
+        }
+
+        // A non-camera device is brought in by any of its geographic replicas standing in the
+        // area: the panel has no reference placement, and a diagram picture is not a place.
+        var owners = await _db.Markers.AsNoTracking()
+          .Where(m => area.Contains(m.id) && m.owner_id != null)
+          .Select(m => m.owner_id!.Value)
+          .Distinct()
+          .ToListAsync(ct);
+        if (owners.Count > 0)
+        {
+          var panels = await _db.DeviceNodes.AsNoTracking()
+            .Where(n => owners.Contains(n.object_id)
+                        && n.source_kind != CameraSource
+                        && n.part_kind == DeviceObjectId.DevicePart)
+            .Select(n => new { n.source_kind, n.source_id })
+            .ToListAsync(ct);
+          foreach (var panel in panels)
+          {
+            var family = await _db.DeviceNodes.AsNoTracking()
+              .Where(n => n.source_kind == panel.source_kind
+                          && n.source_id == panel.source_id)
+              .Select(n => n.object_id)
+              .ToListAsync(ct);
+            result.UnionWith(family);
+          }
         }
       }
 

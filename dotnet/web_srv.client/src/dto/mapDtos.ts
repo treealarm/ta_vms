@@ -27,7 +27,15 @@ export type MapVisual = {
   text?: string
 }
 
-export type MapNodeKind = 'space' | 'diagram' | 'landmark' | 'camera' | 'part' | 'figure' | 'object'
+export type MapNodeKind =
+  | 'space'
+  | 'diagram'
+  | 'landmark'
+  | 'camera'
+  | 'device'
+  | 'part'
+  | 'figure'
+  | 'object'
 
 export type MapMarker = {
   id: string
@@ -43,6 +51,10 @@ export type MapMarker = {
   /** Set only on a device part: whether the device still reports it. A replica answers with its
    *  owner's presence. Absent on every other node, so `undefined` never means "missing". */
   present?: boolean
+  /** The device family this node belongs to: "camera" or "bacnet". Empty on a plain node. */
+  sourceKind?: string
+  /** The device's id in that family; for a BACnet panel, the panel's source id. */
+  deviceId?: string
 }
 
 export type MapFigure = MapMarker & {
@@ -510,6 +522,9 @@ export type MapAlarm = {
   deviceAbsent?: boolean
   objectName?: string
   cameraId?: string
+  /** The alarm node's device family; cameraId stays empty for a non-camera device. */
+  sourceKind?: string
+  deviceId?: string
   /** The zone whose armed property settles this device's arming: the group its alarm belongs to.
    * Empty while nothing above the device is armed. */
   armingSourceObjectId?: string
