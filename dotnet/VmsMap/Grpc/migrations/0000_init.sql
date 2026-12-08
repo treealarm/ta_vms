@@ -10,6 +10,9 @@
 --
 -- Not created: integro, integro_types, integro_type_children, action_*, groups. A group is a tree
 -- node now; a camera is a node with a placement.
+--
+-- Folded again on 2026-12-08, before the first commercial release. From that release on, a schema
+-- change is a new numbered file beside this one and the baseline is left alone.
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 -- event_name is filtered with LIKE '%...%' in the journal; only a trigram index serves that.
@@ -37,6 +40,11 @@ CREATE TABLE objects (
 
 CREATE INDEX idx_objects_parent_id ON objects (parent_id);
 CREATE INDEX idx_objects_owner_id ON objects (owner_id);
+-- The operator's context page orders nodes by name, case-insensitively, with the node id breaking
+-- ties: `ORDER BY lower(name), id`, and the cursor compares the same pair. Neither the parent
+-- index nor the primary key serves that order, so the page would sort the whole tree instead of
+-- walking an index. The expression index is on the same normalized string the cursor carries.
+CREATE INDEX idx_objects_name ON objects (lower(name), id);
 
 -- Abstract properties only; how a node is drawn lives in `visual`.
 CREATE TABLE properties (
@@ -199,6 +207,11 @@ CREATE TABLE event_props (
 CREATE INDEX idx_events_timestamp ON events ("timestamp");
 CREATE INDEX idx_events_event_name ON events (event_name);
 CREATE INDEX idx_events_event_name_trgm ON events USING gin (event_name gin_trgm_ops);
+-- The journal's text search is a case-insensitive substring over the event's own strings; the
+-- same trigram index on param0/param1 keeps ILIKE '%...%' from becoming a sequential scan. The
+-- btree indexes on the same columns stay: they serve the exact param filters.
+CREATE INDEX idx_events_param0_trgm ON events USING gin (param0 gin_trgm_ops);
+CREATE INDEX idx_events_param1_trgm ON events USING gin (param1 gin_trgm_ops);
 CREATE INDEX idx_events_object_id ON events (object_id);
 CREATE INDEX idx_events_priority ON events (event_priority);
 CREATE INDEX idx_events_param0 ON events (param0);
@@ -266,6 +279,9 @@ CREATE TABLE object_state_values (
 );
 
 CREATE INDEX idx_object_state_values_object_id ON object_state_values (object_id);
+-- The presence sweep re-checks exactly the cameras whose video is gone.
+CREATE INDEX idx_object_state_values_no_video
+  ON object_state_values (object_id) WHERE state = 'NO_VIDEO';
 
 CREATE TABLE object_state_descriptions (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -299,7 +315,9 @@ CREATE TABLE alarms (
   -- checks them against the caches and carries on with a warning when it does not know them.
   definition_id    uuid,
   subscription_id  uuid,
-  source           text NOT NULL CHECK (source IN ('sensor', 'retention', 'subscription')),
+  -- 'fault' is a part a successful manifest no longer lists: raised regardless of arming and
+  -- alarm settings, never writes ALARM, and stays latched until an operator resets it.
+  source           text NOT NULL CHECK (source IN ('sensor', 'retention', 'subscription', 'fault')),
   -- What makes a second raise of the same condition the same alarm: the part, the retention
   -- episode, the subscription and its subject.
   dedup_key        text NOT NULL,
@@ -314,9 +332,11 @@ CREATE TABLE alarms (
   acknowledged_by  text,
   ack_comment      text,
   closed_at        timestamptz,
+  -- 'reset' closes a fault, not a condition: the operator says the part is back and the fault is
+  -- over. The condition alarms keep their own reasons.
   close_reason     text CHECK (close_reason IN
     ('returned_to_normal', 'acknowledged_after_normal', 'auto_returned_to_normal',
-     'device_gone', 'false_alarm', 'other')),
+     'device_gone', 'false_alarm', 'other', 'reset')),
   close_comment    text,
   closed_by        text,  -- the operator's name, or 'system'
   source_event_id  uuid
@@ -340,6 +360,58 @@ CREATE UNIQUE INDEX ux_alarms_subscription_event
 CREATE INDEX ix_alarms_open ON alarms (raised_at DESC, id DESC) WHERE status <> 'closed';
 CREATE INDEX ix_alarms_closed_at ON alarms (closed_at DESC, id DESC) WHERE status = 'closed';
 CREATE INDEX ix_alarms_object ON alarms (object_id, raised_at DESC);
+
+-- ── Arming ───────────────────────────────────────────────────────────────────────────────────
+-- Arming a zone is the map's own state, not one of an object's free-form properties: a row here
+-- means the node is set to armed or disarmed explicitly, and no row means it follows its parent.
+--
+-- An explicit `disarmed` may carry a deadline: the node is excluded from an armed zone until
+-- `bypass_until`, then the sweep restores `restore_mode`, the own mode it had before the bypass.
+-- The deadline is a modifier of the decision, not a second state: a row with `armed = true` (or a
+-- device with any mode but `disarmed`) cannot carry one.
+CREATE TABLE object_arming (
+  object_id    uuid PRIMARY KEY REFERENCES objects (id) ON DELETE CASCADE,
+  armed        boolean NOT NULL,
+  bypass_until timestamptz,
+  restore_mode text,
+  CONSTRAINT object_arming_bypass_pair
+    CHECK ((bypass_until IS NULL) = (restore_mode IS NULL)),
+  CONSTRAINT object_arming_bypass_restore
+    CHECK (restore_mode IS NULL OR restore_mode IN ('inherit', 'armed')),
+  CONSTRAINT object_arming_bypass_disarmed
+    CHECK (bypass_until IS NULL OR NOT armed)
+);
+
+-- The sweep asks only for rows that have a deadline, so the index is partial and small.
+CREATE INDEX idx_object_arming_bypass_due
+  ON object_arming (bypass_until) WHERE bypass_until IS NOT NULL;
+
+-- Behaviour of a logical device object: who decides its arming and what its contact means. The map
+-- owns it because the map is the only consumer — VmsOnvif and the routing gateway read the
+-- effective camera flag, which the map derives and writes into VmsCfg.
+--
+-- A camera keeps its mode here and its effective flag in VmsCfg; a digital input keeps its mode and
+-- its alarm rule (which contact state is alarming) here. A row is created on demand: no row means
+-- the defaults — inherit, and no alarm.
+CREATE TABLE device_object_settings (
+  object_id     uuid PRIMARY KEY REFERENCES objects (id) ON DELETE CASCADE,
+  arm_mode      text NOT NULL DEFAULT 'inherit'
+                CHECK (arm_mode IN ('inherit', 'armed', 'disarmed')),
+  trigger_on    text CHECK (trigger_on IN ('open', 'closed')),
+  alarm_enabled boolean NOT NULL DEFAULT false,
+  bypass_until  timestamptz,
+  restore_mode  text,
+  CHECK (NOT alarm_enabled OR trigger_on IS NOT NULL),
+  CONSTRAINT device_object_settings_bypass_pair
+    CHECK ((bypass_until IS NULL) = (restore_mode IS NULL)),
+  CONSTRAINT device_object_settings_bypass_restore
+    CHECK (restore_mode IS NULL OR restore_mode IN ('inherit', 'armed')),
+  CONSTRAINT device_object_settings_bypass_disarmed
+    CHECK (bypass_until IS NULL OR arm_mode = 'disarmed')
+);
+
+CREATE INDEX idx_device_settings_bypass_due
+  ON device_object_settings (bypass_until) WHERE bypass_until IS NOT NULL;
 
 -- ── Spaces, placements and calibrations ──────────────────────────────────────────────────────
 -- A space is a node of `objects` with a row here: its name and parent are the object's, its row
@@ -535,6 +607,9 @@ CREATE TABLE demo_object (
 INSERT INTO object_state_descriptions (state, state_descr, state_color, alarm) VALUES
   ('CONNECTED',    'Connected',    '#00FF00', false),
   ('DISCONNECTED', 'Disconnected', '#FF0000', true),
+  -- Video loss is not a network loss: a camera that is reachable but delivers no frames. It must
+  -- not raise alarms or light up spaces — the red and alarming state is DISCONNECTED alone.
+  ('NO_VIDEO',     'No video',     '#ffc107', false),
   ('ALARM',        'Alarm',        '#FF0000', true),
   ('INFO',         'Info',         '#00FF00', false),
   ('NORM',         'Normal',       '#0000FF', false),
@@ -546,9 +621,16 @@ INSERT INTO object_state_descriptions (state, state_descr, state_color, alarm) V
   ('RELAY_ACTIVE', 'Active',       '#3399FF', false),
   ('RELAY_INACTIVE','Inactive',    '#808080', false);
 
--- The scale layers: every pair (j, i) with j <= i, named "j" when j = i and "j-i" otherwise.
-INSERT INTO levels (zoom_level, zoom_min, zoom_max)
-SELECT CASE WHEN j = i THEN i::text ELSE j::text || '-' || i::text END, j, i
-FROM generate_series(1, 19) AS j
-CROSS JOIN generate_series(1, 19) AS i
-WHERE i >= j;
+-- The scale layers, named the way a map is read: OSM's tiles are cut at these zooms, and the
+-- names are what an operator recognises. Ranges may share a zoom — a gate lies both on its street
+-- and in the building it is set in.
+INSERT INTO levels (zoom_level, zoom_min, zoom_max) VALUES
+  ('World',      0,  3),
+  ('Continent',  4,  5),
+  ('Country',    6,  7),
+  ('Region',     8,  9),
+  ('City',      10, 12),
+  ('District',  13, 14),
+  ('Street',    15, 16),
+  ('Building',  17, 18),
+  ('Room',      19, 22);
