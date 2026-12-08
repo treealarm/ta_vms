@@ -151,28 +151,34 @@ range_m      double precision NOT NULL DEFAULT 30
 весь путь «от записи в конфигурации до точки на плане» написан под неё. Дерево, состояния,
 права, реплики и рисунки от типа не зависят.
 
-Кандидаты уже намечены: пожарная панель — `source_kind='fire_panel'` без второго реестра
-([13-fire-alarm-integration.md](13-fire-alarm-integration.md)), виртуальный радар — работа в
-соседнем репозитории OnvifSim ([30-onvifsim-virtual-radar.md](30-onvifsim-virtual-radar.md)).
-Оба плана держат собственные вопросы; здесь остаётся только общий путь «тип устройства → узел →
-размещение».
+Второй тип нужен не ради ещё одного устройства, а чтобы увидеть, где уже общий путь кончается.
+Проверка по `master` (2026-12-08): реестр, идентификаторы, транспорт событий и диаграммы уже
+тип-нейтральны, а создание узлов, удаление, обработка снимков и размещение — ещё камерные.
 
-Что в камере специфично сегодня (по коду):
+| Слой | Что общее | Что пока камерное | Файл |
+|---|---|---|---|
+| Реестр | `device_node` (`source_kind`, `source_id`, `part_kind`, `part_token`); `DeviceObjectId.For(sourceKind, sourceId, partKind, partToken)` | `ForCamera` — удобная обёртка над той же схемой | `VmsMap/Domain/DeviceObjectId.cs`, `DeviceNodeService.cs` |
+| Транспорт | `SourceKind`/`SourceId` в `device-event` и `device-snapshot` | `DeviceEventSubscriber` подставляет `camera` при отсутствии типа; `DeviceEventReconciler` отбрасывает всё, кроме `camera` | `VmsMap/Adapter/DeviceEvent*.cs` |
+| Создание узлов | — | `EnsureCameraAsync`; `EnsureAsync` возвращает `null` для не-камеры | `DeviceNodeService.cs` |
+| Удаление | — | `RemoveCameraAsync`: камера, части, реплики, размещения, наблюдения, диаграммы | `DeviceNodeService.cs` |
+| Конфигурация | — | `cameras` в VmsCfg; `server-config-changed`; манифест частей — `device-snapshot` от VmsOnvif | `VmsMap/Adapter/`, `VmsOnvif` |
+| Размещение | — | `camera_placement`, `DBCameraPlacement`, `CameraPlacementDto`, панель в `PlacementPanels.tsx`; `SpatialDb` держит `ICameraCatalog` и `CameraObjectId` | `VmsMap/Db/Services/SpatialDb.cs`, `web_srv.client` |
+| Состояния | механика и агрегация по дереву — `object_states`/`alarm_states` | имена (`CONNECTED`, `SENSOR_OPEN`, `fault`) — соглашение адаптера, а не объявление типа | `VmsMap/Adapter/`, `StatesUpdateService` |
+| Живой поток | — | MediaMTX/WHEP, ONVIF (PTZ-актёры), кадры для аналитики | `VmsOnvif`, `video_srv` |
+| Диаграммы | `DeviceDiagramService`/`Reconciler` принимают `sourceKind`/`sourceId` | — | `VmsMap/Adapter/DeviceDiagram*.cs` |
+| Права и реплики | `rights` на узлах, `objects.owner_id` — от типа не зависят | — | `VmsMap/Domain/` |
 
-| Слой | Камеро-специфичное | Файл |
-|---|---|---|
-| Идентичность | id канонического узла = MD5 от `camera_id`; обратный справочник — `device_node` (`source_kind`, `source_id`, `part_kind`) | `VmsMap/Adapter/DeviceNodeService.cs`, `SpatialDb.EnsureCanonicalNodeAsync` |
-| Конфигурация | `cameras` в VmsCfg; приходит через `server-config-changed`, узел заводит адаптер; манифест частей — через `device-snapshot` от `VmsOnvif` | `VmsMap/Adapter/`, `DeviceNodeService`, `DeviceEventReconciler` |
-| Размещение | `camera_placement`: эталон у реплики, высота, курс, угол обзора, дальность; у канона размещения нет | `VmsMap/Db/Services/SpatialDb.cs`, `spatial`-контроллер |
-| Состояния | `CONNECTED`/`DISCONNECTED` от обрывов VmsFs, `ALARM` от retention, `SENSOR_OPEN`/`SENSOR_CLOSED`, `fault` — но сама механика состояний и счётчиков по дереву тип-нейтральна | `VmsMap/Adapter/`, `StatesUpdateService` |
-| Живой поток | MediaMTX/WHEP, ONVIF (PTZ-актёры), камера как источник кадров для аналитики | `VmsOnvif`, `video_srv` |
-| UI | вкладка Cameras, маркер с сектором обзора, панель размещения | `SpaceEditor.tsx`, `markers.tsx`, `PlacementPanels.tsx` |
+Тип-нейтрально уже всё остальное: дерево — `objects`; рисунок — `geo_objects`; «оригинал или
+отображение» — `objects.owner_id`.
 
-Тип-нейтрально уже всё остальное: дерево — `objects`; рисунок — `geo_objects`; состояния и
-счётчики — `object_states`/`alarm_states`; права — `rights` на узлах; «оригинал или отображение» —
-`objects.owner_id`.
+Первый второй тип — **пожарная панель** (`source_kind='fire_panel'`): у неё есть части и
+иерархия, свои состояния и тревоги, но размещение ей не нужно — срез проверяет модель, не втягивая
+`device_placement`. Эксперимент записан в
+[13-fire-alarm-integration.md](13-fire-alarm-integration.md) («Первый эксперимент»). Радар
+([30-onvifsim-virtual-radar.md](30-onvifsim-virtual-radar.md)) остаётся вторым примером: у него
+размещение и геометрия как раз самое информативное, и его очередь после панели.
 
-Что понадобится радару «по аналогии»:
+Что понадобится размещаемому типу — радару «по аналогии»:
 
 1. **Запись в своей плоскости.** Радар — строка в конфигурации (сегодня ближайшее место — VmsCfg,
    но его таблицы камеро-образны) и событие об изменении, как `server-config-changed` или
@@ -194,7 +200,7 @@ range_m      double precision NOT NULL DEFAULT 30
 **Форма, к которой это должно прийти (не сейчас):** один адаптер на тип устройства — «источник
 конфигурации → канонический узел → своя боковая таблица → своя панель UI». Карта остаётся
 тип-нейтральной и знает только `objects`, `geo_objects`, состояния и права. Конкретный интерфейс
-адаптера пока не проектируется намеренно: пока тип один, любая абстракция будет угадыванием
+адаптера пока не проектируется намеренно: пока пример один, любая абстракция будет угадыванием
 (YAGNI). Второй тип сделать руками, вынести общее в интерфейс после второго примера.
 
 Открытые вопросы:
