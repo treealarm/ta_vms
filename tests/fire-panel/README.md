@@ -63,3 +63,8 @@ part of `dotnet/ta_vms.sln` and is not production code.
 
 - [panels.json](panels.json) — empty, the quiet default for a dev stack.
 - [panels.bench.json](panels.bench.json) — the panel above, for the bench.
+
+`network_key` is the stable identity key: `source_id` is derived from
+`bacnet|{network_key}|{device_instance}`. `network` is only the BACnet DNET used for routing, so
+moving the panel to another router or network number does not create a new VmsMap device. Changing
+`network_key` deliberately does.

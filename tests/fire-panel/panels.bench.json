@@ -1,6 +1,7 @@
 [
   {
     "name": "FirePanel-1",
+    "network_key": "bench",
     "device_instance": 1002,
     "network": 100,
     "address": "01",
