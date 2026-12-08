@@ -1,0 +1,12 @@
+# Brings the BACnet adapter up against the simulator instead of the quiet empty list.
+#
+#   docker compose --profile app --profile bacnet \
+#     -f docker-compose.yml -f tests/fire-panel/compose.bench.yml up -d
+#
+# Dev/test only; ../ta_install never sees this file or the simulator.
+services:
+  vmsbacnet:
+    environment:
+      BACNET_PANELS_FILE: /config/panels.bench.json
+    volumes:
+      - "./tests/fire-panel/panels.bench.json:/config/panels.bench.json:ro"

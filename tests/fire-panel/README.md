@@ -59,10 +59,29 @@ part of `dotnet/ta_vms.sln` and is not production code.
 - `POST /api/devices/1002/dcc {"state":"disable"}` makes BACnet reads fail while HTTP stays
   available; `enable` recovers. This is the connection-loss scenario.
 
+## The adapter in the dev stack
+
+`VmsBacnet` is an `app` profile service, so a plain dev stack starts it with the quiet
+[panels.json](panels.json). To poll the simulator, add the bench override:
+
+```sh
+docker compose --profile app --profile bacnet \
+  -f docker-compose.yml -f tests/fire-panel/compose.bench.yml up -d
+```
+
+The adapter listens on `BACNET_SRV_PORT` (5152) on its own loopback, inside the sidecar's network
+namespace; it has no published port. For an F5 run on a host with several interfaces, set
+`BACNET_LOCAL_IP` (the launch configuration uses `127.0.0.1`); a container with one interface can
+leave it unset.
+
 ## Configuration for VmsBacnet
 
 - [panels.json](panels.json) — empty, the quiet default for a dev stack.
 - [panels.bench.json](panels.bench.json) — the panel above, for the bench.
+- [compose.bench.yml](compose.bench.yml) — mounts the bench list over the empty one.
+
+`VmsBacnet` also needs `BACNET_SRV_PORT`, `BACNET_POLL_INTERVAL_SECONDS`, `PUBSUB_NAME` and
+`APP_ID`; it refuses to start without them.
 
 `network_key` is the stable identity key: `source_id` is derived from
 `bacnet|{network_key}|{device_instance}`. `network` is only the BACnet DNET used for routing, so

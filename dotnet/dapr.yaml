@@ -140,6 +140,16 @@ apps:
     daprInternalGRPCPort: 19027
     daprdLogDestination: fileAndConsole
 
+  - appID: vmsbacnet
+    appDirPath: ./VmsBacnet
+    appProtocol: http
+    appPort: 5152
+    daprHTTPPort: 3618
+    daprGRPCPort: 19044
+    metricsPort: 9208
+    daprInternalGRPCPort: 19029
+    daprdLogDestination: fileAndConsole
+
   - appID: vms
     appDirPath: ../video_srv
     appProtocol: grpc

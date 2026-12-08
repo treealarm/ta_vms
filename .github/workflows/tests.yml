@@ -60,3 +60,6 @@ jobs:
 
       - name: Test
         run: dotnet test dotnet/VmsMap.Tests/VmsMap.Tests.csproj --nologo
+
+      - name: Test VmsBacnet
+        run: dotnet test dotnet/VmsBacnet.Tests/VmsBacnet.Tests.csproj --nologo
