@@ -1,7 +1,7 @@
 # Fire-panel bench: SME BACnetSim
 
 A virtual BACnet/IP fire panel for the vertical slice in
-[plans/fire-panel-slice.md](../../docs/plans/fire-panel-slice.md). Dev/test only: the simulator is a
+[plans/bacnet-panel.md](../../docs/plans/bacnet-panel.md). Dev/test only: the simulator is a
 profile in the root `docker-compose.yml` and never ships in `../ta_install`.
 
 ## What runs

@@ -195,7 +195,7 @@ range_m      double precision NOT NULL DEFAULT 30
 перетаскиванием. Общий путь оказался пригоден без `device_class`, `device_placement` и
 универсального Device Layer. Камерными остались: конфигурация в VmsCfg, `EnsureAsync`,
 `RemoveCameraAsync`, `camera_placement`, живой поток и ONVIF. Статус, ограничения и стенд —
-[plans/fire-panel-slice.md](../../plans/fire-panel-slice.md).
+[plans/bacnet-panel.md](../../plans/bacnet-panel.md).
 
 Что понадобится размещаемому типу — радару «по аналогии»:
 
