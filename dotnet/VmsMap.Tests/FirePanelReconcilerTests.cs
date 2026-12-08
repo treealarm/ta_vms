@@ -66,8 +66,9 @@ public class FirePanelReconcilerTests
     string epoch, DateTimeOffset observedAt, bool reachable, params DeviceSnapshotPartMessage[] parts) =>
     new(PanelSource, PanelId, reachable, observedAt, epoch, null, parts, PanelName);
 
-  private static DeviceSnapshotPartMessage Zone(string state, bool present = true) =>
-    new(DeviceObjectId.ZonePart, ZoneToken, null, null, null, present, ZoneName, state);
+  private static DeviceSnapshotPartMessage Zone(
+    string state, bool present = true, string token = ZoneToken, string name = ZoneName) =>
+    new(DeviceObjectId.ZonePart, token, null, null, null, present, name, state);
 
   private static DateTimeOffset At(int seconds) =>
     new(2026, 12, 8, 12, 0, seconds, TimeSpan.Zero);
@@ -194,5 +195,65 @@ public class FirePanelReconcilerTests
     await s.Reconciler.ApplyAsync(Snapshot(older, At(1), true, Zone(Quiet)), default);
 
     Assert.Contains(FireStateTranslator.FireAlarm, await States(s.Db, s.Zone));
+  }
+
+  [Fact]
+  public async Task AnOlderSnapshotCannotAddOrRestoreAZoneInTheManifest()
+  {
+    var s = Create();
+    var first = Guid.NewGuid().ToString();
+    var newest = Guid.NewGuid().ToString();
+    var stale = Guid.NewGuid().ToString();
+    var lateToken = "2";
+    var lateZone = Guid.Parse(DeviceObjectId.ForBacnetZone(PanelId, lateToken));
+
+    await s.Reconciler.ApplyAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
+    // The newest manifest no longer lists the zone: its node stays, marked absent.
+    await s.Reconciler.ApplyAsync(Snapshot(newest, At(5), true), default);
+    // An older snapshot still lists it and also a zone the tree has never seen. Neither may
+    // touch the manifest: the panel's cursor rejects the whole snapshot.
+    await s.Reconciler.ApplyAsync(
+      Snapshot(stale, At(2), true,
+        Zone(Quiet), Zone(Quiet, token: lateToken)), default);
+
+    var zone = await s.Db.DeviceNodes.SingleAsync(n => n.object_id == s.Zone);
+    Assert.False(zone.present);
+    Assert.False(await s.Db.DeviceNodes.AnyAsync(n =>
+      n.source_kind == PanelSource && n.source_id == PanelId && n.part_token == lateToken));
+    Assert.False(await s.Db.Markers.AnyAsync(m => m.id == lateZone));
+  }
+
+  [Fact]
+  public async Task AnOlderOfflineSnapshotDoesNotUndoTheRecovery()
+  {
+    var s = Create();
+    var first = Guid.NewGuid().ToString();
+    var newest = Guid.NewGuid().ToString();
+    var stale = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(newest, At(10), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(stale, At(2), false), default);
+
+    var states = await States(s.Db, s.Panel);
+    Assert.Contains(CameraStateWriter.Connected, states);
+    Assert.DoesNotContain(FireStateTranslator.PanelOffline, states);
+  }
+
+  [Fact]
+  public async Task AnOlderOnlineSnapshotDoesNotUndoTheOutage()
+  {
+    var s = Create();
+    var first = Guid.NewGuid().ToString();
+    var newest = Guid.NewGuid().ToString();
+    var stale = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplyAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyAsync(Snapshot(newest, At(10), false), default);
+    await s.Reconciler.ApplyAsync(Snapshot(stale, At(2), true, Zone(Quiet)), default);
+
+    var states = await States(s.Db, s.Panel);
+    Assert.Contains(FireStateTranslator.PanelOffline, states);
+    Assert.DoesNotContain(CameraStateWriter.Connected, states);
   }
 }
