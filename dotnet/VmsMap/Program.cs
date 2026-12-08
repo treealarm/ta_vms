@@ -164,6 +164,9 @@ builder.Services.AddScoped<DeviceEventTranslator>();
 builder.Services.AddScoped<SensorAlarmService>();
 // The presence-to-fault rule: one `source='fault'` alarm per part the manifest no longer lists.
 builder.Services.AddScoped<DeviceFaultService>();
+// The panel's own fire vocabulary: zone state to FIRE_* and source='fire' rows, never ALARM.
+builder.Services.AddScoped<FireStateTranslator>();
+builder.Services.AddScoped<FireAlarmService>();
 builder.Services.AddScoped<DeviceEventWriter>();
 builder.Services.AddScoped<DeviceEventReconciler>();
 // The behaviour of a logical device object — its arming mode and its contact rule — kept in the

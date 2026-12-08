@@ -325,7 +325,7 @@ namespace VmsMap.Adapter
       // stale, and a network call must not happen while the map's advisory locks are held.
       // A fault has no definition: its severity comes from the adapter, and the call runs inside
       // the snapshot transaction where a network read must not happen.
-      var definition = spec.Source == AlarmSource.Fault
+      var definition = spec.Source is AlarmSource.Fault or AlarmSource.Fire
         ? null
         : await _definitions.FindAsync(spec.Source, ct);
 
@@ -384,7 +384,7 @@ namespace VmsMap.Adapter
           existing.expected_end_ts = spec.ExpectedEndTs;
 
         await _db.SaveChangesAsync(ct);
-        if (existing.source != AlarmSource.Fault)
+        if (existing.source is not (AlarmSource.Fault or AlarmSource.Fire))
           await SetAlarmStateAsync(existing.object_id, ct);
         if (spec.Source != AlarmSource.Retention)
           await WriteEventAsync(existing, RaisedEvent, existing.severity, spec.Trigger, ct,
@@ -394,7 +394,7 @@ namespace VmsMap.Adapter
         return new AlarmOutcome(AlarmMove.Applied, existing);
       }
 
-      if (definition is null && spec.Source != AlarmSource.Fault)
+      if (definition is null && spec.Source is not (AlarmSource.Fault or AlarmSource.Fire))
       {
         _logger.LogWarning(
           "Raising a {Source} alarm for {ObjectId} without a definition; using severity '{Severity}'",
@@ -424,7 +424,7 @@ namespace VmsMap.Adapter
       _db.Alarms.Add(alarm);
       await _db.SaveChangesAsync(ct);
 
-      if (spec.Source != AlarmSource.Fault)
+      if (spec.Source is not (AlarmSource.Fault or AlarmSource.Fire))
         await SetAlarmStateAsync(alarm.object_id, ct);
 
       // Retention keeps its legacy `alarm` event, which the journal has always shown; a second
@@ -463,6 +463,13 @@ namespace VmsMap.Adapter
         await CommitAsync(tx, ct);
         return new AlarmOutcome(
           AlarmMove.Refused, alarm, "a fault is normalized through NormalFaultAsync");
+      }
+
+      if (alarm.source == AlarmSource.Fire)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(
+          AlarmMove.Refused, alarm, "a fire alarm is normalized through NormalFireAsync");
       }
 
       var now = DateTime.UtcNow;
@@ -555,6 +562,46 @@ namespace VmsMap.Adapter
       alarm.condition_active = false;
       alarm.cleared_at = DateTime.UtcNow;
       // Acknowledged or active, the row is not closed: a fault waits for an operator's reset.
+      alarm.status = AlarmStatus.Returned;
+      await _db.SaveChangesAsync(ct);
+      await WriteEventAsync(alarm, ReturnedEvent, null, null, ct);
+
+      await CommitAsync(tx, ct);
+      return new AlarmOutcome(AlarmMove.Applied, alarm);
+    }
+
+    /// <summary>
+    /// The panel reports quiet: the fire condition is gone, but the alarm is not closed. A fire
+    /// alarm is latched by the panel; the operator closes the VMS record. It runs after the
+    /// snapshot transaction, so it takes its own.
+    /// </summary>
+    public async Task<AlarmOutcome> NormalFireAsync(
+      Guid objectId, string dedupKey, CancellationToken ct)
+    {
+      await using var tx = await BeginAsync(ct);
+
+      var alarm = await LockOpenAsync(objectId, dedupKey, ct);
+      if (alarm is null)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.Unchanged, null);
+      }
+
+      if (alarm.source != AlarmSource.Fire)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.Refused, alarm, "this alarm is not a fire alarm");
+      }
+
+      if (!alarm.condition_active)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.Unchanged, alarm);
+      }
+
+      alarm.condition_active = false;
+      alarm.cleared_at = DateTime.UtcNow;
+      // The panel may have reset its condition; VMS still waits for the operator to close it.
       alarm.status = AlarmStatus.Returned;
       await _db.SaveChangesAsync(ct);
       await WriteEventAsync(alarm, ReturnedEvent, null, null, ct);
@@ -743,7 +790,9 @@ namespace VmsMap.Adapter
 
       // A returned alarm already lost ALARM when its condition cleared; one closed on an absent
       // part still holds it, and that is the transition this call removes. Idempotent either way.
-      await SyncObjectAlarmStateAsync(alarm.object_id, ct);
+      // A fire alarm never wrote ALARM, so it has no state to sync.
+      if (alarm.source != AlarmSource.Fire)
+        await SyncObjectAlarmStateAsync(alarm.object_id, ct);
 
       await WriteEventAsync(alarm, ClosedEvent, null, null, ct,
         ("close_reason", alarm.close_reason),
@@ -817,6 +866,7 @@ namespace VmsMap.Adapter
       var stillAlarming = await _db.Alarms.AsNoTracking()
         .AnyAsync(a => a.object_id == objectId
                        && a.source != AlarmSource.Fault
+                       && a.source != AlarmSource.Fire
                        && a.status != AlarmStatus.Closed
                        && a.condition_active, ct);
       if (stillAlarming)

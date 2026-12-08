@@ -45,6 +45,9 @@ namespace VmsMap.Db
     // A part a successful manifest no longer lists. Raised by the device adapter, not by a
     // condition; it never writes ALARM and is reset by an operator after the part reports again.
     public const string Fault = "fault";
+    // A fire panel's reported condition. It writes FIRE_* states, never ALARM, and is returned
+    // (not closed) when the panel reports quiet; the operator closes the record.
+    public const string Fire = "fire";
   }
 
   public static class AlarmSeverity

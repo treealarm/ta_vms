@@ -317,7 +317,8 @@ CREATE TABLE alarms (
   subscription_id  uuid,
   -- 'fault' is a part a successful manifest no longer lists: raised regardless of arming and
   -- alarm settings, never writes ALARM, and stays latched until an operator resets it.
-  source           text NOT NULL CHECK (source IN ('sensor', 'retention', 'subscription', 'fault')),
+  -- 'fire' mirrors a panel-reported condition; it writes its own FIRE_* state, never ALARM.
+  source           text NOT NULL CHECK (source IN ('sensor', 'retention', 'subscription', 'fault', 'fire')),
   -- What makes a second raise of the same condition the same alarm: the part, the retention
   -- episode, the subscription and its subject.
   dedup_key        text NOT NULL,
@@ -619,7 +620,14 @@ INSERT INTO object_state_descriptions (state, state_descr, state_color, alarm) V
   ('SENSOR_OPEN',  'Open',         '#FF9900', false),
   ('SENSOR_CLOSED','Closed',       '#00AA00', false),
   ('RELAY_ACTIVE', 'Active',       '#3399FF', false),
-  ('RELAY_INACTIVE','Inactive',    '#808080', false);
+  ('RELAY_INACTIVE','Inactive',    '#808080', false),
+  -- Fire panel. Only a real fire aggregates into spaces; pre-alarm and a panel-reported fault
+  -- colour the zone but do not raise children_alarms. The offline state is VMS losing the panel,
+  -- not the panel reporting a fault: three different facts.
+  ('FIRE_ALARM',   'Fire alarm',   '#FF0000', true),
+  ('FIRE_PREALARM','Fire pre-alarm','#FF9900', false),
+  ('FIRE_FAULT',   'Fire fault',   '#FFC107', false),
+  ('FIRE_PANEL_OFFLINE', 'Fire panel offline', '#FFC107', false);
 
 -- The scale layers, named the way a map is read: OSM's tiles are cut at these zooms, and the
 -- names are what an operator recognises. Ranges may share a zoom — a gate lies both on its street
