@@ -5,7 +5,7 @@
 > Решение: права независимы; демо-мир выдаёт роли `user` `view_live` на карту, `control` остаётся
 > на этаже. Текст ниже остаётся историей находки.
 
-UX-аудит 2026-11-27 (P1, [27-ux-audit-web-frontend.md](../27-ux-audit-web-frontend.md)) нашёл на
+UX-аудит 2026-11-27 (P1, [27-ux-audit-web-frontend.md](27-ux-audit-web-frontend.md)) нашёл на
 демо-мире `umd-datacenter` оператора с единственной ролью `user`, у которого пуст и пульт
 управления, и ячейки стены.
 
@@ -34,7 +34,7 @@ UX-аудит 2026-11-27 (P1, [27-ux-audit-web-frontend.md](../27-ux-audit-web-f
 [docs/architecture/login.md](../../architecture/login.md). После решения повторить сценарий O6
 аудита и проход стены под ролью `user`.
 
-Связано: [27-ux-audit-web-frontend.md](../27-ux-audit-web-frontend.md) — исходное наблюдение;
+Связано: [27-ux-audit-web-frontend.md](27-ux-audit-web-frontend.md) — исходное наблюдение;
 [docs/plans/archive/ux-p1-audit.md](../../plans/archive/ux-p1-audit.md) — план P1/P2, где этот пункт явно не входит;
 [docs/plans/archive/m2.4g-control-panel.md](../../plans/archive/m2.4g-control-panel.md) — как пульт
 устроен сейчас.

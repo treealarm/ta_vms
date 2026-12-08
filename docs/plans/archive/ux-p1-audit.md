@@ -1,6 +1,6 @@
 # P1/P2 UX-аудита: навигация, обнаружение управления, шкала и журнал
 
-> План по разделам P1 и P2 из [27-ux-audit-web-frontend.md](../../future_plans/27-ux-audit-web-frontend.md)
+> План по разделам P1 и P2 из [27-ux-audit-web-frontend.md](../../future_plans/legacy/27-ux-audit-web-frontend.md)
 > (аудит 2026-11-27, уже в `master`). P0 закрыт отдельной работой
 > ([ux-p0-confirmations.md](ux-p0-confirmations.md)); его коммиты в `master`, вершина `fd01812b`.
 > Ветка: `ux-p1-audit` от `master`. Составлен 2026-11-27; этапы 0–3 выполнены на этой же ветке
@@ -189,7 +189,7 @@
 ### Этап 0 — ветка и документы
 
 - Ветка `ux-p1-audit` от `master` (`fd01812b`, P0 влит).
-- Сократить P1/P2 в `docs/future_plans/27-ux-audit-web-frontend.md` до ссылки на этот план, как
+- Сократить P1/P2 в `docs/future_plans/legacy/27-ux-audit-web-frontend.md` до ссылки на этот план, как
   уже сделано с P0; «Как проверялось», «Утверждения внешнего ревьюера», «Гипотезы» и «Что
   осталось» оставить как историю аудита. Строки раздела «Объём и приёмка», относящиеся к P1/P2,
   переезжают в этот план.
@@ -531,7 +531,7 @@ Playwright: одна страница за раз (`domcontentloaded`), сцен
 
 ## Связано
 
-[27-ux-audit-web-frontend.md](../../future_plans/27-ux-audit-web-frontend.md) — исходный аудит;
+[27-ux-audit-web-frontend.md](../../future_plans/legacy/27-ux-audit-web-frontend.md) — исходный аудит;
 [ux-p0-confirmations.md](ux-p0-confirmations.md) — закрытый P0 и принятые там контракты;
 [CLAUDE.md](../../../CLAUDE.md) — правила фронтенда и «контрол рядом с тем, на что действует»;
 [tests/demo/gui/README.md](../../../tests/demo/gui/README.md) — живая проверка через Playwright;

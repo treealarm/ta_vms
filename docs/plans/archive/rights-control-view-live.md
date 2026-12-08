@@ -5,7 +5,7 @@
 
 ## Контекст
 
-UX-аудит 2026-11-27 (`docs/future_plans/27-ux-audit-web-frontend.md`, сценарий O6) нашёл на
+UX-аудит 2026-11-27 (`docs/future_plans/legacy/27-ux-audit-web-frontend.md`, сценарий O6) нашёл на
 демо-мире `umd-datacenter`: у оператора `operator1` с единственной ролью `user` пуст пульт
 `/operator/control` («Nothing to control in this space. 0 shown») и пуста стена `UMD DC`.
 
@@ -193,7 +193,7 @@ reference-размещения: две на `space/building`, три на `space
   Работа — [archive/rights-control-view-live.md](../../plans/archive/rights-control-view-live.md)».
   Текст находки ниже оставить историей.
 - Удалить строку 28 из таблицы `docs/future_plans/README.md`.
-- Поправить три ссылки в `docs/future_plans/27-ux-audit-web-frontend.md` (строки 46, 77, 145) на
+- Поправить три ссылки в `docs/future_plans/legacy/27-ux-audit-web-frontend.md` (строки 46, 77, 145) на
   путь в `legacy/`; в строке O6 пометить, что вопрос разобран и закрыт; гипотезу о пустом Control
   пометить подтверждённой.
 - Скопировать этот план в `docs/plans/archive/rights-control-view-live.md` (история работы).
@@ -261,7 +261,7 @@ reference-размещения: две на `space/building`, три на `space
 - `tests/demo/gui/build_world.cjs`, `tests/demo/gui/check_parity.py` — GUI-паритет.
 - `docs/maps/states-and-alarms.md`, `docs/maps/control.md`, `docs/maps/demo.md` — модель и демо-сид.
 - `docs/future_plans/28-rights-control-view-live.md` → `docs/future_plans/legacy/` (с баннером);
-  `docs/future_plans/README.md`; `docs/future_plans/27-ux-audit-web-frontend.md` (три ссылки);
+  `docs/future_plans/README.md`; `docs/future_plans/legacy/27-ux-audit-web-frontend.md` (три ссылки);
   `docs/plans/archive/rights-control-view-live.md` (архив работы).
 
 ## Риски и границы
