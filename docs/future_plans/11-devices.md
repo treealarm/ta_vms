@@ -38,8 +38,16 @@
   `device-object-settings`); legacy-колонки VmsCfg убираются в
   [23-remove-vmscfg-legacy-arming.md](23-remove-vmscfg-legacy-arming.md).
 - **Части устройства — не отдельные устройства.** Потоки, цифровые входы и реле — части одной
-  камеры в VmsCfg; в дереве у части свой узел (`part_kind`), но узел устройства один. Узел части
-  не обязан быть на карте: состояния, события, тревоги и права у него есть и без размещения.
+  камеры; манифест частей приходит от `VmsOnvif` в `device-snapshot`, узлы частей заводит
+  `EnsurePartsAsync` (`DeviceEventReconciler`). В дереве у части свой узел (`part_kind`), но узел
+  устройства один. Узел части не обязан быть на карте: состояния, события, тревоги и права у него
+  есть и без размещения.
+- **Живость части — отдельный факт.** `device_node.present` — единственная истина о том, объявляет
+  ли устройство часть; `reachable` — ответило ли оно в последнем обходе. Пропажа части из манифеста
+  даёт тревогу `source='fault'`, которая ждёт сброса оператором; вернувшаяся часть снимает условие,
+  но не тревогу. Неисправность разобрана в
+  [device-fault-state.md](../plans/archive/device-fault-state.md); остальное по пожарной панели —
+  в [13-fire-alarm-integration.md](13-fire-alarm-integration.md).
 - **Удаление устройства удаляет всё**: камеру с частями, реплики, размещения, наблюдения,
   события, состояния и тревоги. Пересоздание камеры даёт новый GUID и чистое дерево.
 - **Что такое устройство, говорит `device_node`**, а `owner_id` отвечает только на вопрос
@@ -59,9 +67,6 @@
   документации. Вкладка Cameras уже различает «Here, where it really stands» и «Picture».
 - **Запрет привязки на диаграмме** получается косвенно (размещение требует пространства). Стоит
   покрыть тестом, чтобы это не «починили» случайно.
-- **Общий холст из нескольких устройств.** Свободное размещение частей устройства сделано в
-  [M2.10](../plans/archive/m2.10-part-replicas.md) (2026-11-12); что осталось — общий холст
-  «Cam Diagrams», [09-shared-device-diagrams.md](09-shared-device-diagrams.md).
 
 Решённые вопросы, чтобы не открывать их заново:
 
@@ -80,7 +85,7 @@
 содержит камеро-специфичные поля. Своя таблица размещения на каждый тип устройства плохо
 масштабируется.
 
-Сейчас `camera_placement` (`VmsMap/Grpc/migrations/0000_init.sql:401`):
+Сейчас `camera_placement` (`VmsMap/Grpc/migrations/0000_init.sql:473`):
 
 ```sql
 object_id    uuid PRIMARY KEY REFERENCES objects (id) ON DELETE CASCADE,
@@ -137,7 +142,6 @@ range_m      double precision NOT NULL DEFAULT 30
 
 - Какие поля общие для всех устройств (height, heading) и какие уходят в `props`?
 - Нужна ли JSON-схема/валидация на уровне БД или достаточно кода?
-- Делать `device_placement` сразу или после появления второго типа устройства?
 - Как мигрировать существующие `camera_placement` и не сломать PTZ-наведение?
 
 ## 4. Второй тип устройства «по аналогии»
@@ -147,14 +151,20 @@ range_m      double precision NOT NULL DEFAULT 30
 весь путь «от записи в конфигурации до точки на плане» написан под неё. Дерево, состояния,
 права, реплики и рисунки от типа не зависят.
 
+Кандидаты уже намечены: пожарная панель — `source_kind='fire_panel'` без второго реестра
+([13-fire-alarm-integration.md](13-fire-alarm-integration.md)), виртуальный радар — работа в
+соседнем репозитории OnvifSim ([30-onvifsim-virtual-radar.md](30-onvifsim-virtual-radar.md)).
+Оба плана держат собственные вопросы; здесь остаётся только общий путь «тип устройства → узел →
+размещение».
+
 Что в камере специфично сегодня (по коду):
 
 | Слой | Камеро-специфичное | Файл |
 |---|---|---|
 | Идентичность | id канонического узла = MD5 от `camera_id`; обратный справочник — `device_node` (`source_kind`, `source_id`, `part_kind`) | `VmsMap/Adapter/DeviceNodeService.cs`, `SpatialDb.EnsureCanonicalNodeAsync` |
-| Конфигурация | `cameras` в VmsCfg; приходит через `server-config-changed`, узел и размещение заводятся адаптером | `VmsMap/Adapter/`, `DeviceNodeService` |
+| Конфигурация | `cameras` в VmsCfg; приходит через `server-config-changed`, узел заводит адаптер; манифест частей — через `device-snapshot` от `VmsOnvif` | `VmsMap/Adapter/`, `DeviceNodeService`, `DeviceEventReconciler` |
 | Размещение | `camera_placement`: эталон у реплики, высота, курс, угол обзора, дальность; у канона размещения нет | `VmsMap/Db/Services/SpatialDb.cs`, `spatial`-контроллер |
-| Состояния | `CONNECTED`/`DISCONNECTED` от обрывов VmsFs, `ALARM` от retention — но сама механика состояний и счётчиков по дереву тип-нейтральна | `VmsMap/Adapter/`, `StatesUpdateService` |
+| Состояния | `CONNECTED`/`DISCONNECTED` от обрывов VmsFs, `ALARM` от retention, `SENSOR_OPEN`/`SENSOR_CLOSED`, `fault` — но сама механика состояний и счётчиков по дереву тип-нейтральна | `VmsMap/Adapter/`, `StatesUpdateService` |
 | Живой поток | MediaMTX/WHEP, ONVIF (PTZ-актёры), камера как источник кадров для аналитики | `VmsOnvif`, `video_srv` |
 | UI | вкладка Cameras, маркер с сектором обзора, панель размещения | `SpaceEditor.tsx`, `markers.tsx`, `PlacementPanels.tsx` |
 
@@ -165,7 +175,8 @@ range_m      double precision NOT NULL DEFAULT 30
 Что понадобится радару «по аналогии»:
 
 1. **Запись в своей плоскости.** Радар — строка в конфигурации (сегодня ближайшее место — VmsCfg,
-   но его таблицы камеро-образны) и событие об изменении, как `server-config-changed`.
+   но его таблицы камеро-образны) и событие об изменении, как `server-config-changed` или
+   `device-snapshot`.
 2. **Канонический узел** с id, выводимым из id устройства, и обратным справочником
    «узел ↔ устройство» — тем же приёмом, что `device_node`, но для своего типа.
 3. **Размещение** — своя боковая таблица (высота, курс, сектор обзора — у радара он другой формы
