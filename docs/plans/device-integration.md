@@ -1,6 +1,7 @@
 # Платформа интеграции устройств: камера, ОПС, радар
 
-> Ветка `device-integration-plan` от `master`: фикс порядка снимков (`18f3b13f`) уже слит.
+> Принят 2026-12-09; реализация начинается с D0. Фикс порядка снимков (`18f3b13f`) уже слит в
+> `master`.
 >
 > Источники — прежний план BACnet-панели (сведён сюда), §3–4
 > [11-devices.md](../future_plans/legacy/11-devices.md), «Первый эксперимент» и «Стенд»
@@ -166,7 +167,7 @@ VmsFs, VmsOnvif и video_srv в горячем пути, у записи ест�
 | Размещение | общая `device_placement` + типовые таблицы геометрии (`camera_geometry`); `camera_placement` мигрирует |
 | Права | все географические реплики устройства с `geo_objects`, доступ по любой (OR); опорная реплика — через `device_placement` |
 | Зеркалирование тревог | без изменений: `alarm_states` канонического узла на его гео-реплики |
-| Удаление | `DeleteDevice` → `RemoveSubtreeAsync([canonicalId])`; уходят зоны/части, реплики, `geo_objects`, состояния, события, тревоги |
+| Удаление | `DeleteDevice` → `RemoveSubtreeAsync([canonicalId])` + `IDeviceRemovalHandler` вида; уходят зоны/части, реплики, диаграммы, `geo_objects`, состояния, события, тревоги; камера дополнительно чистит наблюдения по `camera_id` |
 | Страница настройки | Admin → Devices; вид выбирается при создании; камера сохраняет специализированную форму |
 | Страница интеграций | Admin → Integrations: зарегистрированные интеграции, версии, last seen, health, виды; установка/каталог не входят |
 | Палитра карты | один список из `ListDevices` + живые состояния; одно действие размещения |
@@ -223,7 +224,8 @@ CREATE TABLE integration_manifest (
 );
 ```
 
-- `app_id` — deployment-факт: по нему Core вызывает `ExecuteCommand`/`Discover`/`ProbeDevice`.
+- `app_id` — deployment-факт: маршрут, который VmsMap и web_srv получают через
+  `ResolveIntegrationRoute`, чтобы вызвать `ExecuteCommand`/`Discover`/`ProbeDevice`.
 - `manifest` — объявление видов, схем конфигурации, состояний, иерархии, команд, capabilities,
   extensions и правила идентичности; `jsonb`, потому что это декларация, а не реляционные данные.
 - `last_seen_at` обновляется heartbeat; `stale` — вычисляемое состояние (порог — константа,
@@ -340,6 +342,14 @@ message ListDevicesRequest {
   int32  page_size = 3;
   string page_token = 4;
 }
+message IntegrationRouteRequest {
+  string integration_id = 1;
+}
+message IntegrationRoute {
+  string integration_id = 1;
+  string app_id = 2;
+  bool   available = 3;   // последний heartbeat не старше порога
+}
 ```
 
 `CameraSetup` переиспользуется как конфигурация: дублировать сорок полей в новом сообщении хуже,
@@ -368,7 +378,13 @@ VmsCfg проверяет поля по `DeviceFieldDescriptor` манифест
 - `SetDeviceEnabled` — включение/отключение без правки конфигурации;
 - `DeleteDevice` — полное удаление устройства;
 - `ListDeviceKinds` — дескрипторы зарегистрированных видов (built-in + манифесты);
+- `ResolveIntegrationRoute` — `integration_id` → `app_id` и `available`; внутренний маршрут для
+  `ExecuteCommand`/`ProbeDevice`/`GetObjects`/`Discover`/`Health`, браузеру не отдаётся;
 - `RegisterIntegration`, `Heartbeat` — регистрация адаптера и его живость.
+
+`ListDeviceKinds` намеренно не содержит `app_id`: дескриптор уходит в браузер, а маршрут —
+внутренний deployment-факт. VmsMap и web_srv получают его отдельным `ResolveIntegrationRoute`;
+это не горячий путь, поэтому маршрут не кэшируется, а запрашивается на вызов.
 
 ### Область `config_revision`
 
@@ -443,7 +459,6 @@ message DeviceKindDescriptor {
   string integration = 2;
   string title_key = 3;         // ключ i18n, не текст
   string icon = 4;
-  repeated string operations = 5;      // discover | create | update | enable | disable | remove
   string container = 6;                // server | root
   string connection_loss_state = 7;    // DISCONNECTED | OFFLINE
   repeated DeviceFieldDescriptor fields = 8;
@@ -487,6 +502,7 @@ message CommandDescriptor {
   string title_key = 2;
   bool   idempotent = 3;
   repeated DeviceFieldDescriptor params = 4;
+  uint32 timeout_seconds = 5;   // по умолчанию — константа
 }
 ```
 
@@ -512,11 +528,15 @@ message CommandDescriptor {
 `manifest` jsonb: по ним `GenericDeviceTranslator` строит части и вложенность, а Admin →
 Integrations показывает вид, не разбирая манифест.
 
+Отдельного списка операций в дескрипторе нет: `create`, `update`, `enable`, `disable`, `remove`
+есть у каждого зарегистрированного вида, а `discover` — capability. Вид, у которого операция
+действительно отсутствует, объявляет это явно, когда такой случай появится.
+
 **Разделение ответственности:**
 
 | VmsCfg | Frontend |
 |---|---|
-| какие виды существуют, их операции и контейнер | общая страница списка и жизненного цикла |
+| какие виды существуют и их контейнер | общая страница списка и жизненного цикла |
 | общие поля (`name`, `enabled`) и описание полей конфигурации | универсальная форма по дескриптору как запасной путь |
 | capabilities/extensions вида и словарь доменных состояний | специализированная форма и панели управления |
 | правило идентичности и потери связи | иконки, статусы, визуализация |
@@ -635,6 +655,7 @@ VmsCfg показывает в Admin → Integrations число устройс�
 |---|---|---|
 | адаптер → VmsCfg | `RegisterIntegration` | манифест, app id, версия; идемпотентно |
 | адаптер → VmsCfg | `Heartbeat` | живость, активные устройства, последняя ошибка |
+| VmsMap/web_srv → VmsCfg | `ResolveIntegrationRoute` | `integration_id` → `app_id` + `available`; внутренний факт, в браузер не уходит |
 | VmsCfg → адаптер | `ValidateConfig` | синхронная проверка конфигурации при создании/правке; если адаптер недоступен — только статическая схема, устройство создаётся и применится позже |
 | VmsMap/Admin → адаптер | `ProbeDevice` | опрос по требованию для сверки и диагностики |
 | VmsMap → адаптер | `GetObjects` | иерархия частей, когда снимка нет |
@@ -687,8 +708,9 @@ health.
 Порядок задаёт курсор, а не часы. В одной эпохе `device-event` применяется, если его `seq` больше
 сохранённого; снимок в своей эпохе принимается всегда; при смене эпохи решает `observed_at`
 отправителя — новый процесс авторитетен, а его счётчик начинается заново. Курсор хранится на узле
-в `last_epoch`/`last_seq`/`last_observed_at` (`device_node` уже это хранит, новых колонок не
-нужно), поэтому дубли, перестановки и рассинхронизация часов не применяют старое поверх нового.
+в `last_epoch`/`last_seq`/`last_observed_at` (`device_node` уже это хранит; `generation`
+добавляется к нему), поэтому дубли, перестановки и рассинхронизация часов не применяют старое
+поверх нового.
 
 Части без `parent_token` — дети канонического узла. Часть, исчезнувшая из манифеста, помечается
 `present=false`, её история и тревога сохраняются (существующее поведение `DeviceEventReconciler`).
@@ -700,6 +722,13 @@ health.
 а повторное создание с тем же UUID получает новую `generation`, и снимок старого поколения не
 проходит гейт. Отдельная tombstone-таблица не нужна: её роль играют отсутствие записи и
 `generation`.
+
+`device_node` хранит `generation` канонического узла. Если каталог сообщает другое поколение для
+того же `device.id` (событие удаления потеряно, устройство создано заново), `EnsureDeviceAsync`
+считает это новым поколением: сбрасывает `last_epoch`/`last_seq`/`last_observed_at` строк
+устройства, очищает доменные состояния и тревоги канонического узла (журнал сохраняется) и
+принимает первый снимок нового поколения; части, которых в нём нет, помечаются `present=false`
+общим правилом. Снимки и события старого поколения гейт отбрасывает по несовпадению `generation`.
 
 Удаление: `DeleteDevice` → `device-config-changed` → VmsMap немедленно инвалидирует каталог и
 удаляет поддерево; полная сверка убирает узлы, которых больше нет в каталоге, — это страховка от
@@ -740,14 +769,15 @@ health.
 
 | Компонент | Замена | Ответственность |
 |---|---|---|
-| `IDeviceCatalog` / `VmsCfgDeviceCatalog` | `ICameraCatalog` / `VmsCfgCameraCatalog` | `ListDevices`/`GetDevice`/`ListDeviceKinds`, версионный ключ, TTL |
+| `IDeviceCatalog` / `VmsCfgDeviceCatalog` | `ICameraCatalog` / `VmsCfgCameraCatalog` | `ListDevices`/`GetDevice`/`ListDeviceKinds`/`ResolveIntegrationRoute`, версионный ключ, TTL |
 | `DeviceConfigSubscriber` | `CameraChangeSubscriber` | `device-config-changed`, запуск reconcile; фильтр по `integration` — в адаптерах, карте нужны все виды |
 | `DeviceResyncService` | `StartupResyncService` + камерный resync | один сериализованный проход: старт, событие, тик; сигналы схлопываются |
-| `DeviceSnapshotGate` | камерный гейт в `CameraChangeSubscriber` | устройство известно и включено, `generation`/`config_revision` не старше; снимок не создаёт устройство |
+| `DeviceSnapshotGate` | камерный гейт в `CameraChangeSubscriber` | устройство известно и включено, поколение узла совпадает с каталогом, `config_revision` не старше; снимок не создаёт устройство |
 | `IDeviceTranslator` | камерная ветка `DeviceEventReconciler` | `(kind, integration)` → узлы, части, состояния, тревоги; `GenericDeviceTranslator` по манифесту как запасной путь |
 | `IDeviceExtensionHost` (опционально) | — | приём данных extension по его каналу (`device-extension` + `extension_id`); без зарегистрированного обработчика данные не хранятся и не превращаются в узлы |
 | `IDevicePresenceSource` | `CameraPresenceService`/`Sweep` | живость по виду: камера — видео + probe + enabled; панель — свежесть снимка; общий — последний снимок |
-| `DeviceNodeService` | `EnsureCameraAsync`/`RemoveCameraAsync` | `EnsureDeviceAsync`, `EnsurePartsAsync`, `RemoveDeviceAsync`; камерные методы уходят в камерный переводчик |
+| `DeviceNodeService` | `EnsureCameraAsync`/`RemoveCameraAsync` | `EnsureDeviceAsync`, `EnsurePartsAsync`, `RemoveDeviceAsync` (через `IDeviceRemovalHandler`); камерные методы уходят в камерный переводчик |
+| `IDeviceRemovalHandler` / `GenericDeviceRemovalHandler` / `CameraDeviceRemovalHandler` | часть `RemoveCameraAsync` | общее удаление: поддерево и реплики, строки `device_node` и `device_diagram` по `(source_kind, source_id)`, части диаграмм; камера добавляет `ptz_geo_observation`/`ground_observation` по `camera_id` |
 | `DevicePlacement` | `camera_placement` | общее размещение и опорная реплика |
 
 Поток: `device-config-changed` → каталог → `EnsureDeviceAsync`/`EnsurePartsAsync` → снимок →
@@ -766,7 +796,7 @@ health.
   связи, включено, размещение; фильтр по виду.
 - **Admin → Integrations** — зарегистрированные интеграции: id, версия, `api_version`, last seen,
   health, виды. Установки, каталога и удаления адаптеров здесь нет — это deployment.
-- **Создание** — меню видов из `ListDeviceKinds` по операции `create`. У камеры это
+- **Создание** — меню зарегистрированных видов из `ListDeviceKinds`. У камеры это
   `discover` (существующий ONVIF-диалог), у панели — форма, у незнакомого вида — универсальная
   форма по дескриптору. Поиск показывается только при объявленной capability `discovery`; без неё
   создание начинается с формы.
@@ -864,10 +894,10 @@ ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, к�
 
 `proto/device_integration.proto` — сервис `DeviceIntegration` (`ValidateConfig`, `ProbeDevice`,
 `GetObjects`, `ExecuteCommand`, `Discover`, `Health`), реализуемый адаптером (все методы, кроме
-`Discover`, обязательны; `Discover` — при capability `discovery`); `RegisterIntegration`
-и `Heartbeat` добавляются в `CfgService` VmsCfg. Схема манифеста (включая `config_storage`,
-`config_schema_version`, `identity`, `object_types`, `capabilities` с версиями, `extensions`, `map`,
-`commands`), встроенный манифест
+`Discover`, обязательны; `Discover` — при capability `discovery`); `RegisterIntegration`,
+`Heartbeat` и `ResolveIntegrationRoute` добавляются в `CfgService` VmsCfg. Схема манифеста
+(включая `config_storage`, `config_schema_version`, `identity`, `object_types`, `capabilities`
+с версиями, `extensions`, `map`, `commands`), встроенный манифест
 камеры, таблица `integration_manifest`, регистрация/heartbeat/версии, `ListDeviceKinds` из
 built-in и зарегистрированных манифестов, толерантность к неизвестным capability/extension,
 библиотека `VmsIntegration.Contracts` и контрактные тесты, скелет эталонного синтетического
@@ -897,9 +927,10 @@ extensions, команды, размещение), heartbeat обновляет 
 ### D2. Общий путь VmsMap: синтетический вид и камера
 
 `IDeviceCatalog`, `DeviceConfigSubscriber`, `DeviceResyncService`, `DeviceSnapshotGate`,
-`GenericDeviceTranslator`, `CameraDeviceTranslator`, `IDevicePresenceSource` для камеры,
-`DeviceNodeService` без камерных методов; потребители на `device-config-changed`;
-`camera_setup.disabled` уже удалён в D1. Поведение и страница камеры не меняются.
+`GenericDeviceTranslator`, `CameraDeviceTranslator`, `IDeviceRemovalHandler` (общий и камерный),
+`IDevicePresenceSource` для камеры, `DeviceNodeService` без камерных методов; потребители на
+`device-config-changed`; `camera_setup.disabled` уже удалён в D1. Поведение и страница камеры не
+меняются.
 
 Сначала общий путь доказывается на синтетическом виде, у которого нет ни одной строки
 специализированного кода: узел, часть, состояние, тревога, команда, удаление. Камера переводится
@@ -990,7 +1021,7 @@ Admin → Devices: список, фильтр, создание из меню в
   таблицей позже; общая таблица с полями «на всякий случай» не вводится.
 - Видеопотоки, архивы, PTZ, ONVIF/BACnet-протоколы, аналитика и ROI остаются
   специализированными; унификация их не касается.
-- `device_node`, `owner_id`-реплики, права, тревоги и журнал не меняются.
+- `device_node` получает `generation`; `owner_id`-реплики, права, тревоги и журнал не меняются.
 - Окно расхождения VmsCfg ↔ VmsMap: событие — секунды, проверка версии — до минуты, полная
   сверка — до пяти минут; снимки в этом окне отбрасываются гейтом.
 - BACnet-ограничения среза сохраняются: периодический опрос вместо COV, `Present_Value` 0–3 —
@@ -1022,8 +1053,9 @@ Admin → Devices: список, фильтр, создание из меню в
   полей идентичности; `config_schema_version` пишется в `device_config.schema_version`.
 - VmsMap: снимок неизвестного/удалённого устройства отбрасывается и не создаёт узел; запоздавший
   снимок старой `generation` и `device-event` со старым `seq` в той же эпохе не применяются;
-  событие нового процесса принимается и сбрасывает счётчик; неизвестное состояние не теряет
-  остальные части.
+  событие нового процесса принимается и сбрасывает счётчик; новое поколение сбрасывает курсор и
+  старые состояния; удаление убирает поддерево, реплики и диаграммы, а у камеры — наблюдения по
+  `camera_id`; неизвестное состояние не теряет остальные части.
 - Контрактные тесты `VmsIntegration.Contracts` для `VmsOnvif`, `VmsBacnet` и синтетического
   адаптера: регистрация, версии, capabilities, extensions, состояния, части, команды; неизвестное
   extension не ломает регистрацию.
@@ -1034,5 +1066,6 @@ Admin → Devices: список, фильтр, создание из меню в
   Integrations, общая палитра карты, узел при остановленном адаптере.
 - Миграции применяются номерными файлами (`VmsCfg/0001_integration_manifest.sql`,
   `0002_device.sql`, `0003_device_config.sql`;
-  `VmsMap/0001_device_states_features.sql`, `VmsMap/0002_device_placement.sql`); baseline не
+  `VmsMap/0001_device_states_features.sql` (включая `device_node.generation`),
+  `VmsMap/0002_device_placement.sql`); baseline не
   меняется. Миграции переносят существующие тестовые данные и сразу удаляют заменённые колонки.
