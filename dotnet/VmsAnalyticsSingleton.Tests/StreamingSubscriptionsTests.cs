@@ -21,6 +21,12 @@ public sealed class StreamingSubscriptionsTests
   private static readonly DaprSubscriptionOptions Options =
     new(new MessageHandlingPolicy(TimeSpan.FromSeconds(1), TopicResponseAction.Retry));
 
+  // How long the tests wait for something to happen. Generous on purpose: CI runs every test
+  // assembly at once, and a continuation can then wait seconds for a thread-pool slot (growing the
+  // pool takes about a thread per half second). The waits below are liveness checks, not timing
+  // checks -- a retry delay is asserted through ListLogger.Delays -- so patience costs nothing.
+  private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
+
   private static readonly StreamingSubscriptions.RetryPolicy Fast =
     new(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(40), TimeSpan.FromHours(1), TimeSpan.FromHours(1));
 
@@ -42,7 +48,7 @@ public sealed class StreamingSubscriptionsTests
     Assert.Equal(1, first.Disposed);
     Assert.Equal(0, second.Disposed);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
     Assert.Equal(1, second.Disposed);
   }
 
@@ -62,7 +68,7 @@ public sealed class StreamingSubscriptionsTests
     Assert.Equal(1, client.OpenedCount("b"));
     Assert.Equal(0, b.Disposed);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
   }
 
   [Fact]
@@ -75,7 +81,7 @@ public sealed class StreamingSubscriptionsTests
     var receivers = new[] { await client.NextAsync("a"), await client.NextAsync("b"), await client.NextAsync("c") };
 
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
 
     Assert.All(receivers, r => Assert.Equal(1, r.Disposed));
   }
@@ -90,7 +96,7 @@ public sealed class StreamingSubscriptionsTests
 
     await WaitUntilAsync(() => log.Delays.Count >= 5);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
 
     Assert.Equal([0.01, 0.02, 0.04, 0.04, 0.04], log.Delays.Take(5).ToArray());
     Assert.Contains(log.Messages, m => m.Contains("sidecar not up"));
@@ -112,7 +118,7 @@ public sealed class StreamingSubscriptionsTests
     third.Fail();
     await client.NextAsync("a");
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
 
     Assert.Equal([0.01, 0.02, 0.01], log.Delays.Take(3).ToArray());
   }
@@ -137,7 +143,7 @@ public sealed class StreamingSubscriptionsTests
     Assert.Equal(4, client.OpenedCount("a"));
     Assert.Equal(3, log.Delays.Count);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
   }
 
   [Fact]
@@ -154,7 +160,7 @@ public sealed class StreamingSubscriptionsTests
 
     Assert.Equal(1, first.Disposed);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
   }
 
   // The real 1.18.7 client against a port nobody listens on, i.e. a sidecar not started yet:
@@ -175,7 +181,7 @@ public sealed class StreamingSubscriptionsTests
 
     await WaitUntilAsync(() => log.Delays.Count >= 2);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
   }
 
   [Fact]
@@ -195,7 +201,7 @@ public sealed class StreamingSubscriptionsTests
     // Renewed, not retried: no wait and no warning.
     Assert.Empty(log.Delays);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
   }
 
   // The real client against a sidecar that ends every stream with status OK. Completion never
@@ -212,12 +218,12 @@ public sealed class StreamingSubscriptionsTests
 
     await WaitUntilAsync(() => sidecar.Subscriptions >= 2);
     cts.Cancel();
-    await run.WaitAsync(TimeSpan.FromSeconds(5));
+    await run.WaitAsync(Wait);
   }
 
   private static async Task WaitUntilAsync(Func<bool> condition)
   {
-    var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+    var deadline = DateTime.UtcNow + Wait;
     while (!condition())
     {
       if (DateTime.UtcNow > deadline) throw new TimeoutException();
