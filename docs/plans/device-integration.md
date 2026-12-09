@@ -112,6 +112,14 @@ Device Layer и `device_placement` не вводятся». Теперь вво�
 | Актуальность настроек | `device.config_revision` растёт при реальном изменении; no-op его не двигает |
 | Время | `device.created_at`; `updated_at` не вводится, его роль играет `config_revision` |
 
+Правило `uuid5` должно быть точным, иначе два адаптера дадут одной панели разные id: имя —
+`{namespace}|{field1}|{field2}…` (для BACnet — сегодняшнее `bacnet|network_key|device_instance`),
+строковые поля обрезаются по краям, целые пишутся в инвариантной десятичной форме, пустое
+значение не допускается, хеш — UUIDv5 в фиксированном namespace
+`0f6f7d0e-5b7a-4c1e-9b0e-6a3f7c2d1a44`; смена namespace — миграция всех id. Для правила `uuid5`
+id вычисляет VmsCfg при `CreateDevice`, при `caller` его приносит клиент; `Discover` возвращает
+поля кандидата, а не идентификатор.
+
 ### Core-owned и manifest-driven виды
 
 | Режим | Виды | Конфигурация | Что нужно от ядра |
@@ -137,9 +145,9 @@ VmsFs, VmsOnvif и video_srv в горячем пути, у записи ест�
 | Событие конфигурации | `device-config-changed` с `{kind, integration, device_ids}` + версионный ключ `device-config-version`; `server-config-changed` остаётся только для серверов/MediaMTX |
 | Плоскость конфигурации | VmsCfg публикует событие; адаптер фильтрует по `integration`, перечитывает `ListDevices`/`GetDevice` и применяет. Отдельного `ApplyDevice` RPC нет — применение и есть реакция на событие |
 | Плоскость состояния | адаптер публикует `device-snapshot`/`device-event`; VmsMap применяет через гейт |
-| Плоскость управления | `ValidateConfig`, `ProbeDevice`, `GetObjects`, `ExecuteCommand`, `Discover`, `Health` — gRPC к адаптеру по Dapr app id из регистрации |
+| Плоскость управления | `ValidateConfig`, `ProbeDevice`, `GetObjects`, `ExecuteCommand`, `Health` — gRPC к адаптеру по Dapr app id из регистрации; `Discover` — только у вида с capability `discovery` |
 | Регистрация | адаптер при старте вызывает `RegisterIntegration` (манифест + app id + `api_version`); далее heartbeat; манифест персистентный |
-| Версии | `api_version` контракта, версии capabilities и `version` адаптера; Core принимает диапазон, адаптер с неподдержанной мажорной версией не регистрируется и виден в логах; в админке — последняя успешная регистрация |
+| Версии | `api_version` контракта, версии capabilities, `version` адаптера и `config_schema_version` вида; Core принимает диапазон, адаптер с неподдержанной мажорной версией не регистрируется и виден в логах; в админке — последняя успешная регистрация |
 | Описание вида | гибрид: манифест даёт структуру и возможности, фронтенд — представление и специализированные формы |
 | Состояния | адаптер объявляет код и класс `normal|info|warning|alarm`; цвет и агрегацию выводит VmsMap. Тревоги поднимает ядро, не адаптер |
 | Состояния связи | общие `UNKNOWN`, `CONNECTED`, `DISCONNECTED` (агрегируется), `OFFLINE` (не агрегируется), `DISABLED`; вид объявляет, в какой переходит при потере связи |
@@ -238,11 +246,16 @@ CREATE TABLE integration_manifest (
 
 ```sql
 CREATE TABLE device_config (
-  device_id uuid  PRIMARY KEY REFERENCES device(id) ON DELETE CASCADE,
-  config    jsonb NOT NULL,
-  CHECK (jsonb_typeof(config) = 'object')
+  device_id      uuid    PRIMARY KEY REFERENCES device(id) ON DELETE CASCADE,
+  schema_version integer NOT NULL,
+  config         jsonb   NOT NULL,
+  CHECK (jsonb_typeof(config) = 'object'),
+  CHECK (schema_version > 0)
 );
 ```
+
+`schema_version` — `config_schema_version` вида на момент записи; по нему VmsCfg показывает
+устройства, сохранённые под старой схемой, и адаптер знает, что именно нужно привести.
 
 Для BACnet это значит, что `network_key`/`device_instance` — поля манифеста, а не колонки:
 `id` панели вычисляется из них тем же UUIDv5, что `dotnet/VmsBacnet/BacnetIdentity.cs`, и
@@ -350,7 +363,8 @@ VmsCfg проверяет поля по `DeviceFieldDescriptor` манифест
 - `CreateDevice` — `id` пуст для видов с серверной идентичностью, для камеры принимается клиентский
   UUID; неизвестная пара `kind`/`integration` отклоняется;
 - `UpdateDevice` — `id` обязателен, идентичность (`kind`, `integration`, для BACnet — пара
-  `network_key`/`device_instance`) неизменяема, серверные поля игнорируются;
+  `network_key`/`device_instance`) неизменяема, серверные поля игнорируются; смена интеграции —
+  это удаление и создание заново (новый `generation`), а не правка;
 - `SetDeviceEnabled` — включение/отключение без правки конфигурации;
 - `DeleteDevice` — полное удаление устройства;
 - `ListDeviceKinds` — дескрипторы зарегистрированных видов (built-in + манифесты);
@@ -415,7 +429,7 @@ IDeviceLifecycleHandler          // VmsCfg, не часть SDK
 ```proto
 message DeviceFieldDescriptor {
   string name = 1;
-  string type = 2;              // string | integer | boolean | enum | secret
+  string type = 2;              // string | integer | boolean | enum | secret (семантика пока не определена)
   bool   required = 3;
   string default_value = 4;
   repeated string enum_values = 5;
@@ -441,6 +455,19 @@ message DeviceKindDescriptor {
   string config_storage = 14;          // typed | generic
   bool   placeable = 15;
   bool   children_placeable = 16;
+  IdentityDescriptor identity = 17;
+  repeated ObjectTypeDescriptor object_types = 18;
+  uint32 config_schema_version = 19;   // схема полей вида; растёт при несовместимом изменении
+}
+message IdentityDescriptor {
+  string rule = 1;              // caller | server | uuid5
+  string namespace = 2;         // первый компонент имени для uuid5
+  repeated string fields = 3;   // поля в порядке хеширования
+}
+message ObjectTypeDescriptor {
+  string kind = 1;
+  string title_key = 2;
+  string parent = 3;            // пусто — ребёнок канонического узла
 }
 message CapabilityDescriptor {
   string id = 1;                // ptz | video_stream | analytics | discovery | historical_data | alarm_control
@@ -481,6 +508,10 @@ message CommandDescriptor {
 Цвета и подписи состояний — из словаря VmsMap, не из VmsCfg. `StateDescriptor.class` — единственное,
 что адаптер говорит о тревожности; `alarm` и цвет назначает Core.
 
+Иерархия (`object_types`) и правило идентичности (`identity`) едут в дескрипторе, а не только в
+`manifest` jsonb: по ним `GenericDeviceTranslator` строит части и вложенность, а Admin →
+Integrations показывает вид, не разбирая манифест.
+
 **Разделение ответственности:**
 
 | VmsCfg | Frontend |
@@ -516,6 +547,7 @@ kinds:
     icon: fire
     container: root
     config_storage: generic         # по умолчанию: device_config + GenericConfig
+    config_schema_version: 1
     connection_loss_state: OFFLINE
     identity:
       rule: uuid5
@@ -588,6 +620,15 @@ Docker-сети. Поэтому VmsCfg не читает чужой образ �
   capabilities и схемой. Контракт эволюционирует аддитивно: новые поля и модули не требуют
   изменения старых адаптеров; удаление или переименование — новая `api_version`.
 
+**Схема конфигурации меняется вместе с видом.** `config_schema_version` объявляется манифестом и
+пишется в `device_config.schema_version` при каждой записи. Новое необязательное поле ничего не
+требует. Несовместимое изменение — новое обязательное поле, смена типа, удаление — адаптер при
+старте приводит свои устройства к новой схеме: `ListDevices` → `GetDevice` → `UpdateDevice`
+(конфигурацию своего вида пишет только интеграция, чей `app_id` записан в `integration_manifest`).
+VmsCfg показывает в Admin → Integrations число устройств на старой версии; устройство, которое
+адаптер не привёл, остаётся с ошибкой конфигурации и `OFFLINE`, но не удаляется. Отдельного RPC
+миграции нет.
+
 ### RPC
 
 | Направление | Метод | Назначение |
@@ -598,8 +639,12 @@ Docker-сети. Поэтому VmsCfg не читает чужой образ �
 | VmsMap/Admin → адаптер | `ProbeDevice` | опрос по требованию для сверки и диагностики |
 | VmsMap → адаптер | `GetObjects` | иерархия частей, когда снимка нет |
 | web_srv → VmsMap → адаптер | `ExecuteCommand` | выполнение команды после проверки прав; `request_id`, идемпотентность, таймаут |
-| web_srv → адаптер | `Discover` | поиск кандидатов; возвращает предложенную идентичность по правилу вида |
+| web_srv → адаптер | `Discover` | поиск кандидатов; только у вида с capability `discovery`; возвращает поля кандидата — id вычисляет VmsCfg |
 | Admin → адаптер | `Health` | статус, последняя ошибка, число активных устройств |
+
+`ExecuteCommand` дедуплицируется по `request_id`: повтор того же id для команды с
+`idempotent: true` — no-op в окне дедупликации (константа); неидемпотентная команда автоматически
+не повторяется — таймаут возвращается вызывающему, а решение о повторе принимает пользователь.
 
 `ValidateConfig` не является жёстким гейтом: создание устройства при остановленном адаптере
 обязательно (стенд это проверяет). Статическая схема проверяется всегда; вердикт адаптера
@@ -632,10 +677,18 @@ health.
 `device-snapshot`/`device-event` сохраняют текущий конверт и получают:
 
 - `generation`, `config_revision` — для гейта;
-- `observed_at` — порядок и свежесть;
+- `epoch` — UUID процесса-публикатора, новый при каждом рестарте адаптера;
+- `seq` — монотонный номер `device-event` внутри эпохи; у `device-snapshot` его нет;
+- `observed_at` — время публикатора: свежесть и сравнение между эпохами, не порядок внутри эпохи;
 - `features` — фактический набор возможностей устройства;
 - `parts[].parent_token` — вложенность (ОПС: устройство → зона → шлейф);
 - `reachable` — ответило ли устройство.
+
+Порядок задаёт курсор, а не часы. В одной эпохе `device-event` применяется, если его `seq` больше
+сохранённого; снимок в своей эпохе принимается всегда; при смене эпохи решает `observed_at`
+отправителя — новый процесс авторитетен, а его счётчик начинается заново. Курсор хранится на узле
+в `last_epoch`/`last_seq`/`last_observed_at` (`device_node` уже это хранит, новых колонок не
+нужно), поэтому дубли, перестановки и рассинхронизация часов не применяют старое поверх нового.
 
 Части без `parent_token` — дети канонического узла. Часть, исчезнувшая из манифеста, помечается
 `present=false`, её история и тревога сохраняются (существующее поведение `DeviceEventReconciler`).
@@ -654,7 +707,8 @@ health.
 
 Данные extension не идут в `device-snapshot`: для них отдельный канал `device-extension` с
 `{extension_id, version, device_id, payload}`. Ядро без зарегистрированного обработчика эти данные
-не читает и не хранит; схема payload принадлежит расширению. Так треки радара или карточки СКУД не
+не читает и не хранит; схема payload принадлежит расширению, и если данные должны переживать
+рестарт, их хранит обработчик расширения, а не Core. Так треки радара или карточки СКУД не
 попадают в общую модель устройства и не требуют её изменения.
 
 ### Отказоустойчивость и безопасность
@@ -666,7 +720,7 @@ health.
 - VmsCfg недоступен: адаптер работает на последней конфигурации, ретраит регистрацию и чтение,
   не падает.
 - VmsMap недоступен: события теряются, после старта — полная сверка из VmsCfg и `GetObjects`.
-- Дубли и перестановки: `observed_at` + `generation`/`config_revision`; повторный снимок — no-op.
+- Дубли и перестановки: курсор `epoch`/`seq` + `generation`/`config_revision`; повторный снимок — no-op.
 - Адаптер не имеет доступа к БД, правам, карте и размещению; только gRPC и pub/sub. Манифест не
   может выдать права.
 - Команда имеет один маршрут авторизации: web_srv аутентифицирует пользователя, VmsMap проверяет
@@ -675,7 +729,8 @@ health.
 - `Discover` возвращает только кандидатов; устройство не создаётся. Пользователь выбирает
   кандидатов в GUI, и создание идёт обычным `CreateDevice`.
 - Регистрация — доверенное deployment-действие: только внутренний Dapr-вызов в доверенной сети
-  (mTLS/app-id), внешнего endpoint нет; VmsCfg записывает `app_id` и отвергает
+  (mTLS/app-id), внешнего endpoint нет; VmsCfg сверяет заявленный `app_id` с идентичностью
+  вызывающего из контекста вызова, а не доверяет телу запроса, записывает `app_id` и отвергает
   `config_storage: typed` для вида без core-owned обработчика. Отдельных ключей и внешнего
   каталога интеграций не вводим.
 
@@ -713,7 +768,8 @@ health.
   health, виды. Установки, каталога и удаления адаптеров здесь нет — это deployment.
 - **Создание** — меню видов из `ListDeviceKinds` по операции `create`. У камеры это
   `discover` (существующий ONVIF-диалог), у панели — форма, у незнакомого вида — универсальная
-  форма по дескриптору.
+  форма по дескриптору. Поиск показывается только при объявленной capability `discovery`; без неё
+  создание начинается с формы.
 - **Деталь** выбирается реестром фронтенда: `{ "camera:onvif": CameraDetail,
   "fire_panel:bacnet": PanelDetail }`; для незарегистрированной пары — `GenericDeviceForm`.
   Общие операции (сохранить, включить, отключить, удалить с предупреждением о каскаде) — в общем
@@ -773,7 +829,7 @@ ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, к�
 
 | Слой | Что это | Кто реализует | Как эволюционирует |
 |---|---|---|---|
-| Core Contract | регистрация, конфигурация, discovery, иерархия, состояния, команды, жизненный цикл | каждый адаптер | редко, только общезначимое; удаление или смена семантики — новая `api_version` |
+| Core Contract | регистрация, конфигурация, иерархия, состояния, команды, жизненный цикл | каждый адаптер | редко, только общезначимое; удаление или смена семантики — новая `api_version` |
 | Capabilities | стандартные необязательные модули: `ptz`, `video_stream`, `analytics`, `firmware_update`, `discovery`, `historical_data`, `alarm_control` | адаптер объявляет нужные с версией; ядро реализует известные | независимо: новая capability не требует изменения старых адаптеров |
 | Extensions | собственные схемы и каналы данных: `radar.tracking`, `access_control` | адаптер и специализированный обработчик/UI | версия и схема; неизвестное сохраняется, но не ломает регистрацию |
 | Platform extension | новая семантика объектов, особые правила тревог, собственный переводчик | изменение VmsMap/фронтенда | осознанная разработка, а не условие для обычного адаптера |
@@ -807,9 +863,11 @@ ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, к�
 ### D0. SDK, контракт и реестр манифестов
 
 `proto/device_integration.proto` — сервис `DeviceIntegration` (`ValidateConfig`, `ProbeDevice`,
-`GetObjects`, `ExecuteCommand`, `Discover`, `Health`), реализуемый адаптером; `RegisterIntegration`
+`GetObjects`, `ExecuteCommand`, `Discover`, `Health`), реализуемый адаптером (все методы, кроме
+`Discover`, обязательны; `Discover` — при capability `discovery`); `RegisterIntegration`
 и `Heartbeat` добавляются в `CfgService` VmsCfg. Схема манифеста (включая `config_storage`,
-`capabilities` с версиями, `extensions`, `object_types`, `map`, `commands`), встроенный манифест
+`config_schema_version`, `identity`, `object_types`, `capabilities` с версиями, `extensions`, `map`,
+`commands`), встроенный манифест
 камеры, таблица `integration_manifest`, регистрация/heartbeat/версии, `ListDeviceKinds` из
 built-in и зарегистрированных манифестов, толерантность к неизвестным capability/extension,
 библиотека `VmsIntegration.Contracts` и контрактные тесты, скелет эталонного синтетического
@@ -921,6 +979,9 @@ Admin → Devices: список, фильтр, создание из меню в
 - Manifest-driven вид — наш или сторонний — не добавляет таблицу: конфигурацию хранит
   `device_config`, схему — манифест. Типизированный вид (сегодня только `camera`) добавляет
   таблицу и вариант `oneof` — это цена core-owned вида, а не образец для следующих интеграций.
+- Тип `secret` объявлен, но его семантика (write-only, кому возвращается значение, шифрование)
+  пока не определена; единственные учётные данные сегодня — камерные, в типовой `camera_setup`.
+  Manifest-driven вид с секретом не пишется, пока это не решено.
 - Совместимость контракта аддитивна для независимых адаптеров, но не с прошлыми релизами ta_vms:
   их нет. Удаление поля или смена семантики — новая `api_version`, а не переходный слой.
 - Доменные состояния объявляются манифестом и материализуются каталогом; строки словаря больше
@@ -957,9 +1018,12 @@ Admin → Devices: список, фильтр, создание из меню в
 - VmsCfg: manifest-driven конфигурация проходит/отклоняется по дескриптору (обязательные,
   неизвестные, `pattern`, `min`/`max`), `config_storage: typed` для вида без core-owned
   обработчика отклоняется; `config_revision` растёт на декларативных записях и не растёт на
-  runtime-переопределениях.
+  runtime-переопределениях; `CreateDevice` вычисляет id по правилу `identity` и отвергает правку
+  полей идентичности; `config_schema_version` пишется в `device_config.schema_version`.
 - VmsMap: снимок неизвестного/удалённого устройства отбрасывается и не создаёт узел; запоздавший
-  снимок старой `generation` не применяется; неизвестное состояние не теряет остальные части.
+  снимок старой `generation` и `device-event` со старым `seq` в той же эпохе не применяются;
+  событие нового процесса принимается и сбрасывает счётчик; неизвестное состояние не теряет
+  остальные части.
 - Контрактные тесты `VmsIntegration.Contracts` для `VmsOnvif`, `VmsBacnet` и синтетического
   адаптера: регистрация, версии, capabilities, extensions, состояния, части, команды; неизвестное
   extension не ломает регистрацию.
