@@ -100,40 +100,39 @@ Device Layer и `device_placement` не вводятся». Теперь вво�
 
 | Вопрос | Решение |
 |---|---|
-| Реестр устройств | VmsCfg: общий `device` (идентичность и жизненный цикл) + типовые таблицы `camera_setup`/`bacnet_panel` для встроенных видов + `device_external_config` (jsonb по дескриптору манифеста) для внешних |
+| Реестр устройств | VmsCfg: общий `device` (идентичность и жизненный цикл) + типовая `camera_setup` для core-owned камеры + `device_config` (jsonb по дескриптору манифеста) для всех остальных видов |
 | Представление на карте | VmsMap, модуль `Device Map Adapter`; новый сервис не вводится, интерфейсы допускают вынос |
 | `kind` | предметный вид устройства: `camera`, `fire_panel`, позже `radar` |
 | `integration` | способ подключения: `onvif`, `bacnet`, позже `profile_m`; `kind` не равен протоколу |
 | Идентичность | правило в манифесте: `caller` (камера — UUID клиента), `server` (VmsCfg), `uuid5(namespace, fields)` (BACnet); адаптер не выдумывает id вне правила |
 | Идентичность узла карты | `source_kind = kind`, `source_id = device.id`; интеграция — не часть идентичности, смена протокола не создаёт новый узел. У BACnet старые узлы `source_kind='bacnet'` — тестовый срез: их удаляют, а не переносят |
-| Идентификатор в детальной таблице | `camera_setup.camera_id` сохраняет имя и получает FK на `device.id`; `bacnet_panel.device_id` |
+| Идентификатор в детальной таблице | `camera_setup.camera_id` сохраняет имя и получает FK на `device.id`; у manifest-driven видов конфигурация лежит в `device_config.device_id` |
 | `enabled` | единственный источник — `device.enabled`; `camera_setup.disabled` переносится в него и удаляется той же миграцией |
 | Поколение | `device.generation` — новый UUID при создании, при обновлении не меняется |
 | Актуальность настроек | `device.config_revision` растёт при реальном изменении; no-op его не двигает |
 | Время | `device.created_at`; `updated_at` не вводится, его роль играет `config_revision` |
 
-### Встроенные и внешние виды
+### Core-owned и manifest-driven виды
 
-| Уровень | Виды | Конфигурация | Что нужно от ядра |
+| Режим | Виды | Конфигурация | Что нужно от ядра |
 |---|---|---|---|
-| Встроенный | `camera`/`onvif`, `fire_panel`/`bacnet` | типовая таблица + вариант `oneof config` | `IDeviceLifecycleHandler`, переводчик, при необходимости специализированная форма |
-| Внешний | любой `(kind, integration)` из манифеста | `device_external_config` (jsonb) по полям дескриптора | ничего: регистрация, структурная валидация, `GenericDeviceTranslator` и `GenericDeviceForm` |
+| Core-owned | `camera` | типовая таблица + `CameraSetup` в `oneof` | `CameraLifecycleHandler`, камерный переводчик, специализированная форма |
+| Manifest-driven | все остальные: `fire_panel`, радар, датчики, внешние | `device_config` (jsonb по полям манифеста) | generic-обработчик, `GenericDeviceTranslator`, `GenericDeviceForm`; специализированный переводчик или форма — по желанию |
 
-Встроенный вид — тот, чью конфигурацию и жизненный цикл продукт знает и ведёт сам: у камеры есть
-хранилище по умолчанию, инвалидация кэшей и уведомление сервера, у панели — UUIDv5 и таблица
-`bacnet_panel`. Внешний вид ядро не интерпретирует: манифест объявляет поля, VmsCfg проверяет их
-структуру, адаптер — смысл, карта и GUI работают по общим правилам.
+Камера — единственный core-owned вид, и не потому, что она «наша»: её конфигурацию читают
+VmsFs, VmsOnvif и video_srv в горячем пути, у записи есть побочные эффекты, а поля связаны с
+видеоконвейером. Переводить её на JSON — отдельная миграция, не часть этой платформы.
 
-Это снимает прежнее противоречие: новый встроенный вид по-прежнему требует типовой таблицы и
-варианта в `oneof`, а внешний — не требует ни таблицы, ни изменения proto. `config_storage: typed`
-для внешнего манифеста отклоняется при регистрации: типовой обработчик есть только у встроенных
-видов.
+Всё, что мы делаем после камеры — BACnet, радар, внутренние датчики — идёт manifest-driven путём,
+тем же, что и сторонний адаптер. Авторство интеграции не меняет способ хранения: разница только в
+том, кто пишет сервис. Поэтому «зоопарка» нет: новый вид — манифест + адаптер, без таблицы и без
+варианта в proto. Типизированная камера — документированное исключение, а не образец для следующих.
 
 ### Контракт
 
 | Вопрос | Решение |
 |---|---|
-| Конфигурационный контракт | `ListDevices`, `GetDevice`, `CreateDevice`, `UpdateDevice`, `DeleteDevice`, `SetDeviceEnabled`, `ListDeviceKinds`; детали встроенных видов остаются типизированными, внешних — generic |
+| Конфигурационный контракт | `ListDevices`, `GetDevice`, `CreateDevice`, `UpdateDevice`, `DeleteDevice`, `SetDeviceEnabled`, `ListDeviceKinds`; конфигурация камеры типизирована, всех остальных видов — generic по манифесту |
 | Ответ списка | `DeviceSummary` без конфигурации; полная конфигурация — только `GetDevice` |
 | Событие конфигурации | `device-config-changed` с `{kind, integration, device_ids}` + версионный ключ `device-config-version`; `server-config-changed` остаётся только для серверов/MediaMTX |
 | Плоскость конфигурации | VmsCfg публикует событие; адаптер фильтрует по `integration`, перечитывает `ListDevices`/`GetDevice` и применяет. Отдельного `ApplyDevice` RPC нет — применение и есть реакция на событие |
@@ -227,46 +226,30 @@ CREATE TABLE integration_manifest (
   зарегистрированного нет; регистрация адаптера его заменяет. Это страхует холодный старт и
   недоступный `VmsOnvif`.
 
-### Типовые и внешние таблицы
+### Таблицы конфигурации
 
 `camera_setup` остаётся как есть (её поля — предметная конфигурация камеры), меняется только
-ключ; `disabled` переезжает в `device.enabled` и удаляется. BACnet получает только специфику:
+ключ; `disabled` переезжает в `device.enabled` и удаляется.
+
+Все остальные виды — BACnet, радар, датчики, сторонние — конфигурацию в отдельной таблице не
+получают: их поля описаны манифестом, а значения лежат в одном JSON-объекте. Это не
+«произвольный JSON»: неизвестные поля, неверный тип и выход за `pattern`/`min`/`max`/`enum`
+отклоняются VmsCfg при записи.
 
 ```sql
-CREATE TABLE bacnet_panel (
-  device_id       uuid    PRIMARY KEY REFERENCES device(id) ON DELETE CASCADE,
-  network_key     text    NOT NULL,
-  device_instance integer NOT NULL,
-  network         integer NOT NULL,
-  address         text    NOT NULL,
-  host            text    NOT NULL,
-  port            integer NOT NULL DEFAULT 47808,
-  UNIQUE (network_key, device_instance),
-  CHECK (char_length(network_key) BETWEEN 1 AND 64),
-  CHECK (network_key ~ '^[A-Za-z0-9._:-]+$'),
-  CHECK (device_instance BETWEEN 0 AND 4194302),
-  CHECK (network BETWEEN 1 AND 65534),
-  CHECK (address ~ '^([0-9A-Fa-f]{2})+$'),
-  CHECK (port BETWEEN 1 AND 65535)
-);
-```
-
-Имя, `enabled`, `generation`, `config_revision` и `created_at` живут в `device`; `id` панели
-вычисляется из `network_key`/`device_instance` тем же UUIDv5, что
-`dotnet/VmsBacnet/BacnetIdentity.cs`, и реализация переносится в VmsCfg единственной копией.
-`network_key` неизменяем, нормализуется и проверяется CHECK-ами; `address` — DADR в hex.
-
-Внешний вид не получает таблицы на каждый вид: его конфигурация — один JSON-объект, схему
-которого задаёт манифест. Это не «произвольный JSON»: неизвестные поля, неверный тип и выход за
-`pattern`/`min`/`max`/`enum` отклоняются VmsCfg при записи.
-
-```sql
-CREATE TABLE device_external_config (
+CREATE TABLE device_config (
   device_id uuid  PRIMARY KEY REFERENCES device(id) ON DELETE CASCADE,
   config    jsonb NOT NULL,
   CHECK (jsonb_typeof(config) = 'object')
 );
 ```
+
+Для BACnet это значит, что `network_key`/`device_instance` — поля манифеста, а не колонки:
+`id` панели вычисляется из них тем же UUIDv5, что `dotnet/VmsBacnet/BacnetIdentity.cs`, и
+реализация переносится в VmsCfg единственной копией. Уникальность пары обеспечивает первичный
+ключ `device.id`: два одинаковых набора полей дают один и тот же UUID. `network_key` объявлен
+`editable_on_update: false`, поэтому идентичность не меняется; `address` — DADR в hex, проверяется
+`pattern` в манифесте.
 
 ### Features (VmsMap)
 
@@ -331,12 +314,11 @@ message DeviceSummary {
 message Device {
   DeviceSummary summary = 1;
   oneof config {
-    CameraSetup camera = 2;          // общие поля камеры проектируются из summary
-    BacnetPanelConfig fire_panel = 3;
-    ExternalConfig external = 4;     // внешний вид: поля по дескриптору манифеста
+    CameraSetup camera = 2;          // единственный core-owned вид; поля проектируются из summary
+    GenericConfig generic = 3;       // все manifest-driven виды: поля по дескриптору манифеста
   }
 }
-message ExternalConfig {
+message GenericConfig {
   google.protobuf.Struct fields = 1;
 }
 message ListDevicesRequest {
@@ -351,17 +333,16 @@ message ListDevicesRequest {
 чем объявить правило. `Device.summary.id`, `name` и `enabled` — авторитетны; сервер заполняет
 `CameraSetup.camera_id`/`name` из summary при чтении и игнорирует их при записи; `disabled` в
 `CameraSetup` больше нет.
-`BacnetPanelConfig` — только `network_key`, `device_instance`, `network`, `address`, `host`,
-`port`.
 
-`ExternalConfig` — единственный вариант с неструктурированной полезной нагрузкой, и только для
-внешних видов: VmsCfg проверяет поля по `DeviceFieldDescriptor` манифеста (обязательность, тип,
-`pattern`, `min`/`max`, `enum`, неизвестные поля отклоняются), но не интерпретирует их. Для
-встроенных видов вариант `external` отклоняется при создании.
+`GenericConfig` — вариант для всех manifest-driven видов, включая BACnet и наши собственные:
+VmsCfg проверяет поля по `DeviceFieldDescriptor` манифеста (обязательность, тип, `pattern`,
+`min`/`max`, `enum`, неизвестные поля отклоняются), но не интерпретирует их. Адаптер получает
+`Struct`, переводит в свою типизированную модель и проверяет смысл. Для `camera` вариант `generic`
+отклоняется: у неё есть типизированный `CameraSetup`.
 
-`container_id` — производное поле, а не колонка `device`: у камеры это `camera_setup.server_id`,
-у внешнего вида — `root` (пусто). `ListDevices` вычисляет его соединением с типовой таблицей;
-индекс `(kind, name, id)` остаётся на реестре.
+`container_id` — производное поле, а не колонка `device`: у камеры это `camera_setup.server_id`
+(соединение с типовой таблицей), у manifest-driven вида — `root` (пусто). Индекс
+`(kind, name, id)` остаётся на реестре.
 
 `CfgService`:
 
@@ -381,7 +362,7 @@ message ListDevicesRequest {
 карта**, а не любая запись в камерные таблицы. Правила:
 
 - растёт один раз за транзакцию, если изменилось хотя бы одно сохраняемое поле `device` или
-  типовой/внешней конфигурации (сравнение значений до записи; no-op не двигает);
+  типовой/manifest-driven конфигурации (сравнение значений до записи; no-op не двигает);
 - не растёт от runtime-состояния и зеркал: `camera_states`, alarm/manual overrides,
   `schedule_active`, `effective_webrtc_stun_url`, stream stats;
 - не растёт от конфигурации, у которой свой владелец и своё событие: назначение storage/archive
@@ -396,6 +377,7 @@ message ListDevicesRequest {
 | `camera_setup`: `server_id`, `onvif_conn`, `cred`, `media_mtx_server_id`, poll/filter settings, ROI и edge-backfill | да |
 | `camera_stream`: набор потоков, `recordable`, заявленные размеры, базовый `recording_profile_id` | да |
 | `camera_stream`: alarm/manual override, `alarm_override_until`, активация расписанием | нет — runtime |
+| `device_config`: любое сохраняемое поле manifest-driven вида | да |
 | назначение storage/archive, placement | нет — свои события |
 
 Для камеры это означает, что каждый пишущий RPC из `CfgServiceImpl` (их больше десятка) получает
@@ -413,17 +395,18 @@ message ListDevicesRequest {
 
 ```
 IDeviceLifecycleHandler          // VmsCfg, не часть SDK
-  Validate(Draft)                // структура + типовые правила
-  Create(Device)                 // device + типовая/generic конфигурация + побочные эффекты
+  Validate(Draft)                // структура + правила манифеста
+  Create(Device)                 // device + конфигурация + побочные эффекты
   Update(Device)
   SetEnabled(Device, bool)
   Delete(Device)
 ```
 
 - `CameraLifecycleHandler` оборачивает `CameraConfigService`/`CameraStorage` и сохраняет все
-  существующие побочные эффекты;
-- `BacnetPanelLifecycleHandler` пишет `bacnet_panel`;
-- `ExternalDeviceLifecycleHandler` пишет `device_external_config` и не имеет побочных эффектов.
+  существующие побочные эффекты; он один на весь core-owned вид;
+- `ManifestDeviceLifecycleHandler` пишет `device_config` для всех manifest-driven видов — и BACnet,
+  и радара, и стороннего датчика. Отдельного обработчика на вид не требуется; предметная логика
+  живёт в адаптере.
 
 `DeviceRegistryStorage` — реестр `device`; существующий `DeviceStorage` (настройки цифровых входов
 и реле камеры) переименовывается в `CameraDeviceSettingsStorage`, чтобы два класса с одинаковым
@@ -532,7 +515,7 @@ kinds:
     title_key: deviceKind.firePanel
     icon: fire
     container: root
-    config_storage: typed           # built-in: таблица bacnet_panel + вариант oneof
+    config_storage: generic         # по умолчанию: device_config + GenericConfig
     connection_loss_state: OFFLINE
     identity:
       rule: uuid5
@@ -562,9 +545,10 @@ kinds:
       - { id: reset, title_key: command.reset, idempotent: false, params: [] }
 ```
 
-Внешний вид отличается одной строкой: `config_storage: generic` вместо `typed`, и его поля
-попадают в `device_external_config`, а не в типовую таблицу. Всё остальное — иерархия,
-capabilities, extensions, состояния, команды, размещение — объявляется так же.
+Это описание одинаково для нашего адаптера и для стороннего: авторство не меняет ни формат, ни
+хранение. Единственное исключение — камера: её `config_storage: typed`, поля лежат в
+`camera_setup`, а в контракте используется `CameraSetup`. Всё остальное — иерархия, capabilities,
+extensions, состояния, команды, размещение — объявляется так же.
 
 Камера объявляется так же (`integration: onvif`, `kind: camera`, `container: server`,
 `connection_loss_state: DISCONNECTED`, `identity: caller`, части `input`/`relay`/`stream`).
@@ -692,7 +676,7 @@ health.
   кандидатов в GUI, и создание идёт обычным `CreateDevice`.
 - Регистрация — доверенное deployment-действие: только внутренний Dapr-вызов в доверенной сети
   (mTLS/app-id), внешнего endpoint нет; VmsCfg записывает `app_id` и отвергает
-  `config_storage: typed` для вида без встроенного обработчика. Отдельных ключей и внешнего
+  `config_storage: typed` для вида без core-owned обработчика. Отдельных ключей и внешнего
   каталога интеграций не вводим.
 
 ## Device Map Adapter в VmsMap
@@ -775,11 +759,12 @@ ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, к�
 `source_id` — `device.id` (UUIDv5). Совместимость не сохраняется: старые узлы `bacnet` — тестовый
 срез, их удаляют и создают заново; параллельных форм и переходной миграции нет.
 
-Добавляется: манифест `bacnet`/`fire_panel`, `bacnet_panel` по FK на `device`, `BacnetPanelConfig`
-в контракте, UUIDv5 в VmsCfg, регистрация в VmsCfg, чтение конфигурации по gRPC с ретраями и
-атомарной заменой, снимок с `generation`/`config_revision` и `parent_token` для шлейфов,
-`FirePanelTranslator` вместо камерной ветки, `BACNET_PANELS_FILE` исчезает из кода, `.env`,
-compose, launch и `ta_install`.
+Добавляется: манифест `bacnet`/`fire_panel` с `config_storage: generic`, `GenericConfig` вместо
+отдельного сообщения панели, UUIDv5 из полей конфигурации в VmsCfg, регистрация в VmsCfg, чтение
+конфигурации по gRPC с ретраями и атомарной заменой, снимок с `generation`/`config_revision` и
+`parent_token` для шлейфов, `FirePanelTranslator` вместо камерной ветки, `BACNET_PANELS_FILE`
+исчезает из кода, `.env`, compose, launch и `ta_install`. Таблицы `bacnet_panel` больше нет: это
+первый наш вид на том же manifest-driven пути, что и сторонний адаптер.
 
 ## Расширяемость
 
@@ -798,7 +783,7 @@ compose, launch и `ta_install`.
 - **полностью декларативный** — Core Contract плюс `config_storage: generic`: ядро не меняется;
 - **расширенный** — Core Contract плюс стандартная capability или extension; может понадобиться
   компонент фронтенда, но хранение, карта и права общие;
-- **глубокая интеграция** — новая семантика; это platform extension, встроенный вид с
+- **глубокая интеграция** — новая семантика; это platform extension, core-owned вид с
   `IDeviceLifecycleHandler`, переводчиком и, возможно, типовой таблицей.
 
 Динамические объекты (треки радара, карточки СКУД) не становятся дочерними устройствами и не
@@ -838,12 +823,12 @@ extensions, команды, размещение), heartbeat обновляет 
 
 ### D1. Реестр и контракт конфигурации в VmsCfg
 
-Миграция `0001_device.sql` с заводом камер, `DeviceRegistryStorage`, `device_external_config`,
-`IDeviceLifecycleHandler` и его реализации, переименование существующего `DeviceStorage` в
-`CameraDeviceSettingsStorage`, proto `Device`/`DeviceSummary`/`ExternalConfig`/`ListDeviceKinds`,
-RPC, нормализация, структурная валидация внешней конфигурации, `DeviceConfigNotifier` с
-`device-config-changed` и версионным ключом. Камера проходит через реестр; камерные RPC заменяются
-общим контрактом, их потребители переключаются в этой же вехе.
+Миграция `0001_device.sql` с заводом камер, `DeviceRegistryStorage`, `device_config`,
+`IDeviceLifecycleHandler` и `ManifestDeviceLifecycleHandler`, переименование существующего
+`DeviceStorage` в `CameraDeviceSettingsStorage`, proto `Device`/`DeviceSummary`/`GenericConfig`/
+`ListDeviceKinds`, RPC, нормализация, структурная валидация manifest-driven конфигурации,
+`DeviceConfigNotifier` с `device-config-changed` и версионным ключом. Камера проходит через реестр;
+камерные RPC заменяются общим контрактом, их потребители переключаются в этой же вехе.
 
 **Готово, когда:** `ListDevices(kind=camera)` отдаёт существующие камеры с тем же поведением
 (хранилище по умолчанию, инвалидация кэша, уведомление старого сервера), `GetDevice` — их
@@ -871,10 +856,11 @@ RPC, нормализация, структурная валидация вне�
 
 ### D3. BACnet через контракт
 
-Манифест `bacnet`/`fire_panel`, регистрация, `bacnet_panel`, UUIDv5 в VmsCfg,
-`BacnetPanelConfig`, `VmsBacnet` без файла: gRPC-клиент, стартовые ретраи, подписка, атомарная
+Манифест `bacnet`/`fire_panel` с `config_storage: generic`, регистрация, UUIDv5 из полей
+конфигурации в VmsCfg, `VmsBacnet` без файла: gRPC-клиент, стартовые ретраи, подписка, атомарная
 замена набора, один неизменяемый снимок на цикл, проверка `generation`/`config_revision` перед
-публикацией, `FirePanelTranslator`, `parent_token` для шлейфов.
+публикацией, `FirePanelTranslator`, `parent_token` для шлейфов. Отдельной таблицы `bacnet_panel`
+и сообщения `BacnetPanelConfig` нет — тот же manifest-driven путь, что у синтетического вида.
 
 **Готово, когда:** панель, созданная через API, опрашивается без рестарта, удалённая перестаёт,
 снимок изменённой посреди цикла панели не публикуется, `BACNET_PANELS_FILE` нигде не осталось,
@@ -932,10 +918,9 @@ Admin → Devices: список, фильтр, создание из меню в
   не ломает регистрацию, но и не даёт функциональности без обработчика.
 - Новый вид добавляет манифест и код адаптера: полностью декларативного вида без адаптера не
   будет. `GenericDeviceTranslator` покрывает простые виды, но не предметную семантику.
-- Внешний вид с собственной конфигурацией не добавляет таблицу: её хранит
-  `device_external_config`, схему — манифест. Встроенный вид, чью конфигурацию ядро
-  интерпретирует и ведёт (камера, панель), по-прежнему добавляет типовую таблицу и вариант
-  `oneof` — это цена встроенности, а не общего правила для любого вида.
+- Manifest-driven вид — наш или сторонний — не добавляет таблицу: конфигурацию хранит
+  `device_config`, схему — манифест. Типизированный вид (сегодня только `camera`) добавляет
+  таблицу и вариант `oneof` — это цена core-owned вида, а не образец для следующих интеграций.
 - Совместимость контракта аддитивна для независимых адаптеров, но не с прошлыми релизами ta_vms:
   их нет. Удаление поля или смена семантики — новая `api_version`, а не переходный слой.
 - Доменные состояния объявляются манифестом и материализуются каталогом; строки словаря больше
@@ -969,9 +954,10 @@ Admin → Devices: список, фильтр, создание из меню в
 
 - `dotnet build dotnet/ta_vms.sln`; `dotnet test` VmsCfg, VmsBacnet, VmsMap (с `VMS_MAP_TEST_DSN`)
   и web_srv.
-- VmsCfg: внешняя конфигурация проходит/отклоняется по дескриптору (обязательные, неизвестные,
-  `pattern`, `min`/`max`), `config_storage: typed` для вида без обработчика отклоняется;
-  `config_revision` растёт на декларативных записях и не растёт на runtime-переопределениях.
+- VmsCfg: manifest-driven конфигурация проходит/отклоняется по дескриптору (обязательные,
+  неизвестные, `pattern`, `min`/`max`), `config_storage: typed` для вида без core-owned
+  обработчика отклоняется; `config_revision` растёт на декларативных записях и не растёт на
+  runtime-переопределениях.
 - VmsMap: снимок неизвестного/удалённого устройства отбрасывается и не создаёт узел; запоздавший
   снимок старой `generation` не применяется; неизвестное состояние не теряет остальные части.
 - Контрактные тесты `VmsIntegration.Contracts` для `VmsOnvif`, `VmsBacnet` и синтетического
@@ -983,6 +969,6 @@ Admin → Devices: список, фильтр, создание из меню в
 - Playwright: Admin → Devices (создание камеры и панели, правка, отключение, удаление), Admin →
   Integrations, общая палитра карты, узел при остановленном адаптере.
 - Миграции применяются номерными файлами (`VmsCfg/0001_integration_manifest.sql`,
-  `0002_device.sql`, затем таблица панели;
+  `0002_device.sql`, `0003_device_config.sql`;
   `VmsMap/0001_device_states_features.sql`, `VmsMap/0002_device_placement.sql`); baseline не
   меняется. Миграции переносят существующие тестовые данные и сразу удаляют заменённые колонки.
