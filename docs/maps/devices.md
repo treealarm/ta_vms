@@ -71,7 +71,7 @@ are shared; only the edges are its own.
 
 The adapter and the slice's limits — polling instead of COV, the simulator's `Present_Value`
 profile, Reset staying on the panel — are recorded in
-[../plans/bacnet-panel.md](../plans/bacnet-panel.md) and the bench's README.
+[../plans/device-integration.md](../plans/device-integration.md) and the bench's README.
 
 ## Detections on the map
 
