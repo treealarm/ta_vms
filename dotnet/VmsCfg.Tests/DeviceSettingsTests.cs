@@ -55,7 +55,7 @@ public class DeviceSettingsPostgresTests
 {
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
 
-  private static async Task<(NpgsqlDataSource Source, DeviceStorage Storage, string CameraId)?>
+  private static async Task<(NpgsqlDataSource Source, CameraDeviceSettingsStorage Storage, string CameraId)?>
     OpenAsync()
   {
     if (string.IsNullOrWhiteSpace(Dsn))
@@ -72,7 +72,7 @@ public class DeviceSettingsPostgresTests
     var options = new DbContextOptionsBuilder<VmsCfgDbContext>()
       .UseNpgsql(source)
       .Options;
-    var storage = new DeviceStorage(new PooledDbContextFactory<VmsCfgDbContext>(options));
+    var storage = new CameraDeviceSettingsStorage(new PooledDbContextFactory<VmsCfgDbContext>(options));
 
     var cameraId = Guid.NewGuid().ToString();
     await CameraFixtures.InsertCameraAsync(source, cameraId, "srv1", "Front door");

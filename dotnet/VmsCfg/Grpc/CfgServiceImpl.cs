@@ -10,7 +10,7 @@ namespace VmsCfg
   public partial class CfgServiceImpl(
     CameraStorage storage,
     NodeRegistry nodes,
-    DeviceStorage deviceStorage,
+    CameraDeviceSettingsStorage deviceStorage,
     AlarmDefinitionStorage alarmDefinitions,
     EventSubscriptionStorage eventSubscriptions,
     ScheduleDb scheduleDb,
