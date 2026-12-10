@@ -9,6 +9,8 @@ namespace VmsTestSensor.Tests;
 public class TestSensorServiceTests
 {
   private const string DeviceId = "sensor-1";
+  private const string ThresholdField = "threshold";
+  private const string AlarmThresholdField = "alarm_threshold";
 
   [Fact]
   public async Task ValidateConfigRequiresALabel()
@@ -26,7 +28,7 @@ public class TestSensorServiceTests
   }
 
   [Fact]
-  public async Task ValidateConfigChecksTheThresholdAndRejectsUnknownFields()
+  public async Task ValidateConfigChecksBothThresholdsAndRejectsUnknownFields()
   {
     var service = CreateService();
 
@@ -38,14 +40,16 @@ public class TestSensorServiceTests
         Fields =
         {
           ["label"] = Value.ForString("sensor"),
-          ["threshold"] = Value.ForNumber(1001),
+          [ThresholdField] = Value.ForNumber(1001),
+          [AlarmThresholdField] = Value.ForNumber(1001),
           ["unexpected"] = Value.ForBool(true),
         },
       },
     }, null!);
 
     Assert.False(response.Valid);
-    Assert.Contains(response.Errors, e => e.Field == "threshold" && e.Code == "range");
+    Assert.Contains(response.Errors, e => e.Field == ThresholdField && e.Code == "range");
+    Assert.Contains(response.Errors, e => e.Field == AlarmThresholdField && e.Code == "range");
     Assert.Contains(response.Errors, e => e.Field == "unexpected" && e.Code == "unknown_field");
   }
 

@@ -23,14 +23,24 @@ kinds:
         default_value: '10'
         min: '0'
         max: '1000'
+      - name: alarm_threshold
+        type: integer
+        required: false
+        default_value: '500'
+        min: '0'
+        max: '1000'
     features: [telemetry]
     capabilities:
       - id: discovery
         version: 1
     extensions: []
     states:
+      - code: TEST_SENSOR_OK
+        class: normal
       - code: TEST_SENSOR_OPEN
         class: warning
+      - code: TEST_SENSOR_ALARM
+        class: alarm
     object_types:
       - kind: probe
         title_key: deviceObject.probe
@@ -48,6 +58,16 @@ kinds:
         timeout_seconds: 5
         params:
           - name: threshold
+            type: integer
+            required: true
+            min: '0'
+            max: '1000'
+      - id: set_value
+        title_key: command.setValue
+        idempotent: true
+        timeout_seconds: 5
+        params:
+          - name: value
             type: integer
             required: true
             min: '0'
