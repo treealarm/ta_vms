@@ -15,7 +15,7 @@
 | `proto/device_integration.proto`: сервис адаптера | создание/правка устройств, `Device`/`DeviceSummary`, `device_config` (D1) |
 | RPC реестра в `CfgService`: регистрация, heartbeat, маршрут, виды, список интеграций | `device-config-changed`, `DeviceConfigNotifier` (D1) |
 | Схема манифеста, её проверка и встроенный манифест камеры | generic-конфигурация и её валидация при записи (D1) |
-| `integration_manifest` в VmsCfg, регистрация, heartbeat, доступность | `device`, `device_placement`, миграция камеры (D1, D5) |
+| `integration_manifest` и `integration_instance` в VmsCfg, регистрация экземпляров, heartbeat, доступность | `device`, назначение устройства экземпляру, `device_placement`, миграция камеры (D1, D5) |
 | SDK `VmsIntegration.Contracts`, контрактные тесты, синтетический адаптер | VmsMap: каталог, снимки, переводчики, гейт (D2) |
 | Admin → Integrations, только чтение | универсальная страница устройств и действия (D4) |
 | Документы и проверки D0 | BACnet через контракт (D3) |
@@ -67,26 +67,47 @@ VmsCfg парсит JSON в типизированную модель, пров�
 нужен: сейчас `VmsIntegration.Contracts` (SDK адаптера). VmsCfg подключит его клиентом в D1,
 когда появится `ValidateConfig`/`ProbeDevice` в жизненном цикле.
 
-### 3. `app_id` — deployment-факт, но не в браузер
+### 3. Интеграция, экземпляр и `app_id` — три разных понятия
 
-`integration_manifest.app_id` — маршрут для внутренних вызовов. Он не попадает ни в
-`ListDeviceKinds`, ни в `ListIntegrations`, ни в DTO Admin → Integrations. Маршрут получают
-только VmsMap и web_srv через `ResolveIntegrationRoute`, и он не кэшируется: это не горячий путь.
+- `integration_id` — логическая интеграция и протокол: `onvif`, `bacnet`, `test`.
+- `app_id` — Dapr-адрес конкретного экземпляра.
+- Экземпляр — пара `(integration_id, app_id)`, обслуживающая свой набор устройств. Реплики
+  одного экземпляра делят `app_id` и строку реестра; разные `app_id` — разные экземпляры
+  (например, по узлам).
 
-Встроенный манифест камеры хранится с пустым `app_id`: у `VmsOnvif` экземпляр на узел, и одного
-маршрута на интеграцию у него нет. Поэтому `available=false`, а Admin показывает её как
-`built-in`, а не как упавший адаптер. Маршрутизация камерных команд остаётся существующей
-(`OnvifRouter` в web_srv), пока `VmsOnvif` не начнёт регистрироваться. Когда это произойдёт,
-`IntegrationRouteRequest` получит аддитивное поле `scope` (узел/сервер), а таблица маршрутов —
-второй ключ. В D0 этого нет: один адаптер на интеграцию, как у BACnet и синтетического вида.
+Отсюда следствие: `ResolveIntegrationRoute` не может быть «`integration_id` → один `app_id`».
+Маршрут разрешается по устройству. Назначение хранит VmsCfg, явно:
+
+- при создании устройства администратор может указать экземпляр;
+- если у интеграции ровно один экземпляр, он назначается и **сохраняется** — появившийся позже
+  второй экземпляр не перехватывает существующие устройства;
+- если экземпляров несколько и выбор не сделан — отказ, а не случайный выбор;
+- перенос устройства на другой экземпляр — явная правка в D1; адаптер никогда не назначает
+  себя сам и не перераспределяет устройства через discovery.
+
+D0 устройств не создаёт, поэтому `ResolveIntegrationRoute` с непустым `device_id` отвечает
+`NOT_FOUND`, а с пустым разрешает маршрут только при единственном экземпляре. Контракт уже
+содержит `device_id`, чтобы D1 не менял RPC.
+
+`app_id` — deployment-факт и в браузер не уходит: ни в `ListDeviceKinds`, ни в
+`ListIntegrations`, ни в DTO Admin → Integrations. `ListIntegrations` показывает число
+экземпляров, их версии и агрегированную доступность; сам `app_id` получают только VmsMap и
+web_srv через внутренний `ResolveIntegrationRoute`, и он не кэшируется.
+
+Встроенный манифест камеры — строка `integration_manifest` без экземпляров, поэтому
+`available=false`, а Admin показывает «встроенная», не «упавшая». Когда
+`VmsOnvif` начнёт регистрироваться, каждый узел станет экземпляром
+`(onvif, vmsonvif-<node>)`, а камеры будут назначены этим экземплярам. До этого камерные
+команды идут прежним `OnvifRouter`.
 
 ### 4. `ListIntegrations` добавлен в контракт
 
 Принятый план требует Admin → Integrations, но не называет RPC, который отдаёт список
 зарегистрированных интеграций с `last_seen`. Добавляется `ListIntegrations` (admin-facing,
-без `app_id`). Он отдаёт и дескрипторы видов, чтобы странице не делать второй вызов; это
-дублирование с `ListDeviceKinds` допустимо, потому что оба читают один и тот же разобранный
-манифест.
+без `app_id`). Он отдаёт агрегаты по интеграции — число экземпляров, сколько из них свежих,
+различные версии сборки, максимальный `last_seen` — и дескрипторы видов, чтобы странице не
+делать второй вызов. Дублирование дескрипторов с `ListDeviceKinds` допустимо: оба читают один
+и тот же разобранный манифест.
 
 ### 5. Идентичность вызывающего проверяется по Dapr
 
@@ -96,8 +117,11 @@ sidecar, то есть доверенная сеть). Правила:
 
 - заголовка нет, значений несколько или `request.app_id` не совпадает с ним — `PERMISSION_DENIED`;
 - `app_id` из тела не является источником истины, он сверяется;
-- `Heartbeat` с чужим `app_id` для уже зарегистрированной интеграции — `FAILED_PRECONDITION`:
-  две копии одного адаптера — ошибка deployment, а не повод перехватывать запись.
+- `Heartbeat` неизвестной пары `(integration_id, app_id)` — `NOT_FOUND`: экземпляр ещё не
+  регистрировался или VmsCfg потерял строку; SDK регистрируется заново;
+- регистрация уже известной интеграции с другим каноническим манифестом —
+  `FAILED_PRECONDITION`: контракт у интеграции один, а «другой `app_id`» — это новый экземпляр,
+  а не конфликт.
 
 Отдельных ключей, внешнего endpoint и каталога интеграций нет.
 
@@ -157,28 +181,32 @@ service CfgService {
 ```proto
 message RegisterIntegrationRequest {
   string integration_id = 1;
-  string app_id = 2;
-  uint32 api_version = 3;
-  string version = 4;
+  string app_id = 2;          // Dapr-адрес этого экземпляра
+  uint32 api_version = 3;     // версия контракта интеграции
+  string version = 4;         // версия сборки этого экземпляра
   string manifest_json = 5;   // канонический JSON, не YAML
 }
 
 message IntegrationHeartbeat {
   string integration_id = 1;
   string app_id = 2;
-  string version = 3;
-  uint32 active_devices = 4;  // только для логов; в БД не хранится
-  string last_error = 5;      // только для логов
+  // Версии здесь нет: она приходит регистрацией при старте процесса, а heartbeat — только
+  // живость. Иначе реплики разных сборок переписывали бы версию каждые 30 секунд.
+  uint32 active_devices = 3;  // только для логов; в БД не хранится
+  string last_error = 4;      // только для логов
 }
 
 message IntegrationRouteRequest {
   string integration_id = 1;
+  // Конкретное устройство. Пусто — маршрут уровня интеграции, допустимый только при одном
+  // зарегистрированном экземпляре. D1 разрешает явное назначение устройства.
+  string device_id = 2;
 }
 
 message IntegrationRoute {
   string integration_id = 1;
-  string app_id = 2;          // пусто у built-in
-  bool   available = 3;       // app_id непустой и last_seen свежий
+  string app_id = 2;          // экземпляр; пусто, если экземпляра нет
+  bool   available = 3;       // экземпляр известен и его last_seen свежий
 }
 
 message ListDeviceKindsRequest {
@@ -198,12 +226,13 @@ message ListIntegrationsResponse {
 message IntegrationSummary {
   string integration_id = 1;
   uint32 api_version = 2;
-  string version = 3;
-  google.protobuf.Timestamp registered_at = 4;
-  google.protobuf.Timestamp last_seen_at = 5;
-  bool   available = 6;
-  bool   builtin = 7;         // app_id пуст: процесс не регистрировался
-  repeated DeviceKindDescriptor kinds = 8;
+  google.protobuf.Timestamp last_seen_at = 3;  // максимум; не задан, если экземпляров нет
+  bool   available = 4;                        // свежий хотя бы один экземпляр
+  bool   builtin = 5;                          // вычисляется: экземпляров нет
+  uint32 instances = 6;                        // всего строк integration_instance, включая stale
+  uint32 available_instances = 7;
+  repeated string versions = 8;                // различные версии сборки, стабильный порядок
+  repeated DeviceKindDescriptor kinds = 9;
 }
 ```
 
@@ -227,20 +256,20 @@ message DeviceKindDescriptor {
   string integration = 2;
   string title_key = 3;
   string icon = 4;
-  string container = 6;                 // root | server
-  string connection_loss_state = 7;     // DISCONNECTED | OFFLINE
-  repeated DeviceFieldDescriptor fields = 8;
-  repeated CapabilityDescriptor capabilities = 9;
-  repeated StateDescriptor states = 10;
-  repeated CommandDescriptor commands = 11;
-  repeated ExtensionDescriptor extensions = 12;
-  repeated string features = 13;
-  string config_storage = 14;           // typed | generic
-  bool   placeable = 15;
-  bool   children_placeable = 16;
-  IdentityDescriptor identity = 17;
-  repeated ObjectTypeDescriptor object_types = 18;
-  uint32 config_schema_version = 19;
+  string container = 5;                 // root | server
+  string connection_loss_state = 6;     // DISCONNECTED | OFFLINE
+  repeated DeviceFieldDescriptor fields = 7;
+  repeated CapabilityDescriptor capabilities = 8;
+  repeated StateDescriptor states = 9;
+  repeated CommandDescriptor commands = 10;
+  repeated ExtensionDescriptor extensions = 11;
+  repeated string features = 12;
+  string config_storage = 13;           // typed | generic
+  bool   placeable = 14;
+  bool   children_placeable = 15;
+  IdentityDescriptor identity = 16;
+  repeated ObjectTypeDescriptor object_types = 17;
+  uint32 config_schema_version = 18;
 }
 
 message IdentityDescriptor {
@@ -280,9 +309,9 @@ message CommandDescriptor {
 }
 ```
 
-Поле `5` в `DeviceKindDescriptor` не используется: номера сохраняются как в принятом плане,
-чтобы прототипы совпадали при обсуждении. Переиспользовать его под что-то новое нельзя —
-это была бы смена контракта, а не добавление.
+Номера полей сквозные, без пропусков и без `reserved`: релизов ещё нет, а правило проекта —
+удалять поле целиком, а не резервировать номер. Как только контракт выйдет в релиз, удалённые
+номера перестанут переиспользоваться.
 
 ### Новый `proto/device_integration.proto`
 
@@ -395,13 +424,51 @@ message HealthResponse {
 каналом состояния в VmsMap и меняется только в D2. `ProbeDevice` — синхронный опрос для сверки
 и диагностики, его результат не материализуется сам.
 
+### Семантика методов
+
+| Метод | Что означает | Чего не делает |
+|---|---|---|
+| `ValidateConfig` | синхронная проверка смысла конфигурации адаптером: обязательные поля, диапазоны, адрес; возвращает `valid` и ошибки по полям | не сохраняет, не создаёт устройство и не является жёстким гейтом: при недоступном адаптере VmsCfg проверяет только статическую схему (D1) |
+| `ProbeDevice` | опрос «здесь и сейчас»: `reachable`, `observed_at`, features, сведения об устройстве, части; диагностика и сверка | не материализует состояние в VmsMap, не заменяет `device-snapshot`, не создаёт устройство |
+| `GetObjects` | иерархия частей, когда снимка ещё нет; features; только чтение | не содержит состояний и тревог |
+| `ExecuteCommand` | принять команду к исполнению; `accepted` — «принята», не «выполнена»; итог — в `result`, отказ — `accepted=false` + `error` | не повторяет неидемпотентные команды; таймаут не означает «не выполнена» |
+| `Discover` | кандидаты с полями по манифесту; id вычисляет VmsCfg по правилу identity | не создаёт устройства и не выбирает экземпляр |
+| `Health` | живость процесса адаптера, версия, число активных устройств, последняя ошибка | не является состоянием устройства и не меняет его |
+
+`ProbeDevice` — активный опрос: адаптер обращается к оборудованию, а если связи нет, отвечает
+последним известным с `reachable=false`. `GetObjects` — пассивная иерархия: адаптер отдаёт то,
+что уже знает, и не обязан ждать устройство. Ни один из них не публикует снимок.
+
+**`request_id` и идемпотентность.** Вызывающий генерирует UUID на попытку. Адаптер хранит
+`(request_id, command_id)` в окне дедупликации (константа 5 минут): повтор идемпотентной
+команды в окне — no-op с тем же результатом; неидемпотентная команда автоматически не
+повторяется — таймаут возвращается вызывающему, и решение о повторе принимает человек.
+`timeout_seconds=0` — константа Core (10 с), верхняя граница — 300 с. `accepted=true` означает,
+что адаптер взял команду; если выполнение асинхронное, итог приходит состоянием или extension,
+а не этим ответом.
+
+**Heartbeat и версии.** `api_version` — версия контракта интеграции, одна на все экземпляры.
+`version` — сборка экземпляра; её приносит `RegisterIntegration` при старте процесса и меняет
+только новая регистрация (rolling deploy). Heartbeat обновляет `last_seen_at` и ничего больше:
+иначе реплики разных сборок переписывали бы версию на каждом ударе. Реплики одного `app_id`
+обязаны быть одной сборки; смешанная версия — ошибка deployment, а не штатное состояние.
+Неподдержанная `api_version` фатальна для регистрации; неподдержанная версия необязательной
+capability отключает только её. Версии capabilities объявлены манифестом и от heartbeat не
+меняются.
+
+**features и capabilities — разные вещи.** `capabilities` объявляет манифест: какие модули
+контракта адаптер реализует и какой версии. `features` — факт о конкретном устройстве: базовый
+набор объявлен манифестом, фактический приходит в снимке (D2) и хранится на узле карты; GUI
+показывает действия по пересечению, сервис всё равно валидирует операцию. В D0 features есть
+только в дескрипторе и в ответах `ProbeDevice`/`GetObjects`; на карту они не попадают.
+
 ## Схема манифеста
 
 ### Структура
 
 ```json
 {
-  "integration": { "id": "test", "api_version": 1, "version": "0.1.0" },
+  "integration": { "id": "test", "api_version": 1 },
   "kinds": [
     {
       "kind": "test_sensor",
@@ -447,7 +514,8 @@ SDK; JSON — то, что уходит в `RegisterIntegration`.
 |---|---|---|
 | manifest | `integration.id` обязателен, `^[a-z][a-z0-9_]*$`, равен `request.integration_id` | `INVALID_ARGUMENT` |
 | manifest | `integration.api_version` обязателен, поддерживаемый Core (D0: ровно 1) | `INVALID_ARGUMENT` |
-| manifest | `integration.version` непустой, ≤64 символов, равен `request.version` | `INVALID_ARGUMENT` |
+| registration | `app_id` соответствует `^[a-z][a-z0-9._-]*$` (Dapr-адрес, регистр значим) | `INVALID_ARGUMENT` |
+| registration | `request.version` непустой, ≤64 символов; версия сборки экземпляра, не манифеста | `INVALID_ARGUMENT` |
 | manifest | `kinds` — 1..32 элементов; `kind` уникален внутри манифеста | `INVALID_ARGUMENT` |
 | kind | `kind` — `^[a-z][a-z0-9_]*$` | `INVALID_ARGUMENT` |
 | kind | `title_key` обязателен, `^[A-Za-z][A-Za-z0-9_.]*$` | `INVALID_ARGUMENT` |
@@ -505,18 +573,21 @@ SDK; JSON — то, что уходит в `RegisterIntegration`.
 | `DefaultCommandTimeoutSeconds` | 10 |
 | `MaxCommandTimeoutSeconds` | 300 |
 
-Регулярные выражения полей компилируются с таймаутом (100 мс), чтобы манифест не мог подвесить
+Все проверки формата — полное совпадение (`\A…\z`), а не `^…$`: в .NET `$` допускает
+завершающий перевод строки. `pattern` поля конфигурации применяется как `\A(?:pattern)\z`;
+регулярные выражения компилируются с таймаутом (100 мс), чтобы манифест не мог подвесить
 проверку катастрофическим бэктрекингом.
 
 ### Встроенный манифест камеры
 
 Файл `dotnet/VmsCfg/Integrations/camera.manifest.json`, embedded resource. Загружается при
-старте, если строки `onvif` нет, или если она есть, но `app_id` пуст (встроенная и не
-перекрыта адаптером). Регистрация `onvif` адаптером заменяет содержимое.
+старте, если строки `onvif` нет, или если у неё ещё нет экземпляров (встроенная, адаптер не
+регистрировался). Первая регистрация `onvif` адаптером заменяет содержимое и добавляет
+экземпляр; после этого манифест зафиксирован.
 
 ```json
 {
-  "integration": { "id": "onvif", "api_version": 1, "version": "builtin" },
+  "integration": { "id": "onvif", "api_version": 1 },
   "kinds": [{
     "kind": "camera",
     "title_key": "deviceKind.camera",
@@ -558,20 +629,27 @@ SDK; JSON — то, что уходит в `RegisterIntegration`.
 ```sql
 CREATE TABLE integration_manifest (
   integration_id text        PRIMARY KEY,
-  app_id         text        NOT NULL DEFAULT '',
   api_version    integer     NOT NULL,
-  version        text        NOT NULL,
   manifest       jsonb       NOT NULL,
-  registered_at  timestamptz NOT NULL DEFAULT now(),
-  last_seen_at   timestamptz NOT NULL DEFAULT now(),
   CHECK (integration_id ~ '^[a-z][a-z0-9_]*$'),
   CHECK (api_version > 0),
   CHECK (jsonb_typeof(manifest) = 'object')
 );
+
+CREATE TABLE integration_instance (
+  integration_id text        NOT NULL REFERENCES integration_manifest(integration_id) ON DELETE CASCADE,
+  app_id         text        NOT NULL,
+  version        text        NOT NULL,
+  last_seen_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (integration_id, app_id),
+  CHECK (app_id ~ '^[a-z][a-z0-9._-]*$'),
+  CHECK (version <> '')
+);
 ```
 
 Отдельного индекса по `kind` нет: виды лежат в `manifest` jsonb, а таблица содержит единицы
-строк. Baseline `0000_init.sql` не меняется; миграция применяется на существующих БД.
+строк. Индекса по `last_seen_at` тоже нет: `ListIntegrations` читает все строки экземпляров, их
+единицы. Baseline `0000_init.sql` не меняется; миграция применяется на существующих БД.
 
 ### Сущность и хранилище
 
@@ -579,21 +657,29 @@ CREATE TABLE integration_manifest (
 
 ```csharp
 public DbSet<DbIntegrationManifest> IntegrationManifests { get; set; }
+public DbSet<DbIntegrationInstance> IntegrationInstances { get; set; }
 
 public sealed class DbIntegrationManifest
 {
   public string IntegrationId { get; set; } = string.Empty;
-  public string AppId { get; set; } = string.Empty;
   public int ApiVersion { get; set; }
-  public string Version { get; set; } = string.Empty;
   public string Manifest { get; set; } = "{}";
-  public DateTime RegisteredAt { get; set; }
+}
+
+public sealed class DbIntegrationInstance
+{
+  public string IntegrationId { get; set; } = string.Empty;
+  public string AppId { get; set; } = string.Empty;
+  public string Version { get; set; } = string.Empty;
   public DateTime LastSeenAt { get; set; }
 }
 ```
 
-Маппинг: `manifest` → `jsonb` (строка, как `event_subscription.source_filter`), времена —
-UTC `DateTime` (существующая конвенция VmsCfg).
+Маппинг: `manifest` → `jsonb` (строка, как `event_subscription.source_filter`), `last_seen_at` —
+UTC `DateTime` (существующая конвенция VmsCfg). Первичный ключ экземпляра — составной
+`(integration_id, app_id)`; реплики одного `app_id` пишут одну строку. Других временных колонок
+нет: `created_at`/`registered_at` не отвечают ни одному текущему сценарию, а живость и версия
+дают `last_seen_at` и `version`. Поле появится вместе со сценарием, которому оно нужно.
 
 Новый `dotnet/VmsCfg/Grpc/IntegrationRegistry.cs` — единственный класс, который читает и
 пишет реестр; `CfgServiceImpl` только делегирует в него. Извлечение и проверка
@@ -602,63 +688,79 @@ UTC `DateTime` (существующая конвенция VmsCfg).
 Ответственности реестра:
 
 - `RegisterAsync(RegisterIntegrationRequest, callerAppId, ct)` — проверка идентичности,
-  версий, схемы, межстрочных конфликтов; upsert строки; возвращает `OperationStatus` или
-  бросает `RpcException` с кодом;
-- `HeartbeatAsync(IntegrationHeartbeat, callerAppId, ct)`;
+  версий, схемы, конфликтов манифеста; upsert строк манифеста и экземпляра; возвращает
+  `OperationStatus` или бросает `RpcException` с кодом;
+- `HeartbeatAsync(IntegrationHeartbeat, callerAppId, ct)` — живость экземпляра;
 - `ListKindsAsync(integrationFilter, ct)`;
-- `ListIntegrationsAsync(ct)`;
-- `ResolveRouteAsync(integrationId, ct)`;
+- `ListIntegrationsAsync(ct)` — агрегаты по интеграции, без `app_id`;
+- `ResolveRouteAsync(integrationId, deviceId, ct)`;
 - `EnsureBuiltinAsync(ct)` — встроенный манифест камеры.
 
 ### Регистрация: порядок проверок
 
 1. `dapr-caller-app-id` присутствует, единственный и равен `request.app_id`; иначе
    `PERMISSION_DENIED`.
-2. `integration_id` и `app_id` непустые, `integration_id` соответствует формату;
-   `api_version` = 1; `version` непустой.
+2. `integration_id`, `app_id`, `version` непустые; `integration_id` и `app_id` соответствуют
+   формату; `api_version` = 1; `version` ≤64 символов.
 3. `manifest_json` ≤ 256 KiB, разбирается парсером; ошибки разбора — `INVALID_ARGUMENT`.
 4. Структурная валидация `ManifestValidator`; ошибки — `INVALID_ARGUMENT` с первым путём и
    перечнем остальных.
-5. Заголовок манифеста совпадает с запросом: `integration.id`, `api_version`, `version`.
-6. Межстрочные проверки (в одной транзакции, под transaction-level advisory lock
-   `hashtext('device_integration_registration')`, потому что VmsCfg реплицируется и пары
-   `(kind, integration)` живут в JSON):
-   - `(kind, integration)` не объявлена другой строкой с другим `app_id` — `FAILED_PRECONDITION`;
-   - код состояния не объявлен другим видом с другим классом — `FAILED_PRECONDITION`;
+5. Заголовок манифеста совпадает с запросом: `integration.id`, `integration.api_version`.
+   `version` — свойство экземпляра, в манифесте его нет.
+6. В одной транзакции, под transaction-level advisory lock
+   `hashtext('device_integration_registration')` (VmsCfg реплицируется, а манифест — JSON):
+   - строки `integration_manifest` нет — вставить манифест;
+   - строка есть, но экземпляров у неё нет (встроенный манифест) — заменить манифест живым;
+   - строка есть, экземпляры есть, канонический JSON отличается — `FAILED_PRECONDITION`:
+     контракт интеграции один;
+   - `api_version` отличается от сохранённого — `FAILED_PRECONDITION`;
+   - код состояния объявлен другим видом с другим классом — `FAILED_PRECONDITION`;
    - `config_storage: typed` — только `camera`; иначе `INVALID_ARGUMENT`.
-7. Upsert:
-   - строки нет — `INSERT`, `registered_at = now`, `last_seen_at = now`;
-   - строка есть, `app_id` отличается — заменить и записать `Warning` в лог (две копии
-     адаптера или переезд процесса); `registered_at = now`;
-   - канонический JSON/версия отличаются — заменить, `registered_at = now`;
-   - всё совпадает — идемпотентный no-op, только `last_seen_at = now`.
+7. Upsert экземпляра `(integration_id, app_id)`:
+   - строки нет — `INSERT` с `version` и `last_seen_at=now`; в лог — `Info` о новом экземпляре;
+   - строка есть — обновить `last_seen_at=now`; `version` обновить, если изменилась (rolling
+     deploy), с записью в лог.
 
-`(kind, integration)` в текущем формате всегда равна паре `(kind, integration.id)`, поэтому
-конфликт между разными `integration_id` невозможен; проверка остаётся защитой на случай, если
-формат когда-нибудь разрешит переопределение интеграции у вида.
+Манифест принадлежит интеграции, поэтому пара `(kind, integration)` уникальна внутри одного
+манифеста; отдельной межстрочной проверки пары нет. Разные `app_id` под одним `integration_id` —
+штатные экземпляры, а не конфликт.
 
 ### Heartbeat и доступность
 
-- Частота — 30 с (константа SDK); три пропуска — 90 с — порог `available`.
-- `last_seen_at` обновляется на каждом успешном heartbeat.
+- Частота — 30 с (константа SDK) на экземпляр; три пропуска — 90 с — порог свежести.
+- `last_seen_at` обновляется у строки `(integration_id, app_id)` на каждом успешном heartbeat;
+  реплики одного `app_id` продлевают одну и ту же строку. `version` heartbeat не трогает: она
+  меняется только регистрацией при старте процесса.
 - `active_devices` и `last_error` пишутся в лог (Debug/Information) и не хранятся: health
   устройства — это `Health` адаптера, а не колонка реестра. Колонок «на всякий случай» не
   добавляем.
-- Неизвестный `integration_id` — `NOT_FOUND`; чужой `app_id` — `FAILED_PRECONDITION`.
-  Адаптер на `NOT_FOUND` регистрируется заново, на `FAILED_PRECONDITION` завершается с
-  ненулевым кодом: это ошибка deployment, а не повод отбирать запись.
+- Неизвестная пара `(integration_id, app_id)` — `NOT_FOUND`: экземпляр не регистрировался или
+  VmsCfg потерял строку; адаптер регистрируется заново. Отдельного «чужого `app_id`» больше
+  нет: `app_id` — часть ключа экземпляра.
+- Интеграция доступна, если свеж хотя бы один её экземпляр; `available_instances` считает
+  свежие строки.
 
 ### `ListDeviceKinds`, `ListIntegrations`, `ResolveIntegrationRoute`
 
-- `ListDeviceKinds` читает все строки, парсит манифесты, фильтрует по `integration` и
+- `ListDeviceKinds` читает строки манифестов, парсит их, фильтрует по `integration` и
   возвращает дескрипторы, упорядоченные по `(integration, kind)`. Разбор — на каждый вызов:
   строк единицы, кэш здесь был бы преждевременным. Битый JSON логируется и пропускается, а не
   роняет весь список.
-- `ListIntegrations` возвращает `IntegrationSummary` без `app_id`; `builtin` — `app_id == ""`;
-  `available` — `app_id != "" && now - last_seen_at <= 90s`. Встроенная камера поэтому
-  `builtin=true, available=false`; UI обязан показывать это как «встроенный», а не как аварию.
-- `ResolveIntegrationRoute` — только для внутренних вызовов; неизвестная интеграция —
-  `NOT_FOUND`; built-in — `app_id=""`, `available=false`, без ошибки.
+- `ListIntegrations` возвращает `IntegrationSummary` без `app_id`:
+  `instances` — число строк экземпляров, `available_instances` — свежие; `last_seen_at` —
+  максимум по экземплярам (не задан, если их нет); `available` — есть хотя бы один свежий;
+  `versions` — различные версии сборки; `builtin` — вычисляется как `instances == 0`
+  (встроенный манифест — единственный манифест без экземпляров). Встроенная камера поэтому
+  `builtin=true, instances=0, available=false`; UI показывает это как «встроенная», а не как
+  аварию.
+- `ResolveIntegrationRoute` — только для внутренних вызовов:
+  - неизвестный `integration_id` — `NOT_FOUND`;
+  - непустой `device_id` — `NOT_FOUND` в D0: таблицы устройств ещё нет, назначение появится в
+    D1; контракт RPC при этом уже не меняется;
+  - пустой `device_id`: ровно один экземпляр — вернуть его `app_id` и свежесть; ноль
+    экземпляров — `app_id=""`, `available=false` (встроенный вид или интеграция без живых
+    экземпляров); больше одного — `FAILED_PRECONDITION`: нужен `device_id` и явное назначение,
+    случайный выбор недопустим.
 
 ### Старт VmsCfg
 
@@ -673,14 +775,14 @@ await app.Services.GetRequiredService<IntegrationRegistry>()
 ошибка старта, а не тихий пропуск) и делает upsert:
 
 ```sql
-INSERT INTO integration_manifest (integration_id, app_id, api_version, version, manifest)
-VALUES ('onvif', '', 1, 'builtin', $1::jsonb)
+INSERT INTO integration_manifest (integration_id, api_version, manifest)
+VALUES ('onvif', 1, $1::jsonb)
 ON CONFLICT (integration_id) DO UPDATE
 SET api_version = EXCLUDED.api_version,
-    version = EXCLUDED.version,
-    manifest = EXCLUDED.manifest,
-    registered_at = now()
-WHERE integration_manifest.app_id = '';
+    manifest = EXCLUDED.manifest
+WHERE NOT EXISTS (
+  SELECT 1 FROM integration_instance i WHERE i.integration_id = 'onvif'
+);
 ```
 
 `ON CONFLICT … DO UPDATE` — допустимое исключение из правила EF (bulk upsert, который EF не
@@ -691,15 +793,17 @@ WHERE integration_manifest.app_id = '';
 
 `AddVmsIntegration(Action<VmsIntegrationOptions>)` в `ServiceCollectionExtensions.cs`:
 
-- options: `IntegrationId`, `AppId`, `CfgAppId`, `ManifestPath`; все обязательны, никакого
-  чтения окружения внутри SDK. Адаптер читает `APP_ID` и `DAPR_CFG_APP_ID` сам, как остальные
-  сервисы, и падает при их отсутствии;
+- options: `IntegrationId`, `AppId`, `CfgAppId`, `Version`, `ManifestPath`; все обязательны,
+  никакого чтения окружения внутри SDK. Адаптер читает `APP_ID` и `DAPR_CFG_APP_ID` сам, как
+  остальные сервисы, и падает при их отсутствии; `Version` — версия его сборки (например,
+  информационная версия ассамблеи), она принадлежит экземпляру, а не манифесту;
 - регистрирует `CfgServiceClient` через `DaprClient.CreateInvocationInvoker(CfgAppId)`
   через `TryAddSingleton`: тест, зарегистрировавший свой клиент до вызова, сохраняет его;
 - регистрирует `IntegrationRegistrationService` как `IHostedService`;
 - `HeartbeatInterval` / `RegistrationRetryInterval` — публичные свойства options с
   production-значениями 30 с и 5 с; только тесты их уменьшают. Это не «настроечная ручка»
-  для продукта, а точка тестируемости.
+  для продукта, а точка тестируемости. Повтор регистрации — с jitter ±20%, чтобы одновременный
+  старт десятков экземпляров не бил в VmsCfg одной волной; heartbeat — с jitter ±10%.
 
 `IntegrationManifestLoader`:
 
@@ -711,14 +815,18 @@ WHERE integration_manifest.app_id = '';
 
 `IntegrationRegistrationService` (`BackgroundService`, старт хоста не блокируется):
 
-- на старте: загрузить и проверить манифест, затем цикл регистрации с интервалом 5 с;
-- `Unavailable`/`DeadlineExceeded`/`NotFound` — повтор; `InvalidArgument`/`PermissionDenied` —
-  лог `Error`, `Environment.ExitCode = 1`, `IHostApplicationLifetime.StopApplication()`;
-- после успешной регистрации — heartbeat каждые 30 с;
-- heartbeat `NotFound` → немедленная повторная регистрация;
-- heartbeat `FailedPrecondition` → лог `Error` и завершение тем же способом;
+- на старте: загрузить и проверить манифест, затем цикл регистрации экземпляра
+  `(integration_id, app_id)` с интервалом 5 с и jitter ±20%;
+- `Unavailable`/`DeadlineExceeded`/`NotFound` — повтор; `InvalidArgument`/`PermissionDenied`/
+  `FailedPrecondition` — лог `Error`, `Environment.ExitCode = 1`,
+  `IHostApplicationLifetime.StopApplication()`;
+- после успешной регистрации — heartbeat каждые 30 с без версии: версия ушла регистрацией;
+- heartbeat `NotFound` → немедленная повторная регистрация (VmsCfg потерял строку или экземпляр
+  ещё не был записан);
 - `active_devices` = `0`, `last_error` = `""` в D0; интерфейс для реального статуса не
-  вводится, пока он кому-то не нужен.
+  вводится, пока он кому-то не нужен;
+- несколько экземпляров одной интеграции — это несколько процессов с разными `APP_ID`; SDK не
+  координирует их между собой и не назначает устройства.
 
 Адаптер получает базовый класс `DeviceIntegration.DeviceIntegrationBase` из сгенерированного
 кода SDK и реализует методы; SDK не навязывает их реализацию.
@@ -759,9 +867,12 @@ xunit в runtime-проект не попадает: тестовый набор
   - `ExecuteCommand` — `ping` (идемпотентный, результат `{"pong":true}`),
     `set_threshold` (меняет значение в памяти);
   - `Discover` — два фиксированных кандидата с полями `label`/`threshold`;
-  - `Health` — `ok=true`, версия из манифеста, число известных устройств.
+  - `Health` — `ok=true`, версия экземпляра из опций, число известных устройств.
 - В D0 адаптер не публикует `device-snapshot` и не читает устройства: это появится в D2.
   Регистрация, heartbeat и ответы на прямые gRPC-вызовы — его полный объем.
+- Второй экземпляр той же интеграции для проверки модели запускается вручную тем же процессом с
+  `APP_ID=vmstestsensor-b`, `TEST_SENSOR_PORT=5154` и отдельным sidecar. В compose второго
+  сервиса нет; в тестах VmsCfg регистрирует две строки `integration_instance` напрямую.
 
 ### Файлы
 
@@ -778,9 +889,9 @@ dotnet/VmsTestSensor.Tests/
 ```
 
 `manifest.yml` — тот же документ в YAML-записи; `integration.id = test`,
-`kind = test_sensor`, а `app_id = vmstestsensor` задаётся в опциях адаптера и уходит в
-`RegisterIntegration`, не в манифест. Интеграция и app id намеренно различаются: это
-доказывает, что маршрут — deployment-факт, а не имя протокола.
+`kind = test_sensor`. `app_id = vmstestsensor` и `Version = 0.1.0` задаются в опциях адаптера и
+уходят в `RegisterIntegration`, не в манифест. Интеграция и app id намеренно различаются: это
+доказывает, что маршрут — deployment-факт, а не имя протокола; версия — тоже экземпляра.
 
 ### Проводка deployment
 
@@ -802,10 +913,10 @@ dotnet/VmsTestSensor.Tests/
 ### Сервер
 
 - `dotnet/web_srv.Types/Dto/IntegrationDto.cs` — DTO без `appId`:
-  `IntegrationDto { Id, ApiVersion, Version, RegisteredAt, LastSeenAt, Available, Builtin,
-  Kinds: KindDto[] }`; `KindDto` повторяет дескриптор (title/icon/container/configStorage/
-  fields/states/capabilities/extensions/commands/features/objectTypes/placeable/
-  childrenPlaceable/configSchemaVersion/identity).
+  `IntegrationDto { Id, ApiVersion, LastSeenAt, Available, Builtin,
+  Instances, AvailableInstances, Versions: string[], Kinds: KindDto[] }`; `KindDto` повторяет
+  дескриптор (title/icon/container/configStorage/fields/states/capabilities/extensions/
+  commands/features/objectTypes/placeable/childrenPlaceable/configSchemaVersion/identity).
 - `dotnet/web_srv.Server/Controllers/IntegrationsController.cs`:
   `[ApiController]`, `[Route("api/integrations")]`,
   `[Authorize(Policy = AuthPolicies.AdminOnly)]`, `GET` → `ListIntegrationsAsync` с дедлайном
@@ -817,21 +928,22 @@ dotnet/VmsTestSensor.Tests/
 - `web_srv.client/src/api/integrationsApi.ts` — `listIntegrations()` через `requestJson`;
 - `web_srv.client/src/dto/dtos.tsx` — типы DTO (если проект держит их там);
 - `web_srv.client/src/components/IntegrationsPanel.tsx` — таблица:
-  интеграция, версия, `api_version`, последний heartbeat, статус
-  (`Доступна`/`Устарела`/`Встроенная`), виды; раскрытие вида показывает поля, состояния,
-  команды, capabilities, extensions, object types и размещение. Кнопка обновления — в
-  заголовке списка (правило фронтенда: действие на список — рядом с ним).
+  интеграция, `api_version`, версии экземпляров, экземпляры (`свежие/всего`), последний
+  heartbeat, статус (`Доступна`/`Нет связи`/`Встроенная`), виды; раскрытие вида показывает
+  поля, состояния, команды, capabilities, extensions, object types и размещение. `app_id` не
+  показывается. Кнопка обновления — в заголовке списка (правило фронтенда: действие на список —
+  рядом с ним).
 - `AdminView.tsx` — маршрут `<Route path="integrations" ...>`.
 - `navGroups.ts` — группа `system`: `deployment` + `integrations`; slug `integrations`,
   `labelKey: 'nav.integrations'`.
 - i18n: ключи `nav.integrations`, `integrations.title`, `integrations.integration`,
-  `integrations.version`, `integrations.apiVersion`, `integrations.lastSeen`,
-  `integrations.available`, `integrations.stale`, `integrations.builtin`,
-  `integrations.kinds`, `integrations.fields`, `integrations.states`,
-  `integrations.commands`, `integrations.capabilities`, `integrations.extensions`,
-  `integrations.objectTypes`, `integrations.placement`, `integrations.empty`,
-  `integrations.loadError`, `integrations.refresh` — во всех пяти локалях
-  (`en`, `ru`, `es`, `de`, `zh`).
+  `integrations.versions`, `integrations.apiVersion`, `integrations.instances`,
+  `integrations.lastSeen`, `integrations.available`, `integrations.noConnection`,
+  `integrations.builtin`, `integrations.kinds`, `integrations.fields`,
+  `integrations.states`, `integrations.commands`, `integrations.capabilities`,
+  `integrations.extensions`, `integrations.objectTypes`, `integrations.placement`,
+  `integrations.empty`, `integrations.loadError`, `integrations.refresh` — во всех пяти
+  локалях (`en`, `ru`, `es`, `de`, `zh`).
 - `title_key` вида показывается как есть: это ключ манифеста, его переводы появятся в D4.
 
 ## Тесты
@@ -850,13 +962,20 @@ dotnet/VmsTestSensor.Tests/
 
 Новые, с базой (пропуск без `VMS_CFG_TEST_DSN`):
 
-- `IntegrationRegistryPostgresTests` — миграция применяется; регистрация синтетического
-  манифеста; идемпотентная повторная регистрация не двигает `registered_at`; смена `app_id`
-  заменяет с логированием; `api_version=2` отклоняется; `typed` для `test_sensor` отклоняется;
-  конфликт класса состояния; `Heartbeat` обновляет `last_seen_at`; `available` истинна свежей
-  и ложна после порога; `ResolveIntegrationRoute`; `ListDeviceKinds` фильтрует; встроенная
-  камера засеяна, `builtin=true`, `available=false`; повторный `EnsureBuiltinAsync` не
-  перезаписывает зарегистрированную `onvif`; `ListIntegrations` не содержит `app_id`
+- `IntegrationRegistryPostgresTests` — миграция применяется; регистрация манифеста и
+  экземпляра; повторная регистрация той же пары `(integration_id, app_id)` идемпотентна —
+  одна строка; второй `app_id` с тем же манифестом — вторая строка `integration_instance`;
+  второй `app_id` с другим каноническим манифестом — `FAILED_PRECONDITION`; повторная
+  регистрация с новой `version` обновляет версию, heartbeat её не меняет; `api_version=2`
+  отклоняется; `typed` для `test_sensor`
+  отклоняется; конфликт класса состояния; `Heartbeat` обновляет `last_seen_at` экземпляра,
+  неизвестная пара — `NOT_FOUND`; доступность интеграции — «свеж хотя бы один экземпляр»;
+  `ResolveIntegrationRoute` при одном экземпляре возвращает `app_id`, при нескольких — требует
+  `device_id` (`FAILED_PRECONDITION`), с непустым `device_id` в D0 — `NOT_FOUND`, у built-in —
+  `available=false`; `ListDeviceKinds` фильтрует; встроенная камера засеяна, `builtin=true`,
+  `instances=0`, `available=false`; первая живая регистрация заменяет встроенный манифест и
+  добавляет экземпляр, после чего другой манифест отклоняется; повторный `EnsureBuiltinAsync`
+  не перезаписывает зарегистрированную `onvif`; `ListIntegrations` не содержит `app_id`
   (проверка DTO/сообщения на уровне сервиса).
 
 `ListDeviceKinds` и `ListIntegrations` на уровне сервиса тестируются без gRPC-транспорта —
@@ -867,8 +986,9 @@ dotnet/VmsTestSensor.Tests/
 - YAML и JSON одного манифеста дают одинаковый канонический JSON;
 - неизвестный ключ отклоняется локально;
 - `IntegrationRegistrationService` с фейковым `CfgServiceClient`:
-  регистрация, ретрай при `Unavailable`, отсутствие ретрая при `InvalidArgument`,
-  heartbeat, повторная регистрация при `NotFound`, выход при `FailedPrecondition`.
+  регистрация с версией экземпляра, ретрай с jitter при `Unavailable`, отсутствие ретрая при
+  `InvalidArgument`/`PermissionDenied`/`FailedPrecondition`, heartbeat, повторная регистрация
+  при `NotFound`; при фатальной ошибке хост останавливается с `ExitCode=1`.
 
 ### `VmsTestSensor.Tests`
 
@@ -884,6 +1004,9 @@ dotnet/VmsTestSensor.Tests/
 - `dotnet test` — VmsCfg, VmsBacnet, VmsMap, web_srv и новые проекты зелёные;
 - фронтенд — `npm test` и `npm run build` (tsc). Компонентных тестов в репозитории нет;
   страница проверяется в dev-стеке, а Playwright-сценарий появится в D4.
+- Автоматического теста с настоящим Dapr sidecar нет: CI не поднимает Dapr-плоскость. Её
+  проверяет smoke в compose (регистрация через sidecar, `dapr-caller-app-id`, heartbeat),
+  описанный в «Готово, когда»; unit-тесты SDK и VmsCfg используют in-process fake.
 
 ## Порядок работ
 
@@ -891,8 +1014,8 @@ dotnet/VmsTestSensor.Tests/
 - [ ] `VmsIntegration.Manifest` + `IntegrationManifestValidationTests`; лимиты и парсер.
 - [ ] `proto/vms_cfg.proto`: RPC и сообщения; `proto/device_integration.proto`; сборка всех
       проектов.
-- [ ] VmsCfg: миграция `0001`, сущность, `IntegrationRegistry`, встроенный манифест, пять RPC,
-      старт; тесты с базой и метаданными.
+- [ ] VmsCfg: миграция `0001`, сущности манифеста и экземпляра, `IntegrationRegistry`,
+      встроенный манифест, пять RPC, старт; тесты с базой и метаданными.
 - [ ] `VmsIntegration.Contracts` (SDK) и `VmsIntegration.Testing`; тесты SDK.
 - [ ] `VmsTestSensor` + `.Tests`; `manifest.yml`, Dockerfile, README.
 - [ ] Проводка: `.env`, compose-профиль `test`, `dapr.yaml`, `launch.json`, `tasks.json`, `.sln`.
@@ -905,12 +1028,17 @@ dotnet/VmsTestSensor.Tests/
 
 - `dotnet build dotnet/ta_vms.sln`; `dotnet test` (VmsCfg, VmsBacnet, VmsMap, web_srv,
   новые проекты); `npm test`; `npm run build` — зелёные.
-- `docker compose --profile app --profile test up -d`: `vmstestsensor` регистрируется,
-  VmsCfg пишет в лог `integration 'test' registered`, `ListDeviceKinds` отдаёт `camera` и
-  `test_sensor` с полными дескрипторами (поля, иерархия, состояния, capabilities, extensions,
-  команды, размещение), `ListIntegrations` — обе интеграции без `app_id`.
-- Heartbeat обновляет `last_seen_at`; через 90 с без heartbeat интеграция становится
-  `available=false`.
+- `docker compose --profile app --profile test up -d`: `vmstestsensor` регистрируется через
+  реальный Dapr sidecar (smoke-проверка того, что `dapr-caller-app-id` доходит), VmsCfg пишет в
+  лог регистрацию экземпляра, `ListDeviceKinds` отдаёт `camera` и `test_sensor` с полными
+  дескрипторами (поля, иерархия, состояния, capabilities, extensions, команды, размещение),
+  `ListIntegrations` — обе интеграции без `app_id`.
+- Второй экземпляр (`APP_ID=vmstestsensor-b`, тот же манифест) даёт вторую строку
+  `integration_instance` и `instances=2`; тот же манифест обязателен, другой — отклоняется.
+  `ResolveIntegrationRoute` с пустым `device_id` при двух экземплярах —
+  `FAILED_PRECONDITION`, с непустым — `NOT_FOUND` (D0).
+- Heartbeat обновляет `last_seen_at` своего экземпляра; через 90 с без heartbeat экземпляр
+  становится stale, а интеграция `available=false`, если не осталось свежих экземпляров.
 - Рестарт VmsCfg: строка `test` и встроенная `onvif` на месте, `ListDeviceKinds` работает при
   остановленном адаптере. Рестарт адаптера: повторная регистрация идемпотентна.
 - Манифест с `api_version=2` отклоняется, адаптер завершается с ошибкой; неизвестное
@@ -923,17 +1051,29 @@ dotnet/VmsTestSensor.Tests/
 
 ## Ограничения D0
 
-- `VmsOnvif` не регистрируется: у него экземпляр на узел, а `ResolveIntegrationRoute` в D0
-  знает один `app_id`. Камерные команды идут прежним маршрутом. Появится `scope` — это
-  аддитивное поле контракта, не смена `api_version`.
+- `VmsOnvif` не регистрируется в D0. Когда начнёт, каждый узел станет экземпляром
+  `(onvif, vmsonvif-<node>)`; камеры будут назначаться этим экземплярам в D1. До этого
+  камерные команды идут прежним `OnvifRouter`, а встроенная камера остаётся без экземпляров.
+- Явного `UnregisterIntegration` нет: строка экземпляра переживает остановку процесса и
+  становится stale, а не исчезает. Это сохраняет диагностику, но удалённый навсегда `app_id`
+  остаётся в списке; чистить такие строки — отдельное действие, когда появится потребность.
+- Идентичность экземпляра — `app_id`; отдельного `instance_id` нет. Реплики одного сервиса
+  делят `app_id`, а смена `app_id` считается новым экземпляром с новым назначением устройств.
+- Манифест меняется только вместе со всеми экземплярами: экземпляр с другим каноническим
+  манифестом получает `FAILED_PRECONDITION`. Смена — координированная остановка, новая
+  `api_version` или новый `integration_id`.
+- Назначение устройства экземпляру — D1: `ResolveIntegrationRoute` уже принимает `device_id`,
+  но в D0 устройств нет, поэтому ответ — `NOT_FOUND`. Явное назначение и перенос делает VmsCfg;
+  адаптеры себя не назначают.
 - Admin → Integrations только читает; health-проба и действия — D4.
 - Согласования версий capabilities нет: `api_version` — единственный гейт совместимости,
   неизвестные capabilities/extensions сохраняются и не активируются.
 - `secret` не принимается; `typed` — только для core-owned вида.
 - Встроенная камера `available=false` по построению; UI показывает «встроенная».
 - Манифест хранится каноническим JSON; исходное форматирование и комментарии YAML теряются.
-- `registered_at` — время последнего изменения содержимого/`app_id`, а не каждого рестарта;
-  рестарт виден по `last_seen_at`.
+- В реестре нет `created_at`/`registered_at`: текущего сценария, которому они нужны, нет.
+  Живость даёт `last_seen_at`, сборку — `version`; поле добавляется вместе со сценарием, а не
+  заранее. По той же причине нет и `instance_id`: экземпляр однозначно задаётся `app_id`.
 - `ListDeviceKinds`/`ListIntegrations` разбирают манифесты на каждый вызов. Видов — единицы;
   если каталог когда-нибудь станет большим, это отдельное решение с кэшем.
 - `VmsTestSensor` не поставляется: нет записей в `../ta_install`, Windows `services.json` и
