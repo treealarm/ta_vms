@@ -19,11 +19,20 @@ public sealed class DeviceConfigNotifier(DaprClient daprClient, ILogger<DeviceCo
   // Public so the ONVIF router and the VmsMap resync name the same key.
   public const string VersionKey = "device-config-version";
 
-  private sealed record DeviceConfigChanged(
+  internal sealed record DeviceConfigChanged(
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("integration")] string Integration,
     [property: JsonPropertyName("device_ids")] IReadOnlyList<string> DeviceIds,
     [property: JsonPropertyName("container_ids")] IReadOnlyList<string> ContainerIds);
+
+  // The wire shape, separated from the Dapr call so a test can pin the snake_case keys and the
+  // addressing convention without a sidecar.
+  internal static DeviceConfigChanged Payload(
+    string kind,
+    string integration,
+    IReadOnlyList<string> deviceIds,
+    IReadOnlyList<string> containerIds) =>
+    new(kind, integration, deviceIds, containerIds);
 
   private static readonly string PubSubName =
     Environment.GetEnvironmentVariable("PUBSUB_NAME")
@@ -57,7 +66,7 @@ public sealed class DeviceConfigNotifier(DaprClient daprClient, ILogger<DeviceCo
       await daprClient.PublishEventAsync(
         PubSubName,
         Topic,
-        new DeviceConfigChanged(kind, integration, deviceIds, containerIds),
+        Payload(kind, integration, deviceIds, containerIds),
         ct);
     }
     catch (Exception ex)
