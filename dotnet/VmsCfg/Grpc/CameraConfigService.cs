@@ -1,4 +1,6 @@
-using Microsoft.Extensions.Logging;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using Vms.Cfg;
 
 namespace VmsCfg;
@@ -17,48 +19,178 @@ public sealed class CameraConfigService(
   CameraStorage storage,
   NodeRegistry nodes,
   StorageDb storageDb,
-  ConfigNotifier notifier,
+  IConfigNotifier notifier,
+  IDbContextFactory<VmsCfgDbContext> dbFactory,
+  IDeviceConfigNotifier deviceNotifier,
   ILogger<CameraConfigService> logger)
 {
   /// <summary>
-  /// Writes a camera the way an administrator's save does — storage, default storage, the cache
-  /// invalidation and the node-version bump — for a caller with no call context: the demo
+  /// Writes a camera the way an administrator's save does — the registry row, the camera detail,
+  /// the default storage and the announcements — for a caller with no call context: the demo
   /// installer provisioning the demo's cameras.
   /// </summary>
   public async Task<OperationStatus> ConfigureCameraAsync(CameraSetup request, CancellationToken ct)
   {
-    if (!Guid.TryParse(request.CameraId, out _))
-      return new OperationStatus { Success = false, Message = "camera_id must be a UUID" };
+    var validation = await ValidateAsync(request, ct);
+    if (validation is not null)
+      return new OperationStatus { Success = false, Message = validation };
 
-    if (string.IsNullOrWhiteSpace(request.ServerId))
-      return new OperationStatus { Success = false, Message = "server_id must not be empty" };
+    var enabled = true;
 
-    if (!await nodes.IsKnownServerAsync(request.ServerId, ct))
-      return new OperationStatus { Success = false, Message = $"server_id '{request.ServerId}' is not a known media server" };
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var existing = await db.Devices.FirstOrDefaultAsync(d => d.Id == request.CameraId, ct);
+    var result = await WriteAsync(
+      db, request, enabled, existing?.InstanceAppId, ct);
+    await tx.CommitAsync(ct);
 
-    // Get old server before updating so we can notify it if server_id changed
-    var (_, existing) = await storage.GetCameraAsync(request.CameraId, ct);
-
-    await storage.SetupCameraAsync(request, ct);
-    logger.LogInformation("Camera '{CameraId}' configured (server={ServerId})", request.CameraId, request.ServerId);
-    await EnsureCameraHasStorageAsync(request.CameraId, ct);
-    // The camera's own event already names this node — InvalidateFsCache resolves it from the
-    // row just written — so there is no second, node-wide notification here. That one would make
-    // every subscriber drop its whole cache on an ordinary camera edit.
-    notifier.InvalidateFsCache(request.CameraId);
-
-    // The node it left hears about the camera by name, so it can release it at once instead of
-    // waiting for its next reconciliation sweep.
-    if (existing is not null && existing.ServerId != request.ServerId)
-      notifier.NotifyCameraChanged(existing.ServerId, request.CameraId);
-
-    // A new camera has no cached route yet; a moved one has a stale one.
-    if (existing is null || existing.ServerId != request.ServerId)
-      await notifier.BumpCamNodeVersionAsync(ct);
+    await AfterCommitAsync(result, ct);
+    await deviceNotifier.NotifyAsync(
+      DeviceKinds.Camera,
+      DeviceKinds.Onvif,
+      [request.CameraId],
+      result.ContainerId.Length == 0 ? [] : [result.ContainerId],
+      ct);
 
     return new OperationStatus { Success = true };
   }
 
+  /// <summary>
+  /// The in-transaction write: the device row and the camera detail commit together. The caller
+  /// owns the transaction and has already resolved the instance assignment.
+  /// </summary>
+  internal async Task<CameraWriteResult> WriteAsync(
+    VmsCfgDbContext db,
+    CameraSetup request,
+    bool enabled,
+    string? instanceAppId,
+    CancellationToken ct)
+  {
+    var existing = await db.Devices.FirstOrDefaultAsync(d => d.Id == request.CameraId, ct);
+    var oldServer = await db.CameraSetups.AsNoTracking()
+      .Where(c => c.CameraId == request.CameraId)
+      .Select(c => c.ServerId)
+      .FirstOrDefaultAsync(ct);
+
+    var stored = existing is null
+      ? null
+      : (await storage.GetCameraConfigAsync(request.CameraId, ct)).Setup;
+    var normalized = CameraConfigFingerprint.Normalize(request, stored);
+
+    var configChanged = stored is null
+      || !string.Equals(
+        CameraConfigFingerprint.Of(stored),
+        CameraConfigFingerprint.Of(normalized),
+        StringComparison.Ordinal);
+    var toggled = existing is not null && existing.Enabled != enabled;
+
+    if (existing is null)
+    {
+      existing = new DbDevice
+      {
+        Id = request.CameraId,
+        Kind = DeviceKinds.Camera,
+        Integration = DeviceKinds.Onvif,
+        Name = normalized.Name ?? string.Empty,
+        Enabled = enabled,
+        Generation = Guid.NewGuid(),
+        ConfigRevision = 1,
+        CreatedAt = DateTime.UtcNow,
+        InstanceAppId = instanceAppId,
+      };
+      db.Devices.Add(existing);
+      await db.SaveChangesAsync(ct);
+
+      // The FK from camera_setup to device needs the registry row before the raw upsert.
+      await storage.SetupCameraAsync(
+        normalized, Connection(db), Transaction(db), ct);
+
+      return new CameraWriteResult(
+        existing, oldServer, normalized.ServerId ?? string.Empty,
+        Created: true, Deleted: false, Camera: normalized);
+    }
+
+    existing.Name = normalized.Name ?? string.Empty;
+    existing.Enabled = enabled;
+    existing.InstanceAppId = instanceAppId;
+
+    if (configChanged || toggled)
+      existing.ConfigRevision++;
+
+    await db.SaveChangesAsync(ct);
+
+    if (configChanged)
+    {
+      await storage.SetupCameraAsync(
+        normalized, Connection(db), Transaction(db), ct);
+    }
+
+    return new CameraWriteResult(
+      existing, oldServer, normalized.ServerId ?? string.Empty,
+      Created: false, Deleted: false, Camera: normalized);
+  }
+
+  internal async Task<CameraWriteResult> SetEnabledAsync(
+    VmsCfgDbContext db,
+    DbDevice row,
+    bool enabled,
+    CancellationToken ct)
+  {
+    var serverId = await db.CameraSetups.AsNoTracking()
+      .Where(c => c.CameraId == row.Id)
+      .Select(c => c.ServerId)
+      .FirstOrDefaultAsync(ct) ?? string.Empty;
+
+    if (row.Enabled != enabled)
+    {
+      row.Enabled = enabled;
+      row.ConfigRevision++;
+      await db.SaveChangesAsync(ct);
+    }
+
+    return new CameraWriteResult(
+      row, serverId, serverId, Created: false, Deleted: false, Camera: null);
+  }
+
+  internal async Task<CameraWriteResult> DeleteAsync(
+    VmsCfgDbContext db,
+    DbDevice row,
+    CancellationToken ct)
+  {
+    var serverId = await db.CameraSetups.AsNoTracking()
+      .Where(c => c.CameraId == row.Id)
+      .Select(c => c.ServerId)
+      .FirstOrDefaultAsync(ct) ?? string.Empty;
+
+    // The camera_setup foreign key cascades, taking the streams, states, schedules, settings and
+    // observations with it.
+    db.Devices.Remove(row);
+    await db.SaveChangesAsync(ct);
+
+    return new CameraWriteResult(
+      row, serverId, serverId, Created: false, Deleted: true, Camera: null);
+  }
+
+  internal async Task AfterCommitAsync(CameraWriteResult result, CancellationToken ct)
+  {
+    if (result.Created)
+      await EnsureCameraHasStorageAsync(result.Device.Id, ct);
+
+    if (result.Deleted)
+    {
+      if (!string.IsNullOrWhiteSpace(result.OldServer))
+        notifier.NotifyCameraChanged(result.OldServer!, result.Device.Id);
+      return;
+    }
+
+    notifier.InvalidateFsCache(result.Device.Id);
+
+    if (!string.IsNullOrWhiteSpace(result.OldServer)
+        && !string.Equals(result.OldServer, result.ContainerId, StringComparison.Ordinal))
+    {
+      notifier.NotifyCameraChanged(result.OldServer!, result.Device.Id);
+    }
+  }
 
   /// <summary>
   /// Gives a camera with no storage assignment the first configured storage.
@@ -69,7 +201,7 @@ public sealed class CameraConfigService(
   /// camera has moved on. An explicit assignment is still respected: this only fills a gap, and
   /// only when a storage exists to fill it with.
   /// </remarks>
-  private async Task EnsureCameraHasStorageAsync(string cameraId, CancellationToken ct)
+  internal async Task EnsureCameraHasStorageAsync(string cameraId, CancellationToken ct)
   {
     try
     {
@@ -103,9 +235,27 @@ public sealed class CameraConfigService(
     }
   }
 
+  private async Task<string?> ValidateAsync(CameraSetup request, CancellationToken ct)
+  {
+    if (!Guid.TryParse(request.CameraId, out _))
+      return "camera_id must be a UUID";
 
-/// <summary>The policy write, for the demo installer: it has no call context.</summary>
-  /// <summary>The body of the policy write, for the demo installer: it has no call context.</summary>
+    if (string.IsNullOrWhiteSpace(request.ServerId))
+      return "server_id must not be empty";
+
+    if (!await nodes.IsKnownServerAsync(request.ServerId, ct))
+      return $"server_id '{request.ServerId}' is not a known media server";
+
+    return null;
+  }
+
+  private static NpgsqlConnection Connection(VmsCfgDbContext db) =>
+    (NpgsqlConnection)db.Database.GetDbConnection();
+
+  private static NpgsqlTransaction Transaction(VmsCfgDbContext db) =>
+    (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
+
+  /// <summary>The policy write, for the demo installer: it has no call context.</summary>
   public async Task<OperationStatus> ConfigurePtzTrackingAsync(PtzTrackingPolicy? policy, CancellationToken ct)
   {
     if (string.IsNullOrWhiteSpace(policy?.CameraId))
@@ -122,9 +272,7 @@ public sealed class CameraConfigService(
     return new OperationStatus { Success = true };
   }
 
-
-/// <summary>The binding write, for the demo installer: it has no call context.</summary>
-  /// <summary>The body of the binding write, for the demo installer: it has no call context.</summary>
+  /// <summary>The binding write, for the demo installer: it has no call context.</summary>
   public async Task<OperationStatus> ConfigurePtzSlaveBindingAsync(PtzSlaveBinding? binding, CancellationToken ct)
   {
     if (string.IsNullOrWhiteSpace(binding?.SlaveCameraId))
@@ -148,19 +296,26 @@ public sealed class CameraConfigService(
     return new OperationStatus { Success = true };
   }
 
-
-/// <summary>Takes a slave's binding away, for the demo's removal.</summary>
-public async Task<OperationStatus> RemovePtzSlaveBindingAsync(string slaveCameraId, CancellationToken ct)
-{
-  if (string.IsNullOrWhiteSpace(slaveCameraId))
-    return new OperationStatus { Success = false, Message = "slave_camera_id must not be empty" };
-
-  var removed = await storage.RemovePtzSlaveBindingAsync(slaveCameraId, ct);
-  if (removed)
+  /// <summary>Takes a slave's binding away, for the demo's removal.</summary>
+  public async Task<OperationStatus> RemovePtzSlaveBindingAsync(string slaveCameraId, CancellationToken ct)
   {
-    logger.LogInformation("Slave binding for camera '{Slave}' removed", slaveCameraId);
-    notifier.InvalidateFsCache(slaveCameraId);
+    if (string.IsNullOrWhiteSpace(slaveCameraId))
+      return new OperationStatus { Success = false, Message = "slave_camera_id must not be empty" };
+
+    var removed = await storage.RemovePtzSlaveBindingAsync(slaveCameraId, ct);
+    if (removed)
+    {
+      logger.LogInformation("Slave binding for camera '{Slave}' removed", slaveCameraId);
+      notifier.InvalidateFsCache(slaveCameraId);
+    }
+    return new OperationStatus { Success = removed };
   }
-  return new OperationStatus { Success = removed };
 }
-}
+
+public sealed record CameraWriteResult(
+  DbDevice Device,
+  string? OldServer,
+  string ContainerId,
+  bool Created,
+  bool Deleted,
+  CameraSetup? Camera);

@@ -7,7 +7,7 @@ namespace VmsCfg.Demo;
 /// pressed the button or `DEMO_CONFIG` installed the world at startup. What the part does — the
 /// mode its arming is decided with and the contact that alarms — is a logical object's setting and
 /// belongs to the map, which installs it as part of the same demo (`DemoWorlds` in VmsMap).
-public sealed class DemoDevices(DeviceStorage devices, DeviceSettingsNotifier notifier)
+public sealed class DemoDevices(CameraDeviceSettingsStorage devices, DeviceSettingsNotifier notifier)
 {
   /// What one install did, in the names the operator is told: parts it configured, cameras it could
   /// not because the deployment does not have them yet.

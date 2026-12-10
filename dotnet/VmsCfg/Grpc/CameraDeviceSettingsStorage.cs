@@ -10,7 +10,7 @@ namespace VmsCfg;
 // arming and what its contact means — is a logical object's setting and lives in VmsMap. The
 // `arm_mode`, `trigger_on` and `alarm_enabled` columns remain readable in this release because
 // the map imports them once (release D1); they go away in D2.
-public class DeviceStorage(IDbContextFactory<VmsCfgDbContext> dbFactory)
+public class CameraDeviceSettingsStorage(IDbContextFactory<VmsCfgDbContext> dbFactory)
 {
   public async Task<List<DeviceSettings>> ListAsync(string cameraId, CancellationToken ct)
   {

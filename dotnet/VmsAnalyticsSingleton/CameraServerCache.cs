@@ -34,8 +34,8 @@ public sealed class CameraServerCache(
 
     try
     {
-      var resp = await cfg.GetCameraAsync(new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
-      var serverId = resp.Found ? resp.Setup.ServerId : null;
+      var resp = await cfg.GetDeviceAsync(new GetDeviceRequest { Id = cameraId }, cancellationToken: ct);
+      var serverId = resp.Found ? resp.Device?.Summary.ContainerId : null;
       _entries[cameraId] = new Entry(serverId, DateTime.UtcNow);
       return serverId;
     }

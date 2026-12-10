@@ -75,21 +75,22 @@ public sealed class CameraPtzRouter(
 
     try
     {
-      var resp = await cfg.GetCameraAsync(new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
-      if (!resp.Found)
+      var resp = await cfg.GetDeviceAsync(new GetDeviceRequest { Id = cameraId }, cancellationToken: ct);
+      if (!resp.Found || resp.Device?.Camera is null)
       {
         _entries[cameraId] = new Entry(null, DateTime.UtcNow);
         return null;
       }
 
-      var onvifAppId = await OnvifAppIdAsync(resp.Setup.ServerId, ct);
+      var setup = resp.Device.Camera;
+      var onvifAppId = await OnvifAppIdAsync(setup.ServerId, ct);
       var route = onvifAppId is null
         ? null
         : new Route(
             onvifAppId,
-            resp.Setup.Streams.Select(s => s.ProfileToken).FirstOrDefault(t => !string.IsNullOrEmpty(t)) ?? string.Empty,
-            resp.Setup.HasTelemetry,
-            resp.Setup.GeoFromDevice);
+            setup.Streams.Select(s => s.ProfileToken).FirstOrDefault(t => !string.IsNullOrEmpty(t)) ?? string.Empty,
+            setup.HasTelemetry,
+            setup.GeoFromDevice);
 
       _entries[cameraId] = new Entry(route, DateTime.UtcNow);
       return route;

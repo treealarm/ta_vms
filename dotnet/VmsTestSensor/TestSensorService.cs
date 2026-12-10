@@ -40,7 +40,7 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     {
       foreach (var field in fields)
       {
-        if (field.Key is not ("label" or "threshold"))
+        if (field.Key is not ("label" or "threshold" or "alarm_threshold"))
         {
           errors.Add(new ConfigError
           {
@@ -74,32 +74,41 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
       });
     }
 
-    if (fields is not null && fields.TryGetValue("threshold", out var threshold))
+    if (fields is not null)
     {
-      if (threshold.KindCase != Value.KindOneofCase.NumberValue ||
-          Math.Floor(threshold.NumberValue) != threshold.NumberValue)
+      foreach (var name in new[] { "threshold", "alarm_threshold" })
       {
-        errors.Add(new ConfigError
-        {
-          Field = "threshold",
-          Code = "type",
-          Message = "threshold must be an integer",
-        });
-      }
-      else if (threshold.NumberValue < 0 || threshold.NumberValue > MaxThreshold)
-      {
-        errors.Add(new ConfigError
-        {
-          Field = "threshold",
-          Code = "range",
-          Message = $"threshold must be between 0 and {MaxThreshold}",
-        });
+        if (fields.TryGetValue(name, out var value))
+          CheckThreshold(name, value, errors);
       }
     }
 
     var response = new ValidateConfigResponse { Valid = errors.Count == 0 };
     response.Errors.AddRange(errors);
     return Task.FromResult(response);
+  }
+
+  private static void CheckThreshold(string name, Value value, List<ConfigError> errors)
+  {
+    if (value.KindCase != Value.KindOneofCase.NumberValue ||
+        Math.Floor(value.NumberValue) != value.NumberValue)
+    {
+      errors.Add(new ConfigError
+      {
+        Field = name,
+        Code = "type",
+        Message = $"{name} must be an integer",
+      });
+    }
+    else if (value.NumberValue < 0 || value.NumberValue > MaxThreshold)
+    {
+      errors.Add(new ConfigError
+      {
+        Field = name,
+        Code = "range",
+        Message = $"{name} must be between 0 and {MaxThreshold}",
+      });
+    }
   }
 
   public override Task<ProbeDeviceResponse> ProbeDevice(

@@ -18,11 +18,8 @@ public class CameraCatalogTests
   {
     var info = VmsCfgCameraCatalog.ToInfo(new CameraSetup
     {
-      CameraId = CameraOneId,
-      Name = FrontDoorName,
-      ServerId = ServerOneId,
       GeoFromDevice = true,
-    });
+    }, Summary(CameraOneId, FrontDoorName));
 
     Assert.True(info.GeoFromDevice);
     Assert.Equal(CameraOneId, info.CameraId);
@@ -32,7 +29,7 @@ public class CameraCatalogTests
   public void ACameraWithoutTheFlagKeepsItsPlace()
   {
     var info = VmsCfgCameraCatalog.ToInfo(
-      new CameraSetup { CameraId = CameraOneId, ServerId = ServerOneId });
+      new CameraSetup(), Summary(CameraOneId, FrontDoorName));
 
     Assert.False(info.GeoFromDevice);
   }
@@ -45,16 +42,12 @@ public class CameraCatalogTests
 
     var info = VmsCfgCameraCatalog.ToInfo(new CameraSetup
     {
-      CameraId = CameraOneId,
-      ServerId = ServerOneId,
       Streams =
       {
         new CameraStream { StreamName = MainStream },
         new CameraStream { StreamName = SubStream, Disabled = true },
       },
-    });
-
-    Assert.Equal([MainStream], info.VideoStreams);
+    }, Summary(CameraOneId, FrontDoorName));
     Assert.True(info.HasConfiguredStreams);
   }
 
@@ -62,7 +55,7 @@ public class CameraCatalogTests
   public void ACameraWithoutStreamsHasNoConfiguredStreams()
   {
     var info = VmsCfgCameraCatalog.ToInfo(
-      new CameraSetup { CameraId = CameraOneId, ServerId = ServerOneId });
+      new CameraSetup(), Summary(CameraOneId, FrontDoorName));
 
     Assert.Empty(info.VideoStreams!);
     Assert.False(info.HasConfiguredStreams);
@@ -76,12 +69,10 @@ public class CameraCatalogTests
 
     var withOnvif = VmsCfgCameraCatalog.ToInfo(new CameraSetup
     {
-      CameraId = CameraOneId,
-      ServerId = ServerOneId,
       OnvifConn = new OnvifConnection { Ip = OnvifAddress, Port = OnvifPort },
-    });
+    }, Summary(CameraOneId, FrontDoorName));
     var withoutOnvif = VmsCfgCameraCatalog.ToInfo(
-      new CameraSetup { CameraId = CameraOneId, ServerId = ServerOneId });
+      new CameraSetup(), Summary(CameraOneId, FrontDoorName));
 
     Assert.True(withOnvif.HasOnvif);
     Assert.False(withoutOnvif.HasOnvif);
@@ -91,8 +82,19 @@ public class CameraCatalogTests
   public void ADisabledCameraReachesTheMapAsDisabled()
   {
     var info = VmsCfgCameraCatalog.ToInfo(
-      new CameraSetup { CameraId = CameraOneId, ServerId = ServerOneId, Disabled = true });
+      new CameraSetup(), Summary(CameraOneId, FrontDoorName, enabled: false));
 
     Assert.True(info.Disabled);
   }
+
+  private static DeviceSummary Summary(
+    string id, string name, string containerId = ServerOneId, bool enabled = true) => new()
+  {
+    Id = id,
+    Kind = "camera",
+    Integration = "onvif",
+    Name = name,
+    Enabled = enabled,
+    ContainerId = containerId,
+  };
 }

@@ -197,7 +197,7 @@ int main(int argc, char** argv)
 
   // Wait until VmsCfg is reachable before proceeding.
   {
-    std::vector<vms::cfg::CameraSetup> warmup_list;
+    std::vector<camera_entry> warmup_list;
     while (!c_client.list_cameras(warmup_list) && !g_stop_requested)
       std::this_thread::sleep_for(std::chrono::milliseconds(5000));
   }

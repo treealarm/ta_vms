@@ -52,7 +52,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
   const [pass, setPass] = useState(existing?.cred?.pass ?? '')
   const [ip, setIp] = useState(existing?.onvifConn?.ip ?? '')
   const [port, setPort] = useState(isNew ? 80 : (existing?.onvifConn?.port ?? 0))
-  const [disabled, setDisabled] = useState(existing?.disabled === true)
+  const [disabled, setDisabled] = useState(existing?.enabled === false)
   const [edgeBackfillStream, setEdgeBackfillStream] = useState(existing?.edgeBackfillStream ?? '')
   const [roiTranscode, setRoiTranscode] = useState(existing?.roiTranscode === true)
   const [onvifMetadataDisabled, setOnvifMetadataDisabled] = useState(existing?.onvifMetadataDisabled === true)
@@ -108,7 +108,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     pass: existing?.cred?.pass ?? '',
     ip: existing?.onvifConn?.ip ?? '',
     port: existing?.onvifConn?.port ?? 0,
-    disabled: existing?.disabled === true,
+    disabled: existing?.enabled === false,
     edgeBackfillStream: existing?.edgeBackfillStream ?? '',
     roiTranscode: existing?.roiTranscode === true,
     onvifMetadataDisabled: existing?.onvifMetadataDisabled === true,
@@ -159,7 +159,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     cred: user || pass ? { user, pass } : undefined,
     onvifConn: ip ? { ip, port } : undefined,
     mediaMtxServerId: mediaMtxServerId || undefined,
-    disabled: disabled || undefined,
+    enabled: !disabled,
     edgeBackfillStream,
     roiTranscode,
     onvifMetadataDisabled,

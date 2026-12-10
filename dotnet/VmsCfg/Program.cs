@@ -24,11 +24,20 @@ builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
 builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();
-builder.Services.AddSingleton<DeviceStorage>();
+builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();
 builder.Services.AddSingleton<DeviceSettingsNotifier>();
 builder.Services.AddSingleton<ConfigNotifier>();
+builder.Services.AddSingleton<IConfigNotifier>(sp => sp.GetRequiredService<ConfigNotifier>());
+builder.Services.AddSingleton<DeviceConfigNotifier>();
+builder.Services.AddSingleton<IDeviceConfigNotifier>(sp => sp.GetRequiredService<DeviceConfigNotifier>());
+builder.Services.AddSingleton<DeviceRegistryStorage>();
+builder.Services.AddSingleton<CameraLifecycleHandler>();
+builder.Services.AddSingleton<IDeviceLifecycleHandler>(sp => sp.GetRequiredService<CameraLifecycleHandler>());
+builder.Services.AddSingleton<ManifestDeviceLifecycleHandler>();
+builder.Services.AddSingleton<IDeviceLifecycleHandler>(sp => sp.GetRequiredService<ManifestDeviceLifecycleHandler>());
+builder.Services.AddSingleton<DeviceLifecycleService>();
 builder.Services.AddSingleton<CameraConfigService>();
 builder.Services.AddSingleton<VmsCfg.Demo.DemoCameras>();
 builder.Services.AddSingleton<VmsCfg.Demo.DemoMonitor>();
@@ -58,7 +67,7 @@ await app.Services.GetRequiredService<DbMigrator>().MigrateAsync();
 // embedded resource stops startup here rather than serving a kind the Core cannot describe.
 await app.Services.GetRequiredService<IntegrationRegistry>().EnsureBuiltinAsync(CancellationToken.None);
 await app.Services.GetRequiredService<NodeRegistry>().WarnIfEnrollmentOpenAsync(CancellationToken.None);
-// Loaded before the first request: ListCameras resolves schedule_active from this cache, and an
+// Loaded before the first request: GetDevice resolves schedule_active from this cache, and an
 // empty cache would report "not recording" for a camera whose window is currently open.
 await app.Services.GetRequiredService<ScheduleCache>().ReloadAsync(CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();

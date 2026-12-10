@@ -5,7 +5,7 @@ namespace VmsCfg;
 
 /// In-memory snapshot of all recording schedules and their camera assignments.
 ///
-/// ListCameras/GetCamera resolve schedule_active on every read, so that path must not touch the
+/// GetDevice resolves schedule_active on every read, so that path must not touch the
 /// database — hence a cache rather than a query. It is per replica, so the copy that did not handle
 /// an edit has to learn about it somehow: VmsCfg writes a new value to the shared schedule-version
 /// key on every edit, and each replica drops its snapshot when that value moves. Deliberately not

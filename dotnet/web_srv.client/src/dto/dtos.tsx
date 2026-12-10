@@ -241,7 +241,7 @@ export type CameraSetupDto = {
   hasOnvifFilters?: boolean
   onvifManaged?: boolean
   armed?: boolean
-  disabled?: boolean
+  enabled?: boolean
   /** True when the camera has an enabled CV watch; gates the live bbox overlay toggle. Not the
    *  device's own ONVIF Analytics service — that is `hasAnalyticsService` on the capabilities. */
   cvWatchEnabled?: boolean

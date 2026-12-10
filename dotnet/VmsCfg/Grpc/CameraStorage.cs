@@ -35,12 +35,51 @@ public class CameraStorage(
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var tx = await connection.BeginTransactionAsync(ct);
 
+    // Direct callers (the demo, the storage tests) still need the registry row the camera_setup
+    // foreign key points at. The device registry's own path inserts it through EF and calls the
+    // overload below.
+    await EnsureDeviceRowAsync(connection, tx, camera, ct);
+
+    await SetupCameraAsync(camera, connection, tx, ct);
+    await tx.CommitAsync(ct);
+  }
+
+  private static async Task EnsureDeviceRowAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction tx,
+    CameraSetup camera,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand("""
+      INSERT INTO device (id, kind, integration, name, enabled, generation, config_revision, created_at)
+      VALUES ($1::uuid, 'camera', 'onvif', $2, $3, gen_random_uuid(), 1, now())
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        enabled = EXCLUDED.enabled;
+      """, connection, tx);
+    command.Parameters.AddWithValue(camera.CameraId);
+    command.Parameters.AddWithValue(camera.Name ?? string.Empty);
+    command.Parameters.AddWithValue(true);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  /// <summary>
+  /// The write without its transaction, for the device registry's camera lifecycle: the device
+  /// row and the camera detail must commit together. The caller owns the connection and
+  /// transaction.
+  /// </summary>
+  internal async Task SetupCameraAsync(
+    CameraSetup camera,
+    NpgsqlConnection connection,
+    NpgsqlTransaction tx,
+    CancellationToken ct)
+  {
     Guid? mediaMtxServerId = !string.IsNullOrEmpty(camera.MediaMtxServerId)
       && Guid.TryParse(camera.MediaMtxServerId, out var parsedMmx) ? parsedMmx : null;
 
     await using (var command = new NpgsqlCommand("""
-      INSERT INTO camera_setup (camera_id, server_id, cred_user, cred_pass, onvif_ip, onvif_port, onvif_xaddr, media_mtx_server_id, disabled, name, edge_backfill_stream, roi_transcode, roi_delay_hours, roi_min_coverage, roi_max_coverage, onvif_metadata_disabled, has_telemetry, geo_from_device, store_tracks)
-      VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, COALESCE($19, true))
+      INSERT INTO camera_setup (camera_id, server_id, cred_user, cred_pass, onvif_ip, onvif_port, onvif_xaddr, media_mtx_server_id, name, edge_backfill_stream, roi_transcode, roi_delay_hours, roi_min_coverage, roi_max_coverage, onvif_metadata_disabled, has_telemetry, geo_from_device, store_tracks)
+      VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, COALESCE($18, true))
       ON CONFLICT (camera_id) DO UPDATE SET
         server_id           = EXCLUDED.server_id,
         cred_user           = EXCLUDED.cred_user,
@@ -49,7 +88,6 @@ public class CameraStorage(
         onvif_port          = EXCLUDED.onvif_port,
         onvif_xaddr         = EXCLUDED.onvif_xaddr,
         media_mtx_server_id = EXCLUDED.media_mtx_server_id,
-        disabled            = EXCLUDED.disabled,
         name                = EXCLUDED.name,
         edge_backfill_stream = EXCLUDED.edge_backfill_stream,
         roi_transcode       = EXCLUDED.roi_transcode,
@@ -62,7 +100,7 @@ public class CameraStorage(
         -- Absent means "no opinion": a caller that does not know the field keeps the stored
         -- choice instead of resetting it. The update reads the parameter, not EXCLUDED: EXCLUDED
         -- already carries the insert's COALESCE and can no longer tell absent from true.
-        store_tracks        = COALESCE($19, camera_setup.store_tracks);
+        store_tracks        = COALESCE($18, camera_setup.store_tracks);
       """, connection, tx))
     {
       command.Parameters.AddWithValue(camera.CameraId);
@@ -73,7 +111,6 @@ public class CameraStorage(
       command.Parameters.AddWithValue((object?)camera.OnvifConn?.Port ?? DBNull.Value);
       command.Parameters.AddWithValue((object?)(string.IsNullOrEmpty(camera.OnvifConn?.Xaddr) ? null : camera.OnvifConn.Xaddr) ?? DBNull.Value);
       command.Parameters.Add(new NpgsqlParameter { Value = (object?)mediaMtxServerId ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid });
-      command.Parameters.Add(new NpgsqlParameter { Value = (camera.HasDisabled && camera.Disabled) ? (object)true : DBNull.Value, NpgsqlDbType = NpgsqlDbType.Boolean });
       command.Parameters.AddWithValue(camera.Name ?? string.Empty);
       command.Parameters.AddWithValue(camera.EdgeBackfillStream ?? string.Empty);
       command.Parameters.AddWithValue(camera.RoiTranscode);
@@ -94,8 +131,6 @@ public class CameraStorage(
     }
 
     await UpsertStreamsAsync(connection, tx, camera.CameraId, camera.Streams, ct);
-
-    await tx.CommitAsync(ct);
   }
 
   private static async Task UpsertStreamsAsync(
@@ -155,53 +190,21 @@ public class CameraStorage(
     }
   }
 
-  public async Task<List<CameraSetup>> ListCamerasAsync(string serverId, CancellationToken ct)
-  {
-    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+  public Task<(bool Found, CameraSetup? Setup)> GetCameraAsync(
+    string cameraId, CancellationToken ct) =>
+    GetCameraAsync(cameraId, enrich: true, ct);
 
-    var cameras = new List<CameraSetup>();
+  /// <summary>
+  /// The declarative camera configuration, without the runtime enrichment. The registry compares
+  /// it before a write and never needs the active schedule or stream statistics; avoiding those
+  /// reads also keeps the write path off the Dapr state store.
+  /// </summary>
+  internal Task<(bool Found, CameraSetup? Setup)> GetCameraConfigAsync(
+    string cameraId, CancellationToken ct) =>
+    GetCameraAsync(cameraId, enrich: false, ct);
 
-    await using (var cmd = new NpgsqlCommand("""
-      SELECT camera_setup.camera_id::text, camera_setup.server_id, cred_user, cred_pass, onvif_ip, onvif_port,
-             onvif_xaddr, media_mtx_server_id,
-             EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id AND s.subscribed = true) AS onvif_events_enabled,
-             EXISTS(SELECT 1 FROM onvif_alarm_filter f WHERE f.camera_id = camera_setup.camera_id) AS has_onvif_filters,
-             EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id) AS onvif_managed,
-             disabled,
-             COALESCE(oes.poll_timeout_seconds, 5) AS poll_timeout_seconds,
-             COALESCE(oes.message_limit, 1024) AS message_limit,
-             camera_setup.name,
-             mtx.stun_url,
-             camera_setup.edge_backfill_stream,
-             camera_setup.roi_transcode,
-             camera_setup.roi_delay_hours,
-             camera_setup.roi_min_coverage,
-             camera_setup.roi_max_coverage,
-             camera_setup.onvif_metadata_disabled,
-             camera_setup.has_telemetry,
-             camera_setup.geo_from_device,
-             camera_setup.store_tracks
-      FROM camera_setup
-      LEFT JOIN onvif_event_subscription oes ON oes.camera_id = camera_setup.camera_id
-      LEFT JOIN media_mtx_server mtx ON mtx.id = camera_setup.media_mtx_server_id
-      WHERE $1 = '' OR camera_setup.server_id = $1
-      ORDER BY camera_setup.name, camera_setup.camera_id;
-      """, connection))
-    {
-      cmd.Parameters.AddWithValue(serverId ?? string.Empty);
-      await using var reader = await cmd.ExecuteReaderAsync(ct);
-      while (await reader.ReadAsync(ct))
-        cameras.Add(ReadCameraSetup(reader));
-    }
-
-    await LoadStreamsAsync(connection, cameras, ct);
-    await scheduleCache.EnsureFreshAsync(ct);
-    ApplySchedules(cameras);
-    await streamStats.ApplyAsync(cameras, ct);
-    return cameras;
-  }
-
-  public async Task<(bool Found, CameraSetup? Setup)> GetCameraAsync(string cameraId, CancellationToken ct)
+  private async Task<(bool Found, CameraSetup? Setup)> GetCameraAsync(
+    string cameraId, bool enrich, CancellationToken ct)
   {
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
 
@@ -213,7 +216,6 @@ public class CameraStorage(
              EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id AND s.subscribed = true) AS onvif_events_enabled,
              EXISTS(SELECT 1 FROM onvif_alarm_filter f WHERE f.camera_id = camera_setup.camera_id) AS has_onvif_filters,
              EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id) AS onvif_managed,
-             disabled,
              COALESCE(oes.poll_timeout_seconds, 5) AS poll_timeout_seconds,
              COALESCE(oes.message_limit, 1024) AS message_limit,
              camera_setup.name,
@@ -243,9 +245,12 @@ public class CameraStorage(
       return (false, null);
 
     await LoadStreamsAsync(connection, [setup], ct);
-    await scheduleCache.EnsureFreshAsync(ct);
-    ApplySchedules([setup]);
-    await streamStats.ApplyAsync([setup], ct);
+    if (enrich)
+    {
+      await scheduleCache.EnsureFreshAsync(ct);
+      ApplySchedules([setup]);
+      await streamStats.ApplyAsync([setup], ct);
+    }
     return (true, setup);
   }
 
@@ -265,8 +270,9 @@ public class CameraStorage(
 
   public async Task<bool> RemoveCameraAsync(string cameraId, CancellationToken ct)
   {
+    // Deleting the registry row cascades into camera_setup and every table that hangs off it.
     await using var command = _dataSource.CreateCommand(
-      "DELETE FROM camera_setup WHERE camera_id = $1::uuid;");
+      "DELETE FROM device WHERE id = $1::uuid;");
     command.Parameters.AddWithValue(cameraId);
     return await command.ExecuteNonQueryAsync(ct) > 0;
   }
@@ -652,27 +658,25 @@ public class CameraStorage(
     setup.OnvifEventsEnabled = reader.GetBoolean(8);
     setup.HasOnvifFilters    = reader.GetBoolean(9);
     setup.OnvifManaged       = reader.GetBoolean(10);
-    if (!reader.IsDBNull(11) && reader.GetBoolean(11))
-      setup.Disabled = true;
 
-    setup.OnvifPollTimeoutSeconds = reader.GetInt32(12);
-    setup.OnvifMessageLimit       = reader.GetInt32(13);
-    setup.Name                    = reader.GetString(14);
+    setup.OnvifPollTimeoutSeconds = reader.GetInt32(11);
+    setup.OnvifMessageLimit       = reader.GetInt32(12);
+    setup.Name                    = reader.GetString(13);
 
     // Left unset when no media router is assigned — the browser then falls back to its default
     // ICE config instead of reading "no router" as "no STUN".
-    if (!reader.IsDBNull(15))
-      setup.EffectiveWebrtcStunUrl = reader.GetString(15);
+    if (!reader.IsDBNull(14))
+      setup.EffectiveWebrtcStunUrl = reader.GetString(14);
 
-    setup.EdgeBackfillStream = reader.IsDBNull(16) ? string.Empty : reader.GetString(16);
-    setup.RoiTranscode = !reader.IsDBNull(17) && reader.GetBoolean(17);
-    setup.RoiDelayHours = reader.IsDBNull(18) ? 0 : reader.GetDouble(18);
-    setup.RoiMinCoverage = reader.IsDBNull(19) ? 0 : reader.GetDouble(19);
-    setup.RoiMaxCoverage = reader.IsDBNull(20) ? 1 : reader.GetDouble(20);
-    setup.OnvifMetadataDisabled = !reader.IsDBNull(21) && reader.GetBoolean(21);
-    setup.HasTelemetry = !reader.IsDBNull(22) && reader.GetBoolean(22);
-    setup.GeoFromDevice = !reader.IsDBNull(23) && reader.GetBoolean(23);
-    setup.StoreTracks = reader.GetBoolean(24);
+    setup.EdgeBackfillStream = reader.IsDBNull(15) ? string.Empty : reader.GetString(15);
+    setup.RoiTranscode = !reader.IsDBNull(16) && reader.GetBoolean(16);
+    setup.RoiDelayHours = reader.IsDBNull(17) ? 0 : reader.GetDouble(17);
+    setup.RoiMinCoverage = reader.IsDBNull(18) ? 0 : reader.GetDouble(18);
+    setup.RoiMaxCoverage = reader.IsDBNull(19) ? 1 : reader.GetDouble(19);
+    setup.OnvifMetadataDisabled = !reader.IsDBNull(20) && reader.GetBoolean(20);
+    setup.HasTelemetry = !reader.IsDBNull(21) && reader.GetBoolean(21);
+    setup.GeoFromDevice = !reader.IsDBNull(22) && reader.GetBoolean(22);
+    setup.StoreTracks = reader.GetBoolean(23);
 
     return setup;
   }

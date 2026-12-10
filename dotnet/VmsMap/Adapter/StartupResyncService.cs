@@ -11,9 +11,10 @@ using VmsMap.Domain.Arming;
 
 namespace VmsMap.Adapter
 {
-  // The full camera set once at startup, retried until VmsCfg answers. Every replica does it: the
-  // work is idempotent, and a map that started while VmsCfg was down must not stay empty until
-  // somebody happens to edit a camera.
+  // The full camera set at startup and then periodically, retried until VmsCfg answers. Every
+  // replica does it: the work is idempotent, and a map that started while VmsCfg was down must not
+  // stay empty until somebody happens to edit a camera. The event is the main path; the periodic
+  // pass is what recovers a message this replica never received.
   //
   // The set is walked in batches with bounded parallelism: at a hundred thousand cameras, creating
   // one node at a time is minutes of startup, and one camera that fails must not take the rest of
@@ -22,6 +23,9 @@ namespace VmsMap.Adapter
   internal sealed class StartupResyncService : BackgroundService
   {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(10);
+
+    /// The event is expected to carry every change; this is the backstop for one that was missed.
+    private static readonly TimeSpan PeriodicInterval = TimeSpan.FromMinutes(5);
 
     /// Cameras per wave: enough to keep the parallelism busy without holding every camera's
     /// `CameraInfo` AND its node work in flight at once.
@@ -49,6 +53,7 @@ namespace VmsMap.Adapter
     {
       while (!stoppingToken.IsCancellationRequested)
       {
+        var period = PeriodicInterval;
         try
         {
           var cameras = await _catalog.ListAsync(null, stoppingToken);
@@ -130,7 +135,6 @@ namespace VmsMap.Adapter
 
           _logger.LogInformation(
             "Map camera resync completed: {Count} camera(s)", cameras.Count);
-          return;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -138,13 +142,14 @@ namespace VmsMap.Adapter
         }
         catch (Exception ex)
         {
+          period = RetryInterval;
           _logger.LogWarning(ex,
             "Map camera resync failed, retrying in {Seconds}s", RetryInterval.TotalSeconds);
         }
 
         try
         {
-          await Task.Delay(RetryInterval, stoppingToken);
+          await Task.Delay(period, stoppingToken);
         }
         catch (OperationCanceledException)
         {

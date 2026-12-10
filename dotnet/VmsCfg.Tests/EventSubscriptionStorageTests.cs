@@ -36,13 +36,7 @@ public class EventSubscriptionStoragePostgresTests
     var cameraId = Guid.NewGuid().ToString();
     var subscriptionId = Guid.NewGuid().ToString();
 
-    await using (var connection = await source.OpenConnectionAsync())
-    await using (var seed = new NpgsqlCommand(
-      "INSERT INTO camera_setup (camera_id, server_id) VALUES ($1::uuid, 'test-server');", connection))
-    {
-      seed.Parameters.AddWithValue(cameraId);
-      await seed.ExecuteNonQueryAsync();
-    }
+    await CameraFixtures.InsertCameraAsync(source, cameraId, "test-server");
 
     try
     {
@@ -87,11 +81,7 @@ public class EventSubscriptionStoragePostgresTests
     }
     finally
     {
-      await using var connection = await source.OpenConnectionAsync();
-      await using var cleanup = new NpgsqlCommand(
-        "DELETE FROM camera_setup WHERE camera_id = $1::uuid;", connection);
-      cleanup.Parameters.AddWithValue(cameraId);
-      await cleanup.ExecuteNonQueryAsync();
+      await CameraFixtures.DeleteCameraAsync(source, cameraId);
     }
   }
 

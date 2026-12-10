@@ -39,6 +39,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbSubscriptionAction> SubscriptionActions { get; set; }
   public DbSet<DbIntegrationManifest> IntegrationManifests { get; set; }
   public DbSet<DbIntegrationInstance> IntegrationInstances { get; set; }
+  public DbSet<DbDevice> Devices { get; set; }
+  public DbSet<DbDeviceConfig> DeviceConfigs { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -309,6 +311,30 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Version).HasColumnName("version");
       e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
     });
+
+    modelBuilder.Entity<DbDevice>(e =>
+    {
+      e.ToTable("device");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id").HasConversion(UuidText);
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.Integration).HasColumnName("integration");
+      e.Property(x => x.Name).HasColumnName("name");
+      e.Property(x => x.Enabled).HasColumnName("enabled");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.ConfigRevision).HasColumnName("config_revision");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.InstanceAppId).HasColumnName("instance_app_id");
+    });
+
+    modelBuilder.Entity<DbDeviceConfig>(e =>
+    {
+      e.ToTable("device_config");
+      e.HasKey(x => x.DeviceId);
+      e.Property(x => x.DeviceId).HasColumnName("device_id").HasConversion(UuidText);
+      e.Property(x => x.SchemaVersion).HasColumnName("schema_version");
+      e.Property(x => x.Config).HasColumnName("config").HasColumnType("jsonb");
+    });
   }
 }
 
@@ -488,6 +514,29 @@ public sealed class DbOnvifEventSubscription
   public bool Subscribed { get; set; }
   public int PollTimeoutSeconds { get; set; }
   public int MessageLimit { get; set; }
+}
+
+// The device registry: identity, lifecycle and the explicit assignment to an integration instance.
+// The camera's own detail stays in camera_setup; a manifest-driven kind keeps its values in
+// device_config.
+public sealed class DbDevice
+{
+  public string Id { get; set; } = string.Empty;
+  public string Kind { get; set; } = string.Empty;
+  public string Integration { get; set; } = string.Empty;
+  public string Name { get; set; } = string.Empty;
+  public bool Enabled { get; set; } = true;
+  public Guid Generation { get; set; }
+  public long ConfigRevision { get; set; } = 1;
+  public DateTime CreatedAt { get; set; }
+  public string? InstanceAppId { get; set; }
+}
+
+public sealed class DbDeviceConfig
+{
+  public string DeviceId { get; set; } = string.Empty;
+  public int SchemaVersion { get; set; } = 1;
+  public string Config { get; set; } = "{}";
 }
 
 public sealed class DbMediaServerNode

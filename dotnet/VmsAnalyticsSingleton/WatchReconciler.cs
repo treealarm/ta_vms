@@ -210,8 +210,8 @@ public sealed class WatchReconciler(
   {
     try
     {
-      var camResp = await cfg.GetCameraAsync(new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
-      if (camResp.Found) return camResp.Setup.ServerId;
+      var camResp = await cfg.GetDeviceAsync(new GetDeviceRequest { Id = cameraId }, cancellationToken: ct);
+      if (camResp.Found) return camResp.Device?.Summary.ContainerId;
       logger.LogWarning("Analytics: camera '{CameraId}' not found, cannot start a watch", cameraId);
       return null;
     }

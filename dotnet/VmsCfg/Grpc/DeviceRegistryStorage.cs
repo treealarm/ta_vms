@@ -1,0 +1,242 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace VmsCfg;
+
+// The one place that reads and writes the device registry. Identity and lifecycle belong to VmsCfg;
+// the camera's own detail stays in camera_setup and a manifest-driven kind's values in
+// device_config, both keyed by the same device id.
+//
+// The list query is raw SQL on purpose: it filters by the derived container (a camera's server_id)
+// and pages by a keyset over an immutable order, which the converted-string EF model cannot express
+// without a join EF would not translate. It stays inside this one method and uses parameters only.
+public sealed class DeviceRegistryStorage(
+  NpgsqlDataSource dataSource,
+  IDbContextFactory<VmsCfgDbContext> dbContextFactory)
+{
+  public const int DefaultPageSize = 100;
+  public const int MaxPageSize = 500;
+
+  private sealed record ListToken(string? Name, string Id);
+
+  public async Task<DbDevice?> GetAsync(string id, CancellationToken ct)
+  {
+    if (!Guid.TryParse(id, out _))
+      return null;
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    return await db.Devices.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id, ct);
+  }
+
+  /// <summary>The row, locked until the caller's transaction ends, for a compare-before-write.</summary>
+  public async Task<DbDevice?> GetForUpdateAsync(
+    VmsCfgDbContext db, string id, CancellationToken ct)
+  {
+    if (!Guid.TryParse(id, out _))
+      return null;
+
+    return await db.Devices
+      .FromSqlInterpolated($"""SELECT * FROM device WHERE id = {id}::uuid FOR UPDATE""")
+      .FirstOrDefaultAsync(ct);
+  }
+
+  public async Task<string?> GetConfigAsync(string id, CancellationToken ct)
+  {
+    if (!Guid.TryParse(id, out _))
+      return null;
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    return await db.DeviceConfigs.AsNoTracking()
+      .Where(c => c.DeviceId == id)
+      .Select(c => c.Config)
+      .FirstOrDefaultAsync(ct);
+  }
+
+  public async Task SetConfigAsync(
+    VmsCfgDbContext db, string id, int schemaVersion, string config, CancellationToken ct)
+  {
+    var row = await db.DeviceConfigs.FirstOrDefaultAsync(c => c.DeviceId == id, ct);
+    if (row is null)
+    {
+      db.DeviceConfigs.Add(new DbDeviceConfig
+      {
+        DeviceId = id,
+        SchemaVersion = schemaVersion,
+        Config = config,
+      });
+      return;
+    }
+
+    row.SchemaVersion = schemaVersion;
+    row.Config = config;
+  }
+
+  public async Task DeleteConfigAsync(VmsCfgDbContext db, string id, CancellationToken ct)
+  {
+    await db.DeviceConfigs.Where(c => c.DeviceId == id).ExecuteDeleteAsync(ct);
+  }
+
+  public async Task<DeviceListPage> ListAsync(
+    string kind,
+    string integration,
+    string containerId,
+    string orderBy,
+    int pageSize,
+    string pageToken,
+    CancellationToken ct)
+  {
+    var size = pageSize <= 0 ? DefaultPageSize : Math.Min(pageSize, MaxPageSize);
+    var byId = string.Equals(orderBy, "id", StringComparison.Ordinal);
+    var token = DecodeToken(pageToken);
+
+    var sql = new StringBuilder("""
+      SELECT id, kind, integration, name, enabled, generation, config_revision, created_at,
+             instance_app_id
+      FROM device
+      WHERE true
+      """);
+
+    await using var command = dataSource.CreateCommand();
+
+    if (!string.IsNullOrEmpty(kind))
+    {
+      sql.Append(" AND kind = @kind");
+      command.Parameters.AddWithValue("kind", kind);
+    }
+
+    if (!string.IsNullOrEmpty(integration))
+    {
+      sql.Append(" AND integration = @integration");
+      command.Parameters.AddWithValue("integration", integration);
+    }
+
+    if (!string.IsNullOrEmpty(containerId))
+    {
+      sql.Append("""
+         AND EXISTS (
+           SELECT 1 FROM camera_setup c
+           WHERE c.camera_id = device.id AND c.server_id = @container)
+        """);
+      command.Parameters.AddWithValue("container", containerId);
+    }
+
+    if (token is not null)
+    {
+      if (byId)
+      {
+        sql.Append(" AND id > @afterId::uuid");
+        command.Parameters.AddWithValue("afterId", token.Id);
+      }
+      else
+      {
+        sql.Append(" AND (name, id) > (@afterName, @afterId::uuid)");
+        command.Parameters.AddWithValue("afterName", token.Name ?? string.Empty);
+        command.Parameters.AddWithValue("afterId", token.Id);
+      }
+    }
+
+    sql.Append(byId
+      ? " ORDER BY id LIMIT @size"
+      : " ORDER BY name, id LIMIT @size");
+    command.CommandText = sql.ToString();
+    command.Parameters.AddWithValue("size", size + 1);
+
+    var rows = new List<DbDevice>(size + 1);
+    await using (var reader = await command.ExecuteReaderAsync(ct))
+    {
+      while (await reader.ReadAsync(ct))
+      {
+        rows.Add(new DbDevice
+        {
+          Id = reader.GetGuid(0).ToString(),
+          Kind = reader.GetString(1),
+          Integration = reader.GetString(2),
+          Name = reader.GetString(3),
+          Enabled = reader.GetBoolean(4),
+          Generation = reader.GetGuid(5),
+          ConfigRevision = reader.GetInt64(6),
+          CreatedAt = reader.GetDateTime(7),
+          InstanceAppId = reader.IsDBNull(8) ? null : reader.GetString(8),
+        });
+      }
+    }
+
+    var hasMore = rows.Count > size;
+    if (hasMore)
+      rows.RemoveAt(rows.Count - 1);
+
+    var containers = await ContainerIdsAsync(rows, ct);
+    var devices = rows
+      .Select(row => new DeviceListRow(
+        row, containers.GetValueOrDefault(row.Id, string.Empty)))
+      .ToList();
+
+    var nextToken = hasMore && rows.Count > 0
+      ? EncodeToken(rows[^1], byId)
+      : string.Empty;
+
+    return new DeviceListPage(devices, nextToken);
+  }
+
+  private async Task<Dictionary<string, string>> ContainerIdsAsync(
+    IReadOnlyList<DbDevice> devices, CancellationToken ct)
+  {
+    var cameraIds = devices
+      .Where(d => string.Equals(d.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+      .Select(d => d.Id)
+      .ToList();
+
+    if (cameraIds.Count == 0)
+      return [];
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var rows = await db.CameraSetups.AsNoTracking()
+      .Where(c => cameraIds.Contains(c.CameraId))
+      .Select(c => new { c.CameraId, c.ServerId })
+      .ToListAsync(ct);
+
+    return rows.ToDictionary(c => c.CameraId, c => c.ServerId, StringComparer.Ordinal);
+  }
+
+  private static string EncodeToken(DbDevice last, bool byId)
+  {
+    var token = byId
+      ? new ListToken(null, last.Id)
+      : new ListToken(last.Name, last.Id);
+    var json = JsonSerializer.Serialize(token);
+    return Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+  }
+
+  private static ListToken? DecodeToken(string token)
+  {
+    if (string.IsNullOrEmpty(token))
+      return null;
+
+    try
+    {
+      var json = Encoding.UTF8.GetString(Convert.FromBase64String(token));
+      var parsed = JsonSerializer.Deserialize<ListToken>(json);
+      return parsed is { Id: not null } && Guid.TryParse(parsed.Id, out _) ? parsed : null;
+    }
+    catch (FormatException)
+    {
+      return null;
+    }
+    catch (JsonException)
+    {
+      return null;
+    }
+  }
+}
+
+public sealed record DeviceListRow(DbDevice Device, string ContainerId);
+
+public sealed record DeviceListPage(IReadOnlyList<DeviceListRow> Rows, string NextPageToken);
+
+public static class DeviceKinds
+{
+  public const string Camera = "camera";
+  public const string Onvif = "onvif";
+}

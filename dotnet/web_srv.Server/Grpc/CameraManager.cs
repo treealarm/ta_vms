@@ -60,20 +60,57 @@ public class CameraManager : ICameraManager
 
   public async Task<bool> Add(CameraSetupDto dto, CancellationToken ct = default)
   {
-    var response = await _cfgClient.SetupCameraAsync(ToSetupProto(dto), CfgOptions(ct));
-    return response.Success;
+    var existing = await Get(dto.CameraId, ct);
+    if (existing is not null)
+      return await SetSetup(dto, ct);
+
+    var response = await _cfgClient.CreateDeviceAsync(new CreateDeviceRequest
+    {
+      Id = dto.CameraId,
+      Kind = "camera",
+      Integration = "onvif",
+      Name = dto.Name,
+      Enabled = dto.Enabled,
+      Camera = ToSetupProto(dto),
+    }, CfgOptions(ct));
+    return response.Device is not null;
   }
 
   public async Task<bool> Remove(string id, CancellationToken ct = default)
   {
-    var response = await _cfgClient.RemoveCameraAsync(new SourceRequest { SourceId = id }, CfgOptions(ct));
+    var response = await _cfgClient.DeleteDeviceAsync(
+      new DeleteDeviceRequest { Id = id }, CfgOptions(ct));
     return response.Success;
   }
 
   public async Task<List<CameraSetupDto>> List(CancellationToken ct = default)
   {
-    var response = await _cfgClient.ListCamerasAsync(new ListCamerasRequest(), CfgOptions(ct));
-    return response.Cameras.Select(ToDto).ToList();
+    var cameras = new List<CameraSetupDto>();
+    var token = string.Empty;
+
+    do
+    {
+      var page = await _cfgClient.ListDevicesAsync(new ListDevicesRequest
+      {
+        Kind = "camera",
+        OrderBy = "name",
+        PageSize = 500,
+        PageToken = token,
+      }, CfgOptions(ct));
+
+      foreach (var summary in page.Devices)
+      {
+        var device = await _cfgClient.GetDeviceAsync(
+          new GetDeviceRequest { Id = summary.Id }, CfgOptions(ct));
+        if (device.Found && device.Device?.Camera is not null)
+          cameras.Add(ToDto(device.Device.Camera, device.Device.Summary));
+      }
+
+      token = page.NextPageToken;
+    }
+    while (!string.IsNullOrEmpty(token));
+
+    return cameras;
   }
 
   public async Task<HashSet<string>> AnalyticsEnabledCameraIds(CancellationToken ct = default) =>
@@ -90,19 +127,28 @@ public class CameraManager : ICameraManager
 
   public async Task<bool> SetSetup(CameraSetupDto dto, CancellationToken ct = default)
   {
-    var response = await _cfgClient.SetupCameraAsync(ToSetupProto(dto), CfgOptions(ct));
-    return response.Success;
+    var response = await _cfgClient.UpdateDeviceAsync(new UpdateDeviceRequest
+    {
+      Id = dto.CameraId,
+      Name = dto.Name,
+      Enabled = dto.Enabled,
+      Camera = ToSetupProto(dto),
+    }, CfgOptions(ct));
+    return response.Device is not null;
   }
 
   public async Task<CameraSetupDto?> Get(string id, CancellationToken ct = default)
   {
-    var response = await _cfgClient.GetCameraAsync(new SourceRequest { SourceId = id }, CfgOptions(ct));
-    return response.Found ? ToDto(response.Setup) : null;
+    var response = await _cfgClient.GetDeviceAsync(
+      new GetDeviceRequest { Id = id }, CfgOptions(ct));
+    return response.Found && response.Device?.Camera is not null
+      ? ToDto(response.Device.Camera, response.Device.Summary)
+      : null;
   }
 
   public static CameraSetupDto Normalize(CameraSetupDto dto) => dto;
 
-  private static CameraSetupDto ToDto(CameraSetup setup)
+  private static CameraSetupDto ToDto(CameraSetup setup, DeviceSummary summary)
   {
     var streams = setup.Streams
       .Select(s => new CameraStreamDto
@@ -152,8 +198,8 @@ public class CameraManager : ICameraManager
 
     return new CameraSetupDto
     {
-      CameraId         = setup.CameraId,
-      Name             = setup.Name,
+      CameraId         = summary.Id,
+      Name             = summary.Name,
       EdgeBackfillStream = setup.EdgeBackfillStream,
       RoiTranscode       = setup.RoiTranscode,
       RoiDelayHours      = setup.RoiDelayHours,
@@ -176,7 +222,7 @@ public class CameraManager : ICameraManager
       OnvifEventsEnabled  = setup.OnvifEventsEnabled,
       HasOnvifFilters     = setup.HasOnvifFilters,
       OnvifManaged        = setup.OnvifManaged,
-      Disabled            = setup.HasDisabled && setup.Disabled ? true : null,
+      Enabled             = summary.Enabled,
       ScheduleIds         = setup.ScheduleIds.ToList(),
       ScheduleActive      = setup.ScheduleActive,
     };
@@ -297,7 +343,6 @@ public class CameraManager : ICameraManager
       OnvifConn        = dto.OnvifConn == null ? null : new OnvifConnection { Ip = dto.OnvifConn.ip, Port = dto.OnvifConn.port, Xaddr = dto.OnvifConn.xaddr ?? string.Empty },
       MediaMtxServerId   = dto.MediaMtxServerId ?? string.Empty,
       OnvifEventsEnabled = dto.OnvifEventsEnabled,
-      Disabled           = dto.Disabled == true,
     };
 
     // Absent in the request means "no opinion": a new camera takes the column's default, an

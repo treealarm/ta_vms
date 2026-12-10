@@ -28,21 +28,20 @@ public sealed class CameraConnCache(CfgService.CfgServiceClient cfgClient) : ICa
     if (_cache.TryGetValue(cameraId, out var cached))
       return cached;
 
-    GetCameraResponse resp;
+    CameraDevice? device;
     try
     {
-      resp = await cfgClient.GetCameraAsync(
-        new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
+      device = await CameraDevices.GetAsync(cfgClient, cameraId, ct);
     }
     catch
     {
       return null;
     }
 
-    if (!resp.Found || resp.Setup is null)
+    if (device is null)
       return null;
 
-    var setup = resp.Setup;
+    var setup = device.Setup;
 
     CameraConnInfo? conn = null;
     if (setup.OnvifConn != null

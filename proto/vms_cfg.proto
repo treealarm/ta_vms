@@ -2,11 +2,11 @@ syntax = "proto3";
 
 import "google/protobuf/timestamp.proto";
 import "google/protobuf/empty.proto";
+import "google/protobuf/struct.proto";
 
 package vms.cfg;
 
 service CfgService {
-  rpc ListCameras(ListCamerasRequest) returns (ListCamerasResponse);
   rpc ListMediaServers(ListMediaServersRequest) returns (ListMediaServersResponse);
   // The deployment's nodes, kept here rather than in MEDIA_SERVER_PAIRS, so that a node joins and
   // leaves without the core restarting. A machine that is to become a node asks the core's web for
@@ -21,9 +21,6 @@ service CfgService {
   // FAILED_PRECONDITION when this is not the core of a deployment over several machines.
   rpc EnrollNode(EnrollNodeRequest) returns (EnrollNodeResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (OperationStatus);
-  rpc SetupCamera(CameraSetup) returns (OperationStatus);
-  rpc RemoveCamera(SourceRequest) returns (OperationStatus);
-  rpc GetCamera(SourceRequest) returns (GetCameraResponse);
   rpc ListRecordingProfiles(ListRecordingProfilesRequest) returns (ListRecordingProfilesResponse);
   rpc UpsertRecordingProfile(RecordingProfile) returns (OperationStatus);
   rpc RemoveRecordingProfile(RecordingProfileRequest) returns (OperationStatus);
@@ -145,6 +142,15 @@ service CfgService {
   rpc ListDeviceKinds(ListDeviceKindsRequest) returns (ListDeviceKindsResponse);
   // Admin -> Integrations. No app_id here either.
   rpc ListIntegrations(ListIntegrationsRequest) returns (ListIntegrationsResponse);
+
+  // Device registry: identity, lifecycle and typed/manifest-driven configuration. The list carries
+  // summaries only; the full configuration comes from GetDevice.
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+  rpc GetDevice(GetDeviceRequest) returns (GetDeviceResponse);
+  rpc CreateDevice(CreateDeviceRequest) returns (CreateDeviceResponse);
+  rpc UpdateDevice(UpdateDeviceRequest) returns (UpdateDeviceResponse);
+  rpc SetDeviceEnabled(SetDeviceEnabledRequest) returns (OperationStatus);
+  rpc DeleteDevice(DeleteDeviceRequest) returns (OperationStatus);
 
 }
 
@@ -269,7 +275,6 @@ message CameraSetup {
   bool onvif_events_enabled = 11;
   bool has_onvif_filters    = 12;
   bool onvif_managed        = 13;
-  optional bool disabled    = 14;
   int32 onvif_poll_timeout_seconds = 15;
   int32 onvif_message_limit        = 16;
   string name = 17;
@@ -437,11 +442,6 @@ message SetCameraSchedulesRequest {
   repeated string schedule_ids = 2;
 }
 
-message GetCameraResponse {
-  CameraSetup setup = 1;
-  bool found = 2;
-}
-
 message MediaServerNode {
   string server_id = 1;
   string status    = 2;
@@ -514,14 +514,6 @@ message EnrollNodeResponse {
 
 message RemoveNodeRequest {
   string server_id = 1;
-}
-
-message ListCamerasRequest {
-  string server_id = 1;
-}
-
-message ListCamerasResponse {
-  repeated CameraSetup cameras = 1;
 }
 
 message OperationStatus {
@@ -1316,4 +1308,103 @@ message CommandDescriptor {
   bool   idempotent = 3;
   repeated DeviceFieldDescriptor params = 4;
   uint32 timeout_seconds = 5;   // 0 means the Core constant
+}
+
+// ── Device registry (D1) ────────────────────────────────────────────────────────────────────────
+//
+// A device is identified by id, kind and integration. The summary is what lists return; its name
+// and enabled flag are authoritative, and the typed or manifest-driven configuration is a separate
+// read. container_id is the opaque deployment container a device belongs to — today the camera's
+// server_id — and is empty for a manifest-driven device at the root.
+message DeviceSummary {
+  string id = 1;
+  string kind = 2;
+  string integration = 3;
+  string name = 4;
+  bool   enabled = 5;
+  string generation = 6;
+  uint64 config_revision = 7;
+  google.protobuf.Timestamp created_at = 8;
+  string container_id = 9;
+}
+
+message Device {
+  DeviceSummary summary = 1;
+  oneof config {
+    CameraSetup camera = 2;      // the only core-owned kind
+    GenericConfig generic = 3;   // every manifest-driven kind
+  }
+}
+
+message GenericConfig {
+  google.protobuf.Struct fields = 1;
+}
+
+message ListDevicesRequest {
+  string kind = 1;
+  string integration = 2;
+  int32  page_size = 3;        // 0 means 100, at most 500
+  string page_token = 4;       // keyset over (name, id), or over id when order_by = id
+  string container_id = 5;     // empty means any
+  string order_by = 6;         // name (default, UI) | id (stable full traversal)
+}
+
+message ListDevicesResponse {
+  repeated DeviceSummary devices = 1;
+  string next_page_token = 2;
+}
+
+message GetDeviceRequest {
+  string id = 1;
+}
+
+message GetDeviceResponse {
+  bool   found = 1;
+  Device device = 2;
+}
+
+message CreateDeviceRequest {
+  // Empty for a server or uuid5 identity; the client's UUID for a caller identity (camera).
+  string id = 1;
+  string kind = 2;
+  string integration = 3;
+  string name = 4;
+  optional bool enabled = 5;   // absent means true
+  oneof config {
+    CameraSetup camera = 6;
+    GenericConfig generic = 7;
+  }
+  // Internal assignment to an integration instance. Never filled by web_srv from browser input.
+  optional string instance_app_id = 8;
+}
+
+message CreateDeviceResponse {
+  Device device = 1;
+}
+
+message UpdateDeviceRequest {
+  string id = 1;
+  optional string name = 2;
+  optional bool enabled = 3;
+  oneof config {
+    CameraSetup camera = 4;
+    GenericConfig generic = 5;
+  }
+  // Explicit assignment; absent means unchanged. An empty value is invalid: use the clear flag.
+  optional string instance_app_id = 6;
+  // Explicitly clears the assignment (instance_app_id becomes NULL). Both set is invalid.
+  bool clear_instance_assignment = 7;
+}
+
+message UpdateDeviceResponse {
+  Device device = 1;
+}
+
+message SetDeviceEnabledRequest {
+  string id = 1;
+  bool   enabled = 2;
+}
+
+message DeleteDeviceRequest {
+  string id = 1;
 }

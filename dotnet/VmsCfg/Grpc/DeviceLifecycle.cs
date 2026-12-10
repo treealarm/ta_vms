@@ -1,0 +1,494 @@
+using System.Text.Json.Nodes;
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Vms.Cfg;
+using VmsIntegration.Manifest;
+
+namespace VmsCfg;
+
+// One write's draft: the summary fields, the typed or generic configuration already normalised,
+// and the assignment decision. The dispatcher owns identity, the assignment lock and the events;
+// a handler owns the kind-specific rows.
+public sealed record DeviceDraft(
+  string Id,
+  string Kind,
+  string Integration,
+  string Name,
+  bool Enabled,
+  bool HasConfig,
+  CameraSetup? Camera,
+  GenericConfig? Generic,
+  JsonObject NormalizedConfig,
+  string? InstanceAppId);
+
+// A kind's lifecycle. Camera and manifest-driven devices differ in where the detail lives and in
+// their side effects, not in the contract the RPCs expose. AfterCommit runs once the dispatcher's
+// transaction has committed: the default storage and the runtime signal must not be sent from an
+// uncommitted write.
+public sealed record DeviceWriteResult(
+  Device Device,
+  Func<CancellationToken, Task>? AfterCommit);
+
+public interface IDeviceLifecycleHandler
+{
+  bool Handles(DeviceKindDescriptor descriptor);
+
+  Task<DeviceWriteResult> CreateAsync(
+    VmsCfgDbContext db, DeviceDraft draft, DeviceKindDescriptor descriptor, CancellationToken ct);
+
+  Task<DeviceWriteResult> UpdateAsync(
+    VmsCfgDbContext db, DeviceDraft draft, DeviceKindDescriptor descriptor, CancellationToken ct);
+
+  Task<Device> LoadAsync(
+    DbDevice row, DeviceKindDescriptor descriptor, string containerId, CancellationToken ct);
+
+  Task<DeviceWriteResult> SetEnabledAsync(
+    VmsCfgDbContext db, DbDevice row, bool enabled, CancellationToken ct);
+
+  Task<DeviceWriteResult> DeleteAsync(
+    VmsCfgDbContext db, DbDevice row, CancellationToken ct);
+}
+
+// The device registry's public surface, in front of the handlers. The RPCs delegate here; the
+// dispatcher is the one place that resolves a kind, takes the assignment lock, writes the summary
+// and announces the result.
+public sealed class DeviceLifecycleService(
+  DeviceRegistryStorage storage,
+  IDbContextFactory<VmsCfgDbContext> dbFactory,
+  IntegrationRegistry integrations,
+  IEnumerable<IDeviceLifecycleHandler> handlers,
+  IDeviceConfigNotifier notifier,
+  ILogger<DeviceLifecycleService> logger)
+{
+  private const string AssignmentLock =
+    "device_assignment";
+
+  public async Task<ListDevicesResponse> ListAsync(
+    ListDevicesRequest request, CancellationToken ct)
+  {
+    var page = await storage.ListAsync(
+      request.Kind,
+      request.Integration,
+      request.ContainerId,
+      string.IsNullOrEmpty(request.OrderBy) ? "name" : request.OrderBy,
+      request.PageSize,
+      request.PageToken,
+      ct);
+
+    var response = new ListDevicesResponse { NextPageToken = page.NextPageToken };
+    response.Devices.AddRange(page.Rows.Select(row => ToSummary(row.Device, row.ContainerId)));
+    return response;
+  }
+
+  public async Task<GetDeviceResponse> GetAsync(string id, CancellationToken ct)
+  {
+    var row = await storage.GetAsync(id, ct);
+    if (row is null)
+      return new GetDeviceResponse { Found = false };
+
+    var kind = await KindAsync(row.Kind, row.Integration, ct);
+    var handler = Handler(kind.Descriptor);
+    var containerId = await ContainerIdAsync(row, ct);
+    var device = await handler.LoadAsync(row, kind.Descriptor, containerId, ct);
+    return new GetDeviceResponse { Found = true, Device = device };
+  }
+
+  public async Task<CreateDeviceResponse> CreateAsync(
+    CreateDeviceRequest request, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(request.Kind) || string.IsNullOrWhiteSpace(request.Integration))
+      throw InvalidArgument("kind and integration are required");
+
+    var kind = await integrations.GetKindAsync(request.Kind, request.Integration, ct)
+      ?? throw InvalidArgument(
+        $"kind '{request.Kind}' of integration '{request.Integration}' is not registered");
+
+    var descriptor = kind.Descriptor;
+    var generic = NormalizeConfig(
+      descriptor,
+      hasConfig: request.ConfigCase != CreateDeviceRequest.ConfigOneofCase.None,
+      genericProvided: request.ConfigCase == CreateDeviceRequest.ConfigOneofCase.Generic,
+      request.Generic,
+      kind.Kind);
+    var (id, identityError) = Identity(kind.Kind, request.Id, generic);
+    if (id is null)
+      throw InvalidArgument(identityError);
+
+    var draft = new DeviceDraft(
+      id,
+      descriptor.Kind,
+      descriptor.Integration,
+      request.Name ?? string.Empty,
+      request.HasEnabled ? request.Enabled : true,
+      request.ConfigCase != CreateDeviceRequest.ConfigOneofCase.None,
+      request.ConfigCase == CreateDeviceRequest.ConfigOneofCase.Camera ? request.Camera : null,
+      request.ConfigCase == CreateDeviceRequest.ConfigOneofCase.Generic ? request.Generic : null,
+      generic,
+      request.HasInstanceAppId ? request.InstanceAppId : null);
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    await AcquireAssignmentLockAsync(db, descriptor.Integration, ct);
+
+    if (await db.Devices.AnyAsync(d => d.Id == id, ct))
+      throw new RpcException(new Status(StatusCode.AlreadyExists, $"device '{id}' already exists"));
+
+    draft = draft with
+    {
+      InstanceAppId = await ResolveCreateAssignmentAsync(db, draft, descriptor, ct),
+    };
+
+    var handler = Handler(descriptor);
+    var result = await handler.CreateAsync(db, draft, descriptor, ct);
+    await tx.CommitAsync(ct);
+    await AfterCommitAsync(result, ct);
+    await NotifyAsync(result.Device, descriptor, ct);
+    return new CreateDeviceResponse { Device = result.Device };
+  }
+
+  public async Task<UpdateDeviceResponse> UpdateAsync(
+    UpdateDeviceRequest request, CancellationToken ct)
+  {
+    var row = await storage.GetAsync(request.Id, ct)
+      ?? throw NotFound(request.Id);
+    var kind = await KindAsync(row.Kind, row.Integration, ct);
+    var descriptor = kind.Descriptor;
+    var handler = Handler(descriptor);
+
+    var generic = NormalizeConfig(
+      descriptor,
+      hasConfig: request.ConfigCase != UpdateDeviceRequest.ConfigOneofCase.None,
+      genericProvided: request.ConfigCase == UpdateDeviceRequest.ConfigOneofCase.Generic,
+      request.Generic,
+      kind.Kind);
+
+    if (string.Equals(kind.Kind.Identity.Rule, "uuid5", StringComparison.Ordinal))
+    {
+      var identity = Identity(kind.Kind, null, generic);
+      if (identity.Id is null)
+        throw InvalidArgument(identity.Error);
+      if (!string.Equals(identity.Id, row.Id, StringComparison.Ordinal))
+        throw InvalidArgument("an identity field cannot change on update");
+    }
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    await AcquireAssignmentLockAsync(db, descriptor.Integration, ct);
+
+    var current = await storage.GetForUpdateAsync(db, request.Id, ct)
+      ?? throw NotFound(request.Id);
+
+    var draft = new DeviceDraft(
+      current.Id,
+      descriptor.Kind,
+      descriptor.Integration,
+      request.HasName ? request.Name : current.Name,
+      request.HasEnabled ? request.Enabled : current.Enabled,
+      request.ConfigCase != UpdateDeviceRequest.ConfigOneofCase.None,
+      request.ConfigCase == UpdateDeviceRequest.ConfigOneofCase.Camera ? request.Camera : null,
+      request.ConfigCase == UpdateDeviceRequest.ConfigOneofCase.Generic ? request.Generic : null,
+      generic,
+      await ResolveUpdateAssignmentAsync(db, current, request, descriptor, ct));
+
+    var device = await handler.UpdateAsync(db, draft, descriptor, ct);
+    await tx.CommitAsync(ct);
+    await AfterCommitAsync(device, ct);
+    await NotifyAsync(device.Device, descriptor, ct);
+    return new UpdateDeviceResponse { Device = device.Device };
+  }
+
+  public async Task<OperationStatus> SetEnabledAsync(
+    string id, bool enabled, CancellationToken ct)
+  {
+    var row = await storage.GetAsync(id, ct) ?? throw NotFound(id);
+    var kind = await KindAsync(row.Kind, row.Integration, ct);
+    var handler = Handler(kind.Descriptor);
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
+    var result = await handler.SetEnabledAsync(db, current, enabled, ct);
+    await tx.CommitAsync(ct);
+    await AfterCommitAsync(result, ct);
+    await NotifyAsync(result.Device, kind.Descriptor, ct);
+    return new OperationStatus { Success = true };
+  }
+
+  public async Task<OperationStatus> DeleteAsync(string id, CancellationToken ct)
+  {
+    var row = await storage.GetAsync(id, ct) ?? throw NotFound(id);
+    var kind = await KindAsync(row.Kind, row.Integration, ct);
+    var handler = Handler(kind.Descriptor);
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
+    var result = await handler.DeleteAsync(db, current, ct);
+    await tx.CommitAsync(ct);
+    await AfterCommitAsync(result, ct);
+    await NotifyAsync(result.Device, kind.Descriptor, ct);
+    return new OperationStatus { Success = true };
+  }
+
+  // The write is already committed. A notification failure — the real notifier swallows its own,
+  // but a test double or a future implementation may not — must not turn a saved device into an
+  // error: the version key and the periodic resync are what recover a missed signal.
+  private async Task NotifyAsync(
+    Device device, DeviceKindDescriptor descriptor, CancellationToken ct)
+  {
+    try
+    {
+      var containerId = device.Summary?.ContainerId ?? string.Empty;
+      await notifier.NotifyAsync(
+        descriptor.Kind, descriptor.Integration,
+        device.Summary is null ? [] : [device.Summary.Id],
+        containerId.Length == 0 ? [] : [containerId],
+        ct);
+    }
+    catch (Exception ex)
+    {
+      logger.LogWarning(
+        ex, "Announcing device '{DeviceId}' failed; resync will be the backstop",
+        device.Summary?.Id);
+    }
+  }
+
+  private async Task AfterCommitAsync(DeviceWriteResult result, CancellationToken ct)
+  {
+    if (result.AfterCommit is null)
+      return;
+
+    try
+    {
+      await result.AfterCommit(ct);
+    }
+    catch (Exception ex)
+    {
+      // The configuration is committed; the next resync or an operator can repair the side effect.
+      logger.LogWarning(ex, "Post-commit work for device '{DeviceId}' failed", result.Device.Summary?.Id);
+    }
+  }
+
+  private async Task<(ManifestKind Kind, DeviceKindDescriptor Descriptor)> KindAsync(
+    string kind, string integration, CancellationToken ct)
+  {
+    return await integrations.GetKindAsync(kind, integration, ct)
+      ?? throw InvalidArgument(
+        $"kind '{kind}' of integration '{integration}' is no longer registered");
+  }
+
+  private IDeviceLifecycleHandler Handler(DeviceKindDescriptor descriptor) =>
+    handlers.FirstOrDefault(h => h.Handles(descriptor))
+    ?? throw InvalidArgument(
+      $"kind '{descriptor.Kind}' of integration '{descriptor.Integration}' has no handler");
+
+  private static JsonObject NormalizeConfig(
+    DeviceKindDescriptor descriptor,
+    bool hasConfig,
+    bool genericProvided,
+    GenericConfig? generic,
+    ManifestKind kind)
+  {
+    if (!hasConfig)
+      return new JsonObject();
+
+    if (string.Equals(descriptor.ConfigStorage, "typed", StringComparison.Ordinal))
+    {
+      if (genericProvided)
+        throw InvalidArgument($"kind '{descriptor.Kind}' requires a camera configuration");
+      return new JsonObject();
+    }
+
+    if (!genericProvided)
+      throw InvalidArgument($"kind '{descriptor.Kind}' requires a generic configuration");
+
+    var input = ProtoJson.ToJsonObject(generic?.Fields);
+    if (!DeviceConfigValidator.TryNormalize(kind, input, out var normalized, out var errors))
+    {
+      var first = errors[0];
+      throw InvalidArgument($"{first.Path}: {first.Message}");
+    }
+
+    return normalized;
+  }
+
+  private static (string? Id, string Error) Identity(
+    ManifestKind kind, string? requestedId, JsonObject config)
+  {
+    if (!DeviceIdentity.TryResolve(kind.Identity, requestedId, config, out var id, out var error))
+      return (null, error);
+    return (id, string.Empty);
+  }
+
+  private async Task<string?> ResolveCreateAssignmentAsync(
+    VmsCfgDbContext db,
+    DeviceDraft draft,
+    DeviceKindDescriptor descriptor,
+    CancellationToken ct)
+  {
+    if (!string.IsNullOrEmpty(draft.InstanceAppId))
+    {
+      await RequireInstanceAsync(db, descriptor.Integration, draft.InstanceAppId, ct);
+      return draft.InstanceAppId;
+    }
+
+    if (string.Equals(descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+      return await CameraAssignmentAsync(db, descriptor.Integration, draft.Camera?.ServerId, ct);
+
+    var appIds = await InstanceAppIdsAsync(db, descriptor.Integration, ct);
+    return appIds.Count switch
+    {
+      0 => null,
+      1 => appIds[0],
+      _ => throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        $"integration '{descriptor.Integration}' has {appIds.Count} instances; " +
+        "the assignment must be explicit")),
+    };
+  }
+
+  private async Task<string?> ResolveUpdateAssignmentAsync(
+    VmsCfgDbContext db,
+    DbDevice current,
+    UpdateDeviceRequest request,
+    DeviceKindDescriptor descriptor,
+    CancellationToken ct)
+  {
+    if (request.ClearInstanceAssignment)
+    {
+      if (request.HasInstanceAppId)
+        throw InvalidArgument("instance_app_id and clear_instance_assignment cannot both be set");
+      return null;
+    }
+
+    if (request.HasInstanceAppId)
+    {
+      if (string.IsNullOrEmpty(request.InstanceAppId))
+        throw InvalidArgument("instance_app_id must not be empty; use clear_instance_assignment");
+      await RequireInstanceAsync(db, descriptor.Integration, request.InstanceAppId, ct);
+      return request.InstanceAppId;
+    }
+
+    if (string.Equals(descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+    {
+      var oldServer = await CameraServerAsync(db, current.Id, ct);
+      var newServer = request.ConfigCase == UpdateDeviceRequest.ConfigOneofCase.Camera
+        ? request.Camera?.ServerId
+        : oldServer;
+
+      if (!string.Equals(oldServer, newServer, StringComparison.Ordinal))
+        return await CameraAssignmentAsync(db, descriptor.Integration, newServer, ct);
+    }
+
+    if (!string.IsNullOrEmpty(current.InstanceAppId)
+        && await InstanceExistsAsync(db, descriptor.Integration, current.InstanceAppId, ct))
+      return current.InstanceAppId;
+
+    var appIds = await InstanceAppIdsAsync(db, descriptor.Integration, ct);
+    return appIds.Count == 1 ? appIds[0] : current.InstanceAppId;
+  }
+
+  private static async Task<string?> CameraAssignmentAsync(
+    VmsCfgDbContext db,
+    string integration,
+    string? serverId,
+    CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(serverId)
+        || !string.Equals(integration, DeviceKinds.Onvif, StringComparison.Ordinal))
+      return null;
+
+    var onvifId = await db.MediaServerNodes.AsNoTracking()
+      .Where(n => n.ServerId == serverId)
+      .Select(n => n.OnvifId)
+      .FirstOrDefaultAsync(ct);
+
+    if (string.IsNullOrEmpty(onvifId)
+        || !await InstanceExistsAsync(db, integration, onvifId, ct))
+      return null;
+
+    return onvifId;
+  }
+
+  private static async Task<bool> InstanceExistsAsync(
+    VmsCfgDbContext db, string integration, string appId, CancellationToken ct) =>
+    await db.IntegrationInstances.AsNoTracking()
+      .AnyAsync(i => i.IntegrationId == integration && i.AppId == appId, ct);
+
+  private static async Task RequireInstanceAsync(
+    VmsCfgDbContext db, string integration, string appId, CancellationToken ct)
+  {
+    if (!await InstanceExistsAsync(db, integration, appId, ct))
+      throw new RpcException(new Status(
+        StatusCode.NotFound,
+        $"integration instance '{integration}/{appId}' is not registered"));
+  }
+
+  private static async Task<List<string>> InstanceAppIdsAsync(
+    VmsCfgDbContext db, string integration, CancellationToken ct) =>
+    await db.IntegrationInstances.AsNoTracking()
+      .Where(i => i.IntegrationId == integration)
+      .Select(i => i.AppId)
+      .ToListAsync(ct);
+
+  private static async Task<string> CameraServerAsync(
+    VmsCfgDbContext db, string cameraId, CancellationToken ct) =>
+    await db.CameraSetups.AsNoTracking()
+      .Where(c => c.CameraId == cameraId)
+      .Select(c => c.ServerId)
+      .FirstOrDefaultAsync(ct) ?? string.Empty;
+
+  private async Task<string> ContainerIdAsync(DbDevice row, CancellationToken ct)
+  {
+    if (!string.Equals(row.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+      return string.Empty;
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    return await CameraServerAsync(db, row.Id, ct);
+  }
+
+  private static async Task AcquireAssignmentLockAsync(
+    VmsCfgDbContext db, string integration, CancellationToken ct)
+  {
+    await db.Database.ExecuteSqlInterpolatedAsync($"""
+      SELECT pg_advisory_xact_lock(hashtext({AssignmentLock}), hashtext({integration}));
+      """, ct);
+  }
+
+  internal static DeviceSummary ToSummary(DbDevice row, string containerId) => new()
+  {
+    Id = row.Id,
+    Kind = row.Kind,
+    Integration = row.Integration,
+    Name = row.Name,
+    Enabled = row.Enabled,
+    Generation = row.Generation.ToString(),
+    ConfigRevision = (ulong)row.ConfigRevision,
+    CreatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc)),
+    ContainerId = containerId,
+  };
+
+  private static RpcException InvalidArgument(string message) =>
+    new(new Status(StatusCode.InvalidArgument, message));
+
+  private static RpcException NotFound(string id) =>
+    new(new Status(StatusCode.NotFound, $"device '{id}' is not known"));
+}
+
+internal static class ProtoJson
+{
+  public static JsonObject ToJsonObject(Struct? fields)
+  {
+    if (fields is null)
+      return new JsonObject();
+
+    return JsonNode.Parse(JsonFormatter.Default.Format(fields)) as JsonObject
+      ?? new JsonObject();
+  }
+
+  public static Struct ToStruct(JsonObject fields) =>
+    JsonParser.Default.Parse<Struct>(fields.ToJsonString());
+}

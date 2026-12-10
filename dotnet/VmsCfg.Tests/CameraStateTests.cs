@@ -45,12 +45,7 @@ public class CameraStatePostgresTests
       NullLogger<CameraStorage>.Instance);
 
     var cameraId = Guid.NewGuid().ToString();
-    await using (var command = source.CreateCommand(
-      "INSERT INTO camera_setup (camera_id, server_id, name) VALUES ($1::uuid, 'srv1', 'Hall');"))
-    {
-      command.Parameters.AddWithValue(cameraId);
-      await command.ExecuteNonQueryAsync();
-    }
+    await CameraFixtures.InsertCameraAsync(source, cameraId, "srv1", "Hall");
 
     return (source, storage, cameraId);
   }

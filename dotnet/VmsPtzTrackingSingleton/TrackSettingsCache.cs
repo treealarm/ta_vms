@@ -50,8 +50,8 @@ public sealed class TrackSettingsCache : ITrackSettingsSource
   private static async Task<CameraSetup?> LoadAsync(
     CfgService.CfgServiceClient cfg, string cameraId, CancellationToken ct)
   {
-    var response = await cfg.GetCameraAsync(
-      new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
-    return response.Found ? response.Setup : null;
+    var response = await cfg.GetDeviceAsync(
+      new GetDeviceRequest { Id = cameraId }, cancellationToken: ct);
+    return response.Found ? response.Device?.Camera : null;
   }
 }
