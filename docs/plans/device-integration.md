@@ -210,7 +210,7 @@ CREATE INDEX idx_device_integration ON device (integration, id);
 - `updated_at` нет: «что изменилось» отвечает `config_revision`, «когда создано» — `created_at`.
 - `generation` и `config_revision` — те же два факта, что в BACnet-плане: поколение отличает
   удалённое и созданное заново устройство, ревизия — результат опроса, начатого до правки.
-- Миграция `0001_device.sql` заводит камеры из `camera_setup` (`id = camera_id`,
+- Миграция `0002_device.sql` заводит камеры из `camera_setup` (`id = camera_id`,
   `kind='camera'`, `integration='onvif'`, `enabled = NOT COALESCE(disabled,false)`,
   `generation = gen_random_uuid()`), затем `camera_setup.camera_id` получает FK на `device(id)`,
   а `camera_setup.disabled` удаляется в той же миграции. Зеркала и переходного периода нет:
@@ -892,6 +892,14 @@ health.
 Не переносится и не унифицируется: ONVIF-протокол, видеопотоки, архивы, PTZ, аналитика, ROI.
 ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, карта — в VmsMap.
 
+**Границы вех.** D1 — пункты 1, 2 и переключение согласованных потребителей (VmsFs, VmsOnvif,
+VmsMap, кэши web_srv) на `device-config-changed`; D2 — пункт 3, универсальный путь VmsMap.
+Пункт 4 не расширяется на video_srv/VmsPtzTrackingSingleton/VmsAnalyticsSingleton/VmsUtils: они
+остаются на `server-config-changed` (включая runtime и расписание) и перечислены в
+`docs/future_plans/35-camera-config-event-consumers.md`. `server-config-changed` сохраняется для
+серверов, MediaMTX и этих четырёх потребителей, а не становится вторым способом конфигурирования
+новых видов. Полная детализация — [`device-integration-d1-d2.md`](device-integration-d1-d2.md).
+
 ## BACnet как второй вид (D3)
 
 Сохраняются решения среза: `part_kind='zone'` (`part_token` = instance `lsz`), `ApplyPanelAsync` —
@@ -972,12 +980,15 @@ extensions, команды, размещение), heartbeat обновляет 
 
 ### D1. Реестр и контракт конфигурации в VmsCfg
 
-Миграция `0001_device.sql` с заводом камер, `DeviceRegistryStorage`, `device_config`,
-`IDeviceLifecycleHandler` и `ManifestDeviceLifecycleHandler`, переименование существующего
-`DeviceStorage` в `CameraDeviceSettingsStorage`, proto `Device`/`DeviceSummary`/`GenericConfig`/
-`ListDeviceKinds`, RPC, нормализация, структурная валидация manifest-driven конфигурации,
-`DeviceConfigNotifier` с `device-config-changed` и версионным ключом. Камера проходит через реестр;
-камерные RPC заменяются общим контрактом, их потребители переключаются в этой же вехе.
+> Детальный план: [device-integration-d1-d2.md](device-integration-d1-d2.md).
+
+Миграции `0002_device.sql`/`0003_device_config.sql` с заводом камер, `DeviceRegistryStorage`,
+`device_config`, `IDeviceLifecycleHandler` и `ManifestDeviceLifecycleHandler`, переименование
+существующего `DeviceStorage` в `CameraDeviceSettingsStorage`, proto `Device`/`DeviceSummary`/
+`GenericConfig`/`ListDeviceKinds`, RPC, нормализация, структурная валидация manifest-driven
+конфигурации, `DeviceConfigNotifier` с `device-config-changed` и версионным ключом. Камера
+проходит через реестр; камерные RPC заменяются общим контрактом, их потребители и согласованный
+набор подписчиков переключаются в этой же вехе.
 
 **Готово, когда:** `ListDevices(kind=camera)` отдаёт существующие камеры с тем же поведением
 (хранилище по умолчанию, инвалидация кэша, уведомление старого сервера), `GetDevice` — их
@@ -989,20 +1000,22 @@ extensions, команды, размещение), heartbeat обновляет 
 
 `IDeviceCatalog`, `DeviceConfigSubscriber`, `DeviceResyncService`, `DeviceSnapshotGate`,
 `GenericDeviceTranslator`, `CameraDeviceTranslator`, `IDeviceRemovalHandler` (общий и камерный),
-`IDevicePresenceSource` для камеры, `DeviceNodeService` без камерных методов; потребители на
-`device-config-changed`; `camera_setup.disabled` уже удалён в D1. Поведение и страница камеры не
-меняются.
+`IDevicePresenceSource` для камеры, `DeviceNodeService` без камерных методов;
+`camera_setup.disabled` уже удалён в D1, потребители уже переключены в D1. Поведение и страница
+камеры не меняются.
 
 Сначала общий путь доказывается на синтетическом виде, у которого нет ни одной строки
 специализированного кода: узел, часть, состояние, тревога, команда, удаление. Камера переводится
 после этого, не меняя поведения.
 
-**Готово, когда:** синтетическое устройство проходит путь создание → узел → состояние → команда →
-удаление без правок VmsMap; ни один сервис не читает камерную конфигурацию через
-`server-config-changed`; камерные тесты, `VmsMap.Tests` и стенд `all` зелёные; поведение камеры не
-изменилось; в общем пути VmsMap не осталось `ICameraCatalog`/`CameraChangeSubscriber`/
-`EnsureCameraAsync`, при этом камерные специализированные компоненты (геометрия, presence,
-камерный переводчик) остаются на месте.
+**Готово, когда:** синтетическое устройство проходит путь создание → узел → состояние →
+тревога → команда (через адаптер; пользовательский путь с правами — D4) → удаление без правок
+VmsMap; все потребители, включённые в объём D1/D2, читают камерную конфигурацию через
+`device-config-changed` (video_srv, VmsPtzTrackingSingleton, VmsAnalyticsSingleton и VmsUtils
+остаются на `server-config-changed` и вынесены в future_plans); камерные тесты, `VmsMap.Tests` и
+стенд `all` зелёные; поведение камеры не изменилось; в общем пути VmsMap не осталось
+`ICameraCatalog`/`CameraChangeSubscriber`/`EnsureCameraAsync`, при этом камерные
+специализированные компоненты (геометрия, presence, камерный переводчик) остаются на месте.
 
 ### D3. BACnet через контракт
 
