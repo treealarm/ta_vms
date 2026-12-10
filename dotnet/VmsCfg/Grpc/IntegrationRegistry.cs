@@ -353,7 +353,7 @@ public sealed class IntegrationRegistry(
       """, connection, transaction))
     {
       command.Parameters.AddWithValue("integration_id", BuiltinIntegrationId);
-      command.Parameters.AddWithValue("api_version", manifest.Integration.ApiVersion);
+      command.Parameters.AddWithValue("api_version", manifest!.Integration.ApiVersion);
       command.Parameters.AddWithValue("manifest", canonical);
       await command.ExecuteNonQueryAsync(ct);
     }

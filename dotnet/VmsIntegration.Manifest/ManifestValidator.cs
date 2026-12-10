@@ -214,9 +214,27 @@ public static class ManifestValidator
         {
           Add(errors, $"{path}.fields", "required", "uuid5 identity needs at least one field");
         }
-        else if (identity.Fields.Exists(string.IsNullOrEmpty))
+        else
         {
-          Add(errors, $"{path}.fields", "required", "identity field names must not be empty");
+          var seenFields = new HashSet<string>(StringComparer.Ordinal);
+          foreach (var field in identity.Fields)
+          {
+            if (string.IsNullOrEmpty(field))
+            {
+              Add(errors, $"{path}.fields", "required",
+                "identity field names must not be empty");
+            }
+            else if (!IdentifierPattern.IsMatch(field))
+            {
+              Add(errors, $"{path}.fields", "format",
+                $"identity field '{field}' must match [a-z][a-z0-9_]*");
+            }
+            else if (!seenFields.Add(field))
+            {
+              Add(errors, $"{path}.fields", "duplicate",
+                $"identity field '{field}' is declared twice");
+            }
+          }
         }
 
         break;
@@ -714,6 +732,11 @@ public static class ManifestValidator
       {
         Add(errors, $"{objectTypePath}.kind", "required", "object type kind is required");
       }
+      else if (!IdentifierPattern.IsMatch(objectType.Kind))
+      {
+        Add(errors, $"{objectTypePath}.kind", "format",
+          "object type kind must match [a-z][a-z0-9_]*");
+      }
       else if (!byKind.TryAdd(objectType.Kind, objectType))
       {
         duplicates.Add(objectType.Kind);
@@ -725,6 +748,11 @@ public static class ManifestValidator
       {
         Add(errors, $"{objectTypePath}.title_key", "required",
           "object type title_key is required");
+      }
+      else if (!TitleKeyPattern.IsMatch(objectType.TitleKey))
+      {
+        Add(errors, $"{objectTypePath}.title_key", "format",
+          "title_key must match [A-Za-z][A-Za-z0-9_.]*");
       }
     }
 
@@ -799,6 +827,11 @@ public static class ManifestValidator
       if (string.IsNullOrEmpty(command.Id))
       {
         Add(errors, $"{commandPath}.id", "required", "command id is required");
+      }
+      else if (!IdentifierPattern.IsMatch(command.Id))
+      {
+        Add(errors, $"{commandPath}.id", "format",
+          "command id must match [a-z][a-z0-9_]*");
       }
       else if (!seen.Add(command.Id))
       {

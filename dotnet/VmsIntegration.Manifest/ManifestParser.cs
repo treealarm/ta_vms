@@ -55,6 +55,17 @@ public static class ManifestParser
       return false;
     }
 
+    // System.Text.Json silently keeps the last of two equal property names. For a schema whose
+    // whole point is that a typo is refused, a repeated key is a mistake the author has to see.
+    if (TryFindDuplicateKey(json, out var duplicate))
+    {
+      errors = [new ManifestError(
+        string.Empty,
+        "duplicate_key",
+        $"property '{duplicate}' is declared twice")];
+      return false;
+    }
+
     ManifestDocument? parsed;
     try
     {
@@ -97,6 +108,61 @@ public static class ManifestParser
   // would not preserve either anyway.
   public static string ToCanonicalJson(ManifestDocument document) =>
     JsonSerializer.Serialize(document, CanonicalOptions);
+
+  // One pass over the tokens: every open object owns a set of names it has seen. Malformed JSON
+  // is left to the deserializer, which turns it into the usual invalid_json error.
+  private static bool TryFindDuplicateKey(string json, out string? duplicate)
+  {
+    duplicate = null;
+    var reader = new Utf8JsonReader(
+      Encoding.UTF8.GetBytes(json),
+      new JsonReaderOptions
+      {
+        AllowTrailingCommas = false,
+        CommentHandling = JsonCommentHandling.Disallow,
+      });
+
+    var openObjects = new Stack<HashSet<string>>();
+    try
+    {
+      while (reader.Read())
+      {
+        switch (reader.TokenType)
+        {
+          case JsonTokenType.StartObject:
+            openObjects.Push(new HashSet<string>(StringComparer.Ordinal));
+            break;
+
+          case JsonTokenType.EndObject:
+            if (openObjects.Count > 0)
+            {
+              openObjects.Pop();
+            }
+
+            break;
+
+          case JsonTokenType.PropertyName:
+            if (openObjects.Count > 0)
+            {
+              var name = reader.GetString()!;
+              if (!openObjects.Peek().Add(name))
+              {
+                duplicate = name;
+                return true;
+              }
+            }
+
+            break;
+        }
+      }
+    }
+    catch (JsonException)
+    {
+      // Reported by the deserializer instead.
+    }
+
+    return false;
+  }
 
   // Nulls are the one thing the serializer cannot default for us: an explicit `null` replaces an
   // initialiser. Filling them here keeps validation free of null checks on containers, while the

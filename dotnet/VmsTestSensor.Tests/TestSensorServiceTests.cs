@@ -88,6 +88,27 @@ public class TestSensorServiceTests
   }
 
   [Fact]
+  public async Task ConcurrentRequestsWithTheSameRequestIdExecuteOnce()
+  {
+    var service = CreateService();
+    const int callers = 8;
+
+    // Task.Run rather than a plain task list: the call itself must run on several threads for
+    // the check-execute-store sequence to race.
+    var responses = await Task.WhenAll(Enumerable.Range(1, callers).Select(index =>
+      Task.Run(() => service.ExecuteCommand(
+        ThresholdCommand("request-1", index * 10), null!))));
+
+    var first = responses.First();
+    Assert.All(responses, response => Assert.Equal(first.Result, response.Result));
+
+    var probe = await service.ProbeDevice(new ProbeDeviceRequest { Device = Device() }, null!);
+    Assert.Equal(
+      first.Result.Fields["threshold"].NumberValue,
+      probe.Device.Fields["threshold"].NumberValue);
+  }
+
+  [Fact]
   public async Task DiscoverReturnsTheDeclaredCandidateFields()
   {
     var service = CreateService();

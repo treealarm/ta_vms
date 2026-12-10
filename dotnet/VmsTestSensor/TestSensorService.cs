@@ -24,6 +24,10 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
   // first execution's answer even if its parameters differ.
   private readonly ConcurrentDictionary<(string DeviceId, string RequestId), CommandRecord>
     _commands = new();
+  // Check, execute, store and prune are one critical section, so two callers with the same
+  // request_id cannot both execute; the reference adapter must not teach a race. The work is
+  // in memory, so one gate for every device is enough.
+  private readonly object _commandsGate = new();
 
   public override Task<ValidateConfigResponse> ValidateConfig(
     ValidateConfigRequest request,
@@ -141,25 +145,29 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     ServerCallContext context)
   {
     var now = DateTime.UtcNow;
-    PruneCommands(now);
-
     var deviceId = DeviceIdOf(request.Device?.DeviceId);
     var requestId = request.RequestId;
-    if (!string.IsNullOrEmpty(requestId) &&
-        _commands.TryGetValue((deviceId, requestId), out var stored) &&
-        now - stored.At <= DeduplicationWindow)
+
+    if (string.IsNullOrEmpty(requestId))
     {
-      return Task.FromResult(stored.Response.Clone());
+      // No identity, nothing to deduplicate.
+      return Task.FromResult(Execute(request, deviceId));
     }
 
-    var response = Execute(request, deviceId);
-
-    if (!string.IsNullOrEmpty(requestId))
+    lock (_commandsGate)
     {
+      PruneCommands(now);
+
+      if (_commands.TryGetValue((deviceId, requestId), out var stored) &&
+          now - stored.At <= DeduplicationWindow)
+      {
+        return Task.FromResult(stored.Response.Clone());
+      }
+
+      var response = Execute(request, deviceId);
       _commands[(deviceId, requestId)] = new CommandRecord(now, response.Clone());
+      return Task.FromResult(response);
     }
-
-    return Task.FromResult(response);
   }
 
   public override Task<DiscoverResponse> Discover(

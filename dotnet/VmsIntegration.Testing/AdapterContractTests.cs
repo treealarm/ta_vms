@@ -134,15 +134,15 @@ public abstract class AdapterContractTests : IAsyncLifetime
   public async Task DiscoverAnswersWhenTheManifestDeclaresIt()
   {
     var manifest = await RegisteredManifestAsync();
-    var declaresDiscovery = manifest.Kinds.Any(kind =>
-      kind.Capabilities.Any(capability => capability.Id == "discovery"));
+    // The capability may be declared by any kind, not necessarily the first one.
+    var kind = manifest.Kinds.FirstOrDefault(k =>
+      k.Capabilities.Any(capability => capability.Id == "discovery"));
 
-    if (!declaresDiscovery)
+    if (kind is null)
     {
       return;
     }
 
-    var kind = manifest.Kinds[0];
     var discovered = await Adapter.Client.DiscoverAsync(new DiscoverRequest
     {
       Kind = kind.Kind,

@@ -71,6 +71,15 @@ public class IntegrationManifestValidationTests
   }
 
   [Fact]
+  public void ADuplicateJsonKeyIsRejected()
+  {
+    var json = BaseManifest.Replace("\"api_version\": 1", "\"api_version\": 1, \"api_version\": 2");
+
+    Assert.Contains(Invalid(json), e =>
+      e.Code == "duplicate_key" && e.Message.Contains("api_version"));
+  }
+
+  [Fact]
   public void AKindNameMustBeASnakeCaseIdentifier()
   {
     var manifest = Manifest();
@@ -288,6 +297,50 @@ public class IntegrationManifestValidationTests
 
     Assert.Contains(Invalid(manifest.ToJsonString()), e =>
       e.Code == "unknown_value" && e.Path == "kinds[0].object_types[0].parent");
+  }
+
+  [Fact]
+  public void ObjectTypeIdentifiersAreValidated()
+  {
+    var manifest = Manifest();
+    FirstKind(manifest)["object_types"] = JsonNode.Parse(
+      """[{ "kind": "Zone", "title_key": "bad key" }]""");
+
+    var errors = Invalid(manifest.ToJsonString());
+
+    Assert.Contains(errors, e =>
+      e.Path == "kinds[0].object_types[0].kind" && e.Code == "format");
+    Assert.Contains(errors, e =>
+      e.Path == "kinds[0].object_types[0].title_key" && e.Code == "format");
+  }
+
+  [Fact]
+  public void CommandIdentifiersAreValidated()
+  {
+    var manifest = Manifest();
+    FirstKind(manifest)["commands"] = JsonNode.Parse(
+      """[{ "id": "set threshold", "title_key": "command.setThreshold" }]""");
+
+    Assert.Contains(Invalid(manifest.ToJsonString()), e =>
+      e.Path == "kinds[0].commands[0].id" && e.Code == "format");
+  }
+
+  [Fact]
+  public void IdentityFieldsAreUniqueSnakeCaseNames()
+  {
+    var manifest = Manifest();
+    FirstKind(manifest)["identity"] = JsonNode.Parse("""
+      {
+        "rule": "uuid5",
+        "namespace": "bacnet",
+        "fields": ["device_instance", "Device Instance", "device_instance"]
+      }
+      """);
+
+    var errors = Invalid(manifest.ToJsonString());
+
+    Assert.Contains(errors, e => e.Code == "format" && e.Path.EndsWith("identity.fields"));
+    Assert.Contains(errors, e => e.Code == "duplicate" && e.Path.EndsWith("identity.fields"));
   }
 
   private static JsonObject Manifest() => JsonNode.Parse(BaseManifest)!.AsObject();
