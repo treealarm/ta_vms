@@ -106,7 +106,14 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
       leaf('analytics', 'nav.analytics', '/admin'),
     ],
   },
-  pageGroup('system', 'deployment', 'nav.deployment', '/admin'),
+  {
+    key: 'system',
+    titleKey: 'nav.groups.system',
+    items: [
+      leaf('deployment', 'nav.deployment', '/admin'),
+      leaf('integrations', 'nav.integrations', '/admin'),
+    ],
+  },
 ]
 
 /**

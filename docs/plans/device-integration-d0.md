@@ -1062,7 +1062,7 @@ dotnet/VmsTestSensor.Tests/
 - [x] `VmsIntegration.Contracts` (SDK) и `VmsIntegration.Testing`; тесты SDK.
 - [x] `VmsTestSensor` + `.Tests`; `manifest.yml`, Dockerfile, README.
 - [x] Проводка: `.env`, compose-профиль `test`, `dapr.yaml`, `launch.json`, `tasks.json`, `.sln`.
-- [ ] Admin → Integrations: контроллер, DTO, API клиента, панель, навигация, пять локалей.
+- [x] Admin → Integrations: контроллер, DTO, API клиента, панель, навигация, пять локалей.
 - [ ] Документы: ссылка из `device-integration.md` на этот файл, обновление
       `docs/README.md`, README адаптера.
 - [ ] Полная проверка и коммиты по шагам.

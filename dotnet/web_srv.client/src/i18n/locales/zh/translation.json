@@ -98,6 +98,7 @@
     "control": "控制",
     "changePassword": "修改密码",
     "deployment": "部署",
+    "integrations": "集成",
     "groups": {
       "devices": "设备",
       "space": "空间",
@@ -1807,6 +1808,28 @@
       "wallErrorTitle": "电视墙未更新",
       "wallErrorHint": "VmsCfg 无响应，因此其电视墙保持原样。请启动 VmsCfg 后重试该操作。"
     }
+  },
+  "integrations": {
+    "title": "集成",
+    "integration": "集成",
+    "versions": "构建版本",
+    "apiVersion": "API 版本",
+    "instances": "实例",
+    "lastSeen": "最后心跳",
+    "available": "可用",
+    "noConnection": "无连接",
+    "builtin": "内置",
+    "kinds": "种类",
+    "fields": "配置字段",
+    "states": "状态",
+    "commands": "命令",
+    "capabilities": "能力",
+    "extensions": "扩展",
+    "objectTypes": "对象类型",
+    "placement": "放置",
+    "empty": "尚未注册任何集成。",
+    "loadError": "无法加载集成",
+    "refresh": "刷新"
   },
   "alarms": {
     "handle": "处理报警",
