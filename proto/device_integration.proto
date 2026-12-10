@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package vms.integration;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// Implemented by an adapter. Every method is required except Discover, which is required only
+// when the manifest declares the discovery capability.
+//
+// This file deliberately does not import vms_cfg.proto: the adapter side does not depend on the
+// configuration contract, and only projects that serve or call DeviceIntegration include it.
+service DeviceIntegration {
+  rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse);
+  rpc ProbeDevice(ProbeDeviceRequest) returns (ProbeDeviceResponse);
+  rpc GetObjects(GetObjectsRequest) returns (GetObjectsResponse);
+  rpc ExecuteCommand(ExecuteCommandRequest) returns (ExecuteCommandResponse);
+  rpc Discover(DiscoverRequest) returns (DiscoverResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+message DeviceRef {
+  string device_id = 1;
+  string kind = 2;
+  string integration = 3;
+  string generation = 4;
+  uint64 config_revision = 5;
+}
+
+message ConfigError {
+  // A field path: "address" or "params.threshold".
+  string field = 1;
+  // required | type | pattern | range | enum | unknown_field
+  string code = 2;
+  // English, for the log and diagnostics.
+  string message = 3;
+}
+
+message ValidateConfigRequest {
+  DeviceRef device = 1;
+  google.protobuf.Struct config = 2;
+}
+
+message ValidateConfigResponse {
+  bool valid = 1;
+  repeated ConfigError errors = 2;
+}
+
+message ProbeDeviceRequest { DeviceRef device = 1; }
+
+message DevicePart {
+  string kind = 1;
+  string token = 2;
+  // Empty means a child of the canonical node.
+  string parent_token = 3;
+  string name = 4;
+  bool   present = 5;
+}
+
+// An on-demand poll for diagnostics and reconciliation. It does not replace the device-snapshot
+// event channel, does not materialise state on the map, and does not return the hierarchy:
+// GetObjects does that.
+message ProbeDeviceResponse {
+  bool   reachable = 1;
+  google.protobuf.Timestamp observed_at = 2;
+  repeated string features = 3;
+  // manufacturer/model/firmware, when the adapter knows them.
+  google.protobuf.Struct device = 4;
+}
+
+message GetObjectsRequest { DeviceRef device = 1; }
+
+message GetObjectsResponse {
+  repeated DevicePart parts = 1;
+  repeated string features = 2;
+}
+
+message ExecuteCommandRequest {
+  DeviceRef device = 1;
+  string command_id = 2;
+  google.protobuf.Struct params = 3;
+  // Deduplication on the adapter side, keyed by (device_id, request_id).
+  string request_id = 4;
+  // 0 means the Core constant.
+  uint32 timeout_seconds = 5;
+}
+
+message ExecuteCommandResponse {
+  // Accepted for execution, not completed.
+  bool   accepted = 1;
+  google.protobuf.Struct result = 2;
+  string error = 3;
+}
+
+message DiscoverRequest {
+  string kind = 1;
+  string integration = 2;
+}
+
+message DiscoveredDevice {
+  // The candidate's fields; VmsCfg computes the id from the identity rule.
+  google.protobuf.Struct fields = 1;
+}
+
+message DiscoverResponse {
+  repeated DiscoveredDevice devices = 1;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  bool   ok = 1;
+  string version = 2;
+  uint32 active_devices = 3;
+  string last_error = 4;
+}

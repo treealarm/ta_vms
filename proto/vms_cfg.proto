@@ -132,6 +132,20 @@ service CfgService {
   rpc RemovePtzSlaveBinding(RemovePtzSlaveBindingRequest) returns (OperationStatus);
   rpc ListPtzSlaveBindings(google.protobuf.Empty) returns (ListPtzSlaveBindingsResponse);
 
+  // ── Device integrations (D0) ───────────────────────────────────────────────
+  // An adapter registers its instance and manifest, then keeps the instance alive. The manifest
+  // belongs to the integration; the instance is one Dapr address serving its own devices.
+  // The caller's identity is checked against the dapr-caller-app-id metadata, not trusted from
+  // the body.
+  rpc RegisterIntegration(RegisterIntegrationRequest) returns (OperationStatus);
+  rpc Heartbeat(IntegrationHeartbeat) returns (OperationStatus);
+  // Internal route for ProbeDevice/ExecuteCommand/Discover/Health. Never exposed to the browser.
+  rpc ResolveIntegrationRoute(IntegrationRouteRequest) returns (IntegrationRoute);
+  // Kinds for GUI creation and for VmsMap. No app_id here.
+  rpc ListDeviceKinds(ListDeviceKindsRequest) returns (ListDeviceKindsResponse);
+  // Admin -> Integrations. No app_id here either.
+  rpc ListIntegrations(ListIntegrationsRequest) returns (ListIntegrationsResponse);
+
 }
 
 service StorageService {
@@ -1164,3 +1178,142 @@ message RemoveEventSubscriptionRequest {
   string id = 1;
 }
 
+
+// ── Device integrations ─────────────────────────────────────────────────────
+
+message RegisterIntegrationRequest {
+  string integration_id = 1;
+  // The Dapr address of this instance. Replicas share it and one registry row.
+  string app_id = 2;
+  // The integration contract version, one for every instance of the integration.
+  uint32 api_version = 3;
+  // The build version of this instance, not of the manifest.
+  string version = 4;
+  // Canonical JSON, never YAML: YAML is an authoring convenience owned by the SDK.
+  string manifest_json = 5;
+}
+
+// Liveness only. The version arrives with registration at process start, and adapter
+// diagnostics (active devices, last error) are served by Health on request. Otherwise replicas
+// would rewrite the version every 30 seconds, and the status fields would have nowhere to go.
+message IntegrationHeartbeat {
+  string integration_id = 1;
+  string app_id = 2;
+}
+
+message IntegrationRouteRequest {
+  string integration_id = 1;
+  // A concrete device. Empty asks for an integration-level route, which is only valid while one
+  // instance is registered; D1 adds explicit per-device assignment.
+  string device_id = 2;
+}
+
+message IntegrationRoute {
+  string integration_id = 1;
+  // The instance; empty when there is none.
+  string app_id = 2;
+  // The instance is known and its last_seen is fresh.
+  bool available = 3;
+}
+
+message ListDeviceKindsRequest {
+  // Empty lists every integration.
+  string integration = 1;
+}
+
+message ListDeviceKindsResponse {
+  repeated DeviceKindDescriptor kinds = 1;
+}
+
+message ListIntegrationsRequest {}
+
+message ListIntegrationsResponse {
+  repeated IntegrationSummary integrations = 1;
+}
+
+message IntegrationSummary {
+  string integration_id = 1;
+  uint32 api_version = 2;
+  // The maximum across instances; unset when there are none.
+  google.protobuf.Timestamp last_seen_at = 3;
+  // An aggregate: at least one instance is fresh. It does not promise that an arbitrary device
+  // can be routed.
+  bool available = 4;
+  // Computed: there are no instances.
+  bool builtin = 5;
+  // Every instance row, stale ones included.
+  uint32 instances = 6;
+  uint32 available_instances = 7;
+  // The distinct build versions, in a stable order.
+  repeated string versions = 8;
+  repeated DeviceKindDescriptor kinds = 9;
+}
+
+message DeviceFieldDescriptor {
+  string name = 1;
+  string type = 2;              // string | integer | boolean | enum
+  bool   required = 3;
+  string default_value = 4;
+  repeated string enum_values = 5;
+  bool   editable_on_update = 6;
+  string pattern = 7;
+  string min = 8;
+  string max = 9;
+}
+
+message DeviceKindDescriptor {
+  string kind = 1;
+  string integration = 2;
+  string title_key = 3;
+  string icon = 4;
+  string container = 5;                 // root | server
+  string connection_loss_state = 6;     // DISCONNECTED | OFFLINE
+  repeated DeviceFieldDescriptor fields = 7;
+  repeated CapabilityDescriptor capabilities = 8;
+  repeated StateDescriptor states = 9;
+  repeated CommandDescriptor commands = 10;
+  repeated ExtensionDescriptor extensions = 11;
+  repeated string features = 12;
+  string config_storage = 13;           // typed | generic
+  bool   placeable = 14;
+  bool   children_placeable = 15;
+  IdentityDescriptor identity = 16;
+  repeated ObjectTypeDescriptor object_types = 17;
+  uint32 config_schema_version = 18;
+}
+
+message IdentityDescriptor {
+  string rule = 1;              // caller | server | uuid5
+  string namespace = 2;
+  repeated string fields = 3;
+}
+
+message ObjectTypeDescriptor {
+  string kind = 1;
+  string title_key = 2;
+  string parent = 3;            // empty means a child of the canonical node
+}
+
+message CapabilityDescriptor {
+  string id = 1;
+  uint32 version = 2;
+}
+
+message ExtensionDescriptor {
+  string id = 1;
+  uint32 version = 2;
+  string schema = 3;
+}
+
+message StateDescriptor {
+  string code = 1;
+  string class = 2;             // normal | info | warning | alarm
+}
+
+message CommandDescriptor {
+  string id = 1;
+  string title_key = 2;
+  bool   idempotent = 3;
+  repeated DeviceFieldDescriptor params = 4;
+  uint32 timeout_seconds = 5;   // 0 means the Core constant
+}

@@ -1054,7 +1054,7 @@ dotnet/VmsTestSensor.Tests/
 
 - [x] Ветка `device-integration/d0` от `master`.
 - [x] `VmsIntegration.Manifest` + `IntegrationManifestValidationTests`; лимиты и парсер.
-- [ ] `proto/vms_cfg.proto`: RPC и сообщения; `proto/device_integration.proto`; сборка всех
+- [x] `proto/vms_cfg.proto`: RPC и сообщения; `proto/device_integration.proto`; сборка всех
       проектов.
 - [ ] VmsCfg: миграция `0001`, сущности манифеста и экземпляра, `IntegrationRegistry`,
       встроенный манифест, пять RPC, старт; тесты с базой и метаданными.
