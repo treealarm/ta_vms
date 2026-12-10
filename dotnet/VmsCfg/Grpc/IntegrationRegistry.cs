@@ -74,6 +74,7 @@ public sealed class IntegrationRegistry(
     await using var connection = await dataSource.OpenConnectionAsync(ct);
     await using var transaction = await connection.BeginTransactionAsync(ct);
     await AcquireRegistrationLockAsync(connection, transaction, ct);
+    await AcquireAssignmentLockAsync(connection, transaction, request.IntegrationId, ct);
 
     var stored = await ReadManifestForUpdateAsync(
       connection, transaction, request.IntegrationId, ct);
@@ -125,6 +126,8 @@ public sealed class IntegrationRegistry(
       connection, transaction, request.IntegrationId, request.AppId, ct);
     await UpsertInstanceAsync(
       connection, transaction, request.IntegrationId, request.AppId, request.Version, ct);
+    await AssignUnassignedDevicesAsync(
+      connection, transaction, request.IntegrationId, request.AppId, ct);
 
     await transaction.CommitAsync(ct);
 
@@ -284,37 +287,127 @@ public sealed class IntegrationRegistry(
 
     if (!string.IsNullOrEmpty(deviceId))
     {
-      // D0 has no device table, so there is nothing to assign an instance to yet. The RPC already
-      // carries the device so that D1 does not change the contract.
-      throw new RpcException(new Status(
-        StatusCode.NotFound,
-        $"device '{deviceId}' has no assignment until D1"));
+      if (!Guid.TryParse(deviceId, out _))
+      {
+        throw new RpcException(new Status(
+          StatusCode.NotFound, $"device '{deviceId}' is not known"));
+      }
+
+      var device = await db.Devices.AsNoTracking()
+        .FirstOrDefaultAsync(d => d.Id == deviceId, ct);
+      if (device is null
+          || !string.Equals(device.Integration, integrationId, StringComparison.Ordinal))
+      {
+        throw new RpcException(new Status(
+          StatusCode.NotFound, $"device '{deviceId}' is not known"));
+      }
+
+      var instances = await db.IntegrationInstances.AsNoTracking()
+        .Where(i => i.IntegrationId == integrationId)
+        .ToListAsync(ct);
+
+      if (!string.IsNullOrEmpty(device.InstanceAppId))
+      {
+        var assigned = instances.FirstOrDefault(i =>
+          string.Equals(i.AppId, device.InstanceAppId, StringComparison.Ordinal));
+        if (assigned is null)
+        {
+          // The instance row went away; the assignment is cleared by the foreign key. A route
+          // exists but cannot be used, and it must not fall through to another instance.
+          return new IntegrationRoute
+          {
+            IntegrationId = integrationId,
+            AppId = device.InstanceAppId,
+            Available = false,
+          };
+        }
+
+        return new IntegrationRoute
+        {
+          IntegrationId = integrationId,
+          AppId = assigned.AppId,
+          Available = IsFresh(assigned.LastSeenAt, DateTime.UtcNow),
+        };
+      }
+
+      if (instances.Count == 0)
+        return new IntegrationRoute { IntegrationId = integrationId, Available = false };
+
+      if (instances.Count > 1)
+      {
+        throw FailedPrecondition(
+          $"device '{deviceId}' has no instance assignment and integration " +
+          $"'{integrationId}' has {instances.Count} instances; the assignment is explicit");
+      }
+
+      // The assignment should have been persisted by CreateDevice or registration. Resolve the
+      // sole instance for an unassigned row rather than failing a device that is otherwise usable;
+      // a second instance later still refuses, because the row stays unassigned.
+      logger.LogWarning(
+        "Device {DeviceId} has no instance assignment; using the sole instance {AppId}",
+        deviceId, instances[0].AppId);
+      return new IntegrationRoute
+      {
+        IntegrationId = integrationId,
+        AppId = instances[0].AppId,
+        Available = IsFresh(instances[0].LastSeenAt, DateTime.UtcNow),
+      };
     }
 
-    var instances = await db.IntegrationInstances.AsNoTracking()
+    var allInstances = await db.IntegrationInstances.AsNoTracking()
       .Where(i => i.IntegrationId == integrationId)
       .ToListAsync(ct);
 
-    if (instances.Count == 0)
+    if (allInstances.Count == 0)
     {
       // A built-in manifest or an integration whose instances have all gone away.
       return new IntegrationRoute { IntegrationId = integrationId, Available = false };
     }
 
-    if (instances.Count > 1)
+    if (allInstances.Count > 1)
     {
       throw FailedPrecondition(
-        $"integration '{integrationId}' has {instances.Count} instances; a route needs a " +
+        $"integration '{integrationId}' has {allInstances.Count} instances; a route needs a " +
         "device and its explicit assignment");
     }
 
-    var instance = instances[0];
+    var instance = allInstances[0];
     return new IntegrationRoute
     {
       IntegrationId = integrationId,
       AppId = instance.AppId,
       Available = IsFresh(instance.LastSeenAt, DateTime.UtcNow),
     };
+  }
+
+  /// <summary>
+  /// The parsed kind and its descriptor, for the write path's identity and config validation.
+  /// Null when the integration or kind is not registered.
+  /// </summary>
+  public async Task<(ManifestKind Kind, DeviceKindDescriptor Descriptor)?> GetKindAsync(
+    string kind,
+    string integrationId,
+    CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var row = await db.IntegrationManifests.AsNoTracking()
+      .FirstOrDefaultAsync(m => m.IntegrationId == integrationId, ct);
+    if (row is null || !ManifestParser.TryParse(row.Manifest, out var manifest, out _))
+      return null;
+
+    var found = manifest!.Kinds.FirstOrDefault(k =>
+      string.Equals(k.Kind, kind, StringComparison.Ordinal));
+    return found is null ? null : (found, ToDescriptor(integrationId, found));
+  }
+
+  public async Task<List<DbIntegrationInstance>> ListInstancesAsync(
+    string integrationId, CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    return await db.IntegrationInstances.AsNoTracking()
+      .Where(i => i.IntegrationId == integrationId)
+      .OrderBy(i => i.AppId)
+      .ToListAsync(ct);
   }
 
   // Seeds the camera's built-in declaration when the onvif integration has no instances. It is
@@ -396,6 +489,53 @@ public sealed class IntegrationRegistry(
   {
     await using var command = new NpgsqlCommand(
       $"SELECT pg_advisory_xact_lock({RegistrationLockExpression});", connection, transaction);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  // Assignment is a second lock, keyed by integration: registration, device creation, an explicit
+  // change and a manifest delete must all see the same number of instances. The two-int form keeps
+  // one integration's devices from serialising against another's.
+  private static async Task AcquireAssignmentLockAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    string integrationId,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand("""
+      SELECT pg_advisory_xact_lock(hashtext('device_assignment'), hashtext(@integration_id));
+      """, connection, transaction);
+    command.Parameters.AddWithValue("integration_id", integrationId);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  // Assigns the devices that have no explicit instance yet: a camera whose node names this app id,
+  // or every device of the integration when this is its only instance. An existing assignment is
+  // never rewritten, so a second instance cannot take over devices the first one already serves.
+  private static async Task AssignUnassignedDevicesAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    string integrationId,
+    string appId,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand("""
+      UPDATE device d
+      SET instance_app_id = @app_id
+      WHERE d.integration = @integration_id
+        AND d.instance_app_id IS NULL
+        AND (
+          (d.kind = 'camera' AND EXISTS (
+            SELECT 1
+            FROM camera_setup c
+            JOIN media_server_node n ON n.server_id = c.server_id
+            WHERE c.camera_id = d.id AND n.onvif_id = @app_id))
+          OR NOT EXISTS (
+            SELECT 1 FROM integration_instance i2
+            WHERE i2.integration_id = @integration_id AND i2.app_id <> @app_id)
+        );
+      """, connection, transaction);
+    command.Parameters.AddWithValue("integration_id", integrationId);
+    command.Parameters.AddWithValue("app_id", appId);
     await command.ExecuteNonQueryAsync(ct);
   }
 

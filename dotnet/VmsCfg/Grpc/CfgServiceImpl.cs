@@ -17,10 +17,12 @@ namespace VmsCfg
     ScheduleCache scheduleCache,
     DaprClient daprClient,
     ConfigNotifier notifier,
+    IDeviceConfigNotifier deviceConfigNotifier,
     CameraConfigService cameraConfig,
     VmsCfg.Demo.DemoInstaller demoInstaller,
     DeviceSettingsNotifier deviceSettingsNotifier,
     IntegrationRegistry integrations,
+    DeviceLifecycleService devices,
     ILogger<CfgServiceImpl> logger) : CfgService.CfgServiceBase
   {
     private const string CameraStateChangedTopic       = "camera-state-changed";
@@ -84,8 +86,6 @@ namespace VmsCfg
         }
       });
     }
-
-    private Task BumpCamNodeVersionAsync(CancellationToken ct) => notifier.BumpCamNodeVersionAsync(ct);
 
     /// Tells the other VmsCfg replicas that their schedule snapshot is stale. Awaited, like the
     /// permission version: schedule edits are rare admin actions, and a lost bump leaves a replica
@@ -304,7 +304,8 @@ namespace VmsCfg
         request.Name.Trim(), request.Address.Trim(), request.MediaMtx, request.Administrator, context.CancellationToken);
       // Every node's services learn the new one through ListMediaServers: web_srv polls it, and the
       // node's own services read it when they start, which is after this.
-      await BumpCamNodeVersionAsync(context.CancellationToken);
+      await deviceConfigNotifier.NotifyAsync(
+        string.Empty, string.Empty, [], [], context.CancellationToken);
       // A node enrolled again from a new address took its MediaMTX with it.
       await NotifyAllMediaServersAsync(context.CancellationToken);
       return new EnrollNodeResponse { Node = ToProto(node), Package = Google.Protobuf.ByteString.CopyFrom(package) };
@@ -313,7 +314,8 @@ namespace VmsCfg
     public override async Task<OperationStatus> RemoveNode(RemoveNodeRequest request, ServerCallContext context)
     {
       await nodes.RemoveAsync(request.ServerId, context.CancellationToken);
-      await BumpCamNodeVersionAsync(context.CancellationToken);
+      await deviceConfigNotifier.NotifyAsync(
+        string.Empty, string.Empty, [], [], context.CancellationToken);
       // Its MediaMTX went with it, and a camera elsewhere may have been assigned that one.
       await NotifyAllMediaServersAsync(context.CancellationToken);
       return new OperationStatus { Success = true };
@@ -332,19 +334,8 @@ namespace VmsCfg
       return response;
     }
 
-    public override async Task<OperationStatus> RemoveCamera(SourceRequest request, ServerCallContext context)
-    {
-      // Get server_id before removing so we can notify the right media server
-      var (_, existing) = await storage.GetCameraAsync(request.SourceId, context.CancellationToken);
-      var removed = await storage.RemoveCameraAsync(request.SourceId, context.CancellationToken);
-      if (removed)
-      {
-        logger.LogInformation("Camera '{CameraId}' removed", request.SourceId);
-        if (existing is not null)
-          NotifyCameraChanged(existing.ServerId, request.SourceId);
-      }
-      return new OperationStatus { Success = removed };
-    }
+    public override Task<OperationStatus> RemoveCamera(SourceRequest request, ServerCallContext context) =>
+      devices.DeleteAsync(request.SourceId, context.CancellationToken);
 
     public override async Task<GetCameraResponse> GetCamera(SourceRequest request, ServerCallContext context)
     {
@@ -1408,6 +1399,30 @@ namespace VmsCfg
     public override Task<ListIntegrationsResponse> ListIntegrations(
       ListIntegrationsRequest request, ServerCallContext context) =>
       integrations.ListIntegrationsAsync(context.CancellationToken);
+
+    public override Task<ListDevicesResponse> ListDevices(
+      ListDevicesRequest request, ServerCallContext context) =>
+      devices.ListAsync(request, context.CancellationToken);
+
+    public override Task<GetDeviceResponse> GetDevice(
+      GetDeviceRequest request, ServerCallContext context) =>
+      devices.GetAsync(request.Id, context.CancellationToken);
+
+    public override Task<CreateDeviceResponse> CreateDevice(
+      CreateDeviceRequest request, ServerCallContext context) =>
+      devices.CreateAsync(request, context.CancellationToken);
+
+    public override Task<UpdateDeviceResponse> UpdateDevice(
+      UpdateDeviceRequest request, ServerCallContext context) =>
+      devices.UpdateAsync(request, context.CancellationToken);
+
+    public override Task<OperationStatus> SetDeviceEnabled(
+      SetDeviceEnabledRequest request, ServerCallContext context) =>
+      devices.SetEnabledAsync(request.Id, request.Enabled, context.CancellationToken);
+
+    public override Task<OperationStatus> DeleteDevice(
+      DeleteDeviceRequest request, ServerCallContext context) =>
+      devices.DeleteAsync(request.Id, context.CancellationToken);
 
   }
 }

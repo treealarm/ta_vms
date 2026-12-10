@@ -13,6 +13,7 @@ namespace VmsCfg;
 /// same way — and the installer cannot depend on the gRPC service, which depends on it.
 /// </remarks>
 public sealed class ConfigNotifier(ScheduleDb scheduleDb, DaprClient daprClient, ILogger<ConfigNotifier> logger)
+  : IConfigNotifier
 {
   // One event for "something changed on this node, here is what". Replaces the old pair of
   // per-camera and per-server topics: the bulk paths published both anyway, one message per
@@ -23,12 +24,10 @@ public sealed class ConfigNotifier(ScheduleDb scheduleDb, DaprClient daprClient,
   // Payload: { "server_id": "...", "camera_ids": [...] }. An empty camera_ids means everything on
   // that node. The ids are addressing, not state: a receiver still re-reads the configuration it
   // needs, so a late or reordered message cannot make it act on a stale snapshot.
+  //
+  // In D1 this topic is the runtime signal and the signal for the four consumers outside the
+  // migration's scope. Declarative configuration travels on device-config-changed instead.
   private const string ServerConfigChangedTopic = "server-config-changed";
-
-  // Bumped when a camera's media server changes. web_srv.Server caches camera → node to route
-  // ONVIF calls, and it runs in several replicas, so a pub/sub event would reach exactly one of
-  // them; a key everyone reads has no such asymmetry. Same mechanism as the permission version.
-  private const string CamNodeVersionKey = "cam-node-version";
 
   // Field names are spelled out rather than left to a naming policy: DaprClient serializes with
   // web defaults (camelCase), the subscribers — one of them a hand-rolled C++ reader — expect
@@ -73,24 +72,6 @@ public sealed class ConfigNotifier(ScheduleDb scheduleDb, DaprClient daprClient,
   {
     await daprClient.PublishEventAsync(
       PubSubName, ServerConfigChangedTopic, new ServerConfigChanged(serverId, cameraIds), ct);
-  }
-
-  /// <summary>
-  /// Tells web_srv replicas that a camera may have moved between nodes, so their ONVIF routing
-  /// cache stops pointing at the old one. Awaited: camera moves are rare admin actions, and a lost
-  /// bump leaves PTZ going to the wrong node until the cache's own TTL expires.
-  /// </summary>
-  public async Task BumpCamNodeVersionAsync(CancellationToken ct)
-  {
-    try
-    {
-      await daprClient.SaveStateAsync(
-        StateStoreName, CamNodeVersionKey, Guid.NewGuid().ToString("N"), cancellationToken: ct);
-    }
-    catch (Exception ex)
-    {
-      logger.LogWarning(ex, "Bumping the camera node version failed — replicas will pick the move up by TTL");
-    }
   }
 
   /// <summary>

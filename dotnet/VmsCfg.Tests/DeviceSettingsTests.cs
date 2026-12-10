@@ -75,12 +75,7 @@ public class DeviceSettingsPostgresTests
     var storage = new DeviceStorage(new PooledDbContextFactory<VmsCfgDbContext>(options));
 
     var cameraId = Guid.NewGuid().ToString();
-    await using (var command = source.CreateCommand(
-      "INSERT INTO camera_setup (camera_id, server_id, name) VALUES ($1::uuid, 'srv1', 'Front door');"))
-    {
-      command.Parameters.AddWithValue(cameraId);
-      await command.ExecuteNonQueryAsync();
-    }
+    await CameraFixtures.InsertCameraAsync(source, cameraId, "srv1", "Front door");
 
     return (source, storage, cameraId);
   }
@@ -165,12 +160,7 @@ public class DeviceSettingsPostgresTests
     await using var source = o.Source;
 
     var otherCamera = Guid.NewGuid().ToString();
-    await using (var command = source.CreateCommand(
-      "INSERT INTO camera_setup (camera_id, server_id, name) VALUES ($1::uuid, 'srv1', 'Yard');"))
-    {
-      command.Parameters.AddWithValue(otherCamera);
-      await command.ExecuteNonQueryAsync();
-    }
+    await CameraFixtures.InsertCameraAsync(source, otherCamera, "srv1", "Yard");
 
     foreach (var (cameraId, token, name) in new[]
              {
@@ -230,12 +220,7 @@ public class DeviceSettingsPostgresTests
       Name = "Lamp",
     }, default);
 
-    await using (var command = source.CreateCommand(
-      "DELETE FROM camera_setup WHERE camera_id = $1::uuid;"))
-    {
-      command.Parameters.AddWithValue(o.CameraId);
-      await command.ExecuteNonQueryAsync();
-    }
+    await CameraFixtures.DeleteCameraAsync(source, o.CameraId);
 
     Assert.Empty(await o.Storage.ListAsync(o.CameraId, default));
   }
