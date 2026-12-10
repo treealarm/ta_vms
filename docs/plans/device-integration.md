@@ -892,6 +892,8 @@ ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, к�
 
 ### D0. SDK, контракт и реестр манифестов
 
+> Детальный план вехи: [device-integration-d0.md](device-integration-d0.md).
+
 `proto/device_integration.proto` — сервис `DeviceIntegration` (`ValidateConfig`, `ProbeDevice`,
 `GetObjects`, `ExecuteCommand`, `Discover`, `Health`), реализуемый адаптером (все методы, кроме
 `Discover`, обязательны; `Discover` — при capability `discovery`); `RegisterIntegration`,
