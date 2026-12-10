@@ -72,8 +72,7 @@ public static class ManifestParser
       return false;
     }
 
-    Normalize(parsed);
-    var invalid = ManifestValidator.Validate(parsed);
+    var invalid = NormalizeAndValidate(parsed);
     if (invalid.Count > 0)
     {
       errors = invalid;
@@ -82,6 +81,15 @@ public static class ManifestParser
 
     document = parsed;
     return true;
+  }
+
+  // YAML is deserialised straight into the model, so the same defaults and rules apply before it
+  // becomes canonical JSON. Returns the validation errors; an empty list means the document is
+  // usable and ToCanonicalJson may be called on it.
+  public static IReadOnlyList<ManifestError> NormalizeAndValidate(ManifestDocument document)
+  {
+    Normalize(document);
+    return ManifestValidator.Validate(document);
   }
 
   // The canonical form is the serialisation of the validated model, not the text that arrived:

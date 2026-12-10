@@ -152,6 +152,7 @@ compose `../ta_install`, ни в Windows `services.json`, ни в образы `
 | `VmsIntegration.Manifest` | модель манифеста, JSON-парсер, структурная валидация; без gRPC и Dapr | BCL |
 | `VmsIntegration.Contracts` | SDK адаптера: YAML→JSON, регистрация, heartbeat, базовые типы; включает оба proto (`vms_cfg.proto` — `GrpcServices=Both`, `device_integration.proto` — `Both`) | Manifest, Grpc.AspNetCore, Dapr.Client, YamlDotNet, Microsoft.Extensions.Hosting.Abstractions |
 | `VmsIntegration.Testing` | переиспользуемый набор контрактных тестов и фейковый `CfgService` | Contracts, xunit, Microsoft.AspNetCore.TestHost, Grpc.Net.Client |
+| `VmsIntegration.Contracts.Tests` | тесты SDK: YAML/JSON, регистрация, ретраи, остановка при отказе | Contracts, Testing, xunit |
 | `VmsTestSensor` | синтетический адаптер | Contracts |
 | `VmsTestSensor.Tests` | тесты адаптера и прогон контрактного набора | VmsTestSensor, Testing |
 
@@ -1058,7 +1059,7 @@ dotnet/VmsTestSensor.Tests/
       проектов.
 - [x] VmsCfg: миграция `0001`, сущности манифеста и экземпляра, `IntegrationRegistry`,
       встроенный манифест, пять RPC, старт; тесты с базой и метаданными.
-- [ ] `VmsIntegration.Contracts` (SDK) и `VmsIntegration.Testing`; тесты SDK.
+- [x] `VmsIntegration.Contracts` (SDK) и `VmsIntegration.Testing`; тесты SDK.
 - [ ] `VmsTestSensor` + `.Tests`; `manifest.yml`, Dockerfile, README.
 - [ ] Проводка: `.env`, compose-профиль `test`, `dapr.yaml`, `launch.json`, `tasks.json`, `.sln`.
 - [ ] Admin → Integrations: контроллер, DTO, API клиента, панель, навигация, пять локалей.
