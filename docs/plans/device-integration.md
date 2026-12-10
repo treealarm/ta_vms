@@ -25,7 +25,8 @@
 > обслуживают разные `app_id` (например, `vms-onvif-01`, `vms-onvif-02`), а реплики одного
 > экземпляра делят `app_id`. Манифест принадлежит интеграции и одинаков у всех её экземпляров;
 > регистрация, heartbeat, версия сборки и живость — свойства экземпляра. Устройство явно
-> назначается экземпляру в VmsCfg. Детали — в [device-integration-d0.md](device-integration-d0.md).
+> назначается экземпляру в VmsCfg. Детали — в
+> [archive/device-integration-d0.md](archive/device-integration-d0.md).
 >
 > **Обратная совместимость не требуется.** Ни одного релиза ещё не выпущено (2026-12-09),
 > поэтому план не вводит временных зеркал, переходных проекций и параллельных форматов: тестовые
@@ -672,7 +673,7 @@ Docker-сети. Поэтому VmsCfg не читает чужой образ �
   манифеста, смена — ручная операция: остановить все экземпляры, удалить строку
   `integration_manifest` (экземпляры уходят каскадом), развернуть новую сборку; первая
   регистрация запишет новый манифест (процедура —
-  [device-integration-d0.md](device-integration-d0.md#обновление-манифеста)). Версионирование
+  [archive/device-integration-d0.md](archive/device-integration-d0.md#обновление-манифеста)). Версионирование
   манифеста — отдельная задача, когда появится сценарий обновления без простоя.
 - Код состояния глобален, как и строка `object_state_descriptions`: повторное объявление того же
   кода с другим классом отклоняется; одинаковый класс допустим (общий `SENSOR_OPEN` у разных
@@ -948,7 +949,7 @@ ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, к�
 
 ### D0. SDK, контракт и реестр манифестов
 
-> Детальный план вехи: [device-integration-d0.md](device-integration-d0.md).
+> Детальный план вехи: [archive/device-integration-d0.md](archive/device-integration-d0.md).
 
 `proto/device_integration.proto` — сервис `DeviceIntegration` (`ValidateConfig`, `ProbeDevice`,
 `GetObjects`, `ExecuteCommand`, `Discover`, `Health`), реализуемый адаптером (все методы, кроме
