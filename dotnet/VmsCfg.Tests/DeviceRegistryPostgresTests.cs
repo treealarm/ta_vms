@@ -31,6 +31,7 @@ public class DeviceRegistryPostgresTests
     public required IDbContextFactory<VmsCfgDbContext> DbFactory { get; init; }
     public required DeviceLifecycleService Devices { get; init; }
     public required DeviceRegistryStorage Storage { get; init; }
+    public required CameraStorage Camera { get; init; }
     public required IntegrationRegistry Integrations { get; init; }
     public required RecordingDeviceNotifier DeviceEvents { get; init; }
     public required RecordingConfigNotifier ConfigEvents { get; init; }
@@ -120,6 +121,7 @@ public class DeviceRegistryPostgresTests
       DbFactory = factory,
       Devices = devices,
       Storage = registry,
+      Camera = storage,
       Integrations = integrations,
       DeviceEvents = deviceEvents,
       ConfigEvents = configEvents,
@@ -419,6 +421,33 @@ public class DeviceRegistryPostgresTests
     Assert.False(await db.Devices.AnyAsync(d => d.Id == cameraId));
     Assert.False(await db.CameraSetups.AnyAsync(c => c.CameraId == cameraId));
     Assert.Contains(fixture.ConfigEvents.Notified, n => n.CameraId == cameraId);
+  }
+
+  [Fact]
+  public async Task ARuntimeArmingWriteDoesNotMoveTheRevisionNorAnnounceConfiguration()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
+    }, default);
+
+    var revision = await RevisionAsync(fixture, cameraId);
+    fixture.DeviceEvents.Calls.Clear();
+
+    await fixture.Camera.SetCameraEffectiveArmedAsync(cameraId, true, default);
+
+    Assert.Equal(revision, await RevisionAsync(fixture, cameraId));
+    Assert.Empty(fixture.DeviceEvents.Calls);
   }
 
   [Fact]
