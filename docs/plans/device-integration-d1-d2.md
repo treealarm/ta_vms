@@ -960,34 +960,37 @@ dotnet/VmsTestSensor.Tests/
 
 ### D1 — ветка `device-integration/d1` от `master`
 
-- [ ] Ветка; сохранить этот документ как `docs/plans/device-integration-d1-d2.md`; исправить
+- [x] Ветка; сохранить этот документ как `docs/plans/device-integration-d1-d2.md`; исправить
       `docs/plans/device-integration.md` (границы, критерий D2, номера миграций), добавить
       `docs/future_plans/35-camera-config-event-consumers.md` и ссылку в `docs/README.md`.
-- [ ] `proto/vms_cfg.proto`: `DeviceSummary`/`Device`/`GenericConfig`, запросы, шесть RPC;
+- [x] `proto/vms_cfg.proto`: `DeviceSummary`/`Device`/`GenericConfig`, запросы, шесть RPC;
       пока оставить старые RPC, чтобы ветка собиралась.
-- [ ] `VmsIntegration.Manifest`: `DeviceConfigValidator`, `JsonCanonicalizer`; тесты без базы.
-- [ ] `VmsTestSensor/manifest.yml`: `alarm_threshold`, `TEST_SENSOR_OK`/`OPEN`/`ALARM`,
+- [x] `VmsIntegration.Manifest`: `DeviceConfigValidator`, `JsonCanonicalizer`; тесты без базы.
+- [x] `VmsTestSensor/manifest.yml`: `alarm_threshold`, `TEST_SENSOR_OK`/`OPEN`/`ALARM`,
       `set_value`; `ValidateConfig`/тесты адаптера обновлены (публикации ещё нет).
-- [ ] Миграции `0002`/`0003`; `DbDevice`/`DbDeviceConfig`; `DeviceRegistryStorage`.
-- [ ] `DeviceIdentity`, `IDeviceLifecycleHandler`, `ManifestDeviceLifecycleHandler`,
+- [x] Миграции `0002`/`0003`; `DbDevice`/`DbDeviceConfig`; `DeviceRegistryStorage`.
+- [x] `DeviceIdentity`, `IDeviceLifecycleHandler`, `ManifestDeviceLifecycleHandler`,
       `CameraLifecycleHandler`, `CameraConfigFingerprint`; переименовать
       `DeviceStorage` → `CameraDeviceSettingsStorage`.
-- [ ] `CameraStorage`: общая транзакция device+camera, удаление через `device`, чтение
+- [x] `CameraStorage`: общая транзакция device+camera, удаление через `device`, чтение
       `enabled`/`name`; `CameraConfigService` — seam `IConfigNotifier`.
-- [ ] `DeviceConfigNotifier`, `IDeviceConfigNotifier`, `IConfigNotifier`; публикация нового
+- [x] `DeviceConfigNotifier`, `IDeviceConfigNotifier`, `IConfigNotifier`; публикация нового
       события **только** из классифицированных конфигурационных путей; runtime остаётся на
       `server-config-changed`/`camera-state-changed`/`device-settings-changed`;
       `StartupResyncService` получает повторяющийся проход (5 минут).
-- [ ] `CfgServiceImpl`: шесть новых RPC, классификация ревизий, удаление старых четырёх.
-- [ ] `IntegrationRegistry`: назначение при регистрации, `ResolveRouteAsync` по устройству.
-- [ ] web_srv: `CameraManager`, DTO, фронтенд `enabled`; REST-маршруты не меняются.
-- [ ] VmsMap: `VmsCfgCameraCatalog` на `GetDevice`/`ListDevices`; `CameraChangeSubscriber` на
+- [x] `CfgServiceImpl`: шесть новых RPC, классификация ревизий, удаление старых четырёх.
+- [x] `IntegrationRegistry`: назначение при регистрации, `ResolveRouteAsync` по устройству.
+- [x] web_srv: `CameraManager`, DTO, фронтенд `enabled`; REST-маршруты не меняются.
+- [x] VmsMap: `VmsCfgCameraCatalog` на `GetDevice`/`ListDevices`; `CameraChangeSubscriber` на
       `device-config-changed`.
-- [ ] VmsFs/VmsOnvif: RPC + подписки (VmsFs — `device-config-changed` + runtime
+- [x] VmsFs/VmsOnvif: RPC + подписки (VmsFs — `device-config-changed` + runtime
       `server-config-changed` + fallback, VmsOnvif — только конфигурация + `camera-state-changed`);
       PTZ/Analytics/VmsSingleton/video_srv: RPC, событие остаётся.
-- [ ] Удалить старые proto-сообщения, `CameraSetup.disabled`, обновить фикстуры и фейки.
-- [ ] Тесты, `dotnet build`, C++ build, `npm test`/`npm run build`, dev-стек; коммиты по шагам.
+- [x] Удалить старые proto-сообщения, `CameraSetup.disabled`, обновить фикстуры и фейки.
+- [x] Тесты, `dotnet build`, C++ build, `npm test`/`npm run build`, dev-стек; коммиты по шагам.
+      Проверено на стенде: миграция на живой БД с камерами, список/создание/переименование/
+      отключение/удаление камеры через web_srv, `device-config-version`, реакция video_srv
+      (`server-config-changed`) и VmsMap (`device-config-changed`), BACnet-узлы без ошибок.
 - [ ] Показать результат, дождаться мержа.
 
 ### D2 — ветка `device-integration/d2` от `master` после мержа D1
