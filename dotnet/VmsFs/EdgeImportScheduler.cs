@@ -226,16 +226,13 @@ public sealed class EdgeImportScheduler(
   /// </remarks>
   private async Task<HashSet<(string Camera, string Stream)>> EnabledStreamsAsync(CancellationToken ct)
   {
-    var request = new ListCamerasRequest();
-    if (OwnServerId is not null)
-      request.ServerId = OwnServerId;
-
-    var response = await cfg.ListCamerasAsync(request, cancellationToken: ct);
+    var devices = await CameraDevices.ListAsync(cfg, OwnServerId, ct);
     var result = new HashSet<(string, string)>();
-    foreach (var camera in response.Cameras)
+    foreach (var device in devices)
     {
-      if (camera.HasDisabled && camera.Disabled)
+      if (!device.Enabled)
         continue;
+      var camera = device.Setup;
       if (string.IsNullOrWhiteSpace(camera.EdgeBackfillStream))
         continue;
 
@@ -432,10 +429,11 @@ public sealed class EdgeImportScheduler(
       return false;
     var piece = onCamera[0];
 
-    var camera = await cfg.GetCameraAsync(
-      new Vms.Cfg.SourceRequest { SourceId = job.CameraId }, cancellationToken: ct);
-    if (!camera.Found || camera.Setup is not { } setup || string.IsNullOrWhiteSpace(setup.ServerId))
+    var camera = await CameraDevices.GetAsync(cfg, job.CameraId, ct);
+    if (camera is null || !camera.Enabled
+        || string.IsNullOrWhiteSpace(camera.Setup.ServerId))
       return false;
+    var setup = camera.Setup;
 
     // Resolved immediately before use: devices commonly hand out single-use replay URIs.
     var replay = await Onvif.GetEdgeReplayUriAsync(new EdgeReplayUriRequest

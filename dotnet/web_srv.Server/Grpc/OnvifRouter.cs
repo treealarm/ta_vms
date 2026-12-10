@@ -13,7 +13,7 @@ namespace web_srv;
 /// call would put a per-request config read back into a hot path.
 ///
 /// Staleness matters — a camera moved to another node would keep receiving PTZ on the old one — so
-/// the cache is dropped when VmsCfg bumps the shared cam-node-version key. web_srv.Server runs in
+/// the cache is dropped when VmsCfg bumps the shared device-config-version key. web_srv.Server runs in
 /// several replicas, which rules out a pub/sub event (a Dapr topic delivers to exactly one of them);
 /// a key everybody reads has no such asymmetry. The TTL stays as the backstop for a state store
 /// that cannot be read.
@@ -22,7 +22,7 @@ public sealed class OnvifRouter(ICameraManager cameras, ServerPairRegistry regis
   private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
   private static readonly TimeSpan VersionProbeInterval = TimeSpan.FromSeconds(5);
   private static readonly TimeSpan VersionProbeTimeout = TimeSpan.FromSeconds(2);
-  private const string VersionKey = "cam-node-version";
+  private const string VersionKey = "device-config-version";
   // Best-effort: this only lights a button, so a slow node must not hold up the whole answer.
   private static readonly TimeSpan BboxProbeTimeout = TimeSpan.FromSeconds(3);
 

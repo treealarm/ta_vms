@@ -187,9 +187,6 @@ namespace VmsCfg
 
     private static string StateStoreName => ConfigNotifier.StateStoreName;
 
-    public override Task<OperationStatus> SetupCamera(CameraSetup request, ServerCallContext context) =>
-      cameraConfig.ConfigureCameraAsync(request, context.CancellationToken);
-
     /// Everything the schedule ticker in VmsSingleton needs, resolved here against the wall clock.
     /// The evaluator and the schedule cache stay in this service — the ticker only spots transitions
     /// and announces them, so it carries no copy of the rules.
@@ -326,25 +323,6 @@ namespace VmsCfg
       ServerId = n.ServerId, Name = n.Name, Address = n.Address, MediaMtx = n.MediaMtx, Configured = n.Configured,
       EnrolledAt = Timestamp.FromDateTime(DateTime.SpecifyKind(n.EnrolledAt, DateTimeKind.Utc)),
     };
-
-    public override async Task<ListCamerasResponse> ListCameras(ListCamerasRequest request, ServerCallContext context)
-    {
-      var response = new ListCamerasResponse();
-      response.Cameras.AddRange(await storage.ListCamerasAsync(request.ServerId, context.CancellationToken));
-      return response;
-    }
-
-    public override Task<OperationStatus> RemoveCamera(SourceRequest request, ServerCallContext context) =>
-      devices.DeleteAsync(request.SourceId, context.CancellationToken);
-
-    public override async Task<GetCameraResponse> GetCamera(SourceRequest request, ServerCallContext context)
-    {
-      var (found, setup) = await storage.GetCameraAsync(request.SourceId, context.CancellationToken);
-      if (!found || setup is null)
-        return new GetCameraResponse { Found = false };
-
-      return new GetCameraResponse { Found = true, Setup = setup };
-    }
 
     public override async Task<ListRecordingProfilesResponse> ListRecordingProfiles(
       ListRecordingProfilesRequest request,

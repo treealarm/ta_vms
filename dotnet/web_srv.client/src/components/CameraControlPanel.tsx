@@ -126,7 +126,7 @@ export default function CameraControlPanel({ ref }: { ref?: React.Ref<ApplyIfDir
             <Box key={camera.cameraId}>
               <SettingsListItem
                 depth={1}
-                dimmed={camera.disabled === true}
+                dimmed={camera.enabled === false}
                 selected={selection.kind === 'camera' && selection.cameraId === camera.cameraId}
                 onClick={() =>
                   void setSelectionSafe({ kind: 'camera', cameraId: camera.cameraId, serverId: server.serverId })

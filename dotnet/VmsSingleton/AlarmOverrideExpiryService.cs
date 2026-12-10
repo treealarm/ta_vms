@@ -23,7 +23,7 @@ public sealed class AlarmOverrideExpiryService(
 
   /// Floor on how often the notification goes out. Each one makes every media server on the affected
   /// node re-read its whole configuration, so a steady stream of alarms would otherwise reload it
-  /// every tick. Clearing still happens at Interval, keeping what ListCameras reports accurate; only
+  /// every tick. Clearing still happens at Interval, keeping what GetDevice reports accurate; only
   /// the announcement is batched, which at worst leaves a camera recording a few seconds longer than
   /// its window — the safe direction to err in.
   private static readonly TimeSpan MinNotifyInterval = TimeSpan.FromSeconds(5);

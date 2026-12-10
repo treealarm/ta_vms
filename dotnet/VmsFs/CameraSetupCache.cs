@@ -27,33 +27,32 @@ public sealed class CameraSetupCache(CfgService.CfgServiceClient cfgClient)
     if (_cache.TryGetValue(cameraId, out var cached))
       return cached;
 
-    GetCameraResponse resp;
+    CameraDevice? device;
     try
     {
-      resp = await cfgClient.GetCameraAsync(
-        new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
+      device = await CameraDevices.GetAsync(cfgClient, cameraId, ct);
     }
     catch
     {
       return null;
     }
 
-    if (!resp.Found || resp.Setup is null || string.IsNullOrWhiteSpace(resp.Setup.ServerId))
+    if (device is null || string.IsNullOrWhiteSpace(device.Setup.ServerId))
     {
       _cache.TryAdd(cameraId, null);
       return null;
     }
 
     var setup = new CameraSetup(
-      resp.Setup.ServerId,
-      resp.Setup.Streams
+      device.Setup.ServerId,
+      device.Setup.Streams
         .Select(s => new CameraStreamSetup(s.StreamName, s.ProfileToken, s.Path, s.WebRtc))
         .ToList(),
-      resp.Setup.Cred,
-      resp.Setup.RoiTranscode,
-      resp.Setup.RoiDelayHours,
-      resp.Setup.RoiMinCoverage,
-      resp.Setup.RoiMaxCoverage);
+      device.Setup.Cred,
+      device.Setup.RoiTranscode,
+      device.Setup.RoiDelayHours,
+      device.Setup.RoiMinCoverage,
+      device.Setup.RoiMaxCoverage);
 
     _cache.TryAdd(cameraId, setup);
     return setup;

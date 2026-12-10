@@ -205,7 +205,7 @@ export default function CameraUnifiedCard({
 
   const merged: CameraSetupDto = { ...camera, ...(cameraState ?? {}) }
 
-  const isDisabled = merged.disabled === true
+  const isDisabled = merged.enabled === false
   // The armed flag arrives with the card's own state poll, not with the camera list. Until it
   // does, the card would read "not on guard" — and a click on that would make an explicit command
   // out of an unknown state, silently detaching a camera the zone had put on guard. So the guard

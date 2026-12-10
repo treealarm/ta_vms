@@ -112,15 +112,12 @@ public sealed class OnvifEventSubscriptionService(
       // Scoped to this node. ONVIF reaches a camera over the same local subnet RTSP does, so another
       // node's cameras are not merely someone else's business — they have no route from here, and
       // subscribing to them would produce nothing but connection timeouts.
-      var resp = await cfgClient.ListCamerasAsync(new ListCamerasRequest { ServerId = ownServerId }, opts);
-      // ListCameras already carries the full CameraSetup, onvif_conn and onvif_events_enabled
-      // included, so the list is applied as-is: a GetCamera per camera would add a round trip per
-      // camera on every refresh interval and return what we are already holding.
+      var devices = await CameraDevices.ListAsync(cfgClient, ownServerId, ct);
       var mine = new HashSet<string>(StringComparer.Ordinal);
-      foreach (var cam in resp.Cameras)
+      foreach (var device in devices)
       {
-        mine.Add(cam.CameraId);
-        ApplyCameraSetup(cam.CameraId, cam, forceRestart: false);
+        mine.Add(device.Setup.CameraId);
+        ApplyCameraSetup(device.Setup.CameraId, device.Setup, forceRestart: false);
       }
 
       // Anything still subscribed that the list no longer mentions has left this node — moved to
@@ -146,15 +143,14 @@ public sealed class OnvifEventSubscriptionService(
   {
     try
     {
-      var opts = new CallOptions(deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct);
-      var resp = await cfgClient.GetCameraAsync(new SourceRequest { SourceId = cameraId }, opts);
+      var device = await CameraDevices.GetAsync(cfgClient, cameraId, ct);
 
       // The event names a node, but a camera that moved away is announced to the node it left as
       // well — so being addressed is not proof of ownership, and it is re-checked against the camera
       // itself. Applied blindly, a camera moved between nodes would end up polled from both.
-      var mine = resp.Found
-        && string.Equals(resp.Setup?.ServerId, ownServerId, StringComparison.OrdinalIgnoreCase);
-      ApplyCameraSetup(cameraId, mine ? resp.Setup : null, forceRestart);
+      var mine = device is not null
+        && string.Equals(device.Setup.ServerId, ownServerId, StringComparison.OrdinalIgnoreCase);
+      ApplyCameraSetup(cameraId, mine ? device!.Setup : null, forceRestart);
     }
     catch (Exception ex)
     {

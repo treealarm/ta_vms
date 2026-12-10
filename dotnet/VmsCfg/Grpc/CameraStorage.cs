@@ -59,7 +59,7 @@ public class CameraStorage(
       """, connection, tx);
     command.Parameters.AddWithValue(camera.CameraId);
     command.Parameters.AddWithValue(camera.Name ?? string.Empty);
-    command.Parameters.AddWithValue(!(camera.HasDisabled && camera.Disabled));
+    command.Parameters.AddWithValue(true);
     await command.ExecuteNonQueryAsync(ct);
   }
 
@@ -188,51 +188,6 @@ public class CameraStorage(
       cmd.Parameters.AddWithValue(stream.DeclaredHeight);
       await cmd.ExecuteNonQueryAsync(ct);
     }
-  }
-
-  public async Task<List<CameraSetup>> ListCamerasAsync(string serverId, CancellationToken ct)
-  {
-    await using var connection = await _dataSource.OpenConnectionAsync(ct);
-
-    var cameras = new List<CameraSetup>();
-
-    await using (var cmd = new NpgsqlCommand("""
-      SELECT camera_setup.camera_id::text, camera_setup.server_id, cred_user, cred_pass, onvif_ip, onvif_port,
-             onvif_xaddr, media_mtx_server_id,
-             EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id AND s.subscribed = true) AS onvif_events_enabled,
-             EXISTS(SELECT 1 FROM onvif_alarm_filter f WHERE f.camera_id = camera_setup.camera_id) AS has_onvif_filters,
-             EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id) AS onvif_managed,
-             COALESCE(oes.poll_timeout_seconds, 5) AS poll_timeout_seconds,
-             COALESCE(oes.message_limit, 1024) AS message_limit,
-             camera_setup.name,
-             mtx.stun_url,
-             camera_setup.edge_backfill_stream,
-             camera_setup.roi_transcode,
-             camera_setup.roi_delay_hours,
-             camera_setup.roi_min_coverage,
-             camera_setup.roi_max_coverage,
-             camera_setup.onvif_metadata_disabled,
-             camera_setup.has_telemetry,
-             camera_setup.geo_from_device,
-             camera_setup.store_tracks
-      FROM camera_setup
-      LEFT JOIN onvif_event_subscription oes ON oes.camera_id = camera_setup.camera_id
-      LEFT JOIN media_mtx_server mtx ON mtx.id = camera_setup.media_mtx_server_id
-      WHERE $1 = '' OR camera_setup.server_id = $1
-      ORDER BY camera_setup.name, camera_setup.camera_id;
-      """, connection))
-    {
-      cmd.Parameters.AddWithValue(serverId ?? string.Empty);
-      await using var reader = await cmd.ExecuteReaderAsync(ct);
-      while (await reader.ReadAsync(ct))
-        cameras.Add(ReadCameraSetup(reader));
-    }
-
-    await LoadStreamsAsync(connection, cameras, ct);
-    await scheduleCache.EnsureFreshAsync(ct);
-    ApplySchedules(cameras);
-    await streamStats.ApplyAsync(cameras, ct);
-    return cameras;
   }
 
   public Task<(bool Found, CameraSetup? Setup)> GetCameraAsync(

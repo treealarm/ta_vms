@@ -22,12 +22,12 @@ public sealed class RetentionRaiseAlarmPostgresTests
   {
     public UnknownCamera() : base(DaprClient.CreateInvocationInvoker("no-such-cfg")) { }
 
-    public override AsyncUnaryCall<GetCameraResponse> GetCameraAsync(
-      SourceRequest request, CallOptions options)
+    public override AsyncUnaryCall<GetDeviceResponse> GetDeviceAsync(
+      GetDeviceRequest request, CallOptions options)
     {
       // No camera in VmsCfg: RetainEvent uses the default pre/post seconds and carries on.
-      var answer = new GetCameraResponse { Found = false };
-      return new AsyncUnaryCall<GetCameraResponse>(
+      var answer = new GetDeviceResponse { Found = false };
+      return new AsyncUnaryCall<GetDeviceResponse>(
         Task.FromResult(answer), Task.FromResult(new Metadata()),
         () => Status.DefaultSuccess, () => [], () => { });
     }

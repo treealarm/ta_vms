@@ -102,15 +102,13 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
     List<string> cameras;
     try
     {
-      var options = new CallOptions(
-        deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct);
-      var response = await _cfg.ListCamerasAsync(
-        new ListCamerasRequest { ServerId = _ownServerId }, options);
+      var devices = await CameraDevices.ListAsync(_cfg, _ownServerId, ct);
 
-      configured = response.Cameras.Select(c => c.CameraId).ToList();
-      cameras = response.Cameras
-        .Where(c => c.OnvifConn is { Ip: not null, Port: > 0 } && !string.IsNullOrWhiteSpace(c.OnvifConn.Ip))
-        .Select(c => c.CameraId)
+      configured = devices.Select(d => d.Setup.CameraId).ToList();
+      cameras = devices
+        .Where(d => d.Setup.OnvifConn is { Ip: not null, Port: > 0 }
+                    && !string.IsNullOrWhiteSpace(d.Setup.OnvifConn.Ip))
+        .Select(d => d.Setup.CameraId)
         .ToList();
     }
     catch (OperationCanceledException) when (ct.IsCancellationRequested)

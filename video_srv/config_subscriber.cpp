@@ -108,7 +108,7 @@ grpc::Status config_subscriber::OnTopicEvent(
 
 void config_subscriber::reload_cameras()
 {
-  std::vector<vms::cfg::CameraSetup> cfg_list;
+  std::vector<camera_entry> cfg_list;
   if (!m_cfg.list_cameras(cfg_list))
   {
     logger::instance().warning("config_subscriber: failed to list cameras from VmsCfg");
@@ -132,10 +132,11 @@ void config_subscriber::reload_cameras()
   std::unordered_set<std::string> expected_ids;
   std::string error;
 
-  for (const auto& c : cfg_list)
+  for (const auto& entry : cfg_list)
   {
-    if (c.has_disabled() && c.disabled())
+    if (!entry.enabled)
       continue;
+    const auto& c = entry.setup;
 
     expected_ids.insert(c.camera_id());
 

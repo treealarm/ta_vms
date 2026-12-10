@@ -12,7 +12,7 @@ export type CameraMapStatus = 'disabled' | 'quiet' | 'live' | 'recording'
 
 export function cameraMapStatus(camera: CameraSetupDto | undefined): CameraMapStatus {
   if (!camera) return 'quiet'
-  if (camera.disabled) return 'disabled'
+  if (camera.enabled === false) return 'disabled'
   if ((camera.recordingMode ?? 'off') !== 'off') return 'recording'
   const measured = (camera.streams ?? []).some((s) => !s.disabled && (s.stats?.observedAtMs ?? 0) > 0)
   return measured ? 'live' : 'quiet'

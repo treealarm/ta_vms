@@ -7,7 +7,6 @@ import "google/protobuf/struct.proto";
 package vms.cfg;
 
 service CfgService {
-  rpc ListCameras(ListCamerasRequest) returns (ListCamerasResponse);
   rpc ListMediaServers(ListMediaServersRequest) returns (ListMediaServersResponse);
   // The deployment's nodes, kept here rather than in MEDIA_SERVER_PAIRS, so that a node joins and
   // leaves without the core restarting. A machine that is to become a node asks the core's web for
@@ -22,9 +21,6 @@ service CfgService {
   // FAILED_PRECONDITION when this is not the core of a deployment over several machines.
   rpc EnrollNode(EnrollNodeRequest) returns (EnrollNodeResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (OperationStatus);
-  rpc SetupCamera(CameraSetup) returns (OperationStatus);
-  rpc RemoveCamera(SourceRequest) returns (OperationStatus);
-  rpc GetCamera(SourceRequest) returns (GetCameraResponse);
   rpc ListRecordingProfiles(ListRecordingProfilesRequest) returns (ListRecordingProfilesResponse);
   rpc UpsertRecordingProfile(RecordingProfile) returns (OperationStatus);
   rpc RemoveRecordingProfile(RecordingProfileRequest) returns (OperationStatus);
@@ -279,7 +275,6 @@ message CameraSetup {
   bool onvif_events_enabled = 11;
   bool has_onvif_filters    = 12;
   bool onvif_managed        = 13;
-  optional bool disabled    = 14;
   int32 onvif_poll_timeout_seconds = 15;
   int32 onvif_message_limit        = 16;
   string name = 17;
@@ -447,11 +442,6 @@ message SetCameraSchedulesRequest {
   repeated string schedule_ids = 2;
 }
 
-message GetCameraResponse {
-  CameraSetup setup = 1;
-  bool found = 2;
-}
-
 message MediaServerNode {
   string server_id = 1;
   string status    = 2;
@@ -524,14 +514,6 @@ message EnrollNodeResponse {
 
 message RemoveNodeRequest {
   string server_id = 1;
-}
-
-message ListCamerasRequest {
-  string server_id = 1;
-}
-
-message ListCamerasResponse {
-  repeated CameraSetup cameras = 1;
 }
 
 message OperationStatus {

@@ -379,7 +379,7 @@ public class LiveController(
     // Ensure WebRTC push is active for all webrtc-enabled streams (best-effort).
     // Disabled cameras/streams must not be (re)started here — config_subscriber already
     // tore down their video_srv pipeline, and polling this endpoint should not undo that.
-    var webRtcStreams = normalized.Disabled == true
+    var webRtcStreams = !normalized.Enabled
       ? []
       : normalized.Streams
         .Where(s => s.WebRtc && s.Disabled != true && !string.IsNullOrWhiteSpace(s.StreamName))

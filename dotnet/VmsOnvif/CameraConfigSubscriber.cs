@@ -15,7 +15,7 @@ public sealed class CameraConfigSubscriber(
   string ownServerId,
   ILogger<CameraConfigSubscriber> logger) : IHostedService, IDisposable
 {
-  private const string ServerConfigChangedTopic = "server-config-changed";
+  private const string DeviceConfigChangedTopic = "device-config-changed";
   private const string CameraStateChangedTopic  = "camera-state-changed";
   private static readonly string PubSubName =
     Environment.GetEnvironmentVariable("PUBSUB_NAME")
@@ -33,7 +33,7 @@ public sealed class CameraConfigSubscriber(
     var options = new DaprSubscriptionOptions(
       new MessageHandlingPolicy(TimeSpan.FromSeconds(10), TopicResponseAction.Retry));
     _ = StreamingSubscriptions.KeepAsync(pubSubClient, PubSubName, options,
-      [new(ServerConfigChangedTopic, HandleConfigChangedAsync), new(CameraStateChangedTopic, HandleStateChangedAsync)],
+      [new(DeviceConfigChangedTopic, HandleConfigChangedAsync), new(CameraStateChangedTopic, HandleStateChangedAsync)],
       logger, _cts.Token);
     _ = FallbackInvalidateLoopAsync(_cts.Token);
     return Task.CompletedTask;
@@ -55,9 +55,14 @@ public sealed class CameraConfigSubscriber(
     catch (OperationCanceledException) { }
   }
 
-  // Wire shape of server-config-changed; VmsCfg owns it. Empty CameraIds means everything on the
-  // node.
-  private sealed record ServerConfigChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
+  // Wire shape of device-config-changed; VmsCfg owns it. container_ids is addressing: a node-scoped
+  // subscriber drops a foreign event before doing any work. An empty device_ids means the whole
+  // kind/integration.
+  private sealed record DeviceConfigChanged(
+    string? Kind,
+    string? Integration,
+    IReadOnlyList<string>? DeviceIds,
+    IReadOnlyList<string>? ContainerIds);
 
   private static readonly JsonSerializerOptions JsonOptions =
     new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
@@ -66,30 +71,31 @@ public sealed class CameraConfigSubscriber(
   {
     try
     {
-      var evt = JsonSerializer.Deserialize<ServerConfigChanged>(message.Data.Span, JsonOptions);
+      var evt = JsonSerializer.Deserialize<DeviceConfigChanged>(message.Data.Span, JsonOptions);
       if (evt is null)
         return TopicResponseAction.Drop;
 
-      // Another node's change: dropped here, before any work. This is the whole point of the server
-      // travelling with the event — deciding ownership used to mean fetching the camera from VmsCfg,
-      // so a single edit cost one round trip on every instance in the deployment, all but one of
-      // which then threw the answer away.
-      // A camera that left this node is announced twice — once under its new owner, which is
-      // dropped here, and once under the old one, which is not, so the subscription it leaves behind
-      // is released without waiting for the sweep.
-      if (!string.Equals(evt.ServerId, ownServerId, StringComparison.OrdinalIgnoreCase))
+      if (!string.IsNullOrEmpty(evt.Kind)
+          && !string.Equals(evt.Kind, "camera", StringComparison.Ordinal))
+        return TopicResponseAction.Success;
+
+      // Another node's change: dropped here, before any work. The old server is named too when a
+      // camera moves, so the subscription it leaves behind is released without waiting for the
+      // sweep.
+      if (evt.ContainerIds is { Count: > 0 }
+          && !evt.ContainerIds.Contains(ownServerId, StringComparer.OrdinalIgnoreCase))
         return TopicResponseAction.Success;
 
       // Nothing named: the periodic sweep reconciles the whole set anyway, so ask it to run now.
-      if (evt.CameraIds is not { Count: > 0 })
+      if (evt.DeviceIds is not { Count: > 0 })
       {
-        logger.LogDebug("Node-wide config change on '{ServerId}' — reconciling every camera", evt.ServerId);
+        logger.LogDebug("Kind-wide config change — reconciling every camera");
         subscriptionService.NotifyAllCamerasChanged();
         await deviceIoState.ForgetAllAsync();
         return TopicResponseAction.Success;
       }
 
-      foreach (var cameraId in evt.CameraIds)
+      foreach (var cameraId in evt.DeviceIds)
       {
         connCache.Invalidate(cameraId);
         filterCache.Invalidate(cameraId);
@@ -101,7 +107,7 @@ public sealed class CameraConfigSubscriber(
         // parts it knows stay known so their events keep carrying a contact.
         await deviceIoState.ForgetSubscriptionAsync(cameraId);
       }
-      logger.LogDebug("ONVIF caches invalidated for {Count} camera(s)", evt.CameraIds.Count);
+      logger.LogDebug("ONVIF caches invalidated for {Count} camera(s)", evt.DeviceIds.Count);
       return TopicResponseAction.Success;
     }
     catch

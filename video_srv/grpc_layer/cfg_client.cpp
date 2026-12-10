@@ -30,7 +30,7 @@ cfg_client::cfg_client()
 {
 }
 
-bool cfg_client::list_cameras(std::vector<vms::cfg::CameraSetup>& result)
+bool cfg_client::list_cameras(std::vector<camera_entry>& result)
 {
   if (m_server_id.empty())
   {
@@ -38,36 +38,66 @@ bool cfg_client::list_cameras(std::vector<vms::cfg::CameraSetup>& result)
     return false;
   }
 
-  vms::cfg::ListCamerasRequest request;
-  vms::cfg::ListCamerasResponse response;
-  request.set_server_id(m_server_id);
+  std::string page_token;
 
-  grpc::ClientContext context;
-
-  // optional: a timeout
-  context.set_deadline(
-    std::chrono::system_clock::now() + std::chrono::seconds(2)
-  );
-  context.AddMetadata("dapr-app-id", m_app_id);
-
-  grpc::Status status = m_stub->ListCameras(&context, request, &response);
-
-  if (!status.ok())
+  do
   {
-    logger::instance().error(std::format(
-      "ListCameras RPC via Dapr failed for app '{}': {}",
-      m_app_id,
-      status.error_message()));
+    vms::cfg::ListDevicesRequest request;
+    vms::cfg::ListDevicesResponse response;
+    request.set_kind("camera");
+    request.set_container_id(m_server_id);
+    request.set_order_by("id");
+    request.set_page_size(500);
+    request.set_page_token(page_token);
 
-    return false;
+    grpc::ClientContext context;
+    context.set_deadline(
+      std::chrono::system_clock::now() + std::chrono::seconds(2)
+    );
+    context.AddMetadata("dapr-app-id", m_app_id);
+
+    grpc::Status status = m_stub->ListDevices(&context, request, &response);
+
+    if (!status.ok())
+    {
+      logger::instance().error(std::format(
+        "ListDevices RPC via Dapr failed for app '{}': {}",
+        m_app_id,
+        status.error_message()));
+
+      return false;
+    }
+
+    for (const auto& summary : response.devices())
+    {
+      vms::cfg::GetDeviceRequest device_request;
+      vms::cfg::GetDeviceResponse device_response;
+      device_request.set_id(summary.id());
+
+      grpc::ClientContext device_context;
+      device_context.set_deadline(
+        std::chrono::system_clock::now() + std::chrono::seconds(2)
+      );
+      device_context.AddMetadata("dapr-app-id", m_app_id);
+
+      grpc::Status device_status = m_stub->GetDevice(&device_context, device_request, &device_response);
+      if (!device_status.ok() || !device_response.found() || !device_response.device().has_camera())
+      {
+        logger::instance().warning(std::format(
+          "GetDevice RPC for camera '{}' failed or returned no camera setup: {}",
+          summary.id(), device_status.error_message()));
+        continue;
+      }
+
+      result.push_back(camera_entry{
+        .setup = device_response.device().camera(),
+        .enabled = summary.enabled(),
+      });
+    }
+
+    page_token = response.next_page_token();
   }
-
-  result.reserve(response.cameras_size());
-
-  for (const auto& cam : response.cameras())
-  {
-    result.push_back(cam);
-  }
+  while (!page_token.empty());
 
   return true;
 }

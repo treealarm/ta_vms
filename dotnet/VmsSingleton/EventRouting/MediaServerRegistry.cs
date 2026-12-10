@@ -34,18 +34,18 @@ public sealed class MediaServerRegistry(CfgService.CfgServiceClient cfg)
     if (!_cameraServers.TryGetValue(cameraId, out var entry)
         || DateTime.UtcNow - entry.FetchedAt >= CacheTtl)
     {
-      var response = await cfg.GetCameraAsync(
-        new SourceRequest { SourceId = cameraId },
+      var response = await cfg.GetDeviceAsync(
+        new GetDeviceRequest { Id = cameraId },
         deadline: DateTime.UtcNow.Add(CameraCallTimeout),
         cancellationToken: ct);
 
-      if (!response.Found || response.Setup is null)
+      if (!response.Found || response.Device?.Summary is null)
       {
         _cameraServers.TryRemove(cameraId, out _);
         return null;
       }
 
-      entry = (response.Setup.ServerId, DateTime.UtcNow);
+      entry = (response.Device.Summary.ContainerId, DateTime.UtcNow);
       _cameraServers[cameraId] = entry;
     }
 

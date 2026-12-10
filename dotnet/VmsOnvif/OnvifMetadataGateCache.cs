@@ -27,11 +27,10 @@ public sealed class OnvifMetadataGateCache(CfgService.CfgServiceClient cfgClient
     if (_cache.TryGetValue(cameraId, out var cached))
       return cached;
 
-    var opts = new CallOptions(deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct);
     try
     {
-      var resp = await cfgClient.GetCameraAsync(new SourceRequest { SourceId = cameraId }, opts);
-      var disabled = resp.Found && resp.Setup is not null && resp.Setup.OnvifMetadataDisabled;
+      var device = await CameraDevices.GetAsync(cfgClient, cameraId, ct);
+      var disabled = device is not null && device.Setup.OnvifMetadataDisabled;
       _cache[cameraId] = disabled;
       return disabled;
     }

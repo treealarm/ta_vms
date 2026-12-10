@@ -67,7 +67,7 @@ await app.Services.GetRequiredService<DbMigrator>().MigrateAsync();
 // embedded resource stops startup here rather than serving a kind the Core cannot describe.
 await app.Services.GetRequiredService<IntegrationRegistry>().EnsureBuiltinAsync(CancellationToken.None);
 await app.Services.GetRequiredService<NodeRegistry>().WarnIfEnrollmentOpenAsync(CancellationToken.None);
-// Loaded before the first request: ListCameras resolves schedule_active from this cache, and an
+// Loaded before the first request: GetDevice resolves schedule_active from this cache, and an
 // empty cache would report "not recording" for a camera whose window is currently open.
 await app.Services.GetRequiredService<ScheduleCache>().ReloadAsync(CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();

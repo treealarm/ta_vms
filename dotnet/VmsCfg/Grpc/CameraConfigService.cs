@@ -35,7 +35,7 @@ public sealed class CameraConfigService(
     if (validation is not null)
       return new OperationStatus { Success = false, Message = validation };
 
-    var enabled = !(request.HasDisabled && request.Disabled);
+    var enabled = true;
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);

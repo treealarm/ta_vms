@@ -192,7 +192,9 @@ public record CameraSetupDto
   public bool OnvifEventsEnabled { get; init; }
   public bool HasOnvifFilters    { get; init; }
   public bool OnvifManaged       { get; init; }
-  public bool? Disabled          { get; init; }
+  /// <summary>The device's enabled flag from the registry. Disabling a camera keeps its
+  /// configuration and stops it running; it is not the same as a stream's own disabled flag.</summary>
+  public bool Enabled            { get; init; } = true;
   /// <summary>True when the camera has an enabled CV watch; filled by web_srv.Server when listing
   /// cameras. Drives whether the live-video bbox overlay toggle is offered. Not to be confused with
   /// the device's own ONVIF Analytics service — that is HasAnalyticsService on the capabilities.</summary>

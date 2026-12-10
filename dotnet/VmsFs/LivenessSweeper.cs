@@ -89,17 +89,13 @@ public sealed class LivenessSweeper(
     if (!_scopeReady)
       return;
 
-    List<CfgCameraSetup> cameras;
+    List<CameraDevice> devices;
     try
     {
       // Scoped in the request rather than after the fact: the two VmsFs instances share one
       // database, and a sweeper acting on the other node's cameras would invent outages for streams
       // it never hears from by design.
-      var req = new ListCamerasRequest();
-      if (OwnServerId is not null)
-        req.ServerId = OwnServerId;
-      var resp = await cfg.ListCamerasAsync(req, cancellationToken: ct);
-      cameras = resp.Cameras.ToList();
+      devices = await CameraDevices.ListAsync(cfg, OwnServerId, ct);
     }
     catch (Exception ex)
     {
@@ -109,22 +105,24 @@ public sealed class LivenessSweeper(
       return;
     }
 
+    var cameras = devices.Select(d => d.Setup).ToList();
+
     var now = DateTime.UtcNow;
     // Every configured stream, for deciding what "silent" means…
     var expected = new List<(string Camera, string Stream)>();
     // …and the subset that is supposed to be recording, which is the only kind worth a row.
     var recording = new HashSet<(string Camera, string Stream)>();
-    foreach (var camera in cameras)
+    foreach (var device in devices)
     {
-      if (camera.HasDisabled && camera.Disabled)
+      if (!device.Enabled)
         continue;
-      foreach (var stream in camera.Streams)
+      foreach (var stream in device.Setup.Streams)
       {
         if (stream.HasDisabled && stream.Disabled)
           continue;
-        var key = SourceLivenessTracker.Key(camera.CameraId, stream.StreamName);
+        var key = SourceLivenessTracker.Key(device.Setup.CameraId, stream.StreamName);
         expected.Add(key);
-        if (RecordingExpected(camera, stream))
+        if (RecordingExpected(device.Setup, stream))
           recording.Add(key);
       }
     }

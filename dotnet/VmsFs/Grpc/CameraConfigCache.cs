@@ -19,31 +19,32 @@ public sealed class CameraConfigCache(CfgService.CfgServiceClient cfgClient)
     if (_cache.TryGetValue(key, out var cached))
       return cached;
 
-    GetCameraResponse resp;
+    CameraDevice? device;
     try
     {
-      resp = await cfgClient.GetCameraAsync(
-        new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
+      device = await CameraDevices.GetAsync(cfgClient, cameraId, ct);
     }
     catch
     {
       return null;
     }
 
-    if (!resp.Found || resp.Setup is null)
+    if (device is null)
       return null;
+
+    var setup = device.Setup;
 
     // Use the specific stream's profile when streamName is provided,
     // so per-stream override modes are respected during clip ingestion.
     var stream = streamName is not null
-      ? (resp.Setup.Streams.FirstOrDefault(s => s.StreamName == streamName)
-         ?? resp.Setup.Streams.FirstOrDefault())
-      : resp.Setup.Streams.FirstOrDefault();
+      ? (setup.Streams.FirstOrDefault(s => s.StreamName == streamName)
+         ?? setup.Streams.FirstOrDefault())
+      : setup.Streams.FirstOrDefault();
 
     var profile = stream?.OverrideProfile ?? stream?.RecordingProfile;
 
     var mode = RecordingModeProto.ToProto(RecordingRules.Effective(
-      resp.Setup.ScheduleActive,
+      setup.ScheduleActive,
       stream is null || !stream.HasRecordable || stream.Recordable,
       stream?.OverrideProfile is null ? null : RecordingModeProto.FromProto(stream.OverrideProfile.Mode),
       stream?.RecordingProfile is null ? null : RecordingModeProto.FromProto(stream.RecordingProfile.Mode)));

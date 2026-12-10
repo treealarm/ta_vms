@@ -15,12 +15,12 @@ using VmsMap.Domain.Arming;
 
 namespace VmsMap.Adapter
 {
-  // The camera half of the adapter. VmsCfg already announces both changes for the services that
-  // cache cameras; the map is one more subscriber and fetches the current state itself, so a
-  // message that arrives late or out of order cannot install a stale name or parent.
+  // The camera half of the adapter. Declarative configuration arrives on device-config-changed;
+  // runtime arming still arrives on camera-state-changed. The map re-reads the current state
+  // itself, so a message that arrives late or out of order cannot install a stale name or parent.
   internal sealed class CameraChangeSubscriber : IHostedService, IDisposable
   {
-    private const string ServerConfigChangedTopic = "server-config-changed";
+    private const string DeviceConfigChangedTopic = "device-config-changed";
     private const string CameraStateChangedTopic = "camera-state-changed";
 
     private static readonly string PubSubName =
@@ -37,11 +37,10 @@ namespace VmsMap.Adapter
     private readonly ILogger<CameraChangeSubscriber> _logger;
     private readonly CancellationTokenSource _cts = new();
 
-    // One reconcile at a time: a node-wide change and a per-camera event may arrive together, and
-    // both read the same tree. Camera ids seen per server, so a node-wide reconcile can tell which
-    // cameras disappeared.
+    // One reconcile at a time: a kind-wide change and a per-device event may arrive together, and
+    // both read the same tree. The set of camera ids seen lets a kind-wide pass tell what is gone.
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<string, HashSet<string>> _known = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _known = new(StringComparer.Ordinal);
 
     public CameraChangeSubscriber(
       DaprPublishSubscribeClient pubSub,
@@ -64,25 +63,35 @@ namespace VmsMap.Adapter
 
       _ = StreamingSubscriptions.KeepAsync(_pubSub, PubSubName, options,
         [
-          new(ServerConfigChangedTopic, HandleConfigAsync),
+          new(DeviceConfigChangedTopic, HandleConfigAsync),
           new(CameraStateChangedTopic, HandleStateAsync),
         ], _logger, _cts.Token);
 
       return Task.CompletedTask;
     }
 
-    private sealed record ServerConfigChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
+    private sealed record DeviceConfigChanged(
+      string? Kind,
+      string? Integration,
+      IReadOnlyList<string>? DeviceIds,
+      IReadOnlyList<string>? ContainerIds);
 
     private async Task<TopicResponseAction> HandleConfigAsync(
       TopicMessage message, CancellationToken ct)
     {
-      var evt = ReadPayload<ServerConfigChanged>(message);
+      var evt = ReadPayload<DeviceConfigChanged>(message);
       if (evt is null)
         return TopicResponseAction.Drop;
 
+      // The map handles every kind, but the camera half has nothing to do with another kind's
+      // event. A full kind-wide signal is the empty device list.
+      if (!string.IsNullOrEmpty(evt.Kind)
+          && !string.Equals(evt.Kind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
+        return TopicResponseAction.Success;
+
       try
       {
-        await ReconcileAsync(evt.ServerId ?? string.Empty, evt.CameraIds ?? [], ct);
+        await ReconcileAsync(evt.DeviceIds ?? [], ct);
         return TopicResponseAction.Success;
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -91,13 +100,13 @@ namespace VmsMap.Adapter
       }
       catch (Exception ex)
       {
-        _logger.LogWarning(ex, "Map camera reconcile failed for server '{ServerId}'", evt.ServerId);
+        _logger.LogWarning(ex, "Map camera reconcile failed");
         return TopicResponseAction.Retry;
       }
     }
 
     private async Task ReconcileAsync(
-      string serverId, IReadOnlyList<string> cameraIds, CancellationToken ct)
+      IReadOnlyList<string> cameraIds, CancellationToken ct)
     {
       await _gate.WaitAsync(ct);
       try
@@ -108,21 +117,18 @@ namespace VmsMap.Adapter
 
         if (cameraIds.Count == 0)
         {
-          // Something node-wide changed: a MediaMTX row, a pairing, a camera the event did not
-          // name. Re-read the node's camera set and remove what is no longer there.
-          var cameras = await _catalog.ListAsync(serverId, ct);
+          // Something kind-wide changed: re-read the whole camera set and remove what is gone.
+          var cameras = await _catalog.ListAsync(null, ct);
           var current = cameras.Select(c => c.CameraId).ToHashSet(StringComparer.Ordinal);
 
           foreach (var camera in cameras)
             await nodes.EnsureCameraAsync(camera, ct);
 
-          if (_known.TryGetValue(serverId, out var known))
-          {
-            foreach (var gone in known.Except(current, StringComparer.Ordinal).ToList())
-              await nodes.RemoveCameraAsync(gone, ct);
-          }
+          foreach (var gone in _known.Except(current, StringComparer.Ordinal).ToList())
+            await nodes.RemoveCameraAsync(gone, ct);
 
-          _known[serverId] = current;
+          _known.Clear();
+          _known.UnionWith(current);
           return;
         }
 
@@ -132,7 +138,7 @@ namespace VmsMap.Adapter
           if (camera is null)
           {
             await nodes.RemoveCameraAsync(cameraId, ct);
-            Forget(cameraId);
+            _known.Remove(cameraId);
           }
           else
           {
@@ -143,14 +149,13 @@ namespace VmsMap.Adapter
             // take seconds, and the config reconcile must not wait for it.
             _presence.Enqueue(cameraId);
 
-            // A camera the event names may be new to a template that already exists. The node-wide
-            // branch below does not do this: it runs on every MediaMTX or pairing change, and a
-            // diagram pass over every camera on the node is a full table scan for an event that
-            // cannot create one. The periodic snapshot reconciles those.
+            // A camera the event names may be new to a template that already exists. The kind-wide
+            // branch below does not do this: it runs on every node-wide change, and a diagram pass
+            // over every camera is a full table scan for an event that cannot create one.
             await diagrams.ReconcileDeviceAsync(
               DeviceObjectId.CameraSource, cameraId, IDeviceDiagramService.DefaultSlot, ct);
 
-            Remember(camera.ServerId, cameraId);
+            _known.Add(cameraId);
           }
         }
       }
@@ -190,25 +195,11 @@ namespace VmsMap.Adapter
       }
       catch (Exception ex)
       {
-        // Retrying a state push forever would only delay the next message; the next change, or the
-        // sweep at the next start, carries the same answer.
+        // Retrying a state push forever would only delay the next message; the next change, or
+        // the sweep at the next start, carries the same answer.
         _logger.LogWarning(ex, "Deriving a camera's arming failed for '{CameraId}'", cameraId);
         return TopicResponseAction.Success;
       }
-    }
-
-    private void Remember(string serverId, string cameraId)
-    {
-      var key = serverId ?? string.Empty;
-      if (!_known.TryGetValue(key, out var set))
-        _known[key] = set = new HashSet<string>(StringComparer.Ordinal);
-      set.Add(cameraId);
-    }
-
-    private void Forget(string cameraId)
-    {
-      foreach (var set in _known.Values)
-        set.Remove(cameraId);
     }
 
     private T? ReadPayload<T>(TopicMessage message)
