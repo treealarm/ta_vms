@@ -1,4 +1,7 @@
 using Grpc.Net.Client;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Vms.Integration;
 
@@ -27,8 +30,25 @@ public sealed class AdapterUnderTest : IAsyncDisposable
     ArgumentException.ThrowIfNullOrEmpty(address);
 
     await host.StartAsync();
-    var channel = GrpcChannel.ForAddress(address);
-    return new AdapterUnderTest(host, channel);
+    return new AdapterUnderTest(host, GrpcChannel.ForAddress(address));
+  }
+
+  // For a host that binds a dynamic port: the address is read from the server after start.
+  public static async Task<AdapterUnderTest> StartAsync(IHost host)
+  {
+    ArgumentNullException.ThrowIfNull(host);
+
+    await host.StartAsync();
+    var address = host.Services.GetRequiredService<IServer>().Features
+      .Get<IServerAddressesFeature>()?.Addresses.FirstOrDefault();
+    if (address is null)
+    {
+      await host.StopAsync();
+      host.Dispose();
+      throw new InvalidOperationException("the adapter host bound no address");
+    }
+
+    return new AdapterUnderTest(host, GrpcChannel.ForAddress(address));
   }
 
   public async ValueTask DisposeAsync()

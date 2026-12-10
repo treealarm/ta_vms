@@ -751,6 +751,83 @@
             "problemMatcher": []
         },
         {
+            "label": "dapr:vmstestsensor:start",
+            "detail": "Just this one sidecar (~85 MB), for debugging a single service. Ports come from dotnet/dapr.yaml — keep them in step.",
+            "type": "shell",
+            "command": "dapr",
+            "args": [
+                "run",
+                "--app-id",
+                "vmstestsensor",
+                "--app-port",
+                "5153",
+                "--app-protocol",
+                "grpc",
+                "--dapr-http-port",
+                "3619",
+                "--dapr-grpc-port",
+                "19045",
+                "--metrics-port",
+                "9209",
+                "--dapr-internal-grpc-port",
+                "19030",
+                "--resources-path",
+                "../init_files/dapr_components"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}/dotnet",
+                "env": {
+                    "DAPR_HOST_IP": "127.0.0.1"
+                }
+            },
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "group": "dapr"
+            },
+            "problemMatcher": {
+                "pattern": {
+                    "regexp": "^(?:\\s*)$",
+                    "file": 1,
+                    "location": 1,
+                    "message": 1
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": "Starting Dapr with id",
+                    "endsPattern": "(You're up and running|Initialized name resolution)"
+                }
+            }
+        },
+        {
+            "label": "dapr:vmstestsensor:stop",
+            "detail": "Stops this sidecar. Also run before starting, so a sidecar left behind by an interrupted session does not hold the ports.",
+            "type": "shell",
+            "command": "dapr",
+            "args": [
+                "stop",
+                "--app-id",
+                "vmstestsensor"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "prepare:vmstestsensor",
+            "detail": "Manual, for debugging one service on its own: builds everything, then clears and restarts just this app id's sidecar.",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "build:all",
+                "dapr:vmstestsensor:stop",
+                "dapr:vmstestsensor:start"
+            ],
+            "problemMatcher": []
+        },
+        {
             "label": "dapr:vmsonvif-actors:start",
             "detail": "Just this one sidecar (~85 MB), for debugging a single service. Ports come from dotnet/dapr.yaml — keep them in step.",
             "type": "shell",

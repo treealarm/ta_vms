@@ -1060,8 +1060,8 @@ dotnet/VmsTestSensor.Tests/
 - [x] VmsCfg: миграция `0001`, сущности манифеста и экземпляра, `IntegrationRegistry`,
       встроенный манифест, пять RPC, старт; тесты с базой и метаданными.
 - [x] `VmsIntegration.Contracts` (SDK) и `VmsIntegration.Testing`; тесты SDK.
-- [ ] `VmsTestSensor` + `.Tests`; `manifest.yml`, Dockerfile, README.
-- [ ] Проводка: `.env`, compose-профиль `test`, `dapr.yaml`, `launch.json`, `tasks.json`, `.sln`.
+- [x] `VmsTestSensor` + `.Tests`; `manifest.yml`, Dockerfile, README.
+- [x] Проводка: `.env`, compose-профиль `test`, `dapr.yaml`, `launch.json`, `tasks.json`, `.sln`.
 - [ ] Admin → Integrations: контроллер, DTO, API клиента, панель, навигация, пять локалей.
 - [ ] Документы: ссылка из `device-integration.md` на этот файл, обновление
       `docs/README.md`, README адаптера.

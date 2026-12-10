@@ -150,6 +150,16 @@ apps:
     daprInternalGRPCPort: 19029
     daprdLogDestination: fileAndConsole
 
+  - appID: vmstestsensor
+    appDirPath: ./VmsTestSensor
+    appProtocol: grpc
+    appPort: 5153
+    daprHTTPPort: 3619
+    daprGRPCPort: 19045
+    metricsPort: 9209
+    daprInternalGRPCPort: 19030
+    daprdLogDestination: fileAndConsole
+
   - appID: vms
     appDirPath: ../video_srv
     appProtocol: grpc
