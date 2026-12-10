@@ -991,7 +991,7 @@ dotnet/VmsTestSensor.Tests/
       Проверено на стенде: миграция на живой БД с камерами, список/создание/переименование/
       отключение/удаление камеры через web_srv, `device-config-version`, реакция video_srv
       (`server-config-changed`) и VmsMap (`device-config-changed`), BACnet-узлы без ошибок.
-- [ ] Показать результат, дождаться мержа.
+- [x] Показать результат, дождаться мержа.
 
 ### D2 — ветка `device-integration/d2` от `master` после мержа D1
 
