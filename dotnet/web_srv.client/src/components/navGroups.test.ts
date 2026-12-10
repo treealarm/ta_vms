@@ -65,7 +65,7 @@ describe('navigation groups', () => {
       'monitors',
       'storages', 'recording', 'schedules', 'edge-archive',
       'onvif', 'event-routing', 'analytics',
-      'deployment',
+      'deployment', 'integrations',
     ])
     expect(new Set(slugs).size).toBe(slugs.length)
     expect(ADMIN_NAV_GROUPS).toHaveLength(6)

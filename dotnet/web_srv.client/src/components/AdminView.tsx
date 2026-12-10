@@ -13,6 +13,7 @@ import RecordingProfilesPanel from './RecordingProfilesPanel'
 import RecordingSchedulesPanel from './RecordingSchedulesPanel'
 import MediaMtxServersPanel from './MediaMtxServersPanel'
 import DeploymentPanel from './DeploymentPanel'
+import IntegrationsPanel from './IntegrationsPanel'
 import SimulationFab from './SimulationFab'
 import LogToggleButton from './LogToggleButton'
 import OnvifSubscriptionsPanel from './OnvifSubscriptionsPanel'
@@ -74,6 +75,7 @@ export default function AdminView() {
                 the tab holds no unsaved edit to lose. */}
             <Route path="edge-archive" element={<EdgeArchivePanel />} />
             <Route path="deployment" element={<DeploymentPanel ref={panelRef} />} />
+            <Route path="integrations" element={<IntegrationsPanel />} />
             <Route path="*" element={<Navigate to="/admin/cameras" replace />} />
           </Routes>
         </Box>

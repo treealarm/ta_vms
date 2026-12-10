@@ -98,6 +98,7 @@
     "control": "Steuerung",
     "changePassword": "Passwort ändern",
     "deployment": "Bereitstellung",
+    "integrations": "Integrationen",
     "groups": {
       "devices": "Geräte",
       "space": "Bereich",
@@ -1814,6 +1815,28 @@
       "wallErrorTitle": "Die Videowand wurde nicht aktualisiert",
       "wallErrorHint": "VmsCfg hat nicht geantwortet, daher wurde seine Videowand unverändert gelassen. Starten Sie VmsCfg und wiederholen Sie die Aktion."
     }
+  },
+  "integrations": {
+    "title": "Integrationen",
+    "integration": "Integration",
+    "versions": "Build-Versionen",
+    "apiVersion": "API-Version",
+    "instances": "Instanzen",
+    "lastSeen": "Letzter Heartbeat",
+    "available": "Verfügbar",
+    "noConnection": "Keine Verbindung",
+    "builtin": "Integriert",
+    "kinds": "Arten",
+    "fields": "Konfigurationsfelder",
+    "states": "Zustände",
+    "commands": "Befehle",
+    "capabilities": "Fähigkeiten",
+    "extensions": "Erweiterungen",
+    "objectTypes": "Objekttypen",
+    "placement": "Platzierung",
+    "empty": "Es hat sich noch keine Integration registriert.",
+    "loadError": "Die Integrationen konnten nicht geladen werden",
+    "refresh": "Aktualisieren"
   },
   "alarms": {
     "handle": "Alarm behandeln",

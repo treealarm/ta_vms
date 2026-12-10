@@ -1,0 +1,57 @@
+using System.Net;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using VmsIntegration.Contracts;
+
+namespace VmsTestSensor;
+
+// Shared by Program and the tests: the same wiring, with the test able to pre-register its fake
+// CfgService and shorten the heartbeat interval.
+public static class TestSensorHost
+{
+  public const string IntegrationId = "test";
+  public const string Version = "0.1.0";
+
+  public static WebApplication Build(
+    string appId,
+    int port,
+    string cfgAppId,
+    Action<IServiceCollection>? configureServices = null,
+    Action<VmsIntegrationOptions>? configureIntegration = null)
+  {
+    var builder = WebApplication.CreateBuilder();
+    builder.Services.AddGrpc();
+    builder.Services.AddSingleton<TestSensorService>();
+
+    // Before AddVmsIntegration: its TryAddSingleton must find a client already registered by a
+    // test and keep it.
+    configureServices?.Invoke(builder.Services);
+
+    builder.Services.AddVmsIntegration(options =>
+    {
+      options.IntegrationId = IntegrationId;
+      options.AppId = appId;
+      options.CfgAppId = cfgAppId;
+      options.Version = Version;
+      options.ManifestPath = Path.Combine(AppContext.BaseDirectory, "manifest.yml");
+      configureIntegration?.Invoke(options);
+    });
+
+    builder.WebHost.ConfigureKestrel(kestrel =>
+    {
+      // ListenLocalhost refuses a dynamic port; the tests need one so parallel classes do not
+      // collide.
+      if (port == 0)
+      {
+        kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+      }
+      else
+      {
+        kestrel.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http2);
+      }
+    });
+
+    var app = builder.Build();
+    app.MapGrpcService<TestSensorService>();
+    return app;
+  }
+}

@@ -21,6 +21,12 @@
 > контракт с сохранением поведения, и только затем BACnet становится вторым видом,
 > доказывающим, что контракт не камерный.
 >
+> **Поправка 2026-12-10.** У интеграции может быть несколько экземпляров: один `integration_id`
+> обслуживают разные `app_id` (например, `vms-onvif-01`, `vms-onvif-02`), а реплики одного
+> экземпляра делят `app_id`. Манифест принадлежит интеграции и одинаков у всех её экземпляров;
+> регистрация, heartbeat, версия сборки и живость — свойства экземпляра. Устройство явно
+> назначается экземпляру в VmsCfg. Детали — в [device-integration-d0.md](device-integration-d0.md).
+>
 > **Обратная совместимость не требуется.** Ни одного релиза ещё не выпущено (2026-12-09),
 > поэтому план не вводит временных зеркал, переходных проекций и параллельных форматов: тестовые
 > данные пересоздаются, старые колонки и RPC удаляются, потребители переключаются в том же
@@ -105,6 +111,7 @@ Device Layer и `device_placement` не вводятся». Теперь вво�
 | Представление на карте | VmsMap, модуль `Device Map Adapter`; новый сервис не вводится, интерфейсы допускают вынос |
 | `kind` | предметный вид устройства: `camera`, `fire_panel`, позже `radar` |
 | `integration` | способ подключения: `onvif`, `bacnet`, позже `profile_m`; `kind` не равен протоколу |
+| Экземпляр интеграции | пара `(integration_id, app_id)`: конкретный Dapr-адрес, обслуживающий свой набор устройств. Реплики делят `app_id`; разные `app_id` — разные экземпляры, например по узлам |
 | Идентичность | правило в манифесте: `caller` (камера — UUID клиента), `server` (VmsCfg), `uuid5(namespace, fields)` (BACnet); адаптер не выдумывает id вне правила |
 | Идентичность узла карты | `source_kind = kind`, `source_id = device.id`; интеграция — не часть идентичности, смена протокола не создаёт новый узел. У BACnet старые узлы `source_kind='bacnet'` — тестовый срез: их удаляют, а не переносят |
 | Идентификатор в детальной таблице | `camera_setup.camera_id` сохраняет имя и получает FK на `device.id`; у manifest-driven видов конфигурация лежит в `device_config.device_id` |
@@ -147,8 +154,8 @@ VmsFs, VmsOnvif и video_srv в горячем пути, у записи ест�
 | Плоскость конфигурации | VmsCfg публикует событие; адаптер фильтрует по `integration`, перечитывает `ListDevices`/`GetDevice` и применяет. Отдельного `ApplyDevice` RPC нет — применение и есть реакция на событие |
 | Плоскость состояния | адаптер публикует `device-snapshot`/`device-event`; VmsMap применяет через гейт |
 | Плоскость управления | `ValidateConfig`, `ProbeDevice`, `GetObjects`, `ExecuteCommand`, `Health` — gRPC к адаптеру по Dapr app id из регистрации; `Discover` — только у вида с capability `discovery` |
-| Регистрация | адаптер при старте вызывает `RegisterIntegration` (манифест + app id + `api_version`); далее heartbeat; манифест персистентный |
-| Версии | `api_version` контракта, версии capabilities, `version` адаптера и `config_schema_version` вида; Core принимает диапазон, адаптер с неподдержанной мажорной версией не регистрируется и виден в логах; в админке — последняя успешная регистрация |
+| Регистрация | экземпляр адаптера при старте вызывает `RegisterIntegration` (`integration_id`, `app_id`, `api_version`, `version`, манифест); манифест — уровня интеграции и одинаков у всех экземпляров; далее heartbeat экземпляра; манифест и строки экземпляров персистентны |
+| Версии | `api_version` контракта (уровень интеграции), версии capabilities, `version` сборки экземпляра и `config_schema_version` вида; Core принимает диапазон, адаптер с неподдержанной мажорной версией не регистрируется и виден в логах; в админке — версии экземпляров и последний heartbeat |
 | Описание вида | гибрид: манифест даёт структуру и возможности, фронтенд — представление и специализированные формы |
 | Состояния | адаптер объявляет код и класс `normal|info|warning|alarm`; цвет и агрегацию выводит VmsMap. Тревоги поднимает ядро, не адаптер |
 | Состояния связи | общие `UNKNOWN`, `CONNECTED`, `DISCONNECTED` (агрегируется), `OFFLINE` (не агрегируется), `DISABLED`; вид объявляет, в какой переходит при потере связи |
@@ -169,7 +176,7 @@ VmsFs, VmsOnvif и video_srv в горячем пути, у записи ест�
 | Зеркалирование тревог | без изменений: `alarm_states` канонического узла на его гео-реплики |
 | Удаление | `DeleteDevice` → `RemoveSubtreeAsync([canonicalId])` + `IDeviceRemovalHandler` вида; уходят зоны/части, реплики, диаграммы, `geo_objects`, состояния, события, тревоги; камера дополнительно чистит наблюдения по `camera_id` |
 | Страница настройки | Admin → Devices; вид выбирается при создании; камера сохраняет специализированную форму |
-| Страница интеграций | Admin → Integrations: зарегистрированные интеграции, версии, last seen, health, виды; установка/каталог не входят |
+| Страница интеграций | Admin → Integrations: зарегистрированные интеграции, число экземпляров, их версии, last seen, health, виды; `app_id` в браузер не уходит; установка/каталог не входят |
 | Палитра карты | один список из `ListDevices` + живые состояния; одно действие размещения |
 | Старые камерные RPC | заменяются общим контрактом в той же вехе: потребители (web_srv, фронтенд) переключаются одновременно, старые методы и DTO удаляются, а не остаются проекциями |
 | Масштаб | списки страницами, индексы `(kind, name, id)`; никаких полных обходов дерева |
@@ -213,28 +220,47 @@ CREATE INDEX idx_device_integration ON device (integration, id);
 ```sql
 CREATE TABLE integration_manifest (
   integration_id text        PRIMARY KEY,
-  app_id         text        NOT NULL,
   api_version    integer     NOT NULL,
-  version        text        NOT NULL,
   manifest       jsonb       NOT NULL,
-  registered_at  timestamptz NOT NULL DEFAULT now(),
-  last_seen_at   timestamptz NOT NULL DEFAULT now(),
   CHECK (integration_id ~ '^[a-z][a-z0-9_]*$'),
-  CHECK (api_version > 0)
+  CHECK (api_version > 0),
+  CHECK (jsonb_typeof(manifest) = 'object')
+);
+
+CREATE TABLE integration_instance (
+  integration_id text        NOT NULL REFERENCES integration_manifest(integration_id) ON DELETE CASCADE,
+  app_id         text        NOT NULL,
+  version        text        NOT NULL,
+  last_seen_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (integration_id, app_id),
+  CHECK (app_id ~ '^[a-z][a-z0-9._-]*$'),
+  CHECK (version <> '')
 );
 ```
 
-- `app_id` — deployment-факт: маршрут, который VmsMap и web_srv получают через
-  `ResolveIntegrationRoute`, чтобы вызвать `ExecuteCommand`/`Discover`/`ProbeDevice`.
+- `integration_manifest` — контракт интеграции: один манифест на `integration_id`, общий для всех
+  её экземпляров. Встроенный манифест камеры — единственный манифест без экземпляров; первая
+  регистрация живого адаптера добавляет экземпляр, и с этого момента манифест зафиксирован.
+- `integration_instance` — deployment-факты: `app_id` (маршрут для service invocation), версия
+  сборки адаптера и время последнего heartbeat. Реплики одного экземпляра делят `app_id` и
+  строку; регистрация и heartbeat идемпотентны.
+- Отдельный `instance_id` не вводится: стабильная идентичность экземпляра — `app_id`. Смена
+  `app_id` — новый экземпляр и новое назначение устройств, а не правка строки.
+- `created_at`/`registered_at` не вводятся: текущего сценария им нет; живость даёт
+  `last_seen_at`, сборку — `version`.
 - `manifest` — объявление видов, схем конфигурации, состояний, иерархии, команд, capabilities,
   extensions и правила идентичности; `jsonb`, потому что это декларация, а не реляционные данные.
-- `last_seen_at` обновляется heartbeat; `stale` — вычисляемое состояние (порог — константа,
-  заметно больше интервала heartbeat), отдельной колонки нет.
-- Манифест персистентный: упавший адаптер не уносит свои виды из GUI, устройства остаются
-  управляемыми.
+  Все экземпляры одной интеграции обязаны прислать один и тот же канонический манифест.
+- `last_seen_at` обновляется heartbeat экземпляра; `stale` — вычисляемое состояние (порог —
+  константа, заметно больше интервала heartbeat), отдельной колонки нет. Интеграция доступна,
+  если свежий хотя бы один её экземпляр; это агрегат для списка, а не право маршрутизировать
+  произвольное устройство. Маршрут — только по явному назначению, и stale-строка не уступает
+  свои устройства живому соседу.
+- Манифест и строки экземпляров персистентны: упавший экземпляр не уносит ни виды из GUI, ни
+  своё имя из списка; он становится `stale`, а устройства остаются управляемыми.
 - Встроенный манифест камеры (`camera`/`onvif`) загружается при старте VmsCfg, если
-  зарегистрированного нет; регистрация адаптера его заменяет. Это страхует холодный старт и
-  недоступный `VmsOnvif`.
+  зарегистрированного нет; первая регистрация живого адаптера его заменяет и добавляет
+  экземпляр. Это страхует холодный старт и недоступный `VmsOnvif`.
 
 ### Таблицы конфигурации
 
@@ -344,11 +370,14 @@ message ListDevicesRequest {
 }
 message IntegrationRouteRequest {
   string integration_id = 1;
+  // Конкретное устройство. Пусто — маршрут уровня интеграции, допустимый только при одном
+  // зарегистрированном экземпляре; D1 разрешает назначение устройства.
+  string device_id = 2;
 }
 message IntegrationRoute {
   string integration_id = 1;
-  string app_id = 2;
-  bool   available = 3;   // последний heartbeat не старше порога
+  string app_id = 2;      // экземпляр; внутренний deployment-факт
+  bool   available = 3;   // экземпляр известен и его heartbeat свежий
 }
 ```
 
@@ -378,13 +407,17 @@ VmsCfg проверяет поля по `DeviceFieldDescriptor` манифест
 - `SetDeviceEnabled` — включение/отключение без правки конфигурации;
 - `DeleteDevice` — полное удаление устройства;
 - `ListDeviceKinds` — дескрипторы зарегистрированных видов (built-in + манифесты);
-- `ResolveIntegrationRoute` — `integration_id` → `app_id` и `available`; внутренний маршрут для
-  `ExecuteCommand`/`ProbeDevice`/`GetObjects`/`Discover`/`Health`, браузеру не отдаётся;
-- `RegisterIntegration`, `Heartbeat` — регистрация адаптера и его живость.
+- `ResolveIntegrationRoute` — `integration_id` + `device_id` → `app_id` экземпляра и `available`;
+  внутренний маршрут для `ExecuteCommand`/`ProbeDevice`/`GetObjects`/`Discover`/`Health`,
+  браузеру не отдаётся;
+- `RegisterIntegration`, `Heartbeat` — регистрация экземпляра адаптера и его живость; манифест
+  при этом принадлежит интеграции.
 
 `ListDeviceKinds` намеренно не содержит `app_id`: дескриптор уходит в браузер, а маршрут —
 внутренний deployment-факт. VmsMap и web_srv получают его отдельным `ResolveIntegrationRoute`;
-это не горячий путь, поэтому маршрут не кэшируется, а запрашивается на вызов.
+это не горячий путь, поэтому маршрут не кэшируется, а запрашивается на вызов. `ListIntegrations`
+также не отдаёт `app_id`: Admin → Integrations показывает число экземпляров, их версии и
+агрегированную доступность, но не адреса Dapr.
 
 ### Область `config_revision`
 
@@ -459,20 +492,20 @@ message DeviceKindDescriptor {
   string integration = 2;
   string title_key = 3;         // ключ i18n, не текст
   string icon = 4;
-  string container = 6;                // server | root
-  string connection_loss_state = 7;    // DISCONNECTED | OFFLINE
-  repeated DeviceFieldDescriptor fields = 8;
-  repeated CapabilityDescriptor capabilities = 9;
-  repeated StateDescriptor states = 10;
-  repeated CommandDescriptor commands = 11;
-  repeated ExtensionDescriptor extensions = 12;
-  repeated string features = 13;       // базовый набор возможностей устройства
-  string config_storage = 14;          // typed | generic
-  bool   placeable = 15;
-  bool   children_placeable = 16;
-  IdentityDescriptor identity = 17;
-  repeated ObjectTypeDescriptor object_types = 18;
-  uint32 config_schema_version = 19;   // схема полей вида; растёт при несовместимом изменении
+  string container = 5;                // server | root
+  string connection_loss_state = 6;    // DISCONNECTED | OFFLINE
+  repeated DeviceFieldDescriptor fields = 7;
+  repeated CapabilityDescriptor capabilities = 8;
+  repeated StateDescriptor states = 9;
+  repeated CommandDescriptor commands = 10;
+  repeated ExtensionDescriptor extensions = 11;
+  repeated string features = 12;       // базовый набор возможностей устройства
+  string config_storage = 13;          // typed | generic
+  bool   placeable = 14;
+  bool   children_placeable = 15;
+  IdentityDescriptor identity = 16;
+  repeated ObjectTypeDescriptor object_types = 17;
+  uint32 config_schema_version = 18;   // схема полей вида; растёт при несовместимом изменении
 }
 message IdentityDescriptor {
   string rule = 1;              // caller | server | uuid5
@@ -559,7 +592,6 @@ Integrations показывает вид, не разбирая манифест
 integration:
   id: bacnet
   api_version: 1
-  version: 1.0.0
 
 kinds:
   - kind: fire_panel
@@ -597,13 +629,21 @@ kinds:
       - { id: reset, title_key: command.reset, idempotent: false, params: [] }
 ```
 
+Версия сборки адаптера — не часть манифеста: это свойство экземпляра, оно приходит в
+`RegisterIntegration.version`. Разные экземпляры одной интеграции могут быть на разных версиях
+при одном манифесте; версии, ломающие контракт, меняют `api_version`.
+
 Это описание одинаково для нашего адаптера и для стороннего: авторство не меняет ни формат, ни
 хранение. Единственное исключение — камера: её `config_storage: typed`, поля лежат в
 `camera_setup`, а в контракте используется `CameraSetup`. Всё остальное — иерархия, capabilities,
 extensions, состояния, команды, размещение — объявляется так же.
 
 Камера объявляется так же (`integration: onvif`, `kind: camera`, `container: server`,
-`connection_loss_state: DISCONNECTED`, `identity: caller`, части `input`/`relay`/`stream`).
+`connection_loss_state: DISCONNECTED`, `identity: caller`, части `digital_input`/`relay`;
+потоки — не части устройства и в манифест вида не входят). Встроенный манифест D0 не
+объявляет capabilities: `VmsOnvif` ещё не реализует новый контракт, а capability — обещание
+обработчика. `video_stream`, `ptz` и `telemetry` остаются в `features`; capabilities появятся
+вместе с переходом `VmsOnvif` на `DeviceIntegration`.
 Один адаптер может объявлять несколько видов; один вид могут объявлять несколько интеграций
 (радар по Profile M и проприетарный радар). Ключ уникальности — пара `(kind, integration)`;
 `kind` сам по себе не принадлежит интеграции.
@@ -618,12 +658,22 @@ Docker-сети. Поэтому VmsCfg не читает чужой образ �
 
 ### Регистрация и версии
 
-- Адаптер при старте загружает манифест (встроенный ресурс или файл) и вызывает
+- Экземпляр адаптера при старте загружает манифест (встроенный ресурс или файл) и вызывает
   `RegisterIntegration { integration_id, app_id, api_version, version, manifest }` с ретраями.
-- VmsCfg валидирует: поддерживаемый `api_version`, схему манифеста, уникальность
-  `(kind, integration)`, формат кодов состояний, параметров команд, правила идентичности, размеры
-  полей. Конфликт `(kind, integration)` с другим `app_id` отклоняется; повторная регистрация того
-  же `integration_id` идемпотентна; смена `app_id` заменяет запись с записью в лог.
+  `app_id` — Dapr-адрес экземпляра; реплики одного экземпляра делят его.
+- VmsCfg валидирует: поддерживаемый `api_version`, схему манифеста, уникальность видов внутри
+  интеграции, формат кодов состояний, параметров команд, правила идентичности, размеры полей.
+- Манифест — уровня интеграции. Первый зарегистрировавшийся экземпляр создаёт запись
+  `integration_manifest`; каждый экземпляр добавляет строку `integration_instance`. Повторная
+  регистрация того же `(integration_id, app_id)` идемпотентна (версия сборки может смениться при
+  rolling deploy); другой `app_id` — штатный второй экземпляр, а не конфликт.
+- Экземпляр, приславший другой канонический манифест для уже зарегистрированной интеграции,
+  получает `FAILED_PRECONDITION`: контракт у интеграции один. Пока нет версионирования
+  манифеста, смена — ручная операция: остановить все экземпляры, удалить строку
+  `integration_manifest` (экземпляры уходят каскадом), развернуть новую сборку; первая
+  регистрация запишет новый манифест (процедура —
+  [device-integration-d0.md](device-integration-d0.md#обновление-манифеста)). Версионирование
+  манифеста — отдельная задача, когда появится сценарий обновления без простоя.
 - Код состояния глобален, как и строка `object_state_descriptions`: повторное объявление того же
   кода с другим классом отклоняется; одинаковый класс допустим (общий `SENSOR_OPEN` у разных
   видов).
@@ -632,11 +682,13 @@ Docker-сети. Поэтому VmsCfg не читает чужой образ �
   обработчика в GUI не показывается. Неизвестное `extension`: сохраняется в манифесте и видно в
   Admin → Integrations как «нет обработчика»; данные расширения идут по его собственному каналу и
   в общую модель устройства не попадают.
-- Heartbeat — раз в 30 с (константа); три пропуска — `stale` в Admin → Integrations.
+- Heartbeat — раз в 30 с (константа) на экземпляр; три пропуска — `stale` для экземпляра.
+  Интеграция доступна, если свеж хотя бы один её экземпляр.
 - Диапазон `api_version` поддерживает Core; адаптер с неподдержанной мажорной версией ядра не
   регистрируется, пишет ошибку и завершается ненулевым кодом. Неподдержанная версия необязательной
   capability отключает только её. Молча деградировать нельзя.
-- Версия адаптера (`version`) информативна; совместимость определяется `api_version`, версиями
+- `api_version` — уровня интеграции; `version` — сборки экземпляра, информативна (в Admin видно,
+  если экземпляры на разных версиях). Совместимость определяется `api_version`, версиями
   capabilities и схемой. Контракт эволюционирует аддитивно: новые поля и модули не требуют
   изменения старых адаптеров; удаление или переименование — новая `api_version`.
 
@@ -644,7 +696,8 @@ Docker-сети. Поэтому VmsCfg не читает чужой образ �
 пишется в `device_config.schema_version` при каждой записи. Новое необязательное поле ничего не
 требует. Несовместимое изменение — новое обязательное поле, смена типа, удаление — адаптер при
 старте приводит свои устройства к новой схеме: `ListDevices` → `GetDevice` → `UpdateDevice`
-(конфигурацию своего вида пишет только интеграция, чей `app_id` записан в `integration_manifest`).
+(конфигурацию своего вида пишет любой зарегистрированный экземпляр этой интеграции; `app_id`
+принадлежит строке `integration_instance`).
 VmsCfg показывает в Admin → Integrations число устройств на старой версии; устройство, которое
 адаптер не привёл, остаётся с ошибкой конфигурации и `OFFLINE`, но не удаляется. Отдельного RPC
 миграции нет.
@@ -653,9 +706,9 @@ VmsCfg показывает в Admin → Integrations число устройс�
 
 | Направление | Метод | Назначение |
 |---|---|---|
-| адаптер → VmsCfg | `RegisterIntegration` | манифест, app id, версия; идемпотентно |
-| адаптер → VmsCfg | `Heartbeat` | живость, активные устройства, последняя ошибка |
-| VmsMap/web_srv → VmsCfg | `ResolveIntegrationRoute` | `integration_id` → `app_id` + `available`; внутренний факт, в браузер не уходит |
+| адаптер → VmsCfg | `RegisterIntegration` | манифест интеграции + версия экземпляра; идемпотентно по `(integration_id, app_id)` |
+| адаптер → VmsCfg | `Heartbeat` | живость экземпляра; диагностику (активные устройства, последняя ошибка) отдаёт `Health`, в heartbeat её нет |
+| VmsMap/web_srv → VmsCfg | `ResolveIntegrationRoute` | `integration_id` + `device_id` → `app_id` экземпляра + `available`; внутренний факт, в браузер не уходит |
 | VmsCfg → адаптер | `ValidateConfig` | синхронная проверка конфигурации при создании/правке; если адаптер недоступен — только статическая схема, устройство создаётся и применится позже |
 | VmsMap/Admin → адаптер | `ProbeDevice` | опрос по требованию для сверки и диагностики |
 | VmsMap → адаптер | `GetObjects` | иерархия частей, когда снимка нет |
@@ -663,9 +716,12 @@ VmsCfg показывает в Admin → Integrations число устройс�
 | web_srv → адаптер | `Discover` | поиск кандидатов; только у вида с capability `discovery`; возвращает поля кандидата — id вычисляет VmsCfg |
 | Admin → адаптер | `Health` | статус, последняя ошибка, число активных устройств |
 
-`ExecuteCommand` дедуплицируется по `request_id`: повтор того же id для команды с
-`idempotent: true` — no-op в окне дедупликации (константа); неидемпотентная команда автоматически
-не повторяется — таймаут возвращается вызывающему, а решение о повторе принимает пользователь.
+`ExecuteCommand` дедуплицируется по паре `(device_id, request_id)` в окне (константа): повтор
+с тем же `request_id` возвращает результат первого выполнения, даже если параметры другие —
+идентичность запроса задаёт `request_id`, а не команда и не её параметры. Для команды с
+`idempotent: true` повтор — no-op с сохранённым результатом; неидемпотентная команда
+автоматически не повторяется — таймаут возвращается вызывающему, а решение о повторе принимает
+пользователь.
 
 `ValidateConfig` не является жёстким гейтом: создание устройства при остановленном адаптере
 обязательно (стенд это проверяет). Статическая схема проверяется всегда; вердикт адаптера
@@ -759,9 +815,9 @@ health.
   кандидатов в GUI, и создание идёт обычным `CreateDevice`.
 - Регистрация — доверенное deployment-действие: только внутренний Dapr-вызов в доверенной сети
   (mTLS/app-id), внешнего endpoint нет; VmsCfg сверяет заявленный `app_id` с идентичностью
-  вызывающего из контекста вызова, а не доверяет телу запроса, записывает `app_id` и отвергает
-  `config_storage: typed` для вида без core-owned обработчика. Отдельных ключей и внешнего
-  каталога интеграций не вводим.
+  вызывающего из контекста вызова, а не доверяет телу запроса, записывает экземпляр
+  `(integration_id, app_id)` и отвергает `config_storage: typed` для вида без core-owned
+  обработчика. Отдельных ключей и внешнего каталога интеграций не вводим.
 
 ## Device Map Adapter в VmsMap
 
@@ -892,22 +948,26 @@ ONVIF остаётся в `VmsOnvif`, видео — в `video_srv`/`VmsFs`, к�
 
 ### D0. SDK, контракт и реестр манифестов
 
+> Детальный план вехи: [device-integration-d0.md](device-integration-d0.md).
+
 `proto/device_integration.proto` — сервис `DeviceIntegration` (`ValidateConfig`, `ProbeDevice`,
 `GetObjects`, `ExecuteCommand`, `Discover`, `Health`), реализуемый адаптером (все методы, кроме
 `Discover`, обязательны; `Discover` — при capability `discovery`); `RegisterIntegration`,
 `Heartbeat` и `ResolveIntegrationRoute` добавляются в `CfgService` VmsCfg. Схема манифеста
 (включая `config_storage`, `config_schema_version`, `identity`, `object_types`, `capabilities`
 с версиями, `extensions`, `map`, `commands`), встроенный манифест
-камеры, таблица `integration_manifest`, регистрация/heartbeat/версии, `ListDeviceKinds` из
+камеры, таблицы `integration_manifest` и `integration_instance`, регистрация
+экземпляров/heartbeat/версии, `ListDeviceKinds` из
 built-in и зарегистрированных манифестов, толерантность к неизвестным capability/extension,
 библиотека `VmsIntegration.Contracts` и контрактные тесты, скелет эталонного синтетического
 адаптера. Поведение устройств не меняется.
 
 **Готово, когда:** синтетический адаптер регистрируется, появляется в `ListDeviceKinds` и Admin →
 Integrations с полным дескриптором (поля конфигурации, иерархия, состояния, capabilities,
-extensions, команды, размещение), heartbeat обновляет `last_seen_at`, несовместимый `api_version`
-отклоняется, неизвестное extension не ломает регистрацию, манифест переживает рестарт VmsCfg и
-адаптера.
+extensions, команды, размещение), heartbeat обновляет `last_seen_at` экземпляра, второй экземпляр
+того же `integration_id` с тем же манифестом регистрируется отдельной строкой, а с другим
+манифестом отклоняется, несовместимый `api_version` отклоняется, неизвестное extension не ломает
+регистрацию, манифест переживает рестарт VmsCfg и адаптера.
 
 ### D1. Реестр и контракт конфигурации в VmsCfg
 

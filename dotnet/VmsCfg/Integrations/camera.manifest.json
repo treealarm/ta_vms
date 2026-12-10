@@ -1,0 +1,26 @@
+{
+  "integration": { "id": "onvif", "api_version": 1 },
+  "kinds": [
+    {
+      "kind": "camera",
+      "title_key": "deviceKind.camera",
+      "icon": "camera",
+      "container": "server",
+      "config_storage": "typed",
+      "config_schema_version": 1,
+      "connection_loss_state": "DISCONNECTED",
+      "identity": { "rule": "caller" },
+      "config": [],
+      "features": ["video_stream", "ptz", "telemetry"],
+      "capabilities": [],
+      "extensions": [],
+      "states": [{ "code": "NO_VIDEO", "class": "warning" }],
+      "object_types": [
+        { "kind": "digital_input", "title_key": "deviceObject.digitalInput" },
+        { "kind": "relay", "title_key": "deviceObject.relay" }
+      ],
+      "map": { "placeable": true, "children_placeable": false },
+      "commands": []
+    }
+  ]
+}

@@ -25,6 +25,7 @@
     <ProjectReference Include="..\web_srv.Types\web_srv.Types.csproj" />
     <ProjectReference Include="..\VmsDb\VmsDb.csproj" />
     <ProjectReference Include="..\VmsLog\VmsLog.csproj" />
+    <ProjectReference Include="..\VmsIntegration.Manifest\VmsIntegration.Manifest.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,6 +34,11 @@
 
   <ItemGroup>
     <Content Include="Grpc\migrations\*.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The camera's built-in declaration; seeded when no instance of onvif has registered. -->
+    <EmbeddedResource Include="Integrations\camera.manifest.json" />
   </ItemGroup>
 
 </Project>

@@ -98,6 +98,7 @@
     "control": "Управление",
     "changePassword": "Сменить пароль",
     "deployment": "Развёртывание",
+    "integrations": "Интеграции",
     "groups": {
       "devices": "Устройства",
       "space": "Пространство",
@@ -1828,6 +1829,28 @@
       "wallErrorTitle": "Видеостена не обновлена",
       "wallErrorHint": "VmsCfg не ответил, поэтому его видеостена осталась как была. Запустите VmsCfg и повторите действие."
     }
+  },
+  "integrations": {
+    "title": "Интеграции",
+    "integration": "Интеграция",
+    "versions": "Версии сборки",
+    "apiVersion": "Версия API",
+    "instances": "Экземпляры",
+    "lastSeen": "Последний heartbeat",
+    "available": "Доступна",
+    "noConnection": "Нет связи",
+    "builtin": "Встроенная",
+    "kinds": "Виды",
+    "fields": "Поля конфигурации",
+    "states": "Состояния",
+    "commands": "Команды",
+    "capabilities": "Capabilities",
+    "extensions": "Расширения",
+    "objectTypes": "Типы объектов",
+    "placement": "Размещение",
+    "empty": "Ни одна интеграция ещё не зарегистрировалась.",
+    "loadError": "Не удалось загрузить интеграции",
+    "refresh": "Обновить"
   },
   "alarms": {
     "handle": "Обработать тревогу",

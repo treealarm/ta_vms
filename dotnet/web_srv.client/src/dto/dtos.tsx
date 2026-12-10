@@ -1749,3 +1749,65 @@ export type PtzGeoAimResultDto = {
   /** From the camera's zoom samples by that distance; 0, the wide end, without any. */
   zoom: number
 }
+
+/** An integration as Administration -> Integrations shows it. app_id is not part of the DTO. */
+export type IntegrationDto = {
+  id: string
+  apiVersion: number
+  lastSeenAt: string | null
+  /** At least one instance is fresh; it does not promise a route for a particular device. */
+  available: boolean
+  /** There are no instances: the built-in manifest, which is neither up nor down. */
+  builtin: boolean
+  instances: number
+  availableInstances: number
+  versions: string[]
+  kinds: IntegrationKindDto[]
+}
+
+export type IntegrationKindDto = {
+  kind: string
+  integration: string
+  titleKey: string
+  icon: string
+  container: string
+  connectionLossState: string
+  fields: IntegrationFieldDto[]
+  capabilities: IntegrationCapabilityDto[]
+  states: IntegrationStateDto[]
+  commands: IntegrationCommandDto[]
+  extensions: IntegrationExtensionDto[]
+  features: string[]
+  configStorage: string
+  placeable: boolean
+  childrenPlaceable: boolean
+  identity: IntegrationIdentityDto | null
+  objectTypes: IntegrationObjectTypeDto[]
+  configSchemaVersion: number
+}
+
+export type IntegrationFieldDto = {
+  name: string
+  type: string
+  required: boolean
+  defaultValue: string
+  enumValues: string[]
+  editableOnUpdate: boolean
+  pattern: string
+  min: string
+  max: string
+}
+
+export type IntegrationCapabilityDto = { id: string; version: number }
+export type IntegrationStateDto = { code: string; class: string }
+export type IntegrationExtensionDto = { id: string; version: number; schema: string }
+export type IntegrationIdentityDto = { rule: string; namespace: string; fields: string[] }
+export type IntegrationObjectTypeDto = { kind: string; titleKey: string; parent: string }
+
+export type IntegrationCommandDto = {
+  id: string
+  titleKey: string
+  idempotent: boolean
+  params: IntegrationFieldDto[]
+  timeoutSeconds: number
+}

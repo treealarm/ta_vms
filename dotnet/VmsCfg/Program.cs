@@ -22,6 +22,7 @@ builder.Services.AddSingleton<ScheduleCache>();
 builder.Services.AddSingleton<StreamStatsCache>();
 builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
+builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();
 builder.Services.AddSingleton<DeviceStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
@@ -53,6 +54,9 @@ var app = builder.Build();
 NodeRegistry.ConfiguredPairs();
 
 await app.Services.GetRequiredService<DbMigrator>().MigrateAsync();
+// The camera's built-in manifest must exist before the first ListDeviceKinds. A malformed
+// embedded resource stops startup here rather than serving a kind the Core cannot describe.
+await app.Services.GetRequiredService<IntegrationRegistry>().EnsureBuiltinAsync(CancellationToken.None);
 await app.Services.GetRequiredService<NodeRegistry>().WarnIfEnrollmentOpenAsync(CancellationToken.None);
 // Loaded before the first request: ListCameras resolves schedule_active from this cache, and an
 // empty cache would report "not recording" for a camera whose window is currently open.

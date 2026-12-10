@@ -98,6 +98,7 @@
     "control": "Control",
     "changePassword": "Change password",
     "deployment": "Deployment",
+    "integrations": "Integrations",
     "groups": {
       "devices": "Devices",
       "space": "Space",
@@ -1814,6 +1815,28 @@
       "wallErrorTitle": "The video wall was not updated",
       "wallErrorHint": "VmsCfg did not answer, so its wall was left as it was. Start VmsCfg and repeat the action."
     }
+  },
+  "integrations": {
+    "title": "Integrations",
+    "integration": "Integration",
+    "versions": "Build versions",
+    "apiVersion": "API version",
+    "instances": "Instances",
+    "lastSeen": "Last heartbeat",
+    "available": "Available",
+    "noConnection": "No connection",
+    "builtin": "Built-in",
+    "kinds": "Kinds",
+    "fields": "Configuration fields",
+    "states": "States",
+    "commands": "Commands",
+    "capabilities": "Capabilities",
+    "extensions": "Extensions",
+    "objectTypes": "Object types",
+    "placement": "Placement",
+    "empty": "No integration has registered yet.",
+    "loadError": "The integrations could not be loaded",
+    "refresh": "Refresh"
   },
   "alarms": {
     "handle": "Handle the alarm",

@@ -1,0 +1,54 @@
+integration:
+  id: test
+  api_version: 1
+
+kinds:
+  - kind: test_sensor
+    title_key: deviceKind.testSensor
+    icon: sensor
+    container: root
+    config_storage: generic
+    config_schema_version: 1
+    connection_loss_state: OFFLINE
+    identity:
+      rule: server
+    config:
+      - name: label
+        type: string
+        required: true
+        pattern: '.{1,64}'
+      - name: threshold
+        type: integer
+        required: false
+        default_value: '10'
+        min: '0'
+        max: '1000'
+    features: [telemetry]
+    capabilities:
+      - id: discovery
+        version: 1
+    extensions: []
+    states:
+      - code: TEST_SENSOR_OPEN
+        class: warning
+    object_types:
+      - kind: probe
+        title_key: deviceObject.probe
+    map:
+      placeable: true
+      children_placeable: false
+    commands:
+      - id: ping
+        title_key: command.ping
+        idempotent: true
+        params: []
+      - id: set_threshold
+        title_key: command.setThreshold
+        idempotent: true
+        timeout_seconds: 5
+        params:
+          - name: threshold
+            type: integer
+            required: true
+            min: '0'
+            max: '1000'

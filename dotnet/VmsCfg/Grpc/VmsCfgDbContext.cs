@@ -37,6 +37,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbDeployment> Deployments { get; set; }
   public DbSet<DbEventSubscription> EventSubscriptions { get; set; }
   public DbSet<DbSubscriptionAction> SubscriptionActions { get; set; }
+  public DbSet<DbIntegrationManifest> IntegrationManifests { get; set; }
+  public DbSet<DbIntegrationInstance> IntegrationInstances { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -288,6 +290,25 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Kind).HasColumnName("kind");
       e.Property(x => x.Params).HasColumnName("params").HasColumnType("jsonb");
     });
+
+    modelBuilder.Entity<DbIntegrationManifest>(e =>
+    {
+      e.ToTable("integration_manifest");
+      e.HasKey(x => x.IntegrationId);
+      e.Property(x => x.IntegrationId).HasColumnName("integration_id");
+      e.Property(x => x.ApiVersion).HasColumnName("api_version");
+      e.Property(x => x.Manifest).HasColumnName("manifest").HasColumnType("jsonb");
+    });
+
+    modelBuilder.Entity<DbIntegrationInstance>(e =>
+    {
+      e.ToTable("integration_instance");
+      e.HasKey(x => new { x.IntegrationId, x.AppId });
+      e.Property(x => x.IntegrationId).HasColumnName("integration_id");
+      e.Property(x => x.AppId).HasColumnName("app_id");
+      e.Property(x => x.Version).HasColumnName("version");
+      e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
+    });
   }
 }
 
@@ -512,4 +533,21 @@ public sealed class DbSubscriptionAction
   public int Position { get; set; }
   public string Kind { get; set; } = string.Empty;
   public string Params { get; set; } = "{}";
+}
+
+/// <summary>One integration's canonical manifest; instances reference this row.</summary>
+public sealed class DbIntegrationManifest
+{
+  public string IntegrationId { get; set; } = string.Empty;
+  public int ApiVersion { get; set; }
+  public string Manifest { get; set; } = "{}";
+}
+
+/// <summary>One running instance, identified by its Dapr address; replicas share the row.</summary>
+public sealed class DbIntegrationInstance
+{
+  public string IntegrationId { get; set; } = string.Empty;
+  public string AppId { get; set; } = string.Empty;
+  public string Version { get; set; } = string.Empty;
+  public DateTime LastSeenAt { get; set; }
 }

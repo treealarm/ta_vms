@@ -98,6 +98,7 @@
     "control": "Control",
     "changePassword": "Cambiar contraseña",
     "deployment": "Despliegue",
+    "integrations": "Integraciones",
     "groups": {
       "devices": "Dispositivos",
       "space": "Espacio",
@@ -1814,6 +1815,28 @@
       "wallErrorTitle": "El videowall no se actualizó",
       "wallErrorHint": "VmsCfg no respondió, así que su videowall quedó como estaba. Inicie VmsCfg y repita la acción."
     }
+  },
+  "integrations": {
+    "title": "Integraciones",
+    "integration": "Integración",
+    "versions": "Versiones de compilación",
+    "apiVersion": "Versión de API",
+    "instances": "Instancias",
+    "lastSeen": "Último latido",
+    "available": "Disponible",
+    "noConnection": "Sin conexión",
+    "builtin": "Integrada",
+    "kinds": "Tipos",
+    "fields": "Campos de configuración",
+    "states": "Estados",
+    "commands": "Comandos",
+    "capabilities": "Capacidades",
+    "extensions": "Extensiones",
+    "objectTypes": "Tipos de objeto",
+    "placement": "Ubicación",
+    "empty": "Todavía no se ha registrado ninguna integración.",
+    "loadError": "No se pudieron cargar las integraciones",
+    "refresh": "Actualizar"
   },
   "alarms": {
     "handle": "Atender la alarma",
