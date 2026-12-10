@@ -20,6 +20,7 @@ namespace VmsCfg
     CameraConfigService cameraConfig,
     VmsCfg.Demo.DemoInstaller demoInstaller,
     DeviceSettingsNotifier deviceSettingsNotifier,
+    IntegrationRegistry integrations,
     ILogger<CfgServiceImpl> logger) : CfgService.CfgServiceBase
   {
     private const string CameraStateChangedTopic       = "camera-state-changed";
@@ -1382,6 +1383,31 @@ namespace VmsCfg
         await storage.ListPtzSlaveBindingsAsync(context.CancellationToken));
       return response;
     }
+
+    // ── Device integrations ────────────────────────────────────────────────────
+
+    public override Task<OperationStatus> RegisterIntegration(
+      RegisterIntegrationRequest request, ServerCallContext context) =>
+      integrations.RegisterAsync(
+        request, IntegrationCaller.FromContext(context), context.CancellationToken);
+
+    public override Task<OperationStatus> Heartbeat(
+      IntegrationHeartbeat request, ServerCallContext context) =>
+      integrations.HeartbeatAsync(
+        request, IntegrationCaller.FromContext(context), context.CancellationToken);
+
+    public override Task<IntegrationRoute> ResolveIntegrationRoute(
+      IntegrationRouteRequest request, ServerCallContext context) =>
+      integrations.ResolveRouteAsync(
+        request.IntegrationId, request.DeviceId, context.CancellationToken);
+
+    public override Task<ListDeviceKindsResponse> ListDeviceKinds(
+      ListDeviceKindsRequest request, ServerCallContext context) =>
+      integrations.ListKindsAsync(request.Integration, context.CancellationToken);
+
+    public override Task<ListIntegrationsResponse> ListIntegrations(
+      ListIntegrationsRequest request, ServerCallContext context) =>
+      integrations.ListIntegrationsAsync(context.CancellationToken);
 
   }
 }

@@ -1056,7 +1056,7 @@ dotnet/VmsTestSensor.Tests/
 - [x] `VmsIntegration.Manifest` + `IntegrationManifestValidationTests`; лимиты и парсер.
 - [x] `proto/vms_cfg.proto`: RPC и сообщения; `proto/device_integration.proto`; сборка всех
       проектов.
-- [ ] VmsCfg: миграция `0001`, сущности манифеста и экземпляра, `IntegrationRegistry`,
+- [x] VmsCfg: миграция `0001`, сущности манифеста и экземпляра, `IntegrationRegistry`,
       встроенный манифест, пять RPC, старт; тесты с базой и метаданными.
 - [ ] `VmsIntegration.Contracts` (SDK) и `VmsIntegration.Testing`; тесты SDK.
 - [ ] `VmsTestSensor` + `.Tests`; `manifest.yml`, Dockerfile, README.
