@@ -233,15 +233,27 @@ public sealed class DeviceLifecycleService(
     return new OperationStatus { Success = true };
   }
 
+  // The write is already committed. A notification failure — the real notifier swallows its own,
+  // but a test double or a future implementation may not — must not turn a saved device into an
+  // error: the version key and the periodic resync are what recover a missed signal.
   private async Task NotifyAsync(
     Device device, DeviceKindDescriptor descriptor, CancellationToken ct)
   {
-    var containerId = device.Summary?.ContainerId ?? string.Empty;
-    await notifier.NotifyAsync(
-      descriptor.Kind, descriptor.Integration,
-      device.Summary is null ? [] : [device.Summary.Id],
-      containerId.Length == 0 ? [] : [containerId],
-      ct);
+    try
+    {
+      var containerId = device.Summary?.ContainerId ?? string.Empty;
+      await notifier.NotifyAsync(
+        descriptor.Kind, descriptor.Integration,
+        device.Summary is null ? [] : [device.Summary.Id],
+        containerId.Length == 0 ? [] : [containerId],
+        ct);
+    }
+    catch (Exception ex)
+    {
+      logger.LogWarning(
+        ex, "Announcing device '{DeviceId}' failed; resync will be the backstop",
+        device.Summary?.Id);
+    }
   }
 
   private async Task AfterCommitAsync(DeviceWriteResult result, CancellationToken ct)

@@ -1,3 +1,4 @@
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -18,7 +19,9 @@ public class DeviceRegistryPostgresTests
   private const string OnvifAppId = "vmsonvif-d1-srv1";
   private const string IntegrationId = "d1test";
   private const string SensorKind = "d1_sensor";
+  private const string PanelKind = "d1_panel";
   private const string LabelField = "label";
+  private const int PageSize = 2;
 
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
 
@@ -197,14 +200,33 @@ public class DeviceRegistryPostgresTests
         "object_types": [{ "kind": "probe", "title_key": "deviceObject.probe" }],
         "map": { "placeable": true, "children_placeable": false },
         "commands": [{ "id": "ping", "title_key": "command.ping", "idempotent": true, "params": [] }]
+      }, {
+        "kind": "d1_panel",
+        "title_key": "deviceKind.d1Panel",
+        "icon": "panel",
+        "container": "root",
+        "config_storage": "generic",
+        "config_schema_version": 1,
+        "connection_loss_state": "OFFLINE",
+        "identity": { "rule": "uuid5", "namespace": "panel", "fields": ["label"] },
+        "config": [
+          { "name": "label", "type": "string", "required": true, "pattern": "^.{1,64}$" }
+        ],
+        "features": [],
+        "capabilities": [],
+        "extensions": [],
+        "states": [],
+        "object_types": [{ "kind": "zone", "title_key": "deviceObject.zone" }],
+        "map": { "placeable": true, "children_placeable": false },
+        "commands": []
       }]
     }
     """;
 
-  private static CameraSetup Camera(string id, string name = "Hall") => new()
+  private static CameraSetup Camera(string id, string name = "Hall", string? serverId = null) => new()
   {
     CameraId = id,
-    ServerId = ServerId,
+    ServerId = serverId ?? ServerId,
     Name = name,
   };
 
@@ -397,6 +419,282 @@ public class DeviceRegistryPostgresTests
     Assert.False(await db.Devices.AnyAsync(d => d.Id == cameraId));
     Assert.False(await db.CameraSetups.AnyAsync(c => c.CameraId == cameraId));
     Assert.Contains(fixture.ConfigEvents.Notified, n => n.CameraId == cameraId);
+  }
+
+  [Fact]
+  public async Task ListDevicesPagesByNameAndReportsTheContainer()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var serverId = await CreateServerAsync(fixture);
+    var prefix = "cam-" + Guid.NewGuid().ToString("N")[..8];
+    var names = new[] { $"{prefix}-alpha", $"{prefix}-bravo", $"{prefix}-charlie" };
+    var byName = new Dictionary<string, string>(StringComparer.Ordinal);
+    foreach (var name in names)
+    {
+      var cameraId = Guid.NewGuid().ToString();
+      await fixture.Devices.CreateAsync(new CreateDeviceRequest
+      {
+        Id = cameraId,
+        Kind = DeviceKinds.Camera,
+        Integration = DeviceKinds.Onvif,
+        Name = name,
+        Camera = Camera(cameraId, name, serverId),
+      }, default);
+      byName[name] = cameraId;
+    }
+
+    var all = await AllAsync(fixture, new ListDevicesRequest
+    {
+      Kind = DeviceKinds.Camera,
+      ContainerId = serverId,
+      OrderBy = "name",
+      PageSize = PageSize,
+    });
+
+    Assert.All(all, device => Assert.Equal(serverId, device.ContainerId));
+    Assert.True(all.Count > PageSize, "the page size must have split the list");
+    Assert.Equal(
+      names.Select(name => byName[name]),
+      all.Select(device => device.Id));
+    Assert.Equal(names.Length, all.Select(device => device.Id).Distinct().Count());
+  }
+
+  [Fact]
+  public async Task AnIdWalkDoesNotSkipADeviceRenamedBetweenPages()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var serverId = await CreateServerAsync(fixture);
+    var prefix = "id-" + Guid.NewGuid().ToString("N")[..8];
+    var ids = new List<string>();
+    foreach (var name in new[] { $"{prefix}-a", $"{prefix}-b", $"{prefix}-c" })
+    {
+      var cameraId = Guid.NewGuid().ToString();
+      await fixture.Devices.CreateAsync(new CreateDeviceRequest
+      {
+        Id = cameraId,
+        Kind = DeviceKinds.Camera,
+        Integration = DeviceKinds.Onvif,
+        Name = name,
+        Camera = Camera(cameraId, name, serverId),
+      }, default);
+      ids.Add(cameraId);
+    }
+
+    var first = await fixture.Devices.ListAsync(new ListDevicesRequest
+    {
+      Kind = DeviceKinds.Camera,
+      ContainerId = serverId,
+      OrderBy = "id",
+      PageSize = PageSize,
+    }, default);
+    Assert.Equal(PageSize, first.Devices.Count);
+    Assert.False(string.IsNullOrEmpty(first.NextPageToken));
+
+    var pending = ids.Except(first.Devices.Select(device => device.Id)).Single();
+
+    // A name-ordered cursor would now sit past this device; an id-ordered one must not.
+    await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    {
+      Id = pending,
+      Name = $"{prefix}-000",
+    }, default);
+
+    var second = await fixture.Devices.ListAsync(new ListDevicesRequest
+    {
+      Kind = DeviceKinds.Camera,
+      ContainerId = serverId,
+      OrderBy = "id",
+      PageSize = PageSize,
+      PageToken = first.NextPageToken,
+    }, default);
+
+    Assert.Contains(second.Devices, device => device.Id == pending);
+    Assert.Equal(
+      ids.Count,
+      first.Devices.Select(device => device.Id)
+        .Concat(second.Devices.Select(device => device.Id))
+        .Distinct()
+        .Count());
+  }
+
+  [Fact]
+  public async Task ClearingTheAssignmentLeavesTheDeviceWaitingForAnAdapter()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var created = await SensorAsync(fixture, "sensor-a");
+    var id = created.Device.Summary.Id;
+    Assert.Equal("d1-sensor-adapter", await AssignedAsync(fixture, id));
+
+    await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    {
+      Id = id,
+      ClearInstanceAssignment = true,
+    }, default);
+    Assert.Null(await AssignedAsync(fixture, id));
+
+    // A sole registered instance answers the route while the device waits to be assigned again.
+    var route = await fixture.Integrations.ResolveRouteAsync(IntegrationId, id, default);
+    Assert.Equal("d1-sensor-adapter", route.AppId);
+    Assert.True(route.Available);
+
+    var empty = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.UpdateAsync(
+      new UpdateDeviceRequest { Id = id, InstanceAppId = string.Empty }, default));
+    Assert.Equal(StatusCode.InvalidArgument, empty.StatusCode);
+    Assert.Null(await AssignedAsync(fixture, id));
+
+    await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    {
+      Id = id,
+      InstanceAppId = "d1-sensor-adapter",
+    }, default);
+    Assert.Equal("d1-sensor-adapter", await AssignedAsync(fixture, id));
+  }
+
+  [Fact]
+  public async Task IdentityAndConfigurationAreValidatedBeforeAWrite()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var withCallerId = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CreateAsync(
+      new CreateDeviceRequest
+      {
+        Id = Guid.NewGuid().ToString(),
+        Kind = SensorKind,
+        Integration = IntegrationId,
+        Name = "sensor",
+        Generic = Labeled("sensor-a"),
+      }, default));
+    Assert.Equal(StatusCode.InvalidArgument, withCallerId.StatusCode);
+
+    var missingLabel = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CreateAsync(
+      new CreateDeviceRequest
+      {
+        Kind = SensorKind,
+        Integration = IntegrationId,
+        Name = "sensor",
+        Generic = new GenericConfig { Fields = new Google.Protobuf.WellKnownTypes.Struct() },
+      }, default));
+    Assert.Equal(StatusCode.InvalidArgument, missingLabel.StatusCode);
+
+    var cameraWithGeneric = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CreateAsync(
+      new CreateDeviceRequest
+      {
+        Id = Guid.NewGuid().ToString(),
+        Kind = DeviceKinds.Camera,
+        Integration = DeviceKinds.Onvif,
+        Name = "Hall",
+        Generic = Labeled("hall"),
+      }, default));
+    Assert.Equal(StatusCode.InvalidArgument, cameraWithGeneric.StatusCode);
+
+    var sensorWithCamera = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CreateAsync(
+      new CreateDeviceRequest
+      {
+        Kind = SensorKind,
+        Integration = IntegrationId,
+        Name = "sensor",
+        Camera = Camera(Guid.NewGuid().ToString()),
+      }, default));
+    Assert.Equal(StatusCode.InvalidArgument, sensorWithCamera.StatusCode);
+  }
+
+  [Fact]
+  public async Task AUuid5DeviceCannotChangeItsIdentityOnUpdate()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    // The derived id is stable across runs, so the label carries one of its own.
+    var label = "panel-" + Guid.NewGuid().ToString("N")[..8];
+    var created = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = PanelKind,
+      Integration = IntegrationId,
+      Name = "panel",
+      Generic = Labeled(label),
+    }, default);
+    var id = created.Device.Summary.Id;
+
+    var duplicate = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CreateAsync(
+      new CreateDeviceRequest
+      {
+        Kind = PanelKind,
+        Integration = IntegrationId,
+        Name = "panel",
+        Generic = Labeled(label),
+      }, default));
+    Assert.Equal(StatusCode.AlreadyExists, duplicate.StatusCode);
+
+    var changedIdentity = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.UpdateAsync(
+      new UpdateDeviceRequest { Id = id, Generic = Labeled(label + "-b") }, default));
+    Assert.Equal(StatusCode.InvalidArgument, changedIdentity.StatusCode);
+
+    var sameIdentity = await fixture.Devices.UpdateAsync(
+      new UpdateDeviceRequest { Id = id, Generic = Labeled(label) }, default);
+    Assert.Equal(id, sameIdentity.Device.Summary.Id);
+  }
+
+  private static GenericConfig Labeled(string label) => new()
+  {
+    Fields = new Google.Protobuf.WellKnownTypes.Struct
+    {
+      Fields = { [LabelField] = Google.Protobuf.WellKnownTypes.Value.ForString(label) },
+    },
+  };
+
+  private static Task<CreateDeviceResponse> SensorAsync(Fixture fixture, string label) =>
+    fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = SensorKind,
+      Integration = IntegrationId,
+      Name = "sensor",
+      Generic = Labeled(label),
+    }, default);
+
+  private static async Task<string> CreateServerAsync(Fixture fixture)
+  {
+    var serverId = "d1-page-" + Guid.NewGuid().ToString("N")[..8];
+    await using var command = fixture.Source.CreateCommand("""
+      INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, name)
+      VALUES ($1, $1 || '-fs', $1 || '-onvif', $1 || '-logger', $1);
+      """);
+    command.Parameters.AddWithValue(serverId);
+    await command.ExecuteNonQueryAsync();
+    return serverId;
+  }
+
+  private static async Task<List<DeviceSummary>> AllAsync(
+    Fixture fixture, ListDevicesRequest request)
+  {
+    var devices = new List<DeviceSummary>();
+    var token = string.Empty;
+    do
+    {
+      request.PageToken = token;
+      var page = await fixture.Devices.ListAsync(request, default);
+      devices.AddRange(page.Devices);
+      token = page.NextPageToken;
+    }
+    while (!string.IsNullOrEmpty(token));
+
+    return devices;
   }
 
   private static async Task<string?> AssignedAsync(Fixture fixture, string deviceId)
