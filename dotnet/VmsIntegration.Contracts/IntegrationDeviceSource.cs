@@ -72,6 +72,9 @@ public sealed class IntegrationDeviceSource : IHostedService, IDisposable
       var page = await _cfg.ListDevicesAsync(new ListDevicesRequest
       {
         Integration = _options.IntegrationId,
+        // The registry assigns every device to an instance; an adapter that polls another
+        // instance's devices would duplicate snapshots. The map and web_srv pass no filter.
+        InstanceAppId = _options.AppId,
         OrderBy = "id",
         PageSize = PageSize,
         PageToken = token,

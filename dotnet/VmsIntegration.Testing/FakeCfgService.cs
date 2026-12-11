@@ -13,6 +13,9 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
 
   /// <summary>The registry's devices, by id, as the SDK reads them through the ordinary client.</summary>
   public ConcurrentDictionary<string, Device> Devices { get; } = new(StringComparer.Ordinal);
+
+  /// <summary>The instance each device is assigned to; no entry means unassigned.</summary>
+  public ConcurrentDictionary<string, string> Assignments { get; } = new(StringComparer.Ordinal);
   public ListDeviceKindsResponse Kinds { get; } = new();
 
   // Dequeued one per call; an empty queue answers success.
@@ -45,6 +48,9 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
       .Where(summary => string.IsNullOrEmpty(request.Kind) || summary.Kind == request.Kind)
       .Where(summary =>
         string.IsNullOrEmpty(request.Integration) || summary.Integration == request.Integration)
+      .Where(summary => string.IsNullOrEmpty(request.InstanceAppId)
+        || (Assignments.TryGetValue(summary.Id, out var instance)
+            && string.Equals(instance, request.InstanceAppId, StringComparison.Ordinal)))
       .OrderBy(summary => summary.Id, StringComparer.Ordinal));
     return Task.FromResult(response);
   }

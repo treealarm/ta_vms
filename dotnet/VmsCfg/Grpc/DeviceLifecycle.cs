@@ -75,6 +75,7 @@ public sealed class DeviceLifecycleService(
       request.Kind,
       request.Integration,
       request.ContainerId,
+      request.InstanceAppId,
       string.IsNullOrEmpty(request.OrderBy) ? "name" : request.OrderBy,
       request.PageSize,
       request.PageToken,
@@ -182,6 +183,15 @@ public sealed class DeviceLifecycleService(
 
     var current = await storage.GetForUpdateAsync(db, request.Id, ct)
       ?? throw NotFound(request.Id);
+
+    // The read-modify-write caller (web_srv's partial PUT) read the config and is sending it back
+    // whole; if anything moved in between, writing would silently drop that change.
+    if (request.HasExpectedConfigRevision
+        && request.ExpectedConfigRevision != (ulong)current.ConfigRevision)
+    {
+      throw new RpcException(new Status(
+        StatusCode.Aborted, "device configuration changed; re-read and retry"));
+    }
 
     var draft = new DeviceDraft(
       current.Id,

@@ -625,6 +625,95 @@ public class DeviceRegistryPostgresTests
   }
 
   [Fact]
+  public async Task ListDevicesFiltersByTheAssignedInstance()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    const string secondAppId = "d1-sensor-adapter-2";
+    await fixture.Integrations.RegisterAsync(new RegisterIntegrationRequest
+    {
+      IntegrationId = IntegrationId,
+      AppId = secondAppId,
+      ApiVersion = 1,
+      Version = "0.1.0",
+      ManifestJson = SensorManifest,
+    }, secondAppId, default);
+
+    var first = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = SensorKind,
+      Integration = IntegrationId,
+      Name = "sensor",
+      Generic = Labeled("assigned-first-" + Guid.NewGuid().ToString("N")[..8]),
+      InstanceAppId = "d1-sensor-adapter",
+    }, default);
+    var second = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = SensorKind,
+      Integration = IntegrationId,
+      Name = "sensor",
+      Generic = Labeled("assigned-second-" + Guid.NewGuid().ToString("N")[..8]),
+      InstanceAppId = secondAppId,
+    }, default);
+
+    var firsts = await AllAsync(fixture, new ListDevicesRequest
+    {
+      Kind = SensorKind,
+      Integration = IntegrationId,
+      InstanceAppId = "d1-sensor-adapter",
+    });
+    Assert.Contains(firsts, device => device.Id == first.Device.Summary.Id);
+    Assert.DoesNotContain(firsts, device => device.Id == second.Device.Summary.Id);
+
+    var everyOne = await AllAsync(fixture, new ListDevicesRequest
+    {
+      Kind = SensorKind,
+      Integration = IntegrationId,
+    });
+    Assert.Contains(everyOne, device => device.Id == first.Device.Summary.Id);
+    Assert.Contains(everyOne, device => device.Id == second.Device.Summary.Id);
+  }
+
+  [Fact]
+  public async Task AnUpdateWithAStaleRevisionIsRejectedAndWritesNothing()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var label = "sensor-" + Guid.NewGuid().ToString("N")[..8];
+    var created = await SensorAsync(fixture, label);
+    var id = created.Device.Summary.Id;
+    var revision = await RevisionAsync(fixture, id);
+
+    var moved = await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    {
+      Id = id,
+      ExpectedConfigRevision = revision,
+      Generic = Labeled(label + "-b"),
+    }, default);
+    Assert.Equal(revision + 1, moved.Device.Summary.ConfigRevision);
+
+    var stale = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.UpdateAsync(
+      new UpdateDeviceRequest
+      {
+        Id = id,
+        ExpectedConfigRevision = revision,
+        Generic = Labeled(label + "-c"),
+      }, default));
+    Assert.Equal(StatusCode.Aborted, stale.StatusCode);
+
+    var stored = await fixture.Devices.GetAsync(id, default);
+    Assert.Equal(
+      label + "-b", stored.Device.Generic.Fields.Fields[LabelField].StringValue);
+    Assert.Equal(revision + 1, await RevisionAsync(fixture, id));
+  }
+
+  [Fact]
   public async Task IdentityAndConfigurationAreValidatedBeforeAWrite()
   {
     var f = await OpenAsync();

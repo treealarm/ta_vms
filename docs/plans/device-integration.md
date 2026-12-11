@@ -1029,6 +1029,19 @@ VmsMap; все потребители, включённые в объём D1/D2,
 снимок изменённой посреди цикла панели не публикуется, `BACNET_PANELS_FILE` нигде не осталось,
 VmsBacnet поднимается при недоступном VmsCfg, стенд `all` зелёный.
 
+Шаги:
+
+- [x] Контракт: `ListDevicesRequest.instance_app_id`, `UpdateDeviceRequest.expected_config_revision`;
+      SDK читает устройства своего экземпляра.
+- [ ] Манифест `bacnet`/`fire_panel`; `VmsBacnet` на SDK: регистрация, подписка, атомарная замена
+      набора, снимки с `generation`/`config_revision`, `invalid_configs`.
+- [ ] VmsMap: `FirePanelTranslator`, резолвер `(kind, integration)`, grace-период sweep, снятие
+      BACnet-обходов.
+- [ ] web_srv: REST `/api/devices`; 409 на устаревшую ревизию.
+- [ ] Стенд `tests/fire-panel`: провижининг через REST, `OFFLINE`, удаление/пересоздание без файла.
+- [ ] `../ta_install`: `BACNET_PANELS_FILE` и `init_files/bacnet` удалены.
+- [ ] Документация и future_plans; `fire_panel_bench.py all`, камера и синтетика зелёные.
+
 ### D4. Универсальный GUI
 
 Admin → Devices: список, фильтр, создание из меню видов, камера через discovery, панель через

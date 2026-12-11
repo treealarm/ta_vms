@@ -1347,6 +1347,9 @@ message ListDevicesRequest {
   string page_token = 4;       // keyset over (name, id), or over id when order_by = id
   string container_id = 5;     // empty means any
   string order_by = 6;         // name (default, UI) | id (stable full traversal)
+  // The instance a device is assigned to. An adapter passes its own app_id and sees only its
+  // devices; the map and web_srv pass nothing and see every instance's. Empty means any.
+  string instance_app_id = 7;
 }
 
 message ListDevicesResponse {
@@ -1394,6 +1397,9 @@ message UpdateDeviceRequest {
   optional string instance_app_id = 6;
   // Explicitly clears the assignment (instance_app_id becomes NULL). Both set is invalid.
   bool clear_instance_assignment = 7;
+  // Optimistic concurrency for read-modify-write callers: the config_revision they read. When it
+  // no longer matches the row, nothing is written and the call fails with ABORTED.
+  optional uint64 expected_config_revision = 8;
 }
 
 message UpdateDeviceResponse {
