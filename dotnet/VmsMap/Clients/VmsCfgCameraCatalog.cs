@@ -6,19 +6,17 @@ using Vms.Cfg;
 
 namespace VmsMap.Clients
 {
-  // The map's view of the camera core. A placement is written for a camera that exists, a camera's
-  // node is named after it, and the adapter reconciles the whole set after a node-wide change.
-  // Summaries are paged; the full setup is fetched per camera because the map needs the streams and
-  // the ONVIF endpoint, which the summary does not carry.
+  // The camera adapter over the device catalog. The generic path knows a camera only as a device
+  // with a kind, a name and a container; geometry, presence, diagrams, settings and the demo need
+  // more — the streams, the ONVIF endpoint, the geo flag — and that is what this adds. It is a
+  // camera-specific read, not a second source of truth.
   internal sealed class VmsCfgCameraCatalog : ICameraCatalog
   {
-    private const int PageSize = 500;
+    private readonly IDeviceCatalog _devices;
 
-    private readonly CfgService.CfgServiceClient _cfg;
-
-    public VmsCfgCameraCatalog(CfgService.CfgServiceClient cfg)
+    public VmsCfgCameraCatalog(IDeviceCatalog devices)
     {
-      _cfg = cfg ?? throw new System.ArgumentNullException(nameof(cfg));
+      _devices = devices ?? throw new System.ArgumentNullException(nameof(devices));
     }
 
     public async Task<CameraInfo?> GetAsync(string cameraId, CancellationToken ct)
@@ -26,50 +24,30 @@ namespace VmsMap.Clients
       if (string.IsNullOrWhiteSpace(cameraId))
         return null;
 
-      var response = await _cfg.GetDeviceAsync(
-        new GetDeviceRequest { Id = cameraId }, cancellationToken: ct);
-      if (!response.Found || response.Device?.Camera is null)
-        return null;
-
-      return ToInfo(response.Device.Camera, response.Device.Summary);
+      var device = await _devices.GetAsync(cameraId, ct);
+      return device?.Camera is null ? null : ToInfo(device.Camera, device.Summary);
     }
 
     public async Task<List<CameraInfo>> ListAsync(string? serverId, CancellationToken ct)
     {
-      var cameras = new List<CameraInfo>();
-      var token = string.Empty;
+      var summaries = await _devices.ListAsync("camera", null, serverId, ct);
+      var cameras = new List<CameraInfo>(summaries.Count);
 
-      do
+      foreach (var summary in summaries)
       {
-        var page = await _cfg.ListDevicesAsync(new ListDevicesRequest
-        {
-          Kind = "camera",
-          ContainerId = serverId ?? string.Empty,
-          OrderBy = "id",
-          PageSize = PageSize,
-          PageToken = token,
-        }, cancellationToken: ct);
-
-        foreach (var summary in page.Devices)
-        {
-          var device = await _cfg.GetDeviceAsync(
-            new GetDeviceRequest { Id = summary.Id }, cancellationToken: ct);
-          if (device.Found && device.Device?.Camera is not null)
-            cameras.Add(ToInfo(device.Device.Camera, device.Device.Summary));
-        }
-
-        token = page.NextPageToken;
+        var device = await _devices.GetAsync(summary.Id, ct);
+        if (device?.Camera is not null)
+          cameras.Add(ToInfo(device.Camera, device.Summary));
       }
-      while (!string.IsNullOrEmpty(token));
 
       return cameras;
     }
 
-    internal static CameraInfo ToInfo(CameraSetup setup, DeviceSummary summary) =>
+    internal static CameraInfo ToInfo(CameraSetup setup, DeviceSummaryInfo summary) =>
       new(
         summary.Id,
-        summary.Name ?? string.Empty,
-        summary.ContainerId ?? string.Empty,
+        summary.Name,
+        summary.ContainerId,
         setup.GeoFromDevice,
         Disabled: !summary.Enabled,
         VideoStreams: setup.Streams
@@ -79,5 +57,8 @@ namespace VmsMap.Clients
         HasOnvif: setup.OnvifConn is { } onvif
           && !string.IsNullOrWhiteSpace(onvif.Ip)
           && onvif.Port > 0);
+
+    internal static CameraInfo ToInfo(CameraSetup setup, DeviceSummary summary) =>
+      ToInfo(setup, VmsCfgDeviceCatalog.ToSummary(summary));
   }
 }

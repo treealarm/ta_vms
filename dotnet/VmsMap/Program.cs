@@ -32,6 +32,12 @@ builder.Services.AddDaprPubSubClient();
 // after it: cameras live in VmsCfg's database, so this is the check that replaced the foreign key.
 builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+// The generic device catalog is the one view of the registry; the camera catalog is an adapter
+// over it that adds the streams, the ONVIF endpoint and the geo flag.
+builder.Services.AddSingleton<IDeviceCatalog>(sp => new VmsCfgDeviceCatalog(
+  sp.GetRequiredService<CfgService.CfgServiceClient>(),
+  sp.GetRequiredService<DaprClient>(),
+  stateStoreName));
 builder.Services.AddSingleton<ICameraCatalog, VmsCfgCameraCatalog>();
 builder.Services.AddSingleton<ICameraStateSource, VmsCfgCameraStateSource>();
 builder.Services.AddSingleton<IMediaServerRegistry, VmsCfgMediaServerRegistry>();
