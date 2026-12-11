@@ -162,6 +162,8 @@ namespace VmsMap.Clients
 
     public void Invalidate(string deviceId) => _summaries.TryRemove(deviceId, out _);
 
+    public void InvalidateKinds() => _descriptors = null;
+
     public void InvalidateAll()
     {
       _summaries.Clear();

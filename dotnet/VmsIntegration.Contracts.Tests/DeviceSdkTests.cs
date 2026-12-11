@@ -15,10 +15,13 @@ public class DeviceSdkTests
 {
   private const string IntegrationId = "test";
   private const string OtherIntegration = "other";
+  private const string AppId = "vmstestsensor";
+  private const string OtherInstanceAppId = "vmstestsensor-2";
   private const string Kind = "test_sensor";
   private const string FirstDevice = "11111111-1111-1111-1111-111111111111";
   private const string SecondDevice = "22222222-2222-2222-2222-222222222222";
   private const string ForeignDevice = "33333333-3333-3333-3333-333333333333";
+  private const string OtherInstanceDevice = "66666666-6666-6666-6666-666666666666";
   private const string FirstLabel = "roof";
   private const string SecondLabel = "cellar";
   private const string ThresholdField = "threshold";
@@ -52,7 +55,7 @@ public class DeviceSdkTests
   private static VmsIntegrationOptions Options() => new()
   {
     IntegrationId = IntegrationId,
-    AppId = "vmstestsensor",
+    AppId = AppId,
     CfgAppId = "vmscfg",
     Version = "1.0.0",
     ManifestPath = "manifest.yml",
@@ -60,12 +63,19 @@ public class DeviceSdkTests
   };
 
   [Fact]
-  public async Task TheSourceReadsOnlyItsOwnIntegrationsDevices()
+  public async Task TheSourceReadsOnlyItsOwnInstancesDevices()
   {
     using var cfg = FakeCfgHost.Start();
     cfg.Service.Devices[FirstDevice] = Device(FirstDevice, IntegrationId, FirstLabel);
     cfg.Service.Devices[SecondDevice] = Device(SecondDevice, IntegrationId, SecondLabel);
     cfg.Service.Devices[ForeignDevice] = Device(ForeignDevice, OtherIntegration, "foreign");
+    cfg.Service.Devices[OtherInstanceDevice] =
+      Device(OtherInstanceDevice, IntegrationId, "another instance");
+
+    cfg.Service.Assignments[FirstDevice] = AppId;
+    cfg.Service.Assignments[SecondDevice] = AppId;
+    cfg.Service.Assignments[ForeignDevice] = AppId;
+    cfg.Service.Assignments[OtherInstanceDevice] = OtherInstanceAppId;
 
     var source = new IntegrationDeviceSource(
       new ServiceCollection().BuildServiceProvider(), cfg.Client, Options(),

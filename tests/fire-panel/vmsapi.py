@@ -95,6 +95,47 @@ class Vms:
         return self._call("POST", f"/api/map/alarms/{alarm_id}/close",
                           {"reason": reason, "comment": comment})
 
+    # ── Device registry ────────────────────────────────────────────────────────
+
+    def devices(self, kind=None, integration=None, page_size=0, page_token=""):
+        query = {name: value for name, value in (
+            ("kind", kind), ("integration", integration),
+            ("page_size", page_size or None), ("page_token", page_token or None),
+        ) if value}
+        suffix = f"?{urllib.parse.urlencode(query)}" if query else ""
+        return self._call("GET", f"/api/devices{suffix}")
+
+    def device(self, device_id):
+        return self._call("GET", f"/api/devices/{device_id}")
+
+    def device_kinds(self, integration=None):
+        suffix = f"?integration={urllib.parse.quote(integration)}" if integration else ""
+        return self._call("GET", f"/api/devices/kinds{suffix}")
+
+    def create_device(self, kind, integration, name, config):
+        return self._call("POST", "/api/devices", {
+            "kind": kind,
+            "integration": integration,
+            "name": name,
+            "config": config,
+        })
+
+    def update_device(self, device_id, expected_revision, fields=None, name=None, enabled=None):
+        body = {"expectedRevision": expected_revision}
+        if fields is not None:
+            body["fields"] = fields
+        if name is not None:
+            body["name"] = name
+        if enabled is not None:
+            body["enabled"] = enabled
+        return self._call("PUT", f"/api/devices/{device_id}", body)
+
+    def set_device_enabled(self, device_id, enabled):
+        return self._call("PUT", f"/api/devices/{device_id}/enabled", {"enabled": enabled})
+
+    def delete_device(self, device_id):
+        return self._call("DELETE", f"/api/devices/{device_id}")
+
     # ── Administration the bench needs ─────────────────────────────────────────
 
     def create_space(self, name):

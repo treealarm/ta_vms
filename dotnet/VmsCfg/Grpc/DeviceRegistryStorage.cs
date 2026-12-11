@@ -82,6 +82,7 @@ public sealed class DeviceRegistryStorage(
     string kind,
     string integration,
     string containerId,
+    string instanceAppId,
     string orderBy,
     int pageSize,
     string pageToken,
@@ -120,6 +121,12 @@ public sealed class DeviceRegistryStorage(
            WHERE c.camera_id = device.id AND c.server_id = @container)
         """);
       command.Parameters.AddWithValue("container", containerId);
+    }
+
+    if (!string.IsNullOrEmpty(instanceAppId))
+    {
+      sql.Append(" AND instance_app_id = @instance");
+      command.Parameters.AddWithValue("instance", instanceAppId);
     }
 
     if (token is not null)

@@ -25,7 +25,7 @@ public class RightsServiceTests
   private const string AdminRole = "admin";
   private const string OperatorsRole = "operators";
   private const string GuardsRole = "guards";
-  private const string PanelSource = "bacnet";
+  private const string PanelSource = "fire_panel";
   private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
   private const string PanelName = "panel";
   private const string ZoneName = "zone";
@@ -74,8 +74,8 @@ public class RightsServiceTests
   private static async Task<(string Panel, string Zone)> PanelAsync(
     Services s, BaseMarkerDTO space, bool withGeometry)
   {
-    var panel = DeviceObjectId.ForBacnetPanel(PanelSourceId);
-    var zone = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+    var panel = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.DevicePart, string.Empty);
+    var zone = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.ZonePart, ZoneToken);
 
     await s.Map.UpdateHierarchyAsync([
       new BaseMarkerDTO { id = panel, name = PanelName },

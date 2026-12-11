@@ -407,6 +407,9 @@ namespace VmsMap.Adapter
           part_kind = DeviceObjectId.DevicePart,
           part_token = string.Empty,
           generation = generation,
+          // Explicit, not the database default: the in-memory provider has no defaults, and the
+          // sweep's grace period must look the same in tests.
+          created_at = DateTime.UtcNow,
         });
         return;
       }

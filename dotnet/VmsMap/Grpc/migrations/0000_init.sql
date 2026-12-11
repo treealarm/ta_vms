@@ -622,12 +622,11 @@ INSERT INTO object_state_descriptions (state, state_descr, state_color, alarm) V
   ('RELAY_ACTIVE', 'Active',       '#3399FF', false),
   ('RELAY_INACTIVE','Inactive',    '#808080', false),
   -- Fire panel. Only a real fire aggregates into spaces; pre-alarm and a panel-reported fault
-  -- colour the zone but do not raise children_alarms. The offline state is VMS losing the panel,
-  -- not the panel reporting a fault: three different facts.
+  -- colour the zone but do not raise children_alarms. Losing the panel is not a fire state: it is
+  -- the generic OFFLINE from 0001, which says nothing about the condition.
   ('FIRE_ALARM',   'Fire alarm',   '#FF0000', true),
   ('FIRE_PREALARM','Fire pre-alarm','#FF9900', false),
-  ('FIRE_FAULT',   'Fire fault',   '#FFC107', false),
-  ('FIRE_PANEL_OFFLINE', 'Fire panel offline', '#FFC107', false);
+  ('FIRE_FAULT',   'Fire fault',   '#FFC107', false);
 
 -- The scale layers, named the way a map is read: OSM's tiles are cut at these zooms, and the
 -- names are what an operator recognises. Ranges may share a zoom — a gate lies both on its street

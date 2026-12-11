@@ -12,8 +12,8 @@ namespace VmsMap.Domain
     /// <summary>The device type whose parts are rooted at one camera row in VmsCfg.</summary>
     public const string CameraSource = "camera";
 
-    /// <summary>A device reached over BACnet: the panel, its zones and later its loops.</summary>
-    public const string BacnetSource = "bacnet";
+    /// <summary>The fire panel kind, whatever integration serves it.</summary>
+    public const string FirePanelSource = "fire_panel";
 
     /// <summary>The whole device, as opposed to one of its parts.</summary>
     public const string DevicePart = "device";
@@ -34,14 +34,6 @@ namespace VmsMap.Domain
     /// <summary>The node id of a camera as a device.</summary>
     public static string ForCamera(string cameraId) =>
       For(CameraSource, cameraId, DevicePart, string.Empty);
-
-    /// <summary>The node id of a BACnet panel as a device.</summary>
-    public static string ForBacnetPanel(string panelId) =>
-      For(BacnetSource, panelId, DevicePart, string.Empty);
-
-    /// <summary>The node id of one zone of a BACnet panel.</summary>
-    public static string ForBacnetZone(string panelId, string zoneToken) =>
-      For(BacnetSource, panelId, ZonePart, zoneToken);
 
     /// <summary>The part kind a device's diagram is registered under, as one node of its own.</summary>
     public const string DiagramPart = "diagram";

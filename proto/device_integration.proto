@@ -108,9 +108,18 @@ message DiscoverResponse {
 
 message HealthRequest {}
 
+message InvalidDeviceConfig {
+  string device_id = 1;
+  repeated ConfigError errors = 2;
+}
+
 message HealthResponse {
   bool   ok = 1;
   string version = 2;
   uint32 active_devices = 3;
   string last_error = 4;
+  // Devices the registry holds but whose configuration this adapter cannot use, with the
+  // adapter's own verdict. Separate from last_error: a configuration error is not a connection
+  // failure, and the operator must be able to tell them apart.
+  repeated InvalidDeviceConfig invalid_configs = 5;
 }

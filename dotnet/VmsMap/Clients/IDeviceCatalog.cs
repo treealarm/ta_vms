@@ -69,6 +69,13 @@ namespace VmsMap.Clients
     /// <summary>A device changed: its cached summary is stale.</summary>
     void Invalidate(string deviceId);
 
+    /// <summary>
+    /// The set of registered kinds may have changed. An adapter that registers after this replica
+    /// started is not announced by an event of its own; the first device of its kind is one, and
+    /// the gate must be able to recognise it then, not five minutes later.
+    /// </summary>
+    void InvalidateKinds();
+
     /// <summary>Everything changed; the next read fetches again.</summary>
     void InvalidateAll();
   }

@@ -1,45 +1,58 @@
+using System.Collections.Concurrent;
 using VmsBacnet.Bacnet;
+using VmsIntegration.Contracts;
 
 namespace VmsBacnet;
 
 /// <summary>
-/// Polls every configured panel and publishes a complete snapshot. Three consecutive failed
-/// sweeps mark the panel unreachable; one unreadable zone is a failed sweep, never a partial
-/// manifest. The counter resets on a complete read.
+/// Polls the panels the catalog currently holds and publishes one complete snapshot per panel per
+/// cycle. Three consecutive failed sweeps mark a panel unreachable; that transition is published
+/// once, and a successful sweep publishes again and resets the series. A panel whose configuration
+/// changed while it was being read is not published at all: the new configuration starts its own
+/// series, and the old one must not touch the map.
 /// </summary>
 public sealed class PanelPoller : BackgroundService
 {
   public const int FailureThreshold = 3;
 
-  private readonly IReadOnlyList<PanelConfig> _panels;
+  private readonly PanelCatalog _catalog;
   private readonly IBacnetPanelClient _client;
-  private readonly IDeviceSnapshotSink _sink;
+  private readonly IDeviceStatePublisher _publisher;
   private readonly TimeSpan _interval;
   private readonly ILogger<PanelPoller> _logger;
-  private readonly Dictionary<string, int> _failures = new(StringComparer.Ordinal);
+
+  private readonly Dictionary<(string DeviceId, string Generation, ulong Revision), int> _failures = [];
+
+  // One error per device, so Health reports a broken panel rather than the last one that answered.
+  private readonly ConcurrentDictionary<string, string> _errors = new(StringComparer.Ordinal);
 
   public PanelPoller(
-    IReadOnlyList<PanelConfig> panels,
+    PanelCatalog catalog,
     IBacnetPanelClient client,
-    IDeviceSnapshotSink sink,
+    IDeviceStatePublisher publisher,
     TimeSpan interval,
     ILogger<PanelPoller> logger)
   {
-    _panels = panels ?? throw new ArgumentNullException(nameof(panels));
+    _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     _client = client ?? throw new ArgumentNullException(nameof(client));
-    _sink = sink ?? throw new ArgumentNullException(nameof(sink));
+    _publisher = publisher ?? throw new ArgumentNullException(nameof(publisher));
     _interval = interval;
     _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   }
+
+  /// <summary>The panels whose last sweep failed, for <c>Health</c>.</summary>
+  public string? LastError =>
+    _errors.IsEmpty ? null : string.Join("; ", _errors.Values.Order(StringComparer.Ordinal));
 
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
   {
     while (!stoppingToken.IsCancellationRequested)
     {
       await SweepAllAsync(stoppingToken);
+
       try
       {
-        await Task.Delay(_interval, stoppingToken);
+        await _catalog.WaitAsync(_interval, stoppingToken);
       }
       catch (OperationCanceledException)
       {
@@ -48,16 +61,20 @@ public sealed class PanelPoller : BackgroundService
     }
   }
 
+  /// <summary>One cycle over one immutable snapshot of the set.</summary>
   public async Task SweepAllAsync(CancellationToken ct)
   {
-    foreach (var panel in _panels)
+    var panels = _catalog.Current;
+    foreach (var panel in panels)
       await SweepAsync(panel, ct);
+
+    Prune(panels);
   }
 
   /// <summary>One panel's sweep; exposed so the tests drive the failure counter deterministically.</summary>
   public async Task SweepAsync(PanelConfig panel, CancellationToken ct)
   {
-    var key = $"{panel.NetworkKey}|{panel.DeviceInstance}";
+    var key = (panel.DeviceId, panel.Generation, panel.ConfigRevision);
 
     try
     {
@@ -65,8 +82,18 @@ public sealed class PanelPoller : BackgroundService
       if (reading is null)
         throw new InvalidOperationException("the panel returned no complete reading");
 
-      _failures[key] = 0;
-      await _sink.PublishAsync(Snapshot(panel, reading, reachable: true));
+      _failures.Remove(key);
+      _errors.TryRemove(panel.DeviceId, out _);
+
+      if (!_catalog.IsCurrent(panel))
+      {
+        _logger.LogDebug(
+          "Dropped the snapshot of BACnet panel {DeviceId}: its configuration changed mid-cycle",
+          panel.DeviceId);
+        return;
+      }
+
+      await _publisher.PublishSnapshotAsync(Report(panel, reading, reachable: true), ct);
     }
     catch (OperationCanceledException) when (ct.IsCancellationRequested)
     {
@@ -76,39 +103,45 @@ public sealed class PanelPoller : BackgroundService
     {
       var failures = _failures.GetValueOrDefault(key) + 1;
       _failures[key] = failures;
+      _errors[panel.DeviceId] = ex.Message;
       _logger.LogWarning(ex,
-        "BACnet panel {Panel} read failed ({Failures}/{Threshold})",
-        panel.Name, failures, FailureThreshold);
+        "BACnet panel {Panel} ({DeviceId}) read failed ({Failures}/{Threshold})",
+        panel.Name, panel.DeviceId, failures, FailureThreshold);
 
-      if (failures >= FailureThreshold)
-        await _sink.PublishAsync(Snapshot(panel, null, reachable: false));
+      // The transition, not a stream: further failures say nothing new until a success.
+      if (failures == FailureThreshold && _catalog.IsCurrent(panel))
+        await _publisher.PublishSnapshotAsync(Report(panel, null, reachable: false), ct);
     }
   }
 
-  private static DeviceSnapshotPayload Snapshot(
-    PanelConfig panel, PanelReading? reading, bool reachable)
+  private void Prune(IReadOnlyList<PanelConfig> panels)
   {
-    var parts = reading is null
-      ? []
-      : reading.Zones
-        .Select(zone => new DeviceSnapshotPart(
-          PanelProtocol.ZonePart,
-          zone.Token,
-          IdleState: null,
-          Contact: null,
-          Active: null,
-          Present: zone.Present,
-          Name: zone.Name,
-          State: zone.State))
-        .ToList();
+    var current = panels
+      .Select(panel => (panel.DeviceId, panel.Generation, panel.ConfigRevision))
+      .ToHashSet();
 
-    return new DeviceSnapshotPayload(
-      SourceKind: PanelProtocol.SourceKind,
-      SourceId: BacnetIdentity.For(panel.NetworkKey, panel.DeviceInstance).ToString(),
-      Reachable: reachable,
-      ObservedAt: DateTimeOffset.UtcNow,
-      Device: null,
-      Parts: parts,
-      Name: panel.Name);
+    foreach (var key in _failures.Keys.Where(key => !current.Contains(key)).ToList())
+      _failures.Remove(key);
   }
+
+  private static DeviceSnapshotReport Report(
+    PanelConfig panel, PanelReading? reading, bool reachable) => new(
+      Kind: PanelProtocol.Kind,
+      DeviceId: panel.DeviceId,
+      Reachable: reachable,
+      Parts: reading is null
+        ? []
+        : reading.Zones
+          .Select(zone => new DeviceStatePart(
+            PanelProtocol.ZonePart,
+            zone.Token,
+            zone.Name,
+            zone.State,
+            ParentToken: null,
+            Present: zone.Present))
+          .ToList(),
+      Features: [PanelProtocol.TelemetryFeature],
+      Generation: panel.Generation,
+      ConfigRevision: panel.ConfigRevision,
+      ObservedAt: DateTimeOffset.UtcNow);
 }

@@ -67,10 +67,7 @@ namespace VmsMap.Adapter
       if (evt is null || string.IsNullOrWhiteSpace(evt.SourceId) || string.IsNullOrWhiteSpace(evt.Token))
         return TopicResponseAction.Drop;
 
-      // The event stream is not BACnet's: a panel publishes snapshots only.
       var sourceKind = evt.SourceKind ?? DeviceObjectId.CameraSource;
-      if (string.Equals(sourceKind, DeviceObjectId.BacnetSource, StringComparison.Ordinal))
-        return TopicResponseAction.Drop;
 
       // A camera that emitted an event is on the network: positive evidence for presence, never a
       // negative one. The evaluation re-reads the video state and asks ONVIF where it matters.
@@ -96,7 +93,7 @@ namespace VmsMap.Adapter
       catch (Exception ex)
       {
         _logger.LogWarning(ex,
-          "device-event for camera '{CameraId}' part {Kind}/{Token} could not be applied",
+          "device-event for device '{DeviceId}' part {Kind}/{Token} could not be applied",
           evt.SourceId, evt.PartKind, evt.Token);
         return TopicResponseAction.Retry;
       }
@@ -121,7 +118,7 @@ namespace VmsMap.Adapter
         sourceKind, DeviceObjectId.CameraSource, StringComparison.Ordinal);
 
       // A camera that answered the sweep is present. An unanswered one says nothing: unreachable is
-      // not absent, and it is not a reason to re-evaluate presence either. A BACnet panel has no
+      // not absent, and it is not a reason to re-evaluate presence either. Other kinds have no
       // camera video state to evaluate.
       if (snapshot.Reachable && isCamera)
         _presence.Enqueue(snapshot.SourceId);
@@ -130,15 +127,6 @@ namespace VmsMap.Adapter
       {
         using var scope = _scopes.CreateScope();
         var reconciler = scope.ServiceProvider.GetRequiredService<DeviceEventReconciler>();
-
-        if (string.Equals(sourceKind, DeviceObjectId.BacnetSource, StringComparison.Ordinal))
-        {
-          // The BACnet branch keeps its pre-D2 behaviour: its snapshots do not carry a generation
-          // yet, and D3 moves it onto the platform with the gate switched on.
-          await reconciler.ApplyBacnetAsync(snapshot, ct);
-          return TopicResponseAction.Success;
-        }
-
         var gate = scope.ServiceProvider.GetRequiredService<DeviceSnapshotGate>();
         var context = await gate.AcceptSnapshotAsync(snapshot, ct);
         if (context is null)
@@ -169,7 +157,7 @@ namespace VmsMap.Adapter
       catch (Exception ex)
       {
         _logger.LogWarning(ex,
-          "device-snapshot for camera '{CameraId}' could not be reconciled", snapshot.SourceId);
+          "device-snapshot for device '{DeviceId}' could not be reconciled", snapshot.SourceId);
         return TopicResponseAction.Retry;
       }
     }

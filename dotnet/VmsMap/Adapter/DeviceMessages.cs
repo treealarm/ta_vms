@@ -77,9 +77,6 @@ namespace VmsMap.Adapter
     public static bool IsRelay(string? partKind) =>
       string.Equals(partKind, DeviceObjectId.RelayPart, StringComparison.Ordinal);
 
-    public static bool IsZone(string? partKind) =>
-      string.Equals(partKind, DeviceObjectId.ZonePart, StringComparison.Ordinal);
-
     public static string? Text(JsonElement? value) =>
       value is { ValueKind: JsonValueKind.String } ? value.Value.GetString() : null;
 

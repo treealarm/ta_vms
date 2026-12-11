@@ -142,7 +142,7 @@ apps:
 
   - appID: vmsbacnet
     appDirPath: ./VmsBacnet
-    appProtocol: http
+    appProtocol: grpc
     appPort: 5152
     daprHTTPPort: 3618
     daprGRPCPort: 19044

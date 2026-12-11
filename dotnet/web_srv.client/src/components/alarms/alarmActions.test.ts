@@ -22,7 +22,7 @@ const part: MapMarker = { id: PART_NODE, cameraId: CAMERA_ID, nodeKind: 'part' }
 const replica: MapMarker = { id: REPLICA, ownerId: PART_NODE, cameraId: CAMERA_ID, nodeKind: 'part' }
 const space: MapMarker = { id: SPACE, nodeKind: 'space' }
 const panel: MapMarker = {
-  id: PANEL_NODE, nodeKind: 'device', sourceKind: 'bacnet', deviceId: PANEL_DEVICE_ID,
+  id: PANEL_NODE, nodeKind: 'device', sourceKind: 'fire_panel', deviceId: PANEL_DEVICE_ID,
 }
 
 const alarm = (objectId: string, extra: Partial<MapAlarm> = {}): MapAlarm => ({

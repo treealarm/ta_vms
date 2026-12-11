@@ -86,11 +86,15 @@ public class IntegrationSdkTests
     }
   }
 
-  [Fact]
-  public async Task AnUnavailableRegistryIsRetried()
+  [Theory]
+  [InlineData(StatusCode.Unavailable)]
+  // Dapr answers a target app id it cannot resolve with Unknown; an adapter that starts before
+  // VmsCfg must keep trying rather than stop.
+  [InlineData(StatusCode.Unknown)]
+  public async Task ARegistryThatCannotBeReachedIsRetried(StatusCode failure)
   {
     using var cfg = FakeCfgHost.Start();
-    cfg.Service.RegistrationFailures.Enqueue(StatusCode.Unavailable);
+    cfg.Service.RegistrationFailures.Enqueue(failure);
     var path = WriteTemp(".yml", SensorYaml);
 
     try

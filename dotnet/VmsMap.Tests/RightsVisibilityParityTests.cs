@@ -22,7 +22,7 @@ public class RightsVisibilityParityTests
   private const string PlainChildName = "rack";
   private const string PanelName = "panel";
   private const string ZoneName = "zone";
-  private const string PanelSource = "bacnet";
+  private const string PanelSource = "fire_panel";
   private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
   private const string ZoneToken = "1";
   private const string AliceName = "alice";

@@ -41,5 +41,7 @@ internal sealed class TestDeviceCatalog : IDeviceCatalog
 
   public void Invalidate(string deviceId) { }
 
+  public void InvalidateKinds() { }
+
   public void InvalidateAll() { }
 }

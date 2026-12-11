@@ -42,7 +42,7 @@ public class OperatorContextTests
   private const string SpaceKindName = "space";
   private const string CameraKindName = "camera";
   private const string PartKindName = "part";
-  private const string PanelSource = "bacnet";
+  private const string PanelSource = "fire_panel";
   private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
   private const string PanelName = "panel";
   private const string ZoneName = "zone";
@@ -206,8 +206,8 @@ public class OperatorContextTests
     var s = Create();
     var space = await SpaceAsync(s, SpaceName);
 
-    var panel = DeviceObjectId.ForBacnetPanel(PanelSourceId);
-    var zone = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+    var panel = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.DevicePart, string.Empty);
+    var zone = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.ZonePart, ZoneToken);
     await s.Map.UpdateHierarchyAsync([
       new BaseMarkerDTO { id = panel, name = PanelName },
       new BaseMarkerDTO { id = zone, parent_id = panel, name = ZoneName },
@@ -259,8 +259,8 @@ public class OperatorContextTests
     var s = Create();
     var canvas = await SpaceAsync(s, CanvasName);
 
-    var panel = DeviceObjectId.ForBacnetPanel(PanelSourceId);
-    var zone = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+    var panel = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.DevicePart, string.Empty);
+    var zone = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.ZonePart, ZoneToken);
     await s.Map.UpdateHierarchyAsync([
       new BaseMarkerDTO { id = panel, name = PanelName },
       new BaseMarkerDTO { id = zone, parent_id = panel, name = ZoneName },

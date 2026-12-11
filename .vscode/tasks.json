@@ -685,7 +685,7 @@
                 "--app-port",
                 "5152",
                 "--app-protocol",
-                "http",
+                "grpc",
                 "--dapr-http-port",
                 "3618",
                 "--dapr-grpc-port",

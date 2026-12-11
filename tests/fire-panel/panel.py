@@ -6,6 +6,7 @@ checks cannot drift from the simulator configuration in bacnetsim/config.yaml.
 The BACnet identity is the device instance; the router puts it on virtual network 100 at MAC 01.
 """
 
+import os
 from dataclasses import dataclass
 
 DEVICE_ID = 1002
@@ -17,6 +18,16 @@ ROUTER_DEVICE_ID = 4194000
 HTTP_URL = "http://127.0.0.1:8091"
 BACNET_HOST = "127.0.0.1"
 BACNET_PORT = 47808
+
+# The device the bench provisions in VmsCfg. The adapter reads it from the registry; there is no
+# panel file any more.
+KIND = "fire_panel"
+INTEGRATION = "bacnet"
+NETWORK_KEY = "bench"
+
+# The address the adapter uses. A compose adapter reaches the simulator by its service name; a
+# local (F5/dev-stack) one by loopback, which is the default.
+PANEL_HOST = os.environ.get("FIRE_PANEL_HOST", BACNET_HOST)
 
 
 @dataclass(frozen=True)
@@ -48,3 +59,15 @@ def zone_key(token):
 
 def object_spec(kind, instance):
     return f"{kind}:{instance}"
+
+
+def device_fields(host=None, port=BACNET_PORT):
+    """The fire_panel configuration VmsCfg stores and the adapter reads."""
+    return {
+        "network_key": NETWORK_KEY,
+        "device_instance": DEVICE_ID,
+        "network": VIRTUAL_NETWORK,
+        "address": f"{DEVICE_MAC:02X}",
+        "host": host or PANEL_HOST,
+        "port": port,
+    }

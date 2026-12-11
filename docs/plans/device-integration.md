@@ -92,9 +92,11 @@ BACnet. Камерная специализация осталась в конф
 - web_srv: `CameraManager`, камерные API и компоненты;
 - VmsOnvif: discovery, probe, IO, PTZ.
 
-BACnet-срез уже построен и остаётся в силе: `VmsBacnet` с файлом конфигурации, `ApplyPanelAsync`,
-`FireStateTranslator`, `FireAlarmService`, зеркалирование тревог, права по гео-репликам, стенд
-`all`. Его ограничение — конфигурация в файле и отсутствие GUI-пути — снимается здесь (D3–D4).
+BACnet-срез уже построен и остаётся в силе: доменные решения (`FIRE_ALARM` — единственное
+агрегируемое состояние, `returned` вместо закрытия, зеркалирование тревог на гео-реплики, права по
+любой из них, каскадное удаление) и стенд `all`. D3 переводит срез на общий контракт: конфигурация
+в VmsCfg вместо файла, `FirePanelTranslator` вместо отдельной ветки, `BACNET_PANELS_FILE` исчезает.
+Отсутствие GUI-пути снимается в D4.
 
 **Отменённое решение.** Прежний план фиксировал «универсальная модель устройств, `device_class`,
 Device Layer и `device_placement` не вводятся». Теперь вводится ровно то, что нужно для
@@ -902,8 +904,8 @@ VmsMap, кэши web_srv) на `device-config-changed`; D2 — пункт 3, у�
 
 ## BACnet как второй вид (D3)
 
-Сохраняются решения среза: `part_kind='zone'` (`part_token` = instance `lsz`), `ApplyPanelAsync` —
-единственный обработчик, возврат тревог — `returned`, `FIRE_ALARM` — единственное агрегируемое
+Сохраняются решения среза: `part_kind='zone'` (`part_token` = instance `lsz`), отдельный
+пожарный переводчик, возврат тревог — `returned`, `FIRE_ALARM` — единственное агрегируемое
 состояние, зеркалирование тревог, права по любой гео-реплике, удаление каскадом.
 
 Меняется идентичность узла: `source_kind` становится `kind` (`fire_panel`), а не `bacnet`;
@@ -913,9 +915,16 @@ VmsMap, кэши web_srv) на `device-config-changed`; D2 — пункт 3, у�
 Добавляется: манифест `bacnet`/`fire_panel` с `config_storage: generic`, `GenericConfig` вместо
 отдельного сообщения панели, UUIDv5 из полей конфигурации в VmsCfg, регистрация в VmsCfg, чтение
 конфигурации по gRPC с ретраями и атомарной заменой, снимок с `generation`/`config_revision` и
-`parent_token` для шлейфов, `FirePanelTranslator` вместо камерной ветки, `BACNET_PANELS_FILE`
+`parent_token` для шлейфов, `FirePanelTranslator` вместо отдельной ветки, `BACNET_PANELS_FILE`
 исчезает из кода, `.env`, compose, launch и `ta_install`. Таблицы `bacnet_panel` больше нет: это
 первый наш вид на том же manifest-driven пути, что и сторонний адаптер.
+
+**Сделано (2026-12-11).** Отличия от примера манифеста ниже: `discovery` и `reset` не объявлены;
+состояние `NORM` добавлено как «спокойно»; поля конфигурации — `network_key`, `device_instance`,
+`network`, `address`, `host`, `port`; зоны плоские (шлейфов в снимке нет, `parent_token` поддержан
+общим путём и проверен тестом). Потеря связи — общий `OFFLINE`, а не `FIRE_PANEL_OFFLINE`.
+Провижининг — `REST /api/devices` в web_srv; журнал пожарного состояния — общий `device_state`.
+Манифест и адаптер — `dotnet/VmsBacnet`, переводчик — `VmsMap/Adapter/FirePanelTranslator.cs`.
 
 ## Расширяемость
 
@@ -1028,6 +1037,24 @@ VmsMap; все потребители, включённые в объём D1/D2,
 **Готово, когда:** панель, созданная через API, опрашивается без рестарта, удалённая перестаёт,
 снимок изменённой посреди цикла панели не публикуется, `BACNET_PANELS_FILE` нигде не осталось,
 VmsBacnet поднимается при недоступном VmsCfg, стенд `all` зелёный.
+
+Шаги:
+
+- [x] Контракт: `ListDevicesRequest.instance_app_id`, `UpdateDeviceRequest.expected_config_revision`;
+      SDK читает устройства своего экземпляра.
+- [x] Манифест `bacnet`/`fire_panel`; `VmsBacnet` на SDK: регистрация, подписка, атомарная замена
+      набора, снимки с `generation`/`config_revision`, `invalid_configs`.
+- [x] VmsMap: `FirePanelTranslator`, резолвер `(kind, integration)`, grace-период sweep, снятие
+      BACnet-обходов.
+- [x] web_srv: REST `/api/devices`; 409 на устаревшую ревизию.
+- [x] Стенд `tests/fire-panel`: провижининг через REST, `OFFLINE`, удаление/пересоздание без файла.
+- [x] `../ta_install`: `BACNET_PANELS_FILE` и `init_files/bacnet` удалены.
+- [x] Документация и future_plans.
+- [x] Живые проверки: `fire_panel_bench.py all`, камера и синтетика зелёные.
+      Проверено 2026-12-11 на dev-стеке и compose: стенд `all` (провижининг, `OFFLINE`,
+      удаление/пересоздание), `devicebench` exit 0, `VmsBacnet` при остановленном VmsCfg
+      ретраит и регистрируется после подъёма, `PUT /api/devices` переводит панель на другой
+      `host` без рестарта, `Admin → Integrations` показывает `bacnet`/`fire_panel`.
 
 ### D4. Универсальный GUI
 

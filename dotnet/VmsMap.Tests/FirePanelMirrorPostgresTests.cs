@@ -21,14 +21,14 @@ namespace VmsMap.Tests;
 [Collection("postgis")]
 public class FirePanelMirrorPostgresTests
 {
-  private const string PanelSource = "bacnet";
+  private const string PanelSource = "fire_panel";
   private const string PanelId = "11111111-1111-1111-1111-111111111111";
   private const string PanelName = "fire panel";
   private const string ZoneToken = "1";
   private const string ZoneName = "zone 101";
-  private const string Prealarm = "1";
-  private const string Alarm = "2";
-  private const string Fault = "3";
+  private const string Prealarm = FirePanelTranslator.FirePrealarm;
+  private const string Alarm = FirePanelTranslator.FireAlarm;
+  private const string Fault = FirePanelTranslator.FireFault;
   private const string AdminRole = "admin";
   private const string FirstSpaceName = "first space";
   private const string SecondSpaceName = "second space";
@@ -98,15 +98,15 @@ public class FirePanelMirrorPostgresTests
     var genericTranslator = new GenericDeviceTranslator(
       db, nodes.Devices, stateWriter, eventsWriter, faults, features,
       new DeviceStateDictionary(db), NullLogger<GenericDeviceTranslator>.Instance);
+    var firePanelTranslator = new FirePanelTranslator(
+      db, genericTranslator, new FireAlarmService(db, alarms), stateWriter);
     var reconciler = new DeviceEventReconciler(
-      db, nodes.Devices, stateWriter, eventsWriter, cameraTranslator, genericTranslator, faults,
-      new FireStateTranslator(), new FireAlarmService(db, alarms),
-      NullLogger<DeviceEventReconciler>.Instance);
+      cameraTranslator, genericTranslator, firePanelTranslator);
 
     return new Services(
       connection, map, reconciler,
-      Guid.Parse(DeviceObjectId.ForBacnetPanel(PanelId)),
-      Guid.Parse(DeviceObjectId.ForBacnetZone(PanelId, ZoneToken)));
+      Guid.Parse(DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelId, DeviceObjectId.DevicePart, string.Empty)),
+      Guid.Parse(DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelId, DeviceObjectId.ZonePart, ZoneToken)));
   }
 
   private static DeviceSnapshotMessage Snapshot(
@@ -185,7 +185,7 @@ public class FirePanelMirrorPostgresTests
     if (s is null)
       return;
 
-    await s.Reconciler.ApplyBacnetAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       Snapshot(Guid.NewGuid().ToString(), At(1), true, Zone(Alarm)), default);
 
     var first = await AddSpaceAsync(s, FirstSpaceName);
@@ -220,7 +220,7 @@ public class FirePanelMirrorPostgresTests
     if (s is null)
       return;
 
-    await s.Reconciler.ApplyBacnetAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       Snapshot(Guid.NewGuid().ToString(), At(1), true, Zone(Alarm)), default);
 
     // A diagram picture has no geometry: a fire in the tree must not count it as a place.
@@ -248,8 +248,8 @@ public class FirePanelMirrorPostgresTests
       return;
 
     var epoch = Guid.NewGuid().ToString();
-    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(1), true, Zone(Prealarm)), default);
-    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(2), true, Zone(Fault)), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(epoch, At(1), true, Zone(Prealarm)), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(epoch, At(2), true, Zone(Fault)), default);
 
     var space = await AddSpaceAsync(s, FirstSpaceName);
     var picture = await AddReplicaAsync(s, space, s.Panel, PanelPictureName, withPoint: true);
@@ -268,7 +268,7 @@ public class FirePanelMirrorPostgresTests
     if (s is null)
       return;
 
-    await s.Reconciler.ApplyBacnetAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       Snapshot(Guid.NewGuid().ToString(), At(1), true, Zone(Alarm)), default);
 
     var space = await AddSpaceAsync(s, FirstSpaceName);

@@ -52,10 +52,12 @@ there is no `GetRelayState` at all.
 A BACnet fire panel is the second device on the map, and the first that is not a camera. The parts
 are shared; only the edges are its own.
 
-- **Registry and tree.** `device_node` names it `source_kind='bacnet'`, `source_id` the panel's
-  stable key; its zones are parts under `part_kind='zone'`, and the panel's canonical node sits at
-  the root, because a BACnet panel has no server identity to stand under. The node id derives from
-  the source kind, the source id and the part, like a camera's.
+- **Registry and tree.** The panel is a `device` of kind `fire_panel` served by the `bacnet`
+  integration; its configuration (`network_key`, `device_instance`, the route) lives in VmsCfg, not
+  in a file. `device_node` names it `source_kind='fire_panel'`, `source_id=device.id` (UUIDv5); its
+  zones are parts under `part_kind='zone'`, and the panel's canonical node sits at the root,
+  because a fire panel has no server identity to stand under. The node id derives from the source
+  kind, the source id and the part, like a camera's.
 - **Pictures.** A panel is placed as ordinary replicas (`objects.owner_id`) with a point in
   `geo_objects`; it has no `camera_placement`, no heading and no field of view. Every geographic
   replica is a place the panel stands in, so every one anchors rights (a right on any of their
@@ -64,7 +66,8 @@ are shared; only the edges are its own.
 - **States and alarms.** Only the adapter writes what the device reports; the tree aggregates.
   `FIRE_ALARM` is the only fire state whose dictionary flag is raised, so only a real fire reaches
   `children_alarms` and colours a space. `FIRE_PREALARM` and the panel's `FIRE_FAULT` are the zone's
-  own indication. Losing the connection is `FIRE_PANEL_OFFLINE` on the panel, not a closure.
+  own indication. Losing the connection is the common `OFFLINE` on the panel, not a closure; the
+  journal shows the transition as `device_state`.
 - **Deletion** is the administrator's ordinary subtree removal, which takes the parts, pictures,
   geometry, states, alarms and journal rows with it; the camera-specific removal is VmsCfg's path
   and is not reused.
@@ -85,14 +88,20 @@ a translator of their own; nothing in the generic one names a kind.
   `DeviceResyncService` re-reads the registry on `device-config-changed`, on the shared
   `device-config-version` key and on a periodic full walk, and removes what the registry no longer
   lists. A message never creates a device — the configuration path does.
-- **The gate.** `DeviceSnapshotGate` drops a message for a kind the registry does not declare, a
-  device it does not know or has disabled, a revision older than the catalog's, and an old
-  generation. A new generation clears the node's cursor, states and alarms and keeps the journal.
+- **The gate.** `DeviceSnapshotGate` resolves the kind by the pair `(kind, integration)` — one kind
+  may be served by more than one integration, and the sender's descriptor is the one that applies —
+  and drops a message for a pair the registry does not declare, a device it does not know or has
+  disabled, a revision older than the catalog's, and an old generation. A manifest-driven kind must
+  carry a valid `generation` and a non-zero `config_revision`; the camera's older wire shape keeps
+  working. A new generation clears the node's cursor, states and alarms and keeps the journal.
 - **The translation.** `GenericDeviceTranslator` materialises the part's state from the
   manifest — a code's `class` decides its colour and whether it aggregates into `ALARM` — writes an
   absent part's fault, replaces the device's `device_feature` rows and shows the kind's
   connection-loss state when the device is unreachable. `GenericPresenceSweep` marks a device whose
-  last observation is older than ninety seconds; a disabled device keeps `DISABLED` instead.
+  last observation is older than ninety seconds, or a never-observed one whose node is older than
+  that grace period; a disabled device keeps `DISABLED` instead. The adapter's own three failed
+  sweeps publish the unreachable transition first, so the sweep is the backstop for an adapter
+  that stopped publishing at all.
 - **Parts and placement.** Parts come with the snapshot (`parts[].parent_token` nests them); the
   canonical node stands at the root, because a manifest-driven device has no deployment container
   to stand under. Pictures are ordinary replicas.

@@ -1,0 +1,184 @@
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Vms.Cfg;
+using VmsCfg;
+using web_srv.Authentication;
+using web_srv.Types.Dto;
+
+namespace web_srv.Controllers;
+
+// Administration -> Devices: the registry's own API. A manifest-driven device is created, read,
+// edited, disabled and removed here; a camera keeps its typed setup on the camera endpoints. The
+// browser never sees the instance assignment — that is an internal deployment fact.
+[ApiController]
+[Route("api/devices")]
+[Authorize(Policy = AuthPolicies.AdminOnly)]
+public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
+{
+  private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+  private const string KindQuery = "kind";
+  private const string IntegrationQuery = "integration";
+
+  private static CallOptions Options(CancellationToken ct) =>
+    new(deadline: DateTime.UtcNow.Add(Timeout), cancellationToken: ct);
+
+  [HttpGet]
+  public async Task<IActionResult> List(
+    [FromQuery(Name = KindQuery)] string? kind,
+    [FromQuery(Name = IntegrationQuery)] string? integration,
+    [FromQuery] int pageSize,
+    [FromQuery] string? pageToken,
+    CancellationToken ct)
+  {
+    var response = await cfg.ListDevicesAsync(new ListDevicesRequest
+    {
+      Kind = kind ?? string.Empty,
+      Integration = integration ?? string.Empty,
+      PageSize = pageSize,
+      PageToken = pageToken ?? string.Empty,
+      OrderBy = "name",
+    }, Options(ct));
+
+    return Ok(new DeviceListDto
+    {
+      Devices = response.Devices.Select(ToDto).ToArray(),
+      NextPageToken = response.NextPageToken,
+    });
+  }
+
+  [HttpGet("kinds")]
+  public async Task<IActionResult> Kinds(
+    [FromQuery(Name = IntegrationQuery)] string? integration,
+    CancellationToken ct)
+  {
+    var response = await cfg.ListDeviceKindsAsync(new ListDeviceKindsRequest
+    {
+      Integration = integration ?? string.Empty,
+    }, Options(ct));
+
+    return Ok(response.Kinds.Select(IntegrationKindMapper.ToDto).ToArray());
+  }
+
+  [HttpGet("{id}")]
+  public async Task<IActionResult> Get(string id, CancellationToken ct)
+  {
+    var response = await cfg.GetDeviceAsync(
+      new GetDeviceRequest { Id = id }, Options(ct));
+    if (!response.Found || response.Device?.Summary is null)
+      return NotFound(new { error = $"device '{id}' is not known" });
+
+    return Ok(ToDetail(response.Device));
+  }
+
+  [HttpPost]
+  public async Task<IActionResult> Create(
+    [FromBody] DeviceCreateRequest request, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(request.Kind) || string.IsNullOrWhiteSpace(request.Integration))
+      return BadRequest(new { error = "kind and integration are required" });
+    if (string.Equals(request.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+      return BadRequest(new { error = "a camera is created through the camera endpoints" });
+    if (request.Config is null)
+      return BadRequest(new { error = "config is required" });
+
+    var created = await cfg.CreateDeviceAsync(new CreateDeviceRequest
+    {
+      Kind = request.Kind,
+      Integration = request.Integration,
+      Name = request.Name,
+      Generic = new GenericConfig { Fields = StructJson.ToStruct(request.Config) },
+    }, Options(ct));
+
+    var id = created.Device.Summary.Id;
+    return CreatedAtAction(nameof(Get), new { id }, ToDetail(created.Device));
+  }
+
+  // A partial update: the fields sent are merged into the configuration the registry holds, and
+  // the whole configuration goes back. The caller's revision is what makes a merge safe — a
+  // change in between is ABORTED, never silently overwritten.
+  [HttpPut("{id}")]
+  public async Task<IActionResult> Update(
+    string id, [FromBody] DeviceUpdateRequest request, CancellationToken ct)
+  {
+    if (request.ExpectedRevision is null)
+      return BadRequest(new { error = "expectedRevision is required" });
+
+    var current = await cfg.GetDeviceAsync(
+      new GetDeviceRequest { Id = id }, Options(ct));
+    if (!current.Found || current.Device?.Summary is null)
+      return NotFound(new { error = $"device '{id}' is not known" });
+    if (current.Device.Generic is null)
+      return BadRequest(new { error = "a camera is updated through the camera endpoints" });
+
+    var fields = StructJson.ToJson(current.Device.Generic.Fields);
+    if (request.Fields is not null)
+    {
+      foreach (var (name, value) in request.Fields)
+        fields[name] = value?.DeepClone();
+    }
+
+    var update = new UpdateDeviceRequest
+    {
+      Id = id,
+      Generic = new GenericConfig { Fields = StructJson.ToStruct(fields) },
+      ExpectedConfigRevision = request.ExpectedRevision.Value,
+    };
+    if (request.Name is not null)
+      update.Name = request.Name;
+    if (request.Enabled is { } enabled)
+      update.Enabled = enabled;
+
+    var updated = await cfg.UpdateDeviceAsync(update, Options(ct));
+    return Ok(ToDetail(updated.Device));
+  }
+
+  [HttpPut("{id}/enabled")]
+  public async Task<IActionResult> SetEnabled(
+    string id, [FromBody] DeviceEnabledRequest request, CancellationToken ct)
+  {
+    await cfg.SetDeviceEnabledAsync(new SetDeviceEnabledRequest
+    {
+      Id = id,
+      Enabled = request.Enabled,
+    }, Options(ct));
+
+    return NoContent();
+  }
+
+  [HttpDelete("{id}")]
+  public async Task<IActionResult> Delete(string id, CancellationToken ct)
+  {
+    await cfg.DeleteDeviceAsync(new DeleteDeviceRequest { Id = id }, Options(ct));
+    return NoContent();
+  }
+
+  private static DeviceDto ToDto(DeviceSummary summary) => new()
+  {
+    Id = summary.Id,
+    Kind = summary.Kind,
+    Integration = summary.Integration,
+    Name = summary.Name,
+    Enabled = summary.Enabled,
+    Generation = summary.Generation,
+    ConfigRevision = summary.ConfigRevision,
+    CreatedAt = summary.CreatedAt?.ToDateTime(),
+    ContainerId = summary.ContainerId,
+  };
+
+  private static DeviceDetailDto ToDetail(Device device) => new()
+  {
+    Id = device.Summary.Id,
+    Kind = device.Summary.Kind,
+    Integration = device.Summary.Integration,
+    Name = device.Summary.Name,
+    Enabled = device.Summary.Enabled,
+    Generation = device.Summary.Generation,
+    ConfigRevision = device.Summary.ConfigRevision,
+    CreatedAt = device.Summary.CreatedAt?.ToDateTime(),
+    ContainerId = device.Summary.ContainerId,
+    Config = device.Generic is null ? null : StructJson.ToJson(device.Generic.Fields),
+  };
+}

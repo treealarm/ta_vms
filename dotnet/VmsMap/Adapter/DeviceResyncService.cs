@@ -149,14 +149,11 @@ namespace VmsMap.Adapter
     private async Task FullPassAsync(CancellationToken ct)
     {
       var devices = await _catalog.ListAsync(null, null, null, ct);
-      var descriptors = await _catalog.ListKindsAsync(ct);
-      var byKind = descriptors.ToDictionary(d => d.Kind, StringComparer.Ordinal);
+      var index = DeviceKindIndex.Build(await _catalog.ListKindsAsync(ct));
 
-      // The catalog's kinds, plus the built-in camera when its descriptor was not returned. BACnet
-      // is deliberately absent: its devices are not in the registry and are never removed here.
-      var catalogKinds = byKind.Keys.ToHashSet(StringComparer.Ordinal);
+      // The catalog's kinds, plus the built-in camera when its descriptor was not returned.
+      var catalogKinds = index.Kinds.ToHashSet(StringComparer.Ordinal);
       catalogKinds.Add(DeviceObjectId.CameraSource);
-      catalogKinds.Remove(DeviceObjectId.BacnetSource);
 
       for (var offset = 0; offset < devices.Count; offset += BatchSize)
       {
@@ -173,8 +170,8 @@ namespace VmsMap.Adapter
             await using var scope = _scopes.CreateAsyncScope();
             try
             {
-              byKind.TryGetValue(summary.Kind, out var descriptor);
-              await EnsureAsync(scope, summary, descriptor, token);
+              await EnsureAsync(
+                scope, summary, index.Find(summary.Kind, summary.Integration), token);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -211,8 +208,7 @@ namespace VmsMap.Adapter
     private async Task AddressedPassAsync(
       IReadOnlyList<(string Kind, string Id)> pending, CancellationToken ct)
     {
-      var descriptors = await _catalog.ListKindsAsync(ct);
-      var byKind = descriptors.ToDictionary(d => d.Kind, StringComparer.Ordinal);
+      var index = DeviceKindIndex.Build(await _catalog.ListKindsAsync(ct));
 
       foreach (var (kind, id) in pending)
       {
@@ -234,8 +230,8 @@ namespace VmsMap.Adapter
             continue;
           }
 
-          byKind.TryGetValue(summary.Kind, out var descriptor);
-          await EnsureAsync(scope, summary, descriptor, ct);
+          await EnsureAsync(
+            scope, summary, index.Find(summary.Kind, summary.Integration), ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

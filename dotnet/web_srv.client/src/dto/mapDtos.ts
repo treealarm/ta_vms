@@ -51,9 +51,9 @@ export type MapMarker = {
   /** Set only on a device part: whether the device still reports it. A replica answers with its
    *  owner's presence. Absent on every other node, so `undefined` never means "missing". */
   present?: boolean
-  /** The device family this node belongs to: "camera" or "bacnet". Empty on a plain node. */
+  /** The device kind this node belongs to: "camera", "fire_panel". Empty on a plain node. */
   sourceKind?: string
-  /** The device's id in that family; for a BACnet panel, the panel's source id. */
+  /** The device id in the registry (device.id); for a camera, the camera id. */
   deviceId?: string
 }
 
