@@ -46,8 +46,11 @@ namespace VmsMap.Adapter
     private readonly ConcurrentQueue<(string Kind, string Id)> _pending = new();
     private int _fullRequested;
     // The last enabled flag this replica wrote a state for, so a full pass does not rewrite the
-    // same state for every device every five minutes.
-    private readonly ConcurrentDictionary<string, bool> _enabled = new(StringComparer.Ordinal);
+    // same state for every device every five minutes. The generation is part of the key: a new
+    // incarnation has had its states cleared by the snapshot gate and needs the flag applied again
+    // even when the flag itself did not change.
+    private readonly ConcurrentDictionary<string, (Guid? Generation, bool Enabled)> _enabled =
+      new(StringComparer.Ordinal);
 
     public DeviceResyncService(
       IServiceScopeFactory scopes,
@@ -260,8 +263,9 @@ namespace VmsMap.Adapter
       if (string.Equals(summary.Kind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
         return;
 
+      var applied = (summary.Generation, summary.Enabled);
       var changed = !_enabled.TryGetValue(summary.Id, out var previous)
-                    || previous != summary.Enabled;
+                    || previous != applied;
       if (!changed)
         return;
 
@@ -284,7 +288,7 @@ namespace VmsMap.Adapter
           : [DeviceStateDictionary.Connected, loss],
         ct);
 
-      _enabled[summary.Id] = summary.Enabled;
+      _enabled[summary.Id] = applied;
     }
 
     /// <summary>

@@ -28,8 +28,10 @@ namespace VmsMap.Adapter
   /// from the same catalog, and a message that arrives before it exists is dropped. A message
   /// without a generation or a revision (the camera path before D2 sends none, and BACnet) is not
   /// checked against them — the fields are additions to the wire, not a precondition for every
-  /// publisher. A new generation clears the node's cursor, its states and its alarms, and keeps the
-  /// journal: the previous incarnation's events are history, not the current device's state.
+  /// publisher. A message from a generation the registry has already replaced is stale and dropped;
+  /// a message from the registry's current generation that the node has not seen yet is a new
+  /// incarnation: it clears the node's cursor, its states and its alarms, and keeps the journal —
+  /// the previous incarnation's events are history, not the current device's state.
   /// </remarks>
   internal sealed class DeviceSnapshotGate(
     VmsMapDbContext db,
@@ -110,20 +112,32 @@ namespace VmsMap.Adapter
         return null;
       }
 
-      if (!string.IsNullOrWhiteSpace(generation) && Guid.TryParse(generation, out var incoming)
-          && canonicalRow.generation != incoming)
+      if (!string.IsNullOrWhiteSpace(generation) && Guid.TryParse(generation, out var incoming))
       {
-        if (canonicalRow.generation is not null)
+        // A late message from the previous incarnation must not touch the new one: the registry's
+        // summary is the current generation, the row is only what the map last applied.
+        if (summary.Generation is not null && summary.Generation != incoming)
         {
-          logger.LogInformation(
-            "Device '{DeviceId}' is a new generation; clearing its cursor, states and alarms",
-            sourceId);
-          await ClearGenerationAsync(kind, sourceId!, incoming, ct);
+          logger.LogDebug(
+            "Dropped a stale device message for '{DeviceId}': generation {Generation} is not {Known}",
+            sourceId, incoming, summary.Generation);
+          return null;
         }
-        else
+
+        if (canonicalRow.generation != incoming)
         {
-          canonicalRow.generation = incoming;
-          await db.SaveChangesAsync(ct);
+          if (canonicalRow.generation is not null)
+          {
+            logger.LogInformation(
+              "Device '{DeviceId}' is a new generation; clearing its cursor, states and alarms",
+              sourceId);
+            await ClearGenerationAsync(kind, sourceId!, incoming, ct);
+          }
+          else
+          {
+            canonicalRow.generation = incoming;
+            await db.SaveChangesAsync(ct);
+          }
         }
       }
 

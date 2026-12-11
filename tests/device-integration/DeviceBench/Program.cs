@@ -89,15 +89,15 @@ var adapter = new DeviceIntegration.DeviceIntegrationClient(
   DaprClient.CreateInvocationInvoker(route.AppId));
 
 Console.WriteLine("5. executing set_value and repeating the same request id");
-var first = await CommandAsync(adapter, deviceId, "bench-1", 10);
-var repeated = await CommandAsync(adapter, deviceId, "bench-1", 600);
+var first = await CommandAsync(adapter, integrationId, kind, deviceId, "bench-1", 10);
+var repeated = await CommandAsync(adapter, integrationId, kind, deviceId, "bench-1", 600);
 if (!first.Accepted || !repeated.Accepted || !first.Result.Equals(repeated.Result))
   throw new InvalidOperationException("a repeated request id did not return the first result");
 
 await WaitStateAsync(map, part.Id, TestStates.Open, caller);
 Console.WriteLine("6. state TEST_SENSOR_OPEN");
 
-var alarmValue = await CommandAsync(adapter, deviceId, "bench-2", AlarmThreshold);
+var alarmValue = await CommandAsync(adapter, integrationId, kind, deviceId, "bench-2", AlarmThreshold);
 if (!alarmValue.Accepted)
   throw new InvalidOperationException($"set_value was refused: {alarmValue.Error}");
 
@@ -120,13 +120,20 @@ return 0;
 
 static async Task<ExecuteCommandResponse> CommandAsync(
   DeviceIntegration.DeviceIntegrationClient adapter,
+  string integrationId,
+  string kind,
   string deviceId,
   string requestId,
   long value)
 {
   var response = await adapter.ExecuteCommandAsync(new ExecuteCommandRequest
   {
-    Device = new Vms.Integration.DeviceRef { DeviceId = deviceId, Kind = "test_sensor", Integration = "test" },
+    Device = new Vms.Integration.DeviceRef
+    {
+      DeviceId = deviceId,
+      Kind = kind,
+      Integration = integrationId,
+    },
     CommandId = "set_value",
     RequestId = requestId,
     Params = new GStruct { Fields = { ["value"] = GValue.ForNumber(value) } },

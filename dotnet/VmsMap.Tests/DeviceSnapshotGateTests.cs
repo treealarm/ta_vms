@@ -74,9 +74,10 @@ public class DeviceSnapshotGateTests
     public void InvalidateAll() { }
   }
 
-  private static DeviceSummaryInfo Summary(bool enabled = true, ulong revision = KnownRevision) => new(
+  private static DeviceSummaryInfo Summary(
+    bool enabled = true, ulong revision = KnownRevision, Guid? generation = null) => new(
     DeviceId, Kind, Integration, DeviceName, enabled,
-    Guid.Parse(FirstGeneration), revision, ContainerId: string.Empty);
+    generation ?? Guid.Parse(FirstGeneration), revision, ContainerId: string.Empty);
 
   private static async Task<Services> CreateAsync(
     DeviceSummaryInfo? summary, Guid? generation = null)
@@ -162,9 +163,20 @@ public class DeviceSnapshotGateTests
   }
 
   [Fact]
+  public async Task AMessageFromAGenerationTheCatalogHasReplacedIsDropped()
+  {
+    var s = await CreateAsync(
+      Summary(generation: Guid.Parse(SecondGeneration)), Guid.Parse(FirstGeneration));
+
+    Assert.Null(await s.Gate.AcceptSnapshotAsync(Message(generation: FirstGeneration), default));
+    Assert.Equal(Guid.Parse(FirstGeneration), (await s.Db.DeviceNodes.SingleAsync()).generation);
+  }
+
+  [Fact]
   public async Task ANewGenerationClearsTheCursorStatesAndAlarmsButKeepsTheJournal()
   {
-    var s = await CreateAsync(Summary(), Guid.Parse(FirstGeneration));
+    var s = await CreateAsync(
+      Summary(generation: Guid.Parse(SecondGeneration)), Guid.Parse(FirstGeneration));
     await s.States.SetStatesAsync(s.CanonicalId, [AlarmState], default);
 
     var canonicalGuid = Guid.Parse(s.CanonicalId);
