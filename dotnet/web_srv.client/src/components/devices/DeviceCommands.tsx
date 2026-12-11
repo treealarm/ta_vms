@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { Alert, Box, Button, Chip, CircularProgress, Stack, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { executeDeviceCommand } from '../../api/devicesApi'
@@ -7,9 +7,10 @@ import type { IntegrationCommandDto, IntegrationKindDto } from '../../dto/dtos'
 import {
   fieldsToConfig, initialFieldValues, validateFields, type DeviceFormValues,
 } from '../../devices/deviceForm'
+import { loadCommandRecord, saveCommandRecord } from '../../devices/commandAttempts'
 import {
-  nextAttempt, requiresRepeatConfirmation,
-  type CommandAttempt, type CommandAttemptOutcome,
+  isDeduplicationWindowExpired, isUnresolved, nextAttempt, requiresRepeatConfirmation,
+  type CommandAttemptOutcome,
 } from '../../devices/commandRetry'
 import DeviceFieldRow from '../../devices/DeviceFieldRow'
 import { translateKey } from '../../i18n/translateKey'
@@ -29,17 +30,15 @@ type Outcome = {
   result?: Record<string, unknown> | null
 }
 
-type AttemptState = {
-  attempt: CommandAttempt | null
-  outcome: CommandAttemptOutcome | null
-}
-
 /**
  * The commands a manifest-driven kind declares, as one card each. The parameters are the same
  * field renderer the configuration form uses. An unresolved attempt — a timeout, a 503, a lost
- * response — is repeated with the same request_id, so the adapter returns what it already did
- * instead of doing it twice; a definite result starts a new attempt, and a non-idempotent command
- * asks before repeating the action.
+ * response — is repeated with the same request_id while the adapter still remembers it, so it
+ * returns what it already did instead of doing it twice; once that window has expired, or after a
+ * definite result, the repeat is a new command, and a non-idempotent command asks first.
+ *
+ * Attempt state lives outside the component, keyed by (device, command): switching devices or
+ * closing the card must not turn an unresolved attempt into a fresh request_id.
  */
 export default function DeviceCommands({ deviceId, enabled, descriptor, nodeId }: Props) {
   const { t } = useTranslation()
@@ -49,8 +48,14 @@ export default function DeviceCommands({ deviceId, enabled, descriptor, nodeId }
   const [values, setValues] = useState<Record<string, DeviceFormValues>>({})
   const [running, setRunning] = useState<string | null>(null)
   const [seconds, setSeconds] = useState(0)
-  const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({})
-  const attempts = useRef<Record<string, AttemptState>>({})
+  const [outcomes, setOutcomes] = useState<Record<string, Outcome>>(() => {
+    const stored: Record<string, Outcome> = {}
+    for (const command of descriptor?.commands ?? []) {
+      const record = loadCommandRecord(deviceId, command.id)
+      if (record?.display) stored[command.id] = record.display
+    }
+    return stored
+  })
 
   if (!deviceId || !descriptor || commands.length === 0) return null
   if (!enabled) return <Alert severity="info">{t('devices.commands.disabled')}</Alert>
@@ -77,21 +82,27 @@ export default function DeviceCommands({ deviceId, enabled, descriptor, nodeId }
       return
     }
 
-    const state = attempts.current[command.id] ?? { attempt: null, outcome: null }
-    if (requiresRepeatConfirmation(command.idempotent, state.outcome)) {
+    const stored = loadCommandRecord(deviceId, command.id)
+    const expired = isDeduplicationWindowExpired(stored?.attempt ?? null)
+    const previousOutcome = stored?.outcome ?? null
+    if (requiresRepeatConfirmation(command.idempotent, previousOutcome, expired)) {
       const confirmed = await confirm({
         title: translateKey(t, command.titleKey, command.id),
-        message: t('devices.commands.repeat'),
+        message: expired && isUnresolved(previousOutcome)
+          ? t('devices.commands.repeatExpired')
+          : t('devices.commands.repeat'),
         danger: true,
       })
       if (!confirmed) return
     }
 
     const params = fieldsToConfig(command.params, current)
+    const latest = loadCommandRecord(deviceId, command.id)
     const attempt = nextAttempt(
-      state.attempt, command.id, params, state.outcome, crypto.randomUUID(),
+      latest?.attempt ?? null, command.id, params, latest?.outcome ?? null,
+      crypto.randomUUID(),
     )
-    attempts.current[command.id] = { attempt, outcome: null }
+    saveCommandRecord(deviceId, command.id, { attempt, outcome: null })
 
     setRunning(command.id)
     setSeconds(0)
@@ -105,22 +116,19 @@ export default function DeviceCommands({ deviceId, enabled, descriptor, nodeId }
         requestId: attempt.requestId,
       })
       const outcome: CommandAttemptOutcome = response.accepted ? 'accepted' : 'rejected'
-      attempts.current[command.id] = { attempt, outcome }
-      setOutcomes((previous) => ({
-        ...previous,
-        [command.id]: {
-          accepted: response.accepted,
-          error: response.error,
-          result: response.result,
-        },
-      }))
+      const display: Outcome = {
+        accepted: response.accepted,
+        error: response.error,
+        result: response.result,
+      }
+      saveCommandRecord(deviceId, command.id, { attempt, outcome, display })
+      setOutcomes((previous) => ({ ...previous, [command.id]: display }))
     } catch (e) {
-      // The adapter may or may not have run it: the next click keeps this request_id.
-      attempts.current[command.id] = { attempt, outcome: 'error' }
-      setOutcomes((previous) => ({
-        ...previous,
-        [command.id]: { accepted: false, error: errorText(e) },
-      }))
+      // The adapter may or may not have run it: the next click keeps this request_id while the
+      // adapter's deduplication window is open.
+      const display: Outcome = { accepted: false, error: errorText(e) }
+      saveCommandRecord(deviceId, command.id, { attempt, outcome: 'error', display })
+      setOutcomes((previous) => ({ ...previous, [command.id]: display }))
     } finally {
       window.clearInterval(timer)
       setRunning(null)
