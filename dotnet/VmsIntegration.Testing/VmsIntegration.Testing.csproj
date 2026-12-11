@@ -5,6 +5,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <!-- A helper library, not a test project: it has no testhost and no entry point of its own.
+         xunit.core.props sets IsTestProject=true on every project that references xunit, and
+         `dotnet test` on the solution would otherwise fail with "Could not find testhost". -->
+    <IsTestProject>false</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>
