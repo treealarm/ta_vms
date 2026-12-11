@@ -229,6 +229,7 @@ public sealed class IntegrationRegistry(
         .Where(i => string.Equals(i.IntegrationId, row.IntegrationId, StringComparison.Ordinal))
         .ToList();
       var fresh = own.Count(i => IsFresh(i.LastSeenAt, now));
+      var parsed = ManifestParser.TryParse(row.Manifest, out var manifest, out var errors);
 
       var summary = new IntegrationSummary
       {
@@ -237,7 +238,9 @@ public sealed class IntegrationRegistry(
         Instances = (uint)own.Count,
         AvailableInstances = (uint)fresh,
         Available = fresh > 0,
-        Builtin = own.Count == 0,
+        // Declared by the manifest, not inferred from the instance count: a regular integration
+        // that has not registered an instance yet is unavailable, not built-in.
+        Builtin = parsed && manifest!.Integration.Builtin,
       };
 
       if (own.Count > 0)
@@ -250,7 +253,7 @@ public sealed class IntegrationRegistry(
           .Distinct(StringComparer.Ordinal)
           .Order(StringComparer.Ordinal));
 
-      if (ManifestParser.TryParse(row.Manifest, out var manifest, out var errors))
+      if (parsed)
       {
         foreach (var kind in manifest!.Kinds.OrderBy(k => k.Kind, StringComparer.Ordinal))
         {
@@ -266,6 +269,34 @@ public sealed class IntegrationRegistry(
 
       response.Integrations.Add(summary);
     }
+
+    return response;
+  }
+
+  public async Task<ListIntegrationInstancesResponse> ListIntegrationInstancesAsync(
+    string integrationId, CancellationToken ct)
+  {
+    await using (var db = await dbContextFactory.CreateDbContextAsync(ct))
+    {
+      var exists = await db.IntegrationManifests.AsNoTracking()
+        .AnyAsync(m => m.IntegrationId == integrationId, ct);
+      if (!exists)
+      {
+        throw new RpcException(new Status(
+          StatusCode.NotFound, $"no integration '{integrationId}' is registered"));
+      }
+    }
+
+    var rows = await ListInstancesAsync(integrationId, ct);
+    var now = DateTime.UtcNow;
+    var response = new ListIntegrationInstancesResponse();
+    response.Instances.AddRange(rows.Select(row => new IntegrationInstance
+    {
+      AppId = row.AppId,
+      Version = row.Version,
+      LastSeenAt = ToTimestamp(row.LastSeenAt),
+      Available = IsFresh(row.LastSeenAt, now),
+    }));
 
     return response;
   }

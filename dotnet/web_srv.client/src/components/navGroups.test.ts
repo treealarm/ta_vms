@@ -60,7 +60,7 @@ describe('navigation groups', () => {
   it('gives every admin tab a group and lists it once', () => {
     const slugs = slugsOf(ADMIN_NAV_GROUPS)
     expect(slugs).toEqual([
-      'cameras', 'onvif-settings', 'mediamtx',
+      'devices', 'cameras', 'onvif-settings', 'mediamtx',
       'maps', 'nodes',
       'monitors',
       'storages', 'recording', 'schedules', 'edge-archive',

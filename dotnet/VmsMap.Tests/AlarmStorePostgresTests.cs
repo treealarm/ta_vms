@@ -81,7 +81,7 @@ public class AlarmStorePostgresTests
       .Options;
 
     var db = new VmsMapDbContext(options);
-    await db.Database.ExecuteSqlRawAsync("TRUNCATE objects CASCADE;");
+    await db.Database.ExecuteSqlRawAsync("TRUNCATE events, alarms, objects CASCADE;");
     // The outbox has no foreign key to the tree, so the cascade does not reach it.
     await db.Database.ExecuteSqlRawAsync("TRUNCATE map_outbox;");
 

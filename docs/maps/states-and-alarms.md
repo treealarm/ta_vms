@@ -134,6 +134,22 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   on the first poll and whenever the answer changes, because the box read is capped at 10 000
   figures; an id scope lists its nodes explicitly and never sends it.
 
+### The journal outlives its node
+
+The journal belongs to the device id, not to the tree row that stands for it. `events.object_id`
+and `alarms.object_id` carry no foreign key to `objects` (migration
+`0003_events_outlive_objects`), so removing a node keeps its events and its **closed** alarms; the
+canonical node id is deterministic, so recreating the same device id brings the node back and the
+old rows join it again. Live state is not history: `object_states`, `alarm_states` and the **open**
+alarms are deleted with the subtree, and the removal path deletes the open alarms explicitly, so
+the partial unique index does not block the same `dedup_key` after a restore. A new generation of
+the same device follows the same rule — its cursor, states and open alarms are cleared, its journal
+and closed alarms stay. Device events carry `source_kind` and `source_id` in their properties, so a
+row whose node is gone still names the device. The normal journal and alarm list walk the visible
+tree, so those rows are read again only after the device is recreated with the same id; a dedicated
+view of removed devices and a retention/purge policy are recorded in
+[future_plans/37](../future_plans/37-device-history-retention.md).
+
 ## Alarms on the map
 
 An alarm here is what the rest of ta_vms already calls one: a retention episode in VmsFs, opened

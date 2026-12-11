@@ -1,5 +1,5 @@
 {
-  "integration": { "id": "onvif", "api_version": 1 },
+  "integration": { "id": "onvif", "api_version": 1, "builtin": true },
   "kinds": [
     {
       "kind": "camera",

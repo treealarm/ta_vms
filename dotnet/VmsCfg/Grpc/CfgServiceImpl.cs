@@ -1378,6 +1378,11 @@ namespace VmsCfg
       ListIntegrationsRequest request, ServerCallContext context) =>
       integrations.ListIntegrationsAsync(context.CancellationToken);
 
+    public override Task<ListIntegrationInstancesResponse> ListIntegrationInstances(
+      ListIntegrationInstancesRequest request, ServerCallContext context) =>
+      integrations.ListIntegrationInstancesAsync(
+        request.IntegrationId, context.CancellationToken);
+
     public override Task<ListDevicesResponse> ListDevices(
       ListDevicesRequest request, ServerCallContext context) =>
       devices.ListAsync(request, context.CancellationToken);

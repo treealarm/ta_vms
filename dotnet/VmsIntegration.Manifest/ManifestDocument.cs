@@ -14,6 +14,9 @@ public sealed class ManifestIntegration
 {
   public string? Id { get; set; }
   public int ApiVersion { get; set; }
+  // Core-owned: the integration runs inside ta_vms and has no adapter process to probe. Only the
+  // embedded camera manifest sets it; an adapter registering its own manifest leaves it false.
+  public bool Builtin { get; set; }
 }
 
 public sealed class ManifestKind

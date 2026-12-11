@@ -276,6 +276,71 @@ public class IntegrationRegistryPostgresTests
   }
 
   [Fact]
+  public async Task InstancesAreListedForTheCreateFormWithFreshnessAndVersion()
+  {
+    if (Skip()) return;
+    var fixture = await CreateAsync();
+    await using var source = fixture.Source;
+
+    var integrationId = NewIntegrationId();
+    var manifest = SensorManifest(integrationId);
+    const string staleApp = "sensor-a";
+    const string freshApp = "sensor-b";
+
+    await RegisterAsync(fixture, Request(integrationId, staleApp, manifest));
+    await MakeStaleAsync(fixture, integrationId);
+    await RegisterAsync(fixture, Request(integrationId, freshApp, manifest, VersionTwo));
+
+    var response = await fixture.Registry.ListIntegrationInstancesAsync(
+      integrationId, CancellationToken.None);
+
+    Assert.Collection(
+      response.Instances,
+      first =>
+      {
+        Assert.Equal(staleApp, first.AppId);
+        Assert.Equal(VersionOne, first.Version);
+        Assert.False(first.Available);
+        Assert.NotNull(first.LastSeenAt);
+      },
+      second =>
+      {
+        Assert.Equal(freshApp, second.AppId);
+        Assert.Equal(VersionTwo, second.Version);
+        Assert.True(second.Available);
+      });
+  }
+
+  [Fact]
+  public async Task AnUnknownIntegrationHasNoInstanceList()
+  {
+    if (Skip()) return;
+    var fixture = await CreateAsync();
+    await using var source = fixture.Source;
+
+    await Rejects(StatusCode.NotFound, () =>
+      fixture.Registry.ListIntegrationInstancesAsync(
+        NewIntegrationId(), CancellationToken.None));
+  }
+
+  [Fact]
+  public async Task AnIntegrationWithoutInstancesIsUnavailableRatherThanBuiltin()
+  {
+    if (Skip()) return;
+    var fixture = await CreateAsync();
+    await using var source = fixture.Source;
+
+    var integrationId = NewIntegrationId();
+    await RegisterAsync(fixture, Request(integrationId, SensorApp, SensorManifest(integrationId)));
+    await DeleteInstancesAsync(fixture, integrationId);
+
+    var summary = await SummaryAsync(fixture, integrationId);
+    Assert.False(summary.Builtin);
+    Assert.False(summary.Available);
+    Assert.Equal(0u, summary.Instances);
+  }
+
+  [Fact]
   public void TheAdminSummaryHasNoAppIdField()
   {
     Assert.Null(IntegrationSummary.Descriptor.FindFieldByName("app_id"));
@@ -382,6 +447,17 @@ public class IntegrationRegistryPostgresTests
     await using var command = new NpgsqlCommand("""
       UPDATE integration_instance
       SET last_seen_at = now() - interval '2 minutes'
+      WHERE integration_id = @integration_id;
+      """, connection);
+    command.Parameters.AddWithValue("integration_id", integrationId);
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static async Task DeleteInstancesAsync(Fixture fixture, string integrationId)
+  {
+    await using var connection = await fixture.Source.OpenConnectionAsync();
+    await using var command = new NpgsqlCommand("""
+      DELETE FROM integration_instance
       WHERE integration_id = @integration_id;
       """, connection);
     command.Parameters.AddWithValue("integration_id", integrationId);

@@ -3,7 +3,7 @@ import type { MapEvent } from '../../dto/mapDtos'
 import { eventProp } from '../../store/eventsSlice'
 
 /** The dictionary the journal speaks: the protocol's name, read as one kind. */
-export type EventKindName = 'sensor' | 'relay' | 'analytics' | 'alarm' | 'arming' | 'other'
+export type EventKindName = 'sensor' | 'relay' | 'analytics' | 'alarm' | 'arming' | 'command' | 'other'
 
 /** What the archive card can say about the selected row. */
 export type ArchiveSelectionState = 'none' | 'pending' | 'noArchive' | 'ready'
@@ -30,6 +30,7 @@ export function eventKind(event: MapEvent): EventKindName {
     case 'relay': return 'relay'
     case 'analytics': return 'analytics'
     case 'arming': return 'arming'
+    case 'device_command': return 'command'
     default: return 'other'
   }
 }
@@ -40,6 +41,7 @@ const NAME_KEYS: Partial<Record<EventKindName, string>> = {
   analytics: 'events.name.analytics',
   alarm: 'events.name.alarm',
   arming: 'events.name.arming',
+  command: 'events.name.command',
 }
 
 /** The event's name as a translation key; undefined for a name the journal does not know. */
@@ -53,6 +55,7 @@ const PARAM_LABEL_KEYS: Record<EventKindName, (string | undefined)[]> = {
   analytics: ['events.param.class'],
   alarm: ['events.streamName', 'events.trigger'],
   arming: ['events.param.actor', 'events.param.mode'],
+  command: ['events.param.command', 'events.param.outcome'],
   other: [],
 }
 
@@ -69,6 +72,12 @@ const VALUE_KEYS: Partial<Record<EventKindName, Record<string, string>>> = {
     armed: 'events.value.armed',
     disarmed: 'events.value.disarmed',
     inherit: 'events.value.inherit',
+  },
+  command: {
+    accepted: 'events.value.accepted',
+    rejected: 'events.value.rejected',
+    timeout: 'events.value.timeout',
+    error: 'events.value.error',
   },
 }
 

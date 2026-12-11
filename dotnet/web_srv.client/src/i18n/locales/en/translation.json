@@ -110,7 +110,8 @@
       "map": "Map",
       "eventsArchive": "Archive"
     },
-    "objects": "Objects"
+    "objects": "Objects",
+    "devices": "Devices"
   },
   "auth": {
     "title": "Sign in",
@@ -531,14 +532,17 @@
       "relay": "Relay",
       "analytics": "Analytics",
       "alarm": "Alarm",
-      "arming": "Arming"
+      "arming": "Arming",
+      "command": "Command"
     },
     "param": {
       "contact": "Contact",
       "state": "State",
       "class": "Class",
       "actor": "Actor",
-      "mode": "Mode"
+      "mode": "Mode",
+      "command": "Command",
+      "outcome": "Outcome"
     },
     "value": {
       "open": "Open",
@@ -548,7 +552,11 @@
       "any": "Any",
       "armed": "Armed",
       "disarmed": "Disarmed",
-      "inherit": "Inherit"
+      "inherit": "Inherit",
+      "accepted": "Accepted",
+      "rejected": "Rejected",
+      "timeout": "Timeout",
+      "error": "Error"
     },
     "prop": {
       "cameraId": "Camera ID",
@@ -571,7 +579,8 @@
       "relay": "Relays",
       "analytics": "Analytics",
       "alarm": "Alarms",
-      "arming": "Arming"
+      "arming": "Arming",
+      "command": "Commands"
     }
   },
   "stream": {
@@ -1836,7 +1845,24 @@
     "placement": "Placement",
     "empty": "No integration has registered yet.",
     "loadError": "The integrations could not be loaded",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "health": {
+      "title": "Health",
+      "check": "Check",
+      "builtin": "Built-in",
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "unavailable": "Unavailable",
+      "unknown": "Unknown",
+      "probed": "Instances probed",
+      "failed": "Failed",
+      "activeDevices": "Active devices",
+      "checkedAt": "Checked at",
+      "lastError": "Last error",
+      "invalidConfigs": "Invalid configurations",
+      "timeout": "The check did not finish in time"
+    },
+    "idempotent": "idempotent"
   },
   "alarms": {
     "handle": "Handle the alarm",
@@ -2023,5 +2049,86 @@
       "refresh": "Refresh",
       "error": "Could not load the group"
     }
+  },
+  "devices": {
+    "title": "Devices",
+    "add": "Add device",
+    "filter": "Filter by kind",
+    "filterAll": "All kinds",
+    "refresh": "Refresh",
+    "empty": "No devices yet. Add one with “+”.",
+    "name": "Name",
+    "nameRequired": "A name is required",
+    "id": "Device ID",
+    "enabled": "Enabled",
+    "newDevice": "New device",
+    "noFields": "This kind declares no configuration fields.",
+    "kindGone": "This device's kind is no longer registered. The configuration cannot be edited; the device can still be disabled or deleted.",
+    "conflict": "The device configuration changed since it was read. Reopen the device and try again.",
+    "status": {
+      "disabled": "Disabled",
+      "alarm": "Alarm",
+      "offline": "Offline",
+      "ok": "OK",
+      "unknown": "No state yet"
+    },
+    "field": {
+      "required": "Required",
+      "integer": "A whole number is required",
+      "range": "Out of range",
+      "enum": "Choose one of the listed values",
+      "pattern": "The value does not match the expected format",
+      "unsupported": "This build does not support this field type; the value is kept as it is",
+      "readOnly": "This field cannot be changed"
+    },
+    "instance": {
+      "label": "Integration instance",
+      "none": "The instance will be assigned when an adapter registers.",
+      "single": "VmsCfg assigns the only registered instance.",
+      "required": "Choose an instance",
+      "stale": "not answering",
+      "staleWarning": "This instance has not been seen since {{at}}. The device will be assigned to it anyway.",
+      "confirmStale": "Assign the unavailable instance"
+    },
+    "restore": {
+      "title": "Restore a deleted device",
+      "hint": "Creates the device with an existing id. If the id belonged to a deleted device, its journal and closed alarms become visible again; an arbitrary id gets an empty history. Rights and map placement are not restored.",
+      "id": "Device ID to restore"
+    },
+    "delete": {
+      "title": "Delete device “{{name}}”?",
+      "body": "The device's current state and map bindings are removed. The physical device is not affected.",
+      "id": "Device ID: {{id}}",
+      "history": "The journal and closed alarms are kept and return if the device is recreated with the same id."
+    },
+    "commands": {
+      "title": "Commands",
+      "run": "Run",
+      "running": "Running… {{seconds}} s",
+      "accepted": "Accepted",
+      "rejected": "Rejected",
+      "invalid": "Check the parameters",
+      "disabled": "The device is disabled; commands are not sent.",
+      "noNode": "The map does not have this device's node yet; commands are not available.",
+      "none": "This kind declares no commands.",
+      "repeat": "This command is not idempotent: running it again performs the action again.",
+      "result": "Result"
+    }
+  },
+  "deviceKind": {
+    "camera": "Camera",
+    "firePanel": "Fire panel",
+    "testSensor": "Test sensor"
+  },
+  "deviceObject": {
+    "digitalInput": "Digital input",
+    "relay": "Relay",
+    "probe": "Probe",
+    "zone": "Zone"
+  },
+  "command": {
+    "ping": "Ping",
+    "setThreshold": "Set threshold",
+    "setValue": "Set value"
   }
 }

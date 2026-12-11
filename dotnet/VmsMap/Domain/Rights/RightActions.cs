@@ -51,9 +51,11 @@ namespace VmsMap.Domain
     private static readonly IReadOnlyList<string> PartActions =
       [View, Edit, ViewLive, Control, Acknowledge];
 
-    // A non-camera device is read-only at the hardware level; the operator sees and acknowledges
-    // its alarms, and the administrator places or removes it. No arming or live control.
-    private static readonly IReadOnlyList<string> DeviceActions = [View, Edit, Acknowledge];
+    // A non-camera device is watched, operated through the commands its manifest declares, and its
+    // alarms acknowledged. `control` exists for every device kind; a kind that declares no command
+    // has nothing to exercise it with, and the command service checks the declared command itself.
+    private static readonly IReadOnlyList<string> DeviceActions =
+      [View, Edit, Control, Acknowledge];
 
     // A container is watched and guarded as a whole. `view_live` is the read over the devices that
     // stand in it -- the Control list and the wall cells -- and `control` is the write that puts it

@@ -587,3 +587,13 @@ export type MapNodeCapabilities = {
   canViewLive?: boolean
   canControl?: boolean
 }
+
+/** One device key resolved by the map; nodeId is empty when the node is missing or not visible. */
+export type MapDeviceNodeRef = {
+  kind?: string
+  deviceId?: string
+  nodeId?: string
+  found?: boolean
+}
+
+export type MapDeviceNodesResponse = { nodes?: MapDeviceNodeRef[] }

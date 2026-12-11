@@ -36,6 +36,12 @@ namespace web_srv.Types.Dto
     public string Integration { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public JsonObject? Config { get; init; }
+    // The instance to assign when the integration has more than one; empty lets VmsCfg choose.
+    // The browser gets the list from /api/integrations/{id}/instances, and VmsCfg re-validates it.
+    public string? InstanceAppId { get; init; }
+    // Restore only: the id of a previously deleted device. For a server identity this assigns the
+    // id manually; for uuid5 it must match the derived id. Cameras use the camera API instead.
+    public string? RestoreDeviceId { get; init; }
   }
 
   // A partial update: the fields present are merged into the stored configuration, the rest stay
@@ -52,5 +58,21 @@ namespace web_srv.Types.Dto
   public record DeviceEnabledRequest
   {
     public bool Enabled { get; init; }
+  }
+
+  // A command a manifest-driven kind declares. requestId identifies the attempt: a retry with the
+  // same id is deduplicated by the adapter instead of performing the action again.
+  public record DeviceCommandRequest
+  {
+    public JsonObject? Params { get; init; }
+    public string? RequestId { get; init; }
+  }
+
+  public record DeviceCommandResultDto
+  {
+    public bool Accepted { get; init; }
+    public JsonObject? Result { get; init; }
+    public string Error { get; init; } = string.Empty;
+    public string RequestId { get; init; } = string.Empty;
   }
 }

@@ -42,7 +42,7 @@ public class OutboxTests
       .Options;
     var db = new VmsMapDbContext(options);
 
-    await db.Database.ExecuteSqlRawAsync("TRUNCATE objects CASCADE;");
+    await db.Database.ExecuteSqlRawAsync("TRUNCATE events, alarms, objects CASCADE;");
     await db.Database.ExecuteSqlRawAsync("TRUNCATE map_outbox;");
 
     return (source, db);

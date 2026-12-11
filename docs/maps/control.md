@@ -190,3 +190,31 @@ panel changes there without reopening the row.
 own, under the caption "Guard", beside the effective state — not on the token line beside the live
 0/1, where it read as changing what the sensor says. Arming from the monitor is ordinary operator
 work; the panel is where a whole space is worked through.
+
+## Device commands
+
+A manifest-driven kind declares commands, and the universal device card on Admin → Devices renders
+one button per command from the descriptor's typed parameters. The command is executed through
+web_srv → VmsMap → adapter; nothing about it is camera-specific.
+
+- **Rights and checks.** `POST api/devices/{id}/commands/{commandId}` is authenticated; VmsMap
+  requires `control` on the device's canonical node (geo replicas included). Before the adapter is
+  reached it also requires the device to exist and be enabled, its canonical node to exist, the
+  command to be declared by the descriptor, and a fresh route. A disabled device, a missing node or
+  an ambiguous assignment is `FAILED_PRECONDITION` (409); no live instance, or a stale one, is
+  `UNAVAILABLE` (503). A refusal before the adapter is only logged — no journal entry is written
+  for a caller who never had the right.
+- **request_id.** Every attempt carries one. web_srv generates it when the caller omits it and
+  VmsMap refuses an empty one. The adapter deduplicates by `(device_id, request_id)` for at least
+  five minutes and returns the stored result, so a retry after a timeout, a 503 or a lost response
+  does not perform the action twice — this is a contract an adapter must implement before it
+  declares commands. The browser keeps the id across an unresolved attempt and starts a new one
+  after a definite result; a command the manifest does not call idempotent asks before a repeat.
+- **Timeouts** are 300 < 305 < 320: the descriptor allows at most 300 s (0 means the 10 s default),
+  the Dapr call gets five more, and the web_srv → VmsMap deadline is 320 s, so a timeout arrives as
+  a status rather than a cut connection.
+- **Journal.** Each attempt that reached the adapter is a `device_command` event on the canonical
+  node: `param0` is the command, `param1` is `accepted`/`rejected`/`error`/`timeout`, and the
+  properties carry the user, the device id, the request id and the result. The journal and closed
+  alarms outlive the node, so the attempts stay visible after the device is removed and restored
+  with the same id (see [states-and-alarms.md](states-and-alarms.md#the-journal-outlives-its-node)).

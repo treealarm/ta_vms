@@ -11,6 +11,7 @@ using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Demo;
 using VmsMap.Domain;
+using VmsMap.Domain.Control;
 using VmsMap.Grpc;
 using VmsMap.Outbox;
 using VmsMap.PubSub;
@@ -99,6 +100,9 @@ builder.Services.AddScoped<ILevelService, LevelService>();
 builder.Services.AddScoped<RightService>();
 builder.Services.AddScoped<IRightServiceInternal>(sp => sp.GetRequiredService<RightService>());
 builder.Services.AddScoped<IRightsService, RightsService>();
+builder.Services.AddSingleton<IAdapterCommandClient, DaprAdapterCommandClient>();
+builder.Services.AddScoped<IDeviceCommandJournal, EventsDeviceCommandJournal>();
+builder.Services.AddScoped<DeviceCommandService>();
 builder.Services.AddScoped<VisualService>();
 builder.Services.AddScoped<FileService>();
 

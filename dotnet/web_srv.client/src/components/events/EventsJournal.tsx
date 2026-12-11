@@ -12,6 +12,7 @@ import RefreshIcon from '@mui/icons-material/Refresh'
 import InsightsIcon from '@mui/icons-material/Insights'
 import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive'
 import SensorsIcon from '@mui/icons-material/Sensors'
+import TerminalIcon from '@mui/icons-material/Terminal'
 import ToggleOnIcon from '@mui/icons-material/ToggleOn'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -44,6 +45,7 @@ const KIND_ICONS: Record<Exclude<KindFilter, 'all'>, React.ReactNode> = {
   analytics: <InsightsIcon fontSize="small" />,
   alarm: <NotificationsActiveIcon fontSize="small" />,
   arming: <LockOutlinedIcon fontSize="small" />,
+  command: <TerminalIcon fontSize="small" />,
 }
 
 const imagesOf = (event: MapEvent): string[] =>

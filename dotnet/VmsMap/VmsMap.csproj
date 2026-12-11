@@ -31,6 +31,9 @@
 
   <ItemGroup>
     <Protobuf Include="..\..\proto\vms_map.proto" GrpcServices="Both" />
+    <!-- The command contract an adapter serves; ExecuteDeviceCommand calls it after the rights
+         check. -->
+    <Protobuf Include="..\..\proto\device_integration.proto" GrpcServices="Client" />
     <!-- The camera core: a placement is checked against GetCamera, see ICameraCatalog. -->
     <Protobuf Include="..\..\proto\vms_cfg.proto" GrpcServices="Client" />
     <!-- The node's retention journal and source liveness, read by the alarm and connectivity

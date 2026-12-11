@@ -39,7 +39,7 @@ public class TrackCameraOwnerPostgresTests
       .Options;
     var db = new VmsMapDbContext(options);
 
-    await db.Database.ExecuteSqlRawAsync("TRUNCATE objects CASCADE;");
+    await db.Database.ExecuteSqlRawAsync("TRUNCATE events, alarms, objects CASCADE;");
 
     return new Fixture(dataSource, db, new TrackService(db, new LevelService(db)));
   }

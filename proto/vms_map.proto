@@ -1,6 +1,7 @@
 syntax = "proto3";
 
 import "google/protobuf/empty.proto";
+import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
 package vms.map;
@@ -36,8 +37,9 @@ service MapService {
   // Geometry of the nodes drawn on a canvas: a point, a polyline or a polygon, in the coordinates
   // of the nearest canvas ancestor.
   rpc UpdateFigures(Figures) returns (Figures);
-  // Removes the nodes and everything under them, with their states, alarms, events, tracks,
-  // rights, geometry and diagrams, in one transaction.
+  // Removes the nodes and everything under them, with their live states, open alarms, tracks,
+  // rights, geometry and diagrams, in one transaction. The journal and closed alarms outlive the
+  // nodes: history belongs to the object id, so a node recreated with the same id gets it back.
   rpc DeleteObjects(ObjectIds) returns (OperationStatus);
 
   // ── Maps & plans ── spaces, plans, placements, landmarks and calibrations. A space is a tree
@@ -81,6 +83,10 @@ service MapService {
   // rights rule it computes for web_srv, so a node the caller may not see never leaves the service.
   rpc GetByParent(GetByParentRequest) returns (GetByParentResponse);
   rpc GetByIds(GetByIdsRequest) returns (Figures);
+  // Resolves device registry keys to their canonical map nodes. The node id is a one-way hash of
+  // the key, so the browser cannot compute it; a node the caller may not see comes back
+  // found=false, exactly as a missing one does. At most 500 keys per call.
+  rpc GetDeviceNodes(GetDeviceNodesRequest) returns (GetDeviceNodesResponse);
   rpc GetMarkersByIds(GetByIdsRequest) returns (MarkerList);
   // Figures inside a box, on a zoom layer, or by property. Above a thousand figures the answer is
   // clustered by zoom layer, exactly as Square's map did.
@@ -159,6 +165,13 @@ service MapService {
   // The same row for one node, canonical or a replica of it: the map's inspector selects a node,
   // and a picture resolves through its owner. A node the caller may not see answers found=false.
   rpc GetControlObject(GetControlObjectRequest) returns (GetControlObjectResponse);
+  // Runs one command a manifest-driven kind declares. The caller needs `control` on the device's
+  // canonical node; the command must be in the kind's descriptor, the device must be enabled and
+  // assigned, and the route is resolved fresh for this call. `request_id` identifies the attempt:
+  // a retry with the same id returns the adapter's stored result instead of performing the action
+  // again. The journal records the attempt on the canonical node.
+  rpc ExecuteDeviceCommand(ExecuteDeviceCommandRequest)
+      returns (ExecuteDeviceCommandResponse);
   rpc GetStateDescriptions(GetStateDescriptionsRequest) returns (StateDescriptionList);
 
   // The operator's alarm entity, independent of the ALARM state: a row with a status, an
@@ -964,6 +977,30 @@ message GetDevicePartArmingResponse {
   NodeArming arming = 2;
 }
 
+// A device as the registry names it: the kind and the device id, not the map node id, which is a
+// one-way hash.
+message DeviceNodeKey {
+  string kind = 1;
+  string device_id = 2;
+}
+
+message GetDeviceNodesRequest {
+  repeated DeviceNodeKey keys = 1;
+  Caller caller = 2;
+}
+
+message DeviceNodeRef {
+  string kind = 1;
+  string device_id = 2;
+  // Empty when the node does not exist or the caller may not see it.
+  string node_id = 3;
+  bool found = 4;
+}
+
+message GetDeviceNodesResponse {
+  repeated DeviceNodeRef nodes = 1;
+}
+
 // ── The settings of a logical device object ──────────────────────────────────────────────────
 
 // A device or one of its parts addressed the way a device card knows it. `source_kind` is
@@ -1110,6 +1147,23 @@ message GetControlObjectResponse {
   // are the same on purpose: what a caller may not see does not exist for it.
   bool           found  = 1;
   ControlObject  object = 2;
+}
+
+message ExecuteDeviceCommandRequest {
+  string device_id = 1;
+  string command_id = 2;
+  google.protobuf.Struct params = 3;
+  // Identifies the attempt: a retry with the same id is deduplicated by the adapter.
+  string request_id = 4;
+  Caller caller = 5;
+}
+
+message ExecuteDeviceCommandResponse {
+  bool accepted = 1;
+  google.protobuf.Struct result = 2;
+  string error = 3;
+  // Echoed so a client can pair the answer with the attempt it made.
+  string request_id = 4;
 }
 
 message AlarmStateList {
@@ -1338,8 +1392,8 @@ message GetEventsByFilterRequest {
   string search = 13;
 }
 
-// The id of one journal row. NotFound means the event is gone — a camera deleted with its history
-// takes its events with it — and the router drops the notification.
+// The id of one journal row. NotFound means the event is gone — the journal survives the node it
+// names, so only an explicit history purge removes it — and the router drops the notification.
 message GetEventRequest {
   string id = 1;
 }

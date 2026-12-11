@@ -63,7 +63,7 @@ public class PostgresTests
     var db = new VmsMapDbContext(options);
 
     // A test starts from an empty tree; the side tables follow through their keys.
-    await db.Database.ExecuteSqlRawAsync("TRUNCATE objects CASCADE;");
+    await db.Database.ExecuteSqlRawAsync("TRUNCATE events, alarms, objects CASCADE;");
 
     var map = new MapDb(db);
     var stateService = new StateService(db);
@@ -266,7 +266,7 @@ public class PostgresTests
   }
 
   [Fact]
-  public async Task DeletingANodeRemovesEverythingKeyedToIt()
+  public async Task DeletingANodeKeepsItsJournalButRemovesItsLiveRows()
   {
     await using var s = await OpenAsync();
     if (s is null) return;
@@ -294,8 +294,9 @@ public class PostgresTests
     await s.Updates.Delete(new List<string> { Utils.ConvertGuidToObjectId(leaf) });
 
     Assert.Empty(await s.Db.Properties.Where(p => p.object_id == leaf).ToListAsync());
-    Assert.Empty(await s.Db.Events.Where(e => e.object_id == leaf).ToListAsync());
     Assert.Empty(await s.Db.Rights.Where(r => r.object_id == leaf).ToListAsync());
     Assert.Empty(await s.Db.Visuals.Where(v => v.object_id == leaf).ToListAsync());
+    // History belongs to the object id, not to the tree row: a recreated id joins it again.
+    Assert.Single(await s.Db.Events.Where(e => e.object_id == leaf).ToListAsync());
   }
 }

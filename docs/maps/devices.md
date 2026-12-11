@@ -69,8 +69,9 @@ are shared; only the edges are its own.
   own indication. Losing the connection is the common `OFFLINE` on the panel, not a closure; the
   journal shows the transition as `device_state`.
 - **Deletion** is the administrator's ordinary subtree removal, which takes the parts, pictures,
-  geometry, states, alarms and journal rows with it; the camera-specific removal is VmsCfg's path
-  and is not reused.
+  geometry, live states and open alarms with it; the journal and closed alarms stay (see
+  [states-and-alarms.md](states-and-alarms.md#the-journal-outlives-its-node)); the camera-specific
+  removal is VmsCfg's path and is not reused.
 
 The adapter and the slice's limits — polling instead of COV, the simulator's `Present_Value`
 profile, Reset staying on the panel — are recorded in
@@ -105,11 +106,45 @@ a translator of their own; nothing in the generic one names a kind.
 - **Parts and placement.** Parts come with the snapshot (`parts[].parent_token` nests them); the
   canonical node stands at the root, because a manifest-driven device has no deployment container
   to stand under. Pictures are ordinary replicas.
-- **Removal** is `device-config-changed` → the subtree, its parts, pictures and diagrams; the
-  full walk is the backstop for a message this replica never received.
+- **Removal** is `device-config-changed` → the subtree, its parts, pictures and diagrams; open
+  alarms go with the subtree, while the journal and closed alarms stay. The full walk is the
+  backstop for a message this replica never received.
 
 [`tests/device-integration/README.md`](../../tests/device-integration/README.md) runs the
 `test_sensor` proof end to end.
+
+## The Devices page
+
+Admin → Devices is the registry's own page and the administration's default one. A camera keeps its
+specialized editor; every manifest-driven kind gets the universal form.
+
+- **The list** is paged (`pageSize`, `nextPageToken`), filtered by kind on the server, and the next
+  page loads as the last row comes into view. A row's dot is the map's state: disabled > alarm >
+  offline > ok > unknown. The kind's `connection_loss_state` reads as offline, and a node with no
+  live state row is unknown rather than ok. The node ids come from `MapService.GetDeviceNodes` once
+  per page — the browser cannot compute the hashed id — and the ordinary states read and watch
+  stream keep the dots current.
+- **The detail** is chosen by a small registry: a camera gets `CameraSetupPanel`, every other kind
+  the universal form built from the manifest — types, required, pattern, min/max, enum, defaults,
+  and an unknown type read-only with a warning. On update the identity fields are read-only because
+  the server refuses to change them. `editable_on_update` is not the source of truth yet: its
+  `bool` default makes an omitted YAML key look read-only (see
+  [future_plans/36](../future_plans/36-fire-panel-discovery-reset-nesting.md)).
+- **Instances.** When an integration has more than one registered instance, the create form picks
+  one explicitly — the only place `app_id` reaches the browser. A stale instance is selectable with
+  a warning and a mandatory confirmation; VmsCfg re-validates the choice.
+- **Restore.** The create form's optional id recreates a device with a previously deleted one. For
+  a `server` identity this is manual id assignment: the id must be a free UUID, and if it belonged
+  to a deleted device its journal and closed alarms become visible again; rights and map placement
+  are not restored. For `uuid5` the id must match the derived one. There is no registry of deleted
+  ids, so the server cannot verify provenance — recorded in
+  [future_plans/37](../future_plans/37-device-history-retention.md).
+- **Deletion** is local: the registry row, the device's current state and the map bindings go; the
+  physical device and its history do not. The confirmation shows the id so it can be used to
+  restore.
+- **Health** is on Admin → Integrations: an aggregate over the live instances, asked on demand.
+  `builtin` is declared by the manifest; a regular integration with no live instance, or none
+  answering, is `unavailable`; part of them failing is `degraded`.
 
 ## Detections on the map
 

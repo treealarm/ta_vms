@@ -63,6 +63,8 @@ namespace VmsMap.Adapter
     {
       var props = new List<ObjExtraPropertyDTO>
       {
+        Text("source_kind", message.SourceKind),
+        Text("source_id", message.SourceId),
         Text("camera_id", message.SourceId),
         Text("part_kind", message.PartKind),
         Text("token", message.Token),

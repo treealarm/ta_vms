@@ -13,6 +13,7 @@ export const EVENT_NAMES_BY_KIND: Record<Exclude<KindFilter, 'all'>, readonly st
   analytics: ['analytics'],
   alarm: ALARM_EVENT_NAMES,
   arming: ['arming'],
+  command: ['device_command'],
 }
 
 export type EventsFilterState = {

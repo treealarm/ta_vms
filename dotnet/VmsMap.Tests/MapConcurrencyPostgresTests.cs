@@ -93,7 +93,7 @@ public class MapConcurrencyPostgresTests
 
     var db = new VmsMapDbContext(options);
     if (fresh)
-      await db.Database.ExecuteSqlRawAsync("TRUNCATE objects CASCADE;");
+      await db.Database.ExecuteSqlRawAsync("TRUNCATE events, alarms, objects CASCADE;");
 
     var map = new MapDb(db);
     var stateService = new StateService(db);

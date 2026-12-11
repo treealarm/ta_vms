@@ -110,7 +110,8 @@
       "map": "Mapa",
       "eventsArchive": "Archivo"
     },
-    "objects": "Objetos"
+    "objects": "Objetos",
+    "devices": "Dispositivos"
   },
   "auth": {
     "title": "Iniciar sesión",
@@ -531,14 +532,17 @@
       "relay": "Relé",
       "analytics": "Analítica",
       "alarm": "Alarma",
-      "arming": "Armado"
+      "arming": "Armado",
+      "command": "Comando"
     },
     "param": {
       "contact": "Contacto",
       "state": "Estado",
       "class": "Clase",
       "actor": "Actor",
-      "mode": "Modo"
+      "mode": "Modo",
+      "command": "Comando",
+      "outcome": "Resultado"
     },
     "value": {
       "open": "Abierto",
@@ -548,7 +552,11 @@
       "any": "Cualquiera",
       "armed": "Armado",
       "disarmed": "Desarmado",
-      "inherit": "Heredado"
+      "inherit": "Heredado",
+      "accepted": "Aceptado",
+      "rejected": "Rechazado",
+      "timeout": "Tiempo agotado",
+      "error": "Error"
     },
     "prop": {
       "cameraId": "ID de cámara",
@@ -571,7 +579,8 @@
       "relay": "Relés",
       "analytics": "Analítica",
       "alarm": "Alarmas",
-      "arming": "Armado"
+      "arming": "Armado",
+      "command": "Comandos"
     }
   },
   "stream": {
@@ -1836,7 +1845,24 @@
     "placement": "Ubicación",
     "empty": "Todavía no se ha registrado ninguna integración.",
     "loadError": "No se pudieron cargar las integraciones",
-    "refresh": "Actualizar"
+    "refresh": "Actualizar",
+    "health": {
+      "title": "Estado",
+      "check": "Comprobar",
+      "builtin": "Integrada",
+      "healthy": "Correcta",
+      "degraded": "Parcial",
+      "unavailable": "No disponible",
+      "unknown": "Desconocido",
+      "probed": "Instancias comprobadas",
+      "failed": "Con error",
+      "activeDevices": "Dispositivos activos",
+      "checkedAt": "Comprobado",
+      "lastError": "Último error",
+      "invalidConfigs": "Configuraciones no válidas",
+      "timeout": "La comprobación no terminó a tiempo"
+    },
+    "idempotent": "idempotente"
   },
   "alarms": {
     "handle": "Atender la alarma",
@@ -2023,5 +2049,86 @@
       "refresh": "Actualizar",
       "error": "No se pudo cargar el grupo"
     }
+  },
+  "devices": {
+    "title": "Dispositivos",
+    "add": "Añadir dispositivo",
+    "filter": "Filtrar por tipo",
+    "filterAll": "Todos los tipos",
+    "refresh": "Actualizar",
+    "empty": "Aún no hay dispositivos. Añada uno con «+».",
+    "name": "Nombre",
+    "nameRequired": "El nombre es obligatorio",
+    "id": "ID del dispositivo",
+    "enabled": "Habilitado",
+    "newDevice": "Nuevo dispositivo",
+    "noFields": "Este tipo no declara campos de configuración.",
+    "kindGone": "El tipo de este dispositivo ya no está registrado. La configuración no se puede editar; el dispositivo aún puede deshabilitarse o eliminarse.",
+    "conflict": "La configuración del dispositivo cambió desde que se leyó. Vuelva a abrirlo e inténtelo de nuevo.",
+    "status": {
+      "disabled": "Deshabilitado",
+      "alarm": "Alarma",
+      "offline": "Sin conexión",
+      "ok": "Correcto",
+      "unknown": "Aún sin estado"
+    },
+    "field": {
+      "required": "Obligatorio",
+      "integer": "Se requiere un número entero",
+      "range": "Fuera de rango",
+      "enum": "Elija uno de los valores",
+      "pattern": "El valor no coincide con el formato",
+      "unsupported": "Esta versión no admite este tipo de campo; el valor se conserva tal cual",
+      "readOnly": "Este campo no se puede cambiar"
+    },
+    "instance": {
+      "label": "Instancia de integración",
+      "none": "La instancia se asignará cuando se registre un adaptador.",
+      "single": "VmsCfg asignará la única instancia registrada.",
+      "required": "Elija una instancia",
+      "stale": "no responde",
+      "staleWarning": "No se ha visto esta instancia desde {{at}}. El dispositivo se le asignará igualmente.",
+      "confirmStale": "Asignar la instancia no disponible"
+    },
+    "restore": {
+      "title": "Restaurar un dispositivo eliminado",
+      "hint": "Crea el dispositivo con un id existente. Si el id pertenecía a un dispositivo eliminado, su diario y sus alarmas cerradas volverán a ser visibles; un id arbitrario tendrá un historial vacío. Los derechos y la colocación en el mapa no se restauran.",
+      "id": "ID del dispositivo a restaurar"
+    },
+    "delete": {
+      "title": "¿Eliminar el dispositivo «{{name}}»?",
+      "body": "Se eliminan el estado actual y las vinculaciones en el mapa. El dispositivo físico no se ve afectado.",
+      "id": "ID del dispositivo: {{id}}",
+      "history": "El diario y las alarmas cerradas se conservan y vuelven si se recrea el dispositivo con el mismo id."
+    },
+    "commands": {
+      "title": "Comandos",
+      "run": "Ejecutar",
+      "running": "Ejecutando… {{seconds}} s",
+      "accepted": "Aceptado",
+      "rejected": "Rechazado",
+      "invalid": "Revise los parámetros",
+      "disabled": "El dispositivo está deshabilitado; no se envían comandos.",
+      "noNode": "El mapa aún no tiene el nodo de este dispositivo; los comandos no están disponibles.",
+      "none": "Este tipo no declara comandos.",
+      "repeat": "El comando no es idempotente: ejecutarlo de nuevo repetirá la acción.",
+      "result": "Resultado"
+    }
+  },
+  "deviceKind": {
+    "camera": "Cámara",
+    "firePanel": "Panel de incendios",
+    "testSensor": "Sensor de prueba"
+  },
+  "deviceObject": {
+    "digitalInput": "Entrada digital",
+    "relay": "Relé",
+    "probe": "Sonda",
+    "zone": "Zona"
+  },
+  "command": {
+    "ping": "Ping",
+    "setThreshold": "Fijar umbral",
+    "setValue": "Fijar valor"
   }
 }

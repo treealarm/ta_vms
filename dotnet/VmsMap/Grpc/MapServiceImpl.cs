@@ -58,6 +58,7 @@ namespace VmsMap.Grpc
     private readonly VmsMap.Domain.Context.ContextScopeQuery _contextScope;
     private readonly VmsMap.Domain.Context.ContextStateQuery _contextStates;
     private readonly VmsMap.Domain.Context.NodeCapabilitiesQuery _capabilities;
+    private readonly VmsMap.Domain.Control.DeviceCommandService _deviceCommands;
 
     public MapServiceImpl(
       VmsMapDbContext db,
@@ -90,7 +91,8 @@ namespace VmsMap.Grpc
       IDeviceDiagramService deviceDiagrams,
       VmsMap.Domain.Context.ContextScopeQuery contextScope,
       VmsMap.Domain.Context.ContextStateQuery contextStates,
-      VmsMap.Domain.Context.NodeCapabilitiesQuery capabilities)
+      VmsMap.Domain.Context.NodeCapabilitiesQuery capabilities,
+      VmsMap.Domain.Control.DeviceCommandService deviceCommands)
     {
       _db = db;
       _mapService = mapService;
@@ -123,6 +125,7 @@ namespace VmsMap.Grpc
       _contextScope = contextScope;
       _contextStates = contextStates;
       _capabilities = capabilities;
+      _deviceCommands = deviceCommands;
     }
 
     // ── Objects ───────────────────────────────────────────────────────────────────────────────

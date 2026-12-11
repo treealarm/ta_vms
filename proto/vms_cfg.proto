@@ -142,6 +142,10 @@ service CfgService {
   rpc ListDeviceKinds(ListDeviceKindsRequest) returns (ListDeviceKindsResponse);
   // Admin -> Integrations. No app_id here either.
   rpc ListIntegrations(ListIntegrationsRequest) returns (ListIntegrationsResponse);
+  // Admin -> device creation: the registered instances of one integration, stale ones included.
+  // This is the only endpoint that exposes app_id, and only to choose an assignment.
+  rpc ListIntegrationInstances(ListIntegrationInstancesRequest)
+      returns (ListIntegrationInstancesResponse);
 
   // Device registry: identity, lifecycle and typed/manifest-driven configuration. The list carries
   // summaries only; the full configuration comes from GetDevice.
@@ -1231,7 +1235,9 @@ message IntegrationSummary {
   // An aggregate: at least one instance is fresh. It does not promise that an arbitrary device
   // can be routed.
   bool available = 4;
-  // Computed: there are no instances.
+  // Declared by the manifest: a core-owned integration with no process of its own (the camera).
+  // It is not the absence of instances — a regular integration that has not registered any yet
+  // is not built-in.
   bool builtin = 5;
   // Every instance row, stale ones included.
   uint32 instances = 6;
@@ -1239,6 +1245,24 @@ message IntegrationSummary {
   // The distinct build versions, in a stable order.
   repeated string versions = 8;
   repeated DeviceKindDescriptor kinds = 9;
+}
+
+message ListIntegrationInstancesRequest {
+  string integration_id = 1;
+}
+
+message ListIntegrationInstancesResponse {
+  repeated IntegrationInstance instances = 1;
+}
+
+// One registered Dapr address of an integration. This is the deployment fact the create form
+// chooses from when an integration has more than one instance; it is not shown on a device.
+message IntegrationInstance {
+  string app_id = 1;
+  string version = 2;
+  google.protobuf.Timestamp last_seen_at = 3;
+  // Fresh by the same threshold as ListIntegrations.
+  bool available = 4;
 }
 
 message DeviceFieldDescriptor {
@@ -1377,8 +1401,13 @@ message CreateDeviceRequest {
     CameraSetup camera = 6;
     GenericConfig generic = 7;
   }
-  // Internal assignment to an integration instance. Never filled by web_srv from browser input.
+  // Assignment to an integration instance. web_srv fills it only from the create form's choice
+  // among the registered instances (ListIntegrationInstances); VmsCfg validates the value.
   optional string instance_app_id = 8;
+  // Restore only: the id of a previously deleted device. For the server identity this assigns the
+  // id manually — the format is checked and the id must be free, but not that it belonged to a
+  // deleted device. For uuid5 it must match the derived id. For caller it is refused.
+  optional string restore_device_id = 9;
 }
 
 message CreateDeviceResponse {

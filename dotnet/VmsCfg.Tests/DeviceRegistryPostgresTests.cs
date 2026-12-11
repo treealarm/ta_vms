@@ -802,6 +802,57 @@ public class DeviceRegistryPostgresTests
     Assert.Equal(id, sameIdentity.Device.Summary.Id);
   }
 
+  [Fact]
+  public async Task ADeletedSensorIsRestoredWithItsPreviousId()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    const string label = "sensor";
+    var created = await SensorAsync(fixture, label);
+    var id = created.Device.Summary.Id;
+
+    await fixture.Devices.DeleteAsync(id, default);
+
+    var restored = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = SensorKind,
+      Integration = IntegrationId,
+      Name = "sensor again",
+      Generic = Labeled(label),
+      RestoreDeviceId = id,
+    }, default);
+
+    Assert.Equal(id, restored.Device.Summary.Id);
+  }
+
+  [Fact]
+  public async Task ARestoreWithATakenIdIsRejected()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    const string label = "another sensor";
+    var created = await SensorAsync(fixture, "sensor");
+    var id = created.Device.Summary.Id;
+
+    var duplicate = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CreateAsync(
+      new CreateDeviceRequest
+      {
+        Kind = SensorKind,
+        Integration = IntegrationId,
+        Name = label,
+        Generic = Labeled(label),
+        RestoreDeviceId = id,
+      }, default));
+
+    Assert.Equal(StatusCode.AlreadyExists, duplicate.StatusCode);
+  }
+
   private static GenericConfig Labeled(string label) => new()
   {
     Fields = new Google.Protobuf.WellKnownTypes.Struct

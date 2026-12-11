@@ -12,8 +12,12 @@ namespace web_srv.Controllers;
 [ApiController]
 [Route("api/integrations")]
 [Authorize(Policy = AuthPolicies.AdminOnly)]
-public class IntegrationsController(CfgService.CfgServiceClient cfg) : ControllerBase
+public class IntegrationsController(
+  CfgService.CfgServiceClient cfg,
+  IntegrationHealthProbe probe) : ControllerBase
 {
+  private static readonly TimeSpan HealthTimeout = TimeSpan.FromSeconds(6);
+
   private static CallOptions Options(CancellationToken ct) =>
     new(deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
 
@@ -23,6 +27,46 @@ public class IntegrationsController(CfgService.CfgServiceClient cfg) : Controlle
     var response = await cfg.ListIntegrationsAsync(new ListIntegrationsRequest(), Options(ct));
     return Ok(response.Integrations.Select(ToDto).ToArray());
   }
+
+  // The create form's assignment choice. The only endpoint that exposes app_id, and only to an
+  // administrator; VmsCfg re-validates the chosen value when the device is created.
+  [HttpGet("{id}/instances")]
+  public async Task<IActionResult> Instances(string id, CancellationToken ct)
+  {
+    var response = await cfg.ListIntegrationInstancesAsync(
+      new ListIntegrationInstancesRequest { IntegrationId = id }, Options(ct));
+    return Ok(response.Instances.Select(ToInstanceDto).ToArray());
+  }
+
+  // The aggregate health of one integration. The handler stops waiting after six seconds even if
+  // an adapter is hung; the probe keeps running and the next request picks up its answer.
+  [HttpGet("{id}/health")]
+  public async Task<IActionResult> Health(string id, CancellationToken ct)
+  {
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    deadline.CancelAfter(HealthTimeout);
+    try
+    {
+      return Ok(await probe.CheckAsync(id, deadline.Token));
+    }
+    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+    {
+      return Ok(new IntegrationHealthDto
+      {
+        Status = IntegrationHealthProbe.Unknown,
+        LastError = "health check timed out",
+        CheckedAt = DateTimeOffset.UtcNow,
+      });
+    }
+  }
+
+  private static IntegrationInstanceDto ToInstanceDto(IntegrationInstance instance) => new()
+  {
+    AppId = instance.AppId,
+    Version = instance.Version,
+    LastSeenAt = instance.LastSeenAt?.ToDateTime(),
+    Available = instance.Available,
+  };
 
   private static IntegrationDto ToDto(IntegrationSummary summary) => new()
   {

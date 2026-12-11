@@ -261,6 +261,20 @@ public class DeviceSnapshotGateTests
       severity = AlarmSeverity.Warning,
       raised_at = DateTime.UtcNow,
     });
+    s.Db.Alarms.Add(new DBAlarm
+    {
+      id = Guid.NewGuid(),
+      object_id = canonicalGuid,
+      source = AlarmSource.Sensor,
+      dedup_key = "sensor:two",
+      condition_active = false,
+      status = AlarmStatus.Closed,
+      severity = AlarmSeverity.Warning,
+      raised_at = DateTime.UtcNow,
+      cleared_at = DateTime.UtcNow,
+      closed_at = DateTime.UtcNow,
+      closed_by = "system",
+    });
     s.Db.Events.Add(new DBEvent
     {
       id = Guid.NewGuid(),
@@ -276,7 +290,8 @@ public class DeviceSnapshotGateTests
     Assert.Equal(Guid.Parse(SecondGeneration), (await s.Db.DeviceNodes.SingleAsync()).generation);
     Assert.Null((await s.Db.DeviceNodes.SingleAsync()).last_epoch);
     Assert.Equal(0, (await s.Db.DeviceNodes.SingleAsync()).last_seq);
-    Assert.Empty(await s.Db.Alarms.ToListAsync());
+    var keptAlarm = Assert.Single(await s.Db.Alarms.ToListAsync());
+    Assert.Equal(AlarmStatus.Closed, keptAlarm.status);
     Assert.Single(await s.Db.Events.ToListAsync());
     var states = await s.Db.ObjectStates.AsNoTracking().Include(state => state.states).ToListAsync();
     Assert.All(states, state => Assert.Empty(state.states));

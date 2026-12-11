@@ -117,7 +117,8 @@ public class DeviceNodeTests
       null!,
       new VmsMap.Domain.Context.ContextScopeQuery(db),
       null!, // the context table has its own tests
-      null!); // capabilities have their own tests
+      null!, // capabilities have their own tests
+      null!); // the command service has its own tests
 
     return new Services(db, map, states, nodes, grpc);
   }

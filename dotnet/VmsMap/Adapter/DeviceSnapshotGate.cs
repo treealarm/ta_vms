@@ -185,13 +185,15 @@ namespace VmsMap.Adapter
       if (db.Database.IsRelational())
       {
         await db.Alarms
-          .Where(alarm => rows.Select(row => row.object_id).Contains(alarm.object_id))
+          .Where(alarm => rows.Select(row => row.object_id).Contains(alarm.object_id)
+                          && alarm.status != AlarmStatus.Closed)
           .ExecuteDeleteAsync(ct);
       }
       else
       {
         db.Alarms.RemoveRange(db.Alarms.Where(alarm =>
-          rows.Select(row => row.object_id).Contains(alarm.object_id)));
+          rows.Select(row => row.object_id).Contains(alarm.object_id)
+          && alarm.status != AlarmStatus.Closed));
       }
 
       foreach (var row in rows)

@@ -55,6 +55,8 @@ builder.Services.AddSingleton(_ =>
 
 builder.Services.AddSingleton<ServerPairRegistry>();
 builder.Services.AddSingleton<CfgHealthProbe>();
+builder.Services.AddSingleton<IAdapterHealthClient, DaprAdapterHealthClient>();
+builder.Services.AddSingleton<IntegrationHealthProbe>();
 // Loaded in the background so the gateway serves (and can explain itself via /api/health) even
 // while VmsCfg is unavailable — see ServerPairInitializer.
 builder.Services.AddHostedService<ServerPairInitializer>();

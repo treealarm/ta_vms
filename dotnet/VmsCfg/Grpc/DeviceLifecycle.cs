@@ -116,7 +116,8 @@ public sealed class DeviceLifecycleService(
       genericProvided: request.ConfigCase == CreateDeviceRequest.ConfigOneofCase.Generic,
       request.Generic,
       kind.Kind);
-    var (id, identityError) = Identity(kind.Kind, request.Id, generic);
+    var (id, identityError) = Identity(
+      kind.Kind, request.Id, generic, request.RestoreDeviceId);
     if (id is null)
       throw InvalidArgument(identityError);
 
@@ -170,7 +171,7 @@ public sealed class DeviceLifecycleService(
 
     if (string.Equals(kind.Kind.Identity.Rule, "uuid5", StringComparison.Ordinal))
     {
-      var identity = Identity(kind.Kind, null, generic);
+      var identity = Identity(kind.Kind, null, generic, restoreId: null);
       if (identity.Id is null)
         throw InvalidArgument(identity.Error);
       if (!string.Equals(identity.Id, row.Id, StringComparison.Ordinal))
@@ -329,9 +330,10 @@ public sealed class DeviceLifecycleService(
   }
 
   private static (string? Id, string Error) Identity(
-    ManifestKind kind, string? requestedId, JsonObject config)
+    ManifestKind kind, string? requestedId, JsonObject config, string? restoreId)
   {
-    if (!DeviceIdentity.TryResolve(kind.Identity, requestedId, config, out var id, out var error))
+    if (!DeviceIdentity.TryResolve(
+        kind.Identity, requestedId, config, out var id, out var error, restoreId))
       return (null, error);
     return (id, string.Empty);
   }

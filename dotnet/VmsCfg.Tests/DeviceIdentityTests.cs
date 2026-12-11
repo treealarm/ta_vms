@@ -61,6 +61,50 @@ public class DeviceIdentityTests
   }
 
   [Fact]
+  public void TheServerRuleCanRestoreAPreviousIdInCanonicalForm()
+  {
+    var identity = new ManifestIdentity { Rule = "server" };
+    var spelled = ExpectedUuid5.ToUpperInvariant();
+
+    Assert.True(DeviceIdentity.TryResolve(
+      identity, null, new JsonObject(), out var id, out _, restoreId: spelled));
+    Assert.Equal(ExpectedUuid5, id);
+
+    Assert.False(DeviceIdentity.TryResolve(
+      identity, null, new JsonObject(), out _, out _, restoreId: "not-a-uuid"));
+  }
+
+  [Fact]
+  public void TheUuid5RuleRequiresTheRestoredIdToMatchTheDerivedOne()
+  {
+    var identity = new ManifestIdentity
+    {
+      Rule = "uuid5",
+      Namespace = PanelNamespace,
+      Fields = [SerialField],
+    };
+    var config = (JsonObject)JsonNode.Parse("""{"serial": 42}""")!;
+
+    Assert.True(DeviceIdentity.TryResolve(
+      identity, null, config, out var id, out _, restoreId: ExpectedUuid5));
+    Assert.Equal(ExpectedUuid5, id);
+
+    Assert.False(DeviceIdentity.TryResolve(
+      identity, null, config, out _, out var error, restoreId: CallerId));
+    Assert.Contains("does not match", error);
+  }
+
+  [Fact]
+  public void TheCallerRuleRefusesARestoreId()
+  {
+    var identity = new ManifestIdentity { Rule = "caller" };
+
+    Assert.False(DeviceIdentity.TryResolve(
+      identity, CallerId, new JsonObject(), out _, out var error, restoreId: CallerId));
+    Assert.Contains("not allowed", error);
+  }
+
+  [Fact]
   public void TheUuid5RuleRejectsARequestedIdAndAMissingField()
   {
     var identity = new ManifestIdentity

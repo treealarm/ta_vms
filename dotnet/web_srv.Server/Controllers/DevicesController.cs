@@ -84,13 +84,19 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
     if (request.Config is null)
       return BadRequest(new { error = "config is required" });
 
-    var created = await cfg.CreateDeviceAsync(new CreateDeviceRequest
+    var create = new CreateDeviceRequest
     {
       Kind = request.Kind,
       Integration = request.Integration,
       Name = request.Name,
       Generic = new GenericConfig { Fields = StructJson.ToStruct(request.Config) },
-    }, Options(ct));
+    };
+    if (!string.IsNullOrWhiteSpace(request.InstanceAppId))
+      create.InstanceAppId = request.InstanceAppId;
+    if (!string.IsNullOrWhiteSpace(request.RestoreDeviceId))
+      create.RestoreDeviceId = request.RestoreDeviceId;
+
+    var created = await cfg.CreateDeviceAsync(create, Options(ct));
 
     var id = created.Device.Summary.Id;
     return CreatedAtAction(nameof(Get), new { id }, ToDetail(created.Device));

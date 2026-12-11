@@ -79,7 +79,10 @@ message ExecuteCommandRequest {
   DeviceRef device = 1;
   string command_id = 2;
   google.protobuf.Struct params = 3;
-  // Deduplication on the adapter side, keyed by (device_id, request_id).
+  // Deduplication is part of this contract: an adapter that declares commands stores the answer
+  // for at least five minutes, keyed by (device_id, request_id), and a retry with the same id
+  // returns it instead of performing the action again. An adapter without that guarantee does not
+  // declare commands; command_id and params do not identify the attempt, request_id does.
   string request_id = 4;
   // 0 means the Core constant.
   uint32 timeout_seconds = 5;
