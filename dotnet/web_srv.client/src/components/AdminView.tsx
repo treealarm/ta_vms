@@ -7,6 +7,7 @@ import GroupedNav from './GroupedNav'
 import { ADMIN_NAV_GROUPS, slugKey } from './navGroups'
 
 import MonitorListPanel from './MonitorListPanel'
+import DevicesAdminPanel from './DevicesAdminPanel'
 import CameraControlPanel from './CameraControlPanel'
 import StorageSetupPanel from './StorageSetupPanel'
 import RecordingProfilesPanel from './RecordingProfilesPanel'
@@ -59,6 +60,7 @@ export default function AdminView() {
         </Box>
         <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', px: { xs: 2, md: 4 }, pb: { xs: 2, md: 4 }, pt: 1, display: 'flex', flexDirection: 'column' }}>
           <Routes>
+            <Route path="devices" element={<DevicesAdminPanel ref={panelRef} />} />
             <Route path="cameras" element={<CameraControlPanel ref={panelRef} />} />
             <Route path="maps" element={<MapsAdminPanel ref={panelRef} />} />
             <Route path="nodes" element={<NodesAdminPanel ref={panelRef} />} />
@@ -76,7 +78,7 @@ export default function AdminView() {
             <Route path="edge-archive" element={<EdgeArchivePanel />} />
             <Route path="deployment" element={<DeploymentPanel ref={panelRef} />} />
             <Route path="integrations" element={<IntegrationsPanel />} />
-            <Route path="*" element={<Navigate to="/admin/cameras" replace />} />
+            <Route path="*" element={<Navigate to="/admin/devices" replace />} />
           </Routes>
         </Box>
       </Box>

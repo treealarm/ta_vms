@@ -73,6 +73,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     key: 'devices',
     titleKey: 'nav.groups.devices',
     items: [
+      leaf('devices', 'nav.devices', '/admin'),
       leaf('cameras', 'nav.cameras', '/admin'),
       leaf('onvif-settings', 'nav.onvifConfiguration', '/admin'),
       leaf('mediamtx', 'nav.mediaMtx', '/admin'),

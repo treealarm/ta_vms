@@ -10,6 +10,7 @@ import type {
   MapDemoReport,
   MapDemoStatus,
   MapDeviceDiagramBinding,
+  MapDeviceNodesResponse,
   MapDiagram,
   MapDiagramContent,
   MapDiagramCoordinate,
@@ -85,6 +86,10 @@ export const mapApi = {
       `${BASE}/objects/parent?${query({ parentId, count, startId })}`),
 
   getByIds: (ids: string[]) => post<MapFigures>(`${BASE}/objects/by-ids`, ids),
+
+  /** Device registry keys to their canonical nodes: the browser cannot hash the node id itself. */
+  getDeviceNodes: (keys: { kind: string; deviceId: string }[]) =>
+    post<MapDeviceNodesResponse>(`${BASE}/objects/device-nodes`, { keys }),
 
   getMarkersByIds: (ids: string[]) => post<MapMarkerList>(`${BASE}/objects/markers`, ids),
 

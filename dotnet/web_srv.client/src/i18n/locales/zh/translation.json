@@ -110,7 +110,8 @@
       "map": "地图",
       "eventsArchive": "存档"
     },
-    "objects": "对象"
+    "objects": "对象",
+    "devices": "设备"
   },
   "auth": {
     "title": "登录",
@@ -526,14 +527,17 @@
       "relay": "继电器",
       "analytics": "分析",
       "alarm": "报警",
-      "arming": "布防"
+      "arming": "布防",
+      "command": "命令"
     },
     "param": {
       "contact": "触点",
       "state": "状态",
       "class": "类别",
       "actor": "目标",
-      "mode": "模式"
+      "mode": "模式",
+      "command": "命令",
+      "outcome": "结果"
     },
     "value": {
       "open": "打开",
@@ -543,7 +547,11 @@
       "any": "任意",
       "armed": "布防",
       "disarmed": "撤防",
-      "inherit": "继承"
+      "inherit": "继承",
+      "accepted": "已接受",
+      "rejected": "已拒绝",
+      "timeout": "超时",
+      "error": "错误"
     },
     "prop": {
       "cameraId": "摄像机 ID",
@@ -566,7 +574,8 @@
       "relay": "继电器",
       "analytics": "分析",
       "alarm": "报警",
-      "arming": "布防"
+      "arming": "布防",
+      "command": "命令"
     }
   },
   "stream": {
@@ -1829,7 +1838,24 @@
     "placement": "放置",
     "empty": "尚未注册任何集成。",
     "loadError": "无法加载集成",
-    "refresh": "刷新"
+    "refresh": "刷新",
+    "health": {
+      "title": "状态",
+      "check": "检查",
+      "builtin": "内置",
+      "healthy": "正常",
+      "degraded": "部分异常",
+      "unavailable": "不可用",
+      "unknown": "未知",
+      "probed": "已检查实例",
+      "failed": "失败",
+      "activeDevices": "活动设备",
+      "checkedAt": "检查时间",
+      "lastError": "最后错误",
+      "invalidConfigs": "无效配置",
+      "timeout": "检查未能及时完成"
+    },
+    "idempotent": "幂等"
   },
   "alarms": {
     "handle": "处理报警",
@@ -2015,6 +2041,71 @@
       "restart": "回到开头",
       "refresh": "刷新",
       "error": "无法加载分组"
+    }
+  },
+  "devices": {
+    "title": "设备",
+    "add": "添加设备",
+    "filter": "按类型筛选",
+    "filterAll": "所有类型",
+    "refresh": "刷新",
+    "empty": "还没有设备。用“+”添加。",
+    "name": "名称",
+    "nameRequired": "名称为必填项",
+    "id": "设备 ID",
+    "enabled": "已启用",
+    "newDevice": "新设备",
+    "noFields": "此类型未声明配置字段。",
+    "kindGone": "此设备的类型已不再注册。配置无法编辑；仍可停用或删除设备。",
+    "conflict": "读取后设备配置已更改。请重新打开设备。",
+    "status": {
+      "disabled": "已停用",
+      "alarm": "报警",
+      "offline": "离线",
+      "ok": "正常",
+      "unknown": "尚无状态"
+    },
+    "field": {
+      "required": "必填",
+      "integer": "需要整数",
+      "range": "超出范围",
+      "enum": "请从列表中选择",
+      "pattern": "值不符合格式",
+      "unsupported": "此版本不支持该字段类型；值将原样保留",
+      "readOnly": "此字段不可更改"
+    },
+    "instance": {
+      "label": "集成实例",
+      "none": "适配器注册后将分配实例。",
+      "single": "VmsCfg 将分配唯一已注册的实例。",
+      "required": "请选择实例",
+      "stale": "无响应",
+      "staleWarning": "自 {{at}} 起未收到此实例的消息。设备仍将分配给它。",
+      "confirmStale": "分配不可用的实例"
+    },
+    "restore": {
+      "title": "恢复已删除的设备",
+      "hint": "使用已有 ID 创建设备。如果该 ID 属于已删除的设备，其日志和已关闭的报警将重新可见；任意 ID 的历史为空。权限和地图放置不会恢复。",
+      "id": "要恢复的设备 ID"
+    },
+    "delete": {
+      "title": "删除设备“{{name}}”？",
+      "body": "将移除设备的当前状态和地图绑定。物理设备不受影响。",
+      "id": "设备 ID：{{id}}",
+      "history": "日志和已关闭的报警会保留；用相同 ID 重新创建设备后将再次可见。"
+    },
+    "commands": {
+      "title": "命令",
+      "run": "执行",
+      "running": "执行中… {{seconds}} 秒",
+      "accepted": "已接受",
+      "rejected": "已拒绝",
+      "invalid": "请检查参数",
+      "disabled": "设备已停用，命令不会发送。",
+      "noNode": "地图尚未包含该设备的节点，命令不可用。",
+      "none": "此类型未声明命令。",
+      "repeat": "该命令不是幂等的：再次执行会重复该操作。",
+      "result": "结果"
     }
   }
 }

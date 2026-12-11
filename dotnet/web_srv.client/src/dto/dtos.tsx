@@ -1811,3 +1811,85 @@ export type IntegrationCommandDto = {
   params: IntegrationFieldDto[]
   timeoutSeconds: number
 }
+
+// ── Device registry ──────────────────────────────────────────────────────────────────────────
+
+/** A device as the registry lists it. app_id is deliberately absent. */
+export type DeviceDto = {
+  id: string
+  kind: string
+  integration: string
+  name: string
+  enabled: boolean
+  generation: string
+  configRevision: number
+  createdAt?: string | null
+  containerId: string
+}
+
+/** The summary plus the manifest-driven configuration; a camera's detail carries none. */
+export type DeviceDetailDto = DeviceDto & {
+  config?: Record<string, unknown> | null
+}
+
+export type DeviceListDto = {
+  devices: DeviceDto[]
+  nextPageToken: string
+}
+
+export type DeviceCreateRequest = {
+  kind: string
+  integration: string
+  name: string
+  config: Record<string, unknown>
+  instanceAppId?: string
+  restoreDeviceId?: string
+}
+
+export type DeviceUpdateRequest = {
+  name?: string
+  enabled?: boolean
+  fields?: Record<string, unknown>
+  expectedRevision: number
+}
+
+/** The create form's assignment choice; this is the only place app_id reaches the browser. */
+export type IntegrationInstanceDto = {
+  appId: string
+  version: string
+  lastSeenAt?: string | null
+  available: boolean
+}
+
+export type IntegrationHealthDto = {
+  status: string
+  probed: number
+  failed: number
+  activeDevices: number
+  lastError?: string | null
+  checkedAt?: string | null
+  invalidConfigs: IntegrationInvalidConfigDto[]
+}
+
+export type IntegrationInvalidConfigDto = {
+  deviceId: string
+  errors: IntegrationConfigErrorDto[]
+}
+
+export type IntegrationConfigErrorDto = {
+  field: string
+  code: string
+  message: string
+}
+
+export type DeviceCommandRequest = {
+  params?: Record<string, unknown>
+  requestId?: string
+}
+
+export type DeviceCommandResultDto = {
+  accepted: boolean
+  result?: Record<string, unknown> | null
+  error: string
+  requestId: string
+}

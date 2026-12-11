@@ -471,18 +471,18 @@ wildcard-редирект и дефолт админки — на него; `cam
       (`POST /api/devices/{id}/commands/{commandId}`, Authenticated + `[NoRights]`, права — в
       VmsMap), всегда непустой `requestId` (генерируется, если клиент опустил),
       `DeviceCommandResultDto`, дедлайн 320 с, тест валидации запроса.
-- [ ] **10. Frontend: страница устройств.** API-клиент, DTO, `DevicesAdminPanel` (список, фильтр,
+- [x] **10. Frontend: страница устройств.** API-клиент, DTO, `DevicesAdminPanel` (список, фильтр,
       страницы, refresh, меню «+»), реестр деталей, `CameraDeviceDetail` + discovery-диалог,
       маршрут/навигация/wildcard, базовые i18n-ключи; vitest для `deviceRegistry` и `deviceStatus`.
-- [ ] **11. Frontend: универсальная форма.** `deviceForm.ts` + `DeviceFieldRow`,
+- [x] **11. Frontend: универсальная форма.** `deviceForm.ts` + `DeviceFieldRow`,
       `GenericDeviceForm` (создание/правка, экземпляр, stale-подтверждение, восстановление по id,
       enable, delete с новым текстом, 409), i18n; vitest для конверсии/валидации. Неизвестный тип
       поля — только чтение с предупреждением. Если дескриптор вида исчез — предупреждение, только
       чтение, enable/delete доступны.
-- [ ] **12. Frontend: состояния VmsMap.** `getDeviceNodes` при загрузке страницы,
+- [x] **12. Frontend: состояния VmsMap.** `getDeviceNodes` при загрузке страницы,
       `useDeviceStates` (`loadVisualStates` + `useMapLive`), точка в списке, чипы в детали;
       обновление при добавлении страницы.
-- [ ] **13. Frontend: команды.** `DeviceCommands` по `CommandDescriptor` (параметры тем же
+- [x] **13. Frontend: команды.** `DeviceCommands` по `CommandDescriptor` (параметры тем же
       рендерером), `commandRetry.ts` с правилом `request_id` и подтверждением для
       `idempotent: false`, busy/счётчик секунд, результат/ошибка, блокировка при
       `enabled = false` и без узла VmsMap; представление `command` в журнале; i18n.
