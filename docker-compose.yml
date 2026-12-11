@@ -847,14 +847,14 @@ services:
     build:
       context: .
       dockerfile: tests/device-integration/DeviceBench/Dockerfile
+    env_file:
+      - .env
     environment:
       DAPR_CFG_APP_ID: vmscfg
       DAPR_MAP_APP_ID: vmsmap
       BENCH_INTEGRATION: test
-    depends_on:
-      - vmscfg
-      - vmsmap
-      - vmstestsensor
+    # No depends_on: the bench waits for the registry itself, and a dependency across profiles is
+    # what Compose rejects as an invalid project.
 
   devicebench-dapr:
     profiles: [test]

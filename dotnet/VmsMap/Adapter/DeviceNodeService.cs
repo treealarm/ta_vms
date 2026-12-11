@@ -415,7 +415,12 @@ namespace VmsMap.Adapter
       row.source_id = sourceId;
       row.part_kind = DeviceObjectId.DevicePart;
       row.part_token = string.Empty;
-      if (generation is not null)
+
+      // Only a never-stamped node takes the catalog's generation here. When the catalog's value
+      // differs from a stamped one, the device is a new incarnation: the snapshot gate is what
+      // notices, clears the cursor, states and alarms, and stamps the new value. Overwriting it
+      // here would hide the change from the gate and keep the old incarnation's states.
+      if (generation is not null && row.generation is null)
         row.generation = generation;
     }
 

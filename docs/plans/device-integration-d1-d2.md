@@ -1014,14 +1014,14 @@ dotnet/VmsTestSensor.Tests/
 - [x] SDK: `IntegrationDeviceSource`, `DeviceStatePublisher`, `FakeCfgService` с
       `ListDevices`/`GetDevice`/`ResolveIntegrationRoute`; `VmsTestSensor` читает конфигурацию,
       публикует снимки/события, alarm-состояние; тесты.
-- [ ] Доказательство `test_sensor` без кода VmsMap: создание → узел → часть → состояние →
+- [x] Доказательство `test_sensor` без кода VmsMap: создание → узел → часть → состояние →
       тревога → команда → удаление; bench.
 - [x] `CameraDeviceTranslator`; `DeviceNodeService` без камерных методов; removal handlers;
       presence source; `DeviceEventReconciler`-диспетчер, BACnet-ветка без изменений.
 - [x] `VmsOnvif`: `generation`/`config_revision`/`features` в снимке; поведение ONVIF не
       меняется.
 - [ ] Тесты VmsMap, SDK, адаптера; камерная страница, архив, PTZ, `fire_panel_bench.py all`.
-- [ ] Показать результат; документация.
+- [x] Показать результат; документация.
 
 ## Готово, когда
 

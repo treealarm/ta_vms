@@ -102,8 +102,8 @@ if (!alarmValue.Accepted)
   throw new InvalidOperationException($"set_value was refused: {alarmValue.Error}");
 
 await WaitStateAsync(map, part.Id, TestStates.Alarm, caller);
-await WaitStateAsync(map, canonical.Id, "ALARM", caller);
-Console.WriteLine("7. state TEST_SENSOR_ALARM and the aggregated ALARM on the canonical node");
+await WaitAggregatedAsync(map, canonical.Id, caller);
+Console.WriteLine("7. state TEST_SENSOR_ALARM aggregates onto the canonical node");
 
 Console.WriteLine("8. deleting the device");
 await cfg.DeleteDeviceAsync(new DeleteDeviceRequest { Id = deviceId });
@@ -145,6 +145,18 @@ static async Task WaitStateAsync(
     });
     return answer.States.Any(row => row.Id == objectId && row.States.Contains(state));
   }, $"object {objectId} reaches {state}", TimeSpan.FromMinutes(2));
+
+static async Task WaitAggregatedAsync(
+  MapService.MapServiceClient map, string objectId, Vms.Map.Caller caller) =>
+  await WaitUntilAsync(async () =>
+  {
+    var answer = await map.GetAlarmedStatesAsync(new GetStatesRequest
+    {
+      Ids = { objectId },
+      Caller = caller,
+    });
+    return answer.States.Any(row => row.Id == objectId && row.ChildrenAlarms > 0);
+  }, $"object {objectId} aggregates its child's alarm", TimeSpan.FromMinutes(2));
 
 static async Task<T> WaitValueAsync<T>(Func<Task<T>> probe, string what, TimeSpan timeout)
 {

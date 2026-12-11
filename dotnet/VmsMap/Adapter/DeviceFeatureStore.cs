@@ -37,7 +37,7 @@ namespace VmsMap.Adapter
       {
         await db.Database.ExecuteSqlInterpolatedAsync($"""
           INSERT INTO device_feature (node_id, feature)
-          SELECT {guid.Value}, feature FROM unnest({set.ToArray()}::text[]) AS feature
+          SELECT {guid.Value}, feature FROM unnest({set.ToArray()}::text[]) AS f(feature)
           ON CONFLICT (node_id, feature) DO NOTHING;
 
           DELETE FROM device_feature
