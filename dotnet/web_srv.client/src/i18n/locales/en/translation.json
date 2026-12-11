@@ -2112,6 +2112,7 @@
       "noNode": "The map does not have this device's node yet; commands are not available.",
       "none": "This kind declares no commands.",
       "repeat": "This command is not idempotent: running it again performs the action again.",
+      "repeatExpired": "The previous attempt's result is unknown and the adapter's deduplication window has expired. Running it again is a new command and may perform the action twice.",
       "result": "Result"
     }
   },

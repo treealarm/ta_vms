@@ -238,6 +238,7 @@ export default function DevicesAdminPanel(
   const detail = selection.kind === 'new'
     ? (
       <GenericDeviceForm
+        key={`new:${selection.descriptor.kind}:${selection.descriptor.integration}`}
         ref={detailRef}
         descriptor={selection.descriptor}
         onCreated={(created: DeviceDetailDto) => {
@@ -259,6 +260,7 @@ export default function DevicesAdminPanel(
         )
         : (
           <GenericDeviceForm
+            key={`device:${selectedDevice.id}`}
             ref={detailRef}
             descriptor={descriptorOf(selectedDevice)}
             deviceId={selectedDevice.id}

@@ -80,6 +80,7 @@ const requiredKeys = [
   'devices.commands.noNode',
   'devices.commands.none',
   'devices.commands.repeat',
+  'devices.commands.repeatExpired',
   'devices.commands.result',
   'integrations.health.title',
   'integrations.health.check',

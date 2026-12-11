@@ -208,8 +208,10 @@ web_srv → VmsMap → adapter; nothing about it is camera-specific.
   VmsMap refuses an empty one. The adapter deduplicates by `(device_id, request_id)` for at least
   five minutes and returns the stored result, so a retry after a timeout, a 503 or a lost response
   does not perform the action twice — this is a contract an adapter must implement before it
-  declares commands. The browser keeps the id across an unresolved attempt and starts a new one
-  after a definite result; a command the manifest does not call idempotent asks before a repeat.
+  declares commands. The browser keeps the id across an unresolved attempt only while that window
+  is open; once it has expired the adapter may have forgotten the attempt, so a repeat is a new
+  command with a new id and a non-idempotent command asks first. A definite result likewise starts
+  a new command.
 - **Timeouts** are 300 < 305 < 320: the descriptor allows at most 300 s (0 means the 10 s default),
   the Dapr call gets five more, and the web_srv → VmsMap deadline is 320 s, so a timeout arrives as
   a status rather than a cut connection.
