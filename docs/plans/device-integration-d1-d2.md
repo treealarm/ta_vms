@@ -998,25 +998,25 @@ dotnet/VmsTestSensor.Tests/
 - [x] Ветка.
 - [x] VmsMap миграция `0001_device_states_features.sql`, `DBDeviceNode.generation`,
       `DBDeviceFeature`, `DeviceFeatureStore`, `DeviceStateDictionary`; тесты Postgres.
-- [ ] `IDeviceCatalog`/`VmsCfgDeviceCatalog`; общий путь (`DeviceResyncService`,
+- [x] `IDeviceCatalog`/`VmsCfgDeviceCatalog`; общий путь (`DeviceResyncService`,
       `DeviceConfigSubscriber`, generic-переводчик) переводится на него. `ICameraCatalog`
       остаётся **камерным адаптером** над `IDeviceCatalog` для геометрии, presence, диаграмм,
       настроек и демо: его `CameraInfo` (потоки, ONVIF, geo) нужен этим компонентам, и замена
       его summary-каталогом молча изменила бы решения presence.
-- [ ] `DeviceConfigSubscriber` + `CameraStateSubscriber`; `DeviceResyncService` с версионным
+- [x] `DeviceConfigSubscriber` + `CameraStateSubscriber`; `DeviceResyncService` с версионным
       ключом и схлопыванием сигналов. Камерный `server-config-changed` **не удаляется**: его
       по-прежнему читают video_srv/VmsPtzTrackingSingleton/VmsAnalyticsSingleton/VmsUtils.
-- [ ] `DeviceSnapshotGate`, wire-поля (`generation`, `config_revision`, `features`,
+- [x] `DeviceSnapshotGate`, wire-поля (`generation`, `config_revision`, `features`,
       `parent_token`, `state`), курсор и сброс поколения. Поля добавляются в конец позиционных
       записей с значениями по умолчанию: существующие `DeviceEventTests`,
       `FirePanelReconcilerTests`, `FirePanelMirrorPostgresTests` компилируются без переписывания.
-- [ ] `GenericDeviceTranslator`, материализация состояний, features, fault, presence.
+- [x] `GenericDeviceTranslator`, материализация состояний, features, fault, presence.
 - [ ] SDK: `IntegrationDeviceSource`, `DeviceStatePublisher`, `FakeCfgService` с
       `ListDevices`/`GetDevice`/`ResolveIntegrationRoute`; `VmsTestSensor` читает конфигурацию,
       публикует снимки/события, alarm-состояние; тесты.
 - [ ] Доказательство `test_sensor` без кода VmsMap: создание → узел → часть → состояние →
       тревога → команда → удаление; bench.
-- [ ] `CameraDeviceTranslator`; `DeviceNodeService` без камерных методов; removal handlers;
+- [x] `CameraDeviceTranslator`; `DeviceNodeService` без камерных методов; removal handlers;
       presence source; `DeviceEventReconciler`-диспетчер, BACnet-ветка без изменений.
 - [ ] `VmsOnvif`: `generation`/`config_revision`/`features` в снимке; поведение ONVIF не
       меняется.
