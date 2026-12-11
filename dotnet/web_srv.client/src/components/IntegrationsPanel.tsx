@@ -6,9 +6,10 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import { useTranslation } from 'react-i18next'
-import { listIntegrations } from '../api/integrationsApi'
+import { listIntegrations, probeIntegrationHealth } from '../api/integrationsApi'
 import { errorText } from '../api/requestJson'
-import type { IntegrationDto, IntegrationKindDto } from '../dto/dtos'
+import type { IntegrationDto, IntegrationHealthDto, IntegrationKindDto } from '../dto/dtos'
+import { translateKey } from '../i18n/translateKey'
 import DetailToolbar from './settings/DetailToolbar'
 import MasterDetailLayout from './settings/MasterDetailLayout'
 import SettingsListItem from './settings/SettingsListItem'
@@ -21,6 +22,10 @@ export default function IntegrationsPanel() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [health, setHealth] = useState<IntegrationHealthDto | null>(null)
+  const [healthLoading, setHealthLoading] = useState(false)
+  const [healthError, setHealthError] = useState<string | null>(null)
+  const [healthReload, setHealthReload] = useState(0)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -40,6 +45,30 @@ export default function IntegrationsPanel() {
   useEffect(() => {
     void load()
   }, [load])
+
+  // The health aggregate is asked for the selected integration, on demand and on a manual
+  // refresh: it reaches every live instance, and the page must not do that for every row.
+  useEffect(() => {
+    if (!selectedId) {
+      setHealth(null)
+      setHealthError(null)
+      return
+    }
+
+    let cancelled = false
+    setHealthLoading(true)
+    setHealthError(null)
+    void probeIntegrationHealth(selectedId)
+      .then((next) => { if (!cancelled) setHealth(next) })
+      .catch((e) => {
+        if (cancelled) return
+        setHealth(null)
+        setHealthError(errorText(e))
+      })
+      .finally(() => { if (!cancelled) setHealthLoading(false) })
+
+    return () => { cancelled = true }
+  }, [selectedId, healthReload])
 
   const statusOf = (integration: IntegrationDto) => {
     if (integration.builtin) {
@@ -116,6 +145,28 @@ export default function IntegrationsPanel() {
                 label={t('integrations.lastSeen')}
                 value={selected.lastSeenAt ? new Date(selected.lastSeenAt).toLocaleString() : '—'}
               />
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ pt: 1 }}>
+                <Typography variant="subtitle2">{t('integrations.health.title')}</Typography>
+                <Tooltip title={t('integrations.health.check')}>
+                  <span>
+                    <IconButton
+                      size="small"
+                      aria-label={t('integrations.health.check')}
+                      onClick={() => setHealthReload((value) => value + 1)}
+                      disabled={healthLoading}
+                    >
+                      <RefreshIcon fontSize="small" />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+                {healthLoading && <CircularProgress size={16} />}
+              </Stack>
+              {healthError && (
+                <Alert severity="error" onClose={() => setHealthError(null)}>
+                  {healthError}
+                </Alert>
+              )}
+              {health && <HealthDetail health={health} />}
               <Typography variant="subtitle2" sx={{ pt: 1 }}>{t('integrations.kinds')}</Typography>
               {selected.kinds.map((kind) => <KindDetail key={kind.kind} kind={kind} />)}
             </Stack>
@@ -137,13 +188,66 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
   )
 }
 
+function HealthDetail({ health }: { health: IntegrationHealthDto }) {
+  const { t } = useTranslation()
+  const color: 'default' | 'success' | 'warning' | 'error' =
+    health.status === 'healthy'
+      ? 'success'
+      : health.status === 'degraded'
+        ? 'warning'
+        : health.status === 'builtin'
+          ? 'default'
+          : 'error'
+
+  return (
+    <Stack spacing={0.5}>
+      <Box>
+        <Chip
+          size="small"
+          color={color}
+          label={t(`integrations.health.${health.status}`, { defaultValue: health.status })}
+        />
+      </Box>
+      {health.status !== 'builtin' && (
+        <>
+          <Row label={t('integrations.health.probed')} value={String(health.probed)} />
+          <Row label={t('integrations.health.failed')} value={String(health.failed)} />
+          <Row label={t('integrations.health.activeDevices')} value={String(health.activeDevices)} />
+          <Row
+            label={t('integrations.health.checkedAt')}
+            value={health.checkedAt ? new Date(health.checkedAt).toLocaleString() : '—'}
+          />
+          {health.lastError && (
+            <Row label={t('integrations.health.lastError')} value={health.lastError} />
+          )}
+          {health.invalidConfigs.length > 0 && (
+            <Stack spacing={0.5}>
+              <Typography variant="body2" color="text.secondary">
+                {t('integrations.health.invalidConfigs')}
+              </Typography>
+              {health.invalidConfigs.map((config) => (
+                <Typography key={config.deviceId} variant="caption" component="div">
+                  {config.deviceId}:{' '}
+                  {config.errors.map((error) => `${error.field}: ${error.message}`).join('; ')}
+                </Typography>
+              ))}
+            </Stack>
+          )}
+        </>
+      )}
+    </Stack>
+  )
+}
+
 function KindDetail({ kind }: { kind: IntegrationKindDto }) {
   const { t } = useTranslation()
 
   return (
     <Accordion disableGutters>
       <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-        <Typography variant="body2" sx={{ fontWeight: 600, mr: 1 }}>{kind.titleKey}</Typography>
+        <Typography variant="body2" sx={{ fontWeight: 600, mr: 1 }}>
+          {translateKey(t, kind.titleKey, kind.kind)}
+        </Typography>
         <Typography variant="caption" color="text.secondary">{kind.kind}</Typography>
       </AccordionSummary>
       <AccordionDetails>
@@ -159,8 +263,12 @@ function KindDetail({ kind }: { kind: IntegrationKindDto }) {
             `${field.name}: ${field.type}${field.required ? ' *' : ''}`)} />
           <Section title={t('integrations.states')} items={kind.states.map((state) =>
             `${state.code} · ${state.class}`)} />
-          <Section title={t('integrations.commands')} items={kind.commands.map((command) =>
-            command.idempotent ? `${command.id} (idempotent)` : command.id)} />
+          <Section title={t('integrations.commands')} items={kind.commands.map((command) => {
+            const title = translateKey(t, command.titleKey, command.id)
+            return command.idempotent
+              ? `${title} · ${t('integrations.idempotent')}`
+              : title
+          })} />
           <Section title={t('integrations.capabilities')} items={kind.capabilities.map((capability) =>
             `${capability.id} v${capability.version}`)} />
           <Section title={t('integrations.extensions')} items={kind.extensions.map((extension) =>

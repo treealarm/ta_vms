@@ -486,7 +486,7 @@ wildcard-редирект и дефолт админки — на него; `cam
       рендерером), `commandRetry.ts` с правилом `request_id` и подтверждением для
       `idempotent: false`, busy/счётчик секунд, результат/ошибка, блокировка при
       `enabled = false` и без узла VmsMap; представление `command` в журнале; i18n.
-- [ ] **14. Frontend: health и переводы.** Секция Health в `IntegrationsPanel` (статус, counts,
+- [x] **14. Frontend: health и переводы.** Секция Health в `IntegrationsPanel` (статус, counts,
       `checkedAt`, ошибка), `builtin` без ошибки; `KindDetail` через `translateKey`; i18n.
 - [ ] **15. Финализация.** Тест ключей D4 и отсутствия сырых ключей, `docs/maps/control.md`
       (команды, право `control`, обязательная дедупликация адаптера, `idempotent`, журнал),
