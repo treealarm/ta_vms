@@ -36,8 +36,9 @@ service MapService {
   // Geometry of the nodes drawn on a canvas: a point, a polyline or a polygon, in the coordinates
   // of the nearest canvas ancestor.
   rpc UpdateFigures(Figures) returns (Figures);
-  // Removes the nodes and everything under them, with their states, alarms, events, tracks,
-  // rights, geometry and diagrams, in one transaction.
+  // Removes the nodes and everything under them, with their live states, open alarms, tracks,
+  // rights, geometry and diagrams, in one transaction. The journal and closed alarms outlive the
+  // nodes: history belongs to the object id, so a node recreated with the same id gets it back.
   rpc DeleteObjects(ObjectIds) returns (OperationStatus);
 
   // ── Maps & plans ── spaces, plans, placements, landmarks and calibrations. A space is a tree
@@ -1366,8 +1367,8 @@ message GetEventsByFilterRequest {
   string search = 13;
 }
 
-// The id of one journal row. NotFound means the event is gone — a camera deleted with its history
-// takes its events with it — and the router drops the notification.
+// The id of one journal row. NotFound means the event is gone — the journal survives the node it
+// names, so only an explicit history purge removes it — and the router drops the notification.
 message GetEventRequest {
   string id = 1;
 }

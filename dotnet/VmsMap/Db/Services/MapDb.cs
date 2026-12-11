@@ -775,12 +775,20 @@ namespace VmsMap.Db
       if (!guids.Any())
         return 0;
 
-      // The named nodes and everything under them. Their states, alarms, events, tracks, rights,
-      // geometry, values and diagrams follow through ON DELETE CASCADE in the schema; Square left
-      // all of those behind. The in-memory provider has no ExecuteDelete and no cascades, so the
-      // tests take the explicit path; production always takes the single statement.
+      // The named nodes and everything under them. Their states, open alarms, tracks, rights,
+      // geometry, values and diagrams follow through ON DELETE CASCADE in the schema. The journal
+      // and closed alarms have no foreign key since 0003: history belongs to the object id, so
+      // removing the node leaves it in place. An open alarm is current state and is deleted here —
+      // the partial unique index on open rows would otherwise keep a restored id from raising the
+      // same dedup_key again. Square left all of those behind. The in-memory provider has no
+      // ExecuteDelete and no cascades, so the tests take the explicit path; production always takes
+      // the single statements.
       if (!_db.Database.IsRelational())
       {
+        _db.Alarms.RemoveRange(await _db.Alarms
+          .Where(alarm => guids.Contains(alarm.object_id)
+                          && alarm.status != AlarmStatus.Closed)
+          .ToListAsync());
         var rows = await _db.Markers
           .Where(m => guids.Contains(m.id))
           .ToListAsync();
@@ -788,6 +796,11 @@ namespace VmsMap.Db
         await _db.SaveChangesAsync();
         return rows.Count;
       }
+
+      await _db.Alarms
+        .Where(alarm => guids.Contains(alarm.object_id)
+                        && alarm.status != AlarmStatus.Closed)
+        .ExecuteDeleteAsync();
 
       return await _db.Markers
         .Where(m => guids.Contains(m.id))

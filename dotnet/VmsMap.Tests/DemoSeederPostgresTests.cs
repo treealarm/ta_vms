@@ -142,7 +142,7 @@ public class DemoSeederPostgresTests
 
     var options = OptionsOf(dataSource);
     var db = new VmsMapDbContext(options);
-    await db.Database.ExecuteSqlRawAsync("TRUNCATE objects CASCADE;");
+    await db.Database.ExecuteSqlRawAsync("TRUNCATE events, alarms, objects CASCADE;");
 
     var map = new MapDb(db);
     var states = new StatesUpdateService(new StateService(db), map, db);

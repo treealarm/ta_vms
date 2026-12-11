@@ -93,7 +93,7 @@ public class SpatialPostgresTests
       .Options;
 
     var db = new VmsMapDbContext(options);
-    await db.Database.ExecuteSqlRawAsync("TRUNCATE objects CASCADE;");
+    await db.Database.ExecuteSqlRawAsync("TRUNCATE events, alarms, objects CASCADE;");
 
     var map = new MapDb(db);
     var stateService = new StateService(db);
@@ -538,7 +538,7 @@ public class SpatialPostgresTests
   // owns -- states, alarms, events, the registry row -- when the subtree goes. Only PostgreSQL can
   // show that, because the deleted node's whole subtree is removed by the database, not by EF.
   [Fact]
-  public async Task DeletingACameraTakesItsPartsTheirStatesEventsAndAlarms()
+  public async Task DeletingACameraTakesItsPartsAndLiveStateButKeepsTheJournal()
   {
     await using var test = await OpenAsync();
     if (test is null)
@@ -596,7 +596,10 @@ public class SpatialPostgresTests
     Assert.Empty(await test.Db.DeviceNodes.Where(n => n.source_id == cameraId).ToListAsync());
     Assert.Empty(await test.Db.ObjectStates.Where(s => nodes.Contains(s.id)).ToListAsync());
     Assert.Empty(await test.Db.AlarmStates.Where(s => nodes.Contains(s.id)).ToListAsync());
-    Assert.Empty(await test.Db.Events.Where(e => nodes.Contains(e.object_id)).ToListAsync());
+    // The journal outlives the nodes since 0003: recreating the same camera id joins it again.
+    Assert.Equal(
+      nodes.Length,
+      await test.Db.Events.CountAsync(e => nodes.Contains(e.object_id)));
   }
 
   // A picture with a device diagram under it is the ordinary state of a camera the demo installed.

@@ -64,9 +64,10 @@ internal static class MapPostgres
     {
       // The templates are a dictionary of their own, not children of `objects`: a name left from an
       // earlier run would collide with this test's canvas type. `device_info` is a device registry
-      // that no foreign key hangs off either, so it is emptied by name.
+      // that no foreign key hangs off, and the journal and alarms outlive their objects since 0003,
+      // so all three are emptied by name.
       await db.Database.ExecuteSqlRawAsync(
-        "TRUNCATE objects, diagram_types, device_info CASCADE;");
+        "TRUNCATE events, alarms, objects, diagram_types, device_info CASCADE;");
     }
 
     return new Connection(dataSource, db);

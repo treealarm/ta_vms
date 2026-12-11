@@ -212,7 +212,8 @@ Tombstone не вводится: сервер не может проверить
 `events`. Это осознанная отмена прежнего правила, а не утечка: «новое поколение того же узла
 сохраняет журнал» уже существует в `DeviceSnapshotGate`, и удаление теперь следует той же идее.
 Живые состояния (`object_states`, `alarm_states`) и открытые тревоги — не история, а текущая
-картина: `DeviceNodeService.RemoveDeviceAsync` удаляет открытые записи (`status <> 'closed'`)
+картина: `MapDb.RemoveAsync` (общий путь удаления, которым пользуется и
+`DeviceNodeService.RemoveDeviceAsync`) удаляет открытые записи (`status <> 'closed'`)
 явно, в той же транзакции, что и поддерево; `DeviceSnapshotGate.ClearGenerationAsync` при новом
 поколении тоже чистит только открытые. Иначе частичный уникальный индекс `ux_alarms_open_dedup`
 запретил бы новую тревогу после восстановления.
@@ -453,9 +454,9 @@ wildcard-редирект и дефолт админки — на него; `cam
 - [x] **6. VmsMap: `GetDeviceNodes` + REST.** proto, `MapServiceImpl.Devices.cs`,
       `POST /api/map/objects/device-nodes`, тесты с Postgres и правами (найден, не найден, невидим,
       пакет > страницы).
-- [ ] **7. VmsMap: удаление без потери истории.** Миграция `0003_events_outlive_objects.sql`
-      (FK у `events` и `alarms`), явное удаление открытых тревог в `RemoveDeviceAsync`, фильтр
-      `status <> 'closed'` в `ClearGenerationAsync`, `source_kind`/`source_id` в
+- [x] **7. VmsMap: удаление без потери истории.** Миграция `0003_events_outlive_objects.sql`
+      (FK у `events` и `alarms`), явное удаление открытых тревог в `MapDb.RemoveAsync` (общий путь
+      удаления), фильтр `status <> 'closed'` в `ClearGenerationAsync`, `source_kind`/`source_id` в
       `DeviceEventTranslator.Props`, комментарии `MapDb.RemoveAsync` и `GetEventRequest`;
       Postgres-тесты: после удаления узла событие, `event_props` и закрытая тревога живы, живые
       состояния и открытая тревога удалены, повторное создание узла с тем же id возвращает журнал

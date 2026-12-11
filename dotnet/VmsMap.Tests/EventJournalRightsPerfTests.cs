@@ -201,7 +201,7 @@ public class EventJournalRightsPerfTests
     var partBase = replicaBase + cameras;
 
     await db.Database.ExecuteSqlRawAsync(
-      "TRUNCATE events, objects CASCADE; DELETE FROM rights; DELETE FROM device_node; "
+      "TRUNCATE events, alarms, objects CASCADE; DELETE FROM rights; DELETE FROM device_node; "
       + "DELETE FROM camera_placement;");
 
     // Postgres has no uuid arithmetic, so a node id is built from its decimal number in SQL.
