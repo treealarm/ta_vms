@@ -151,8 +151,13 @@ public sealed class IntegrationRegistrationService(
     }
   }
 
+  // Unknown is what Dapr's service invocation answers when the target app id cannot be resolved
+  // or reached yet — an adapter that starts before VmsCfg must retry it, not stop.
   private static bool IsRetryable(StatusCode statusCode) =>
-    statusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.NotFound;
+    statusCode is StatusCode.Unavailable
+      or StatusCode.DeadlineExceeded
+      or StatusCode.NotFound
+      or StatusCode.Unknown;
 
   private void StopWithFailure()
   {
