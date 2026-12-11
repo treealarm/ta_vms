@@ -212,6 +212,34 @@ public class FirePanelTranslatorTests
     await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(older, At(1), true, Zone(Quiet)), default);
 
     Assert.Contains(FirePanelTranslator.FireAlarm, await States(s.Db, s.Zone));
+
+    // The state is not the whole story: the stale snapshot's NORM was not an observation either,
+    // so it must not have returned the alarm.
+    var alarm = await s.Db.Alarms.SingleAsync(a =>
+      a.object_id == s.Zone && a.source == AlarmSource.Fire);
+    Assert.Equal(AlarmStatus.Active, alarm.status);
+    Assert.True(alarm.condition_active);
+  }
+
+  [Fact]
+  public async Task AnOlderSnapshotCannotRaiseAnAlarmThePanelHasCleared()
+  {
+    var s = Create();
+    var first = Guid.NewGuid().ToString();
+    var newest = Guid.NewGuid().ToString();
+    var stale = Guid.NewGuid().ToString();
+
+    await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(first, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(newest, At(5), true, Zone(Quiet)), default);
+    // The panel cleared the fire at 5. An observation from 2 that still reports it arrives late:
+    // the generic pass drops it, and the fire reconciliation must not run on it either.
+    await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(stale, At(2), true, Zone(Alarm)), default);
+
+    var alarm = await s.Db.Alarms.SingleAsync(a =>
+      a.object_id == s.Zone && a.source == AlarmSource.Fire);
+    Assert.Equal(AlarmStatus.Returned, alarm.status);
+    Assert.False(alarm.condition_active);
+    Assert.DoesNotContain(FirePanelTranslator.FireAlarm, await States(s.Db, s.Zone));
   }
 
   [Fact]

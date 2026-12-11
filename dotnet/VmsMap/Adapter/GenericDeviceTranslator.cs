@@ -29,14 +29,19 @@ namespace VmsMap.Adapter
   {
     public const string EventName = "device_state";
 
-    public async Task ApplySnapshotAsync(
+    /// <summary>
+    /// Applies one observation of a device and answers whether it was applied. A snapshot the
+    /// cursor rejects — older than what the tree already holds — changes nothing and answers
+    /// false; a translator with semantics of its own on top of this one must not act on it.
+    /// </summary>
+    public async Task<bool> ApplySnapshotAsync(
       DeviceContext context, DeviceSnapshotMessage message, CancellationToken ct)
     {
       if (message.Parts is null)
       {
         logger.LogWarning(
           "Dropped a device-snapshot for {DeviceId} without a parts list", message.SourceId);
-        return;
+        return false;
       }
 
       var kind = context.Summary.Kind;
@@ -68,7 +73,7 @@ namespace VmsMap.Adapter
           logger.LogDebug(
             "Dropped a stale device-snapshot for {Kind}/{DeviceId} observed at {ObservedAt}",
             kind, id, message.ObservedAt);
-          return;
+          return false;
         }
       }
 
@@ -84,11 +89,33 @@ namespace VmsMap.Adapter
         ? await db.Database.BeginTransactionAsync(ct)
         : null;
 
+      // The check above ran before the tree was touched, which is what keeps a late snapshot from
+      // adding a part. This lock is what makes that check and the writes below one step: a
+      // concurrent snapshot or event of the same device waits here instead of advancing the cursor
+      // between the two.
+      await MapLocks.AcquireDeviceNodeAsync(db, kind, id, ct);
+
       var rows = await db.DeviceNodes
         .Where(node => node.source_kind == kind && node.source_id == id)
         .ToListAsync(ct);
       var canonicalRow = rows.FirstOrDefault(row =>
         string.Equals(row.part_kind, DeviceObjectId.DevicePart, StringComparison.Ordinal));
+
+      // The cursor is authoritative here, under the lock. The row may already be tracked by
+      // EnsureDeviceAsync from before the lock, so it is re-read rather than trusted.
+      if (canonicalRow is not null)
+      {
+        await db.Entry(canonicalRow).ReloadAsync(ct);
+        if (!DeviceCursor.Accept(
+              canonicalRow.last_epoch, canonicalRow.last_seq, canonicalRow.last_observed_at,
+              message.Epoch, seq: null, message.ObservedAt))
+        {
+          logger.LogDebug(
+            "Dropped a device-snapshot for {Kind}/{DeviceId} observed at {ObservedAt} that a newer one overtook",
+            kind, id, message.ObservedAt);
+          return false;
+        }
+      }
 
       if (!message.Reachable)
       {
@@ -107,7 +134,7 @@ namespace VmsMap.Adapter
         await db.SaveChangesAsync(ct);
         if (tx is not null)
           await tx.CommitAsync(ct);
-        return;
+        return true;
       }
 
       if (canonicalRow is not null)
@@ -200,13 +227,18 @@ namespace VmsMap.Adapter
       await db.SaveChangesAsync(ct);
       if (tx is not null)
         await tx.CommitAsync(ct);
+      return true;
     }
 
-    public async Task ApplyEventAsync(
+    /// <summary>
+    /// Applies one device event and answers whether it was applied. An out-of-order event changes
+    /// nothing and answers false.
+    /// </summary>
+    public async Task<bool> ApplyEventAsync(
       DeviceContext context, DeviceEventMessage message, CancellationToken ct)
     {
       if (string.IsNullOrWhiteSpace(message.PartKind) || string.IsNullOrWhiteSpace(message.Token))
-        return;
+        return false;
 
       var kind = context.Summary.Kind;
       var id = context.Summary.Id;
@@ -215,12 +247,12 @@ namespace VmsMap.Adapter
       var objectId = await nodes.EnsureDeviceAsync(
         spec, [new DevicePartSpec(message.PartKind!, message.Token!)], null, ct);
       if (objectId is null)
-        return;
+        return false;
 
       var partId = DeviceObjectId.For(kind, id, message.PartKind!, message.Token!);
       var partGuid = Utils.ConvertObjectIdToGuid(partId);
       if (partGuid is null)
-        return;
+        return false;
 
       var ownsTransaction = db.Database.IsRelational()
         && db.Database.CurrentTransaction is null;
@@ -228,12 +260,17 @@ namespace VmsMap.Adapter
         ? await db.Database.BeginTransactionAsync(ct)
         : null;
 
+      // The same key a snapshot takes: the event's cursor and the row it writes must not be
+      // overtaken by a snapshot of the same device, and the two must not take their locks in
+      // opposite orders.
+      await MapLocks.AcquireDeviceNodeAsync(db, kind, id, ct);
+
       var row = await LockNodeAsync(partGuid.Value, ct);
       if (row is null)
       {
         logger.LogWarning(
           "device-event for {Kind}/{DeviceId} has no device_node row — dropped", kind, id);
-        return;
+        return false;
       }
 
       if (!DeviceCursor.Accept(
@@ -245,7 +282,7 @@ namespace VmsMap.Adapter
           kind, id, message.Token, message.Seq);
         if (tx is not null)
           await tx.CommitAsync(ct);
-        return;
+        return false;
       }
 
       row.reachable = true;
@@ -271,6 +308,7 @@ namespace VmsMap.Adapter
       await db.SaveChangesAsync(ct);
       if (tx is not null)
         await tx.CommitAsync(ct);
+      return true;
     }
 
     private async Task ApplyStateAsync(

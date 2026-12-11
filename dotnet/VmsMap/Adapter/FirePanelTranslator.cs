@@ -64,7 +64,12 @@ namespace VmsMap.Adapter
     public async Task ApplySnapshotAsync(
       DeviceContext context, DeviceSnapshotMessage message, CancellationToken ct)
     {
-      await generic.ApplySnapshotAsync(context, message, ct);
+      // A snapshot the generic pass rejected — stale, or without a parts list — is no observation
+      // of the panel: reconciling its zones would let an overtaken FIRE_ALARM resurrect an alarm
+      // the panel has already cleared.
+      if (!await generic.ApplySnapshotAsync(context, message, ct))
+        return;
+
       if (!message.Reachable)
         return;
 
@@ -114,7 +119,9 @@ namespace VmsMap.Adapter
     public async Task ApplyEventAsync(
       DeviceContext context, DeviceEventMessage message, CancellationToken ct)
     {
-      await generic.ApplyEventAsync(context, message, ct);
+      // An out-of-order event the generic pass dropped is not an observation either.
+      if (!await generic.ApplyEventAsync(context, message, ct))
+        return;
 
       if (!string.Equals(message.PartKind, DeviceObjectId.ZonePart, StringComparison.Ordinal)
           || string.IsNullOrWhiteSpace(message.Token)

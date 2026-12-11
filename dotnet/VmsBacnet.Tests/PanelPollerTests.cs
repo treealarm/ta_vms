@@ -16,9 +16,32 @@ public class PanelPollerTests
     [new ZoneReading(ZoneToken, ZoneName, FireStates.FireAlarm, Present: true)]);
 
   private static PanelPoller Poller(
-    PanelCatalog catalog, FakePanelClient client, CapturingPublisher publisher) =>
+    PanelCatalog catalog, FakePanelClient client, IDeviceStatePublisher publisher) =>
     new(catalog, client, publisher, TimeSpan.FromMilliseconds(10),
       NullLogger<PanelPoller>.Instance);
+
+  /// <summary>A publisher whose broker can be away: it records what it delivered and what it lost.</summary>
+  private sealed class FlakyPublisher : IDeviceStatePublisher
+  {
+    public List<DeviceSnapshotReport> Snapshots { get; } = [];
+    public int FailedAttempts { get; private set; }
+    public bool Fail { get; set; }
+
+    public Task PublishSnapshotAsync(DeviceSnapshotReport snapshot, CancellationToken ct)
+    {
+      if (Fail)
+      {
+        FailedAttempts++;
+        throw new IOException("the broker is away");
+      }
+
+      Snapshots.Add(snapshot);
+      return Task.CompletedTask;
+    }
+
+    public Task PublishEventAsync(DeviceEventReport evt, CancellationToken ct) =>
+      Task.CompletedTask;
+  }
 
   [Fact]
   public async Task ACompleteSweepPublishesThePanelAndItsZones()
@@ -144,5 +167,79 @@ public class PanelPollerTests
     await poller.SweepAsync(secondPanel, default);
     Assert.Equal(2, publisher.Snapshots.Count);
     Assert.False(publisher.Snapshots[1].Reachable);
+  }
+
+  [Fact]
+  public async Task AFailedDeliveryDoesNotMarkThePanelUnreachable()
+  {
+    var catalog = PanelFixtures.Catalog();
+    var device = PanelFixtures.Device();
+    catalog.Apply([device]);
+    var panel = PanelFixtures.Panel(device);
+
+    var publisher = new FlakyPublisher { Fail = true };
+    var client = new FakePanelClient { Read = _ => Task.FromResult<PanelReading?>(Reading()) };
+    var poller = Poller(catalog, client, publisher);
+
+    for (var attempt = 1; attempt <= PanelPoller.FailureThreshold + 1; attempt++)
+      await poller.SweepAsync(panel, default);
+
+    // The panel answered every time; only the broker was away.
+    Assert.Empty(publisher.Snapshots);
+    Assert.Equal(PanelPoller.FailureThreshold + 1, publisher.FailedAttempts);
+    Assert.Null(poller.LastError);
+  }
+
+  [Fact]
+  public async Task AnUndeliveredOutageIsRetriedUntilItLands()
+  {
+    var catalog = PanelFixtures.Catalog();
+    var device = PanelFixtures.Device();
+    catalog.Apply([device]);
+    var panel = PanelFixtures.Panel(device);
+
+    var publisher = new FlakyPublisher { Fail = true };
+    var client = new FakePanelClient { Read = _ => throw new IOException("no answer") };
+    var poller = Poller(catalog, client, publisher);
+
+    for (var attempt = 1; attempt <= PanelPoller.FailureThreshold; attempt++)
+      await poller.SweepAsync(panel, default);
+
+    // The third failed read is the transition; its delivery was lost, which is not a fourth
+    // panel failure and must not throw out of the sweep.
+    Assert.Empty(publisher.Snapshots);
+    Assert.Equal(1, publisher.FailedAttempts);
+    Assert.NotNull(poller.LastError);
+
+    publisher.Fail = false;
+    await poller.SweepAsync(panel, default);
+
+    var snapshot = Assert.Single(publisher.Snapshots);
+    Assert.False(snapshot.Reachable);
+
+    // Delivered once, and then the failures say nothing new until a read succeeds.
+    await poller.SweepAsync(panel, default);
+    Assert.Single(publisher.Snapshots);
+  }
+
+  [Fact]
+  public async Task AnErrorIsForgottenWhenThePanelIsRemoved()
+  {
+    var catalog = PanelFixtures.Catalog();
+    var device = PanelFixtures.Device();
+    catalog.Apply([device]);
+    var panel = PanelFixtures.Panel(device);
+
+    var publisher = new CapturingPublisher();
+    var client = new FakePanelClient { Read = _ => throw new IOException("no answer") };
+    var poller = Poller(catalog, client, publisher);
+
+    await poller.SweepAsync(panel, default);
+    Assert.NotNull(poller.LastError);
+
+    catalog.Apply([]);
+    await poller.SweepAllAsync(default);
+
+    Assert.Null(poller.LastError);
   }
 }

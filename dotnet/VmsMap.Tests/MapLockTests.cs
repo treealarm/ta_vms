@@ -45,19 +45,20 @@ public class MapLockTests
     Assert.Empty(offenders);
   }
 
-  // The total order is camera-state → camera-placement → alarm → device-diagram → hierarchy.
-  // A file's first occurrence of each name says nothing about the next method: a correct sequence
-  // near the top and a reversed one further down would pass. So each method body is checked on
-  // its own — the acquisitions in it must read in the one order. `AcquireAllAsync` is the
-  // camera-state and alarm pair, in that order.
+  // The total order is device-node → camera-state → camera-placement → alarm → device-diagram →
+  // hierarchy. A file's first occurrence of each name says nothing about the next method: a
+  // correct sequence near the top and a reversed one further down would pass. So each method body
+  // is checked on its own — the acquisitions in it must read in the one order. `AcquireAllAsync`
+  // is the camera-state and alarm pair, in that order.
   private static readonly (string Name, int[] Ranks)[] Acquisitions =
   [
-    ("AcquireCameraStateAsync", [0]),
-    ("AcquireCameraPlacementAsync", [1]),
-    ("AcquireAlarmAsync", [2]),
-    ("AcquireDeviceDiagramAsync", [3]),
-    ("AcquireHierarchyAsync", [4]),
-    ("AcquireAllAsync", [0, 2]),
+    ("AcquireDeviceNodeAsync", [0]),
+    ("AcquireCameraStateAsync", [1]),
+    ("AcquireCameraPlacementAsync", [2]),
+    ("AcquireAlarmAsync", [3]),
+    ("AcquireDeviceDiagramAsync", [4]),
+    ("AcquireHierarchyAsync", [5]),
+    ("AcquireAllAsync", [1, 3]),
   ];
 
   [Fact]
@@ -109,10 +110,11 @@ public class MapLockTests
 
   private static string NameOf(int rank) => rank switch
   {
-    0 => "camera-state",
-    1 => "camera-placement",
-    2 => "alarm",
-    3 => "device-diagram",
+    0 => "device-node",
+    1 => "camera-state",
+    2 => "camera-placement",
+    3 => "alarm",
+    4 => "device-diagram",
     _ => "hierarchy",
   };
 

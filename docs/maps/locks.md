@@ -13,7 +13,8 @@ at; a change that writes `ta_map` without landing here is incomplete.
 All keys are taken in one total order:
 
 ```
-camera-state → camera-placement:{cameraId} → alarm → device-diagram:{sourceKind}:{sourceId} → hierarchy
+device-node:{sourceKind}:{sourceId} → camera-state → camera-placement:{cameraId} → alarm →
+device-diagram:{sourceKind}:{sourceId} → hierarchy
 ```
 
 The order is a correctness rule, not a convention. Advisory locks on different keys do not
@@ -26,6 +27,7 @@ its first map write.
 
 | Lock | Scope | Invariant it protects | Owner | Guarded by |
 |---|---|---|---|---|
+| `ta_map_device_node:{sourceKind}:{sourceId}` | one device | The cursor a snapshot or event is compared against and the rows it writes are one step: two messages of one device cannot overtake each other, so the older observation never lands last. | `GenericDeviceTranslator` (snapshot and event) | `DeviceSnapshotRacePostgresTests.AnOlderSnapshotWaitsForTheDeviceLockAndIsDropped` |
 | `ta_map_camera_state` | whole deployment | An object's state set is read and replaced as one value; a state transition plus its counters are ordered; a node with `owner_id` is not created while the removal of that owner is reading what it owns. | `ObjectStateWriter.MutateAsync`; `AlarmStore.BeginAsync` takes it for a transition; `SpatialDb.UpsertPlacementAsync` for the picture it creates | `MapLockTests`; `PostgresTests.AnAlarmOnALeafReachesTheRootAndClearsAgain`; `PlacementRacePostgresTests.APictureCreatedWhileItsOwnerIsRemovedWaitsForTheCameraStateLock` |
 | `ta_map_camera_placement:{cameraId}` | one camera | One picture of a camera per canvas (the canvas is derived, so the schema cannot say it); the reference picture and its bearing change together; a device-reported move writes the picture that is the reference at the time. | `SpatialDb.UpsertPlacementAsync` (after `camera-state`), `RemovePlacementAsync`, `MoveReferencePointAsync` | `MapConcurrencyPostgresTests.TwoPlacementsOnOneCanvasLeaveOnePicture`; `PlacementRacePostgresTests.ADeviceReportedMoveWaitsForThePlacementsOwnLock` |
 | `ta_map_alarm` | whole deployment | Recomputing `alarm_states` over the ancestors' closure is not interleaved with a state write or a tree write. | `StatesUpdateService` (the aggregation) | `AlarmStorePostgresTests.TwoReplicasRaisingTheSameConditionMakeOneRow`; `PostgresTests.RepeatingTheSameStateKeepsTheCounters` |
@@ -35,7 +37,10 @@ its first map write.
 
 Why each edge exists:
 
-- **`camera-state` first.** A transition changes the state set and then the alarm counters; taking
+- **`device-node` first.** A device's rows are read — for the cursor the message is compared
+  against — before the states it changes are written; both message paths take this key before
+  `camera-state`, so a snapshot and an event of one device share one prefix.
+- **`camera-state` next.** A transition changes the state set and then the alarm counters; taking
   the state key before the alarm key keeps that prefix identical in `ObjectStateWriter` and
   `AlarmStore`.
 - **`camera-placement` before `alarm`.** Removing a picture deletes a node and recomputes the alarms
@@ -109,7 +114,7 @@ taken inside one.
 | Events, values, tracks and files (`UpdateEvents`, `UpdateValues`, `DeleteValues`, `UpdateTracks`, `PutFile`) | The rows' tables | `events`, `db_values`, `track_points`, `files` | Append-only or ownership by an existing object; nothing is recomputed. | PKs; FKs cascade to `objects` | None | Per call | — |
 | Demo install and removal → `DemoSeeder` | Everything above | Everything above | The demo world is installed once for the deployment and is internally consistent. | `demo_config` row; the world's own FKs | `DemoInstallKey` → `camera-state` → `alarm` → `hierarchy`/`device-diagram` | Own transaction; locks before the first map write | `MapLockTests.TheDemoSeederTakesTheMapLocksBeforeItWrites`; `DemoSeederPostgresTests.AFailedInstallWritesNoFlag` |
 | Background: presence sweep and subscriber → `CameraStateWriter` → `ObjectStateWriter` | States and placements | `object_states`, `object_state_values`, `alarm_states` | The state set is read-modify-written; a newer decision is not overwritten by a stale sweep. | PK; values cascade | `camera-state` → `alarm` | Own transaction per change | `CameraPresenceSweepTests.ASweepDoesNotOverwriteANewerDecision`; `CameraStateRacePostgresTests.TwoWritersOfOneObjectKeepBothStates` |
-| Background: device events and snapshots → `DeviceEventWriter`, `DeviceEventReconciler`, `AlarmStore` | `device_node`, states, alarms | `device_node`, states, `alarms`, `alarm_states`, `events` | The highest `(epoch, seq)` wins; a fault is not a condition alarm. | Cursor columns on `device_node`; a live event takes the part's row `FOR UPDATE`, the snapshot transaction writes its own rows | `camera-state` → `alarm` for states and alarms; none for the snapshot rows | Snapshot transaction first, state and alarm writes after it | `DeviceEventTests.AnOlderSequenceNumberIsDropped`; `…AFaultDoesNotLightTheNodeOrItsParents` |
+| Background: device events and snapshots → `DeviceEventWriter`, `DeviceEventReconciler`, `AlarmStore` | `device_node`, states, alarms | `device_node`, states, `alarms`, `alarm_states`, `events` | The highest `(epoch, seq)` wins; a fault is not a condition alarm; an observation the cursor rejects changes nothing. | Cursor columns on `device_node`; a live event takes the part's row `FOR UPDATE` | `device-node` → `camera-state` → `alarm`; one transaction covers the cursor check, the rows, the states and the alarm aggregation | `DeviceEventTests.AnOlderSequenceNumberIsDropped`; `…AFaultDoesNotLightTheNodeOrItsParents`; `DeviceSnapshotRacePostgresTests.AnOlderSnapshotWaitsForTheDeviceLockAndIsDropped` |
 | Background: event router and track recording | `events`, `track_points` | `events`, `track_points` | Append-only. | PKs; FK cascade to `objects` | None | Per batch | — |
 
 ## How the matrix is kept
