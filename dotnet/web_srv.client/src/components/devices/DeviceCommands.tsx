@@ -82,26 +82,28 @@ export default function DeviceCommands({ deviceId, enabled, descriptor, nodeId }
       return
     }
 
+    const params = fieldsToConfig(command.params, current)
     const stored = loadCommandRecord(deviceId, command.id)
-    const expired = isDeduplicationWindowExpired(stored?.attempt ?? null)
+    const previous = stored?.attempt ?? null
     const previousOutcome = stored?.outcome ?? null
-    if (requiresRepeatConfirmation(command.idempotent, previousOutcome, expired)) {
+    const attempt = nextAttempt(
+      previous, command.id, params, previousOutcome, crypto.randomUUID(),
+    )
+
+    if (requiresRepeatConfirmation(command.idempotent, previous, attempt)) {
+      const message = previous !== null && isUnresolved(previousOutcome)
+        ? isDeduplicationWindowExpired(previous)
+          ? t('devices.commands.repeatExpired')
+          : t('devices.commands.repeatChanged')
+        : t('devices.commands.repeat')
       const confirmed = await confirm({
         title: translateKey(t, command.titleKey, command.id),
-        message: expired && isUnresolved(previousOutcome)
-          ? t('devices.commands.repeatExpired')
-          : t('devices.commands.repeat'),
+        message,
         danger: true,
       })
       if (!confirmed) return
     }
 
-    const params = fieldsToConfig(command.params, current)
-    const latest = loadCommandRecord(deviceId, command.id)
-    const attempt = nextAttempt(
-      latest?.attempt ?? null, command.id, params, latest?.outcome ?? null,
-      crypto.randomUUID(),
-    )
     saveCommandRecord(deviceId, command.id, { attempt, outcome: null })
 
     setRunning(command.id)

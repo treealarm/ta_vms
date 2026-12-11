@@ -105,30 +105,50 @@ describe('isUnresolved', () => {
 })
 
 describe('requiresRepeatConfirmation', () => {
-  const expired = true
-  const insideWindow = false
+  const insideWindow = sentAt
+  const afterWindow = sentAt + DeduplicationWindowMs
 
-  it('asks before repeating a non-idempotent command that already ran', () => {
-    expect(requiresRepeatConfirmation(false, 'accepted', insideWindow)).toBe(true)
-    expect(requiresRepeatConfirmation(false, 'rejected', insideWindow)).toBe(true)
+  it('does not ask for a first attempt', () => {
+    const next = nextAttempt(null, commandId, params, null, freshId, insideWindow)
+
+    expect(requiresRepeatConfirmation(false, null, next)).toBe(false)
   })
 
-  it('does not ask while the previous attempt can still be deduplicated', () => {
-    expect(requiresRepeatConfirmation(false, 'timeout', insideWindow)).toBe(false)
-    expect(requiresRepeatConfirmation(false, 'transport', insideWindow)).toBe(false)
-    expect(requiresRepeatConfirmation(false, 'error', insideWindow)).toBe(false)
-    expect(requiresRepeatConfirmation(false, null, insideWindow)).toBe(false)
+  it('does not ask when the same request is retried inside the window', () => {
+    const previous = firstAttempt()
+    const next = nextAttempt(previous, commandId, params, 'error', freshId, insideWindow)
+
+    expect(requiresRepeatConfirmation(false, previous, next)).toBe(false)
   })
 
-  it('asks once the window has expired: the repeat is a new command', () => {
-    expect(requiresRepeatConfirmation(false, 'timeout', expired)).toBe(true)
-    expect(requiresRepeatConfirmation(false, 'transport', expired)).toBe(true)
-    expect(requiresRepeatConfirmation(false, 'error', expired)).toBe(true)
+  it('asks when a definite result starts a new request', () => {
+    const previous = firstAttempt()
+
+    for (const outcome of ['accepted', 'rejected'] as const) {
+      const next = nextAttempt(previous, commandId, params, outcome, freshId, insideWindow)
+      expect(requiresRepeatConfirmation(false, previous, next)).toBe(true)
+    }
+  })
+
+  it('asks when changed parameters start a new request after an unresolved attempt', () => {
+    const previous = firstAttempt()
+    const next = nextAttempt(previous, commandId, { value: 900 }, 'error', freshId, insideWindow)
+
+    expect(next.requestId).toBe(freshId)
+    expect(requiresRepeatConfirmation(false, previous, next)).toBe(true)
+  })
+
+  it('asks when the window expired and the repeat starts a new request', () => {
+    const previous = firstAttempt()
+    const next = nextAttempt(previous, commandId, params, 'timeout', freshId, afterWindow)
+
+    expect(requiresRepeatConfirmation(false, previous, next)).toBe(true)
   })
 
   it('never asks for an idempotent command', () => {
-    expect(requiresRepeatConfirmation(true, 'accepted', insideWindow)).toBe(false)
-    expect(requiresRepeatConfirmation(true, 'rejected', expired)).toBe(false)
-    expect(requiresRepeatConfirmation(true, 'timeout', expired)).toBe(false)
+    const previous = firstAttempt()
+    const next = nextAttempt(previous, commandId, { value: 900 }, 'accepted', freshId, insideWindow)
+
+    expect(requiresRepeatConfirmation(true, previous, next)).toBe(false)
   })
 })

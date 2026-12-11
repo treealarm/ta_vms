@@ -2112,6 +2112,7 @@
       "noNode": "Die Karte hat den Knoten dieses Geräts noch nicht; Befehle sind nicht verfügbar.",
       "none": "Diese Art deklariert keine Befehle.",
       "repeat": "Der Befehl ist nicht idempotent: Erneutes Ausführen wiederholt die Aktion.",
+      "repeatChanged": "Das Ergebnis des vorherigen Versuchs ist unbekannt und die Parameter haben sich geändert. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
       "repeatExpired": "Das Ergebnis des vorherigen Versuchs ist unbekannt und das Deduplizierungsfenster des Adapters ist abgelaufen. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
       "result": "Ergebnis"
     }

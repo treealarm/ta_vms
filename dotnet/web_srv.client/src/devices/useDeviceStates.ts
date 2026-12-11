@@ -62,7 +62,15 @@ export function useDeviceStates(devices: readonly DeviceDto[]) {
     return () => { cancelled = true }
   }, [entries])
 
-  const idsKey = useMemo(() => Object.values(nodes).join('|'), [nodes])
+  // The states and the live scope follow the devices on screen, not every node ever resolved:
+  // filtering the list must not keep the old devices in the subscription.
+  const idsKey = useMemo(
+    () => entries
+      .map((entry) => nodes[entry.key])
+      .filter((id): id is string => !!id)
+      .join('|'),
+    [entries, nodes],
+  )
 
   useEffect(() => {
     if (!idsKey) return
