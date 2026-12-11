@@ -93,9 +93,10 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   with `cleared_at` and is **never closed automatically**: the panel's latch and its
   `LifeSafetyOperation` reset are the panel's, and an operator closes the row. The panel's own
   fault is `source='fire'` and does not replace the map's `source='fault'` for a part that stopped
-  reporting; the two can be open on one node. Loss of the connection is `FIRE_PANEL_OFFLINE` on the
+  reporting; the two can be open on one node. Loss of the connection is the common `OFFLINE` on the
   panel (`alarm=false`, never a fault and never a closure) — returning does not clear a fire the
-  panel still reports.
+  panel still reports. A zone state transition is journaled as `device_state` on the zone; the
+  panel's connection transition is a state on its root node, not a separate `connection` event.
 - **`ALARM` is the condition; acknowledgement is the operator's mark.** A live condition on an
   armed node may be acknowledged, but only with a comment; the ack never removes `ALARM`, and
   closing is what does. The row carries why the action is unavailable (`ack_blocked_reason`) so
