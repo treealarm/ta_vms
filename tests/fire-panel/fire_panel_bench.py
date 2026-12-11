@@ -125,9 +125,15 @@ class Bench:
         return None
 
     def _marker_for(self, name, device_id):
-        """The node of this device, by id — not merely the first marker with that name."""
+        """The node of this device — not a marker left by the pre-D3 bacnet slice.
+
+        The source kind is part of the check: the old slice's UUIDv5 id is the same device id, so
+        an id match alone could resolve the stale node.
+        """
         for marker in self.vms.search(name, limit=50):
-            if marker.get("name") == name and marker.get("deviceId") == device_id:
+            if marker.get("name") == name \
+                    and marker.get("deviceId") == device_id \
+                    and marker.get("sourceKind") == panel.KIND:
                 return marker
         return None
 
