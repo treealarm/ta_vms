@@ -23,6 +23,7 @@ public class DeviceApiTests
   private const string Kind = "fire_panel";
   private const string Integration = "bacnet";
   private const string DeviceName = "fire panel";
+  private const string AppIdProperty = "appId";
 
   private static DevicesController Controller() => new(
     new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker("vmscfg")));
@@ -65,8 +66,26 @@ public class DeviceApiTests
     var keys = json.EnumerateObject().Select(property => property.Name).ToArray();
     Assert.Contains("configRevision", keys);
     Assert.Contains("config", keys);
-    Assert.DoesNotContain("appId", keys);
+    Assert.DoesNotContain(AppIdProperty, keys);
     Assert.DoesNotContain("instanceAppId", keys);
+  }
+
+  [Fact]
+  public void TheInstanceListCarriesAppIdForTheAssignmentChoice()
+  {
+    var json = JsonSerializer.SerializeToElement(new IntegrationInstanceDto
+    {
+      AppId = "vmstestsensor-a",
+      Version = "1.0.0",
+      LastSeenAt = DateTime.UtcNow,
+      Available = true,
+    }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    var keys = json.EnumerateObject().Select(property => property.Name).ToArray();
+    Assert.Contains(AppIdProperty, keys);
+    Assert.Contains("version", keys);
+    Assert.Contains("lastSeenAt", keys);
+    Assert.Contains("available", keys);
   }
 
   [Fact]

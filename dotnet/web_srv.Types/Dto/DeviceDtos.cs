@@ -36,6 +36,9 @@ namespace web_srv.Types.Dto
     public string Integration { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public JsonObject? Config { get; init; }
+    // The instance to assign when the integration has more than one; empty lets VmsCfg choose.
+    // The browser gets the list from /api/integrations/{id}/instances, and VmsCfg re-validates it.
+    public string? InstanceAppId { get; init; }
   }
 
   // A partial update: the fields present are merged into the stored configuration, the rest stay

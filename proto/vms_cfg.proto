@@ -1401,7 +1401,8 @@ message CreateDeviceRequest {
     CameraSetup camera = 6;
     GenericConfig generic = 7;
   }
-  // Internal assignment to an integration instance. Never filled by web_srv from browser input.
+  // Assignment to an integration instance. web_srv fills it only from the create form's choice
+  // among the registered instances (ListIntegrationInstances); VmsCfg validates the value.
   optional string instance_app_id = 8;
 }
 

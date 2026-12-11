@@ -15,6 +15,17 @@ namespace web_srv.Types.Dto
     public IntegrationKindDto[] Kinds { get; init; } = [];
   }
 
+  // The create form's assignment choice. This is the only DTO that carries app_id: an
+  // administrator choosing an instance has to see it, and VmsCfg re-validates the choice. A device
+  // and the integrations list still do not expose it.
+  public record IntegrationInstanceDto
+  {
+    public string AppId { get; init; } = string.Empty;
+    public string Version { get; init; } = string.Empty;
+    public DateTime? LastSeenAt { get; init; }
+    public bool Available { get; init; }
+  }
+
   public record IntegrationKindDto
   {
     required public string Kind { get; init; }

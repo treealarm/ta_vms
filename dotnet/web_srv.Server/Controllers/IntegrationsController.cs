@@ -24,6 +24,24 @@ public class IntegrationsController(CfgService.CfgServiceClient cfg) : Controlle
     return Ok(response.Integrations.Select(ToDto).ToArray());
   }
 
+  // The create form's assignment choice. The only endpoint that exposes app_id, and only to an
+  // administrator; VmsCfg re-validates the chosen value when the device is created.
+  [HttpGet("{id}/instances")]
+  public async Task<IActionResult> Instances(string id, CancellationToken ct)
+  {
+    var response = await cfg.ListIntegrationInstancesAsync(
+      new ListIntegrationInstancesRequest { IntegrationId = id }, Options(ct));
+    return Ok(response.Instances.Select(ToInstanceDto).ToArray());
+  }
+
+  private static IntegrationInstanceDto ToInstanceDto(IntegrationInstance instance) => new()
+  {
+    AppId = instance.AppId,
+    Version = instance.Version,
+    LastSeenAt = instance.LastSeenAt?.ToDateTime(),
+    Available = instance.Available,
+  };
+
   private static IntegrationDto ToDto(IntegrationSummary summary) => new()
   {
     Id = summary.IntegrationId,

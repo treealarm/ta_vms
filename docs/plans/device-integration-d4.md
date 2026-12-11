@@ -438,7 +438,7 @@ wildcard-редирект и дефолт админки — на него; `cam
       `IntegrationRegistry.ListIntegrationInstancesAsync`, декларативный `builtin` в манифесте
       вместо «нет экземпляров», Postgres-тесты (все экземпляры, stale, неизвестная интеграция,
       интеграция без экземпляров не builtin).
-- [ ] **3. web_srv: экземпляры и назначение при создании.** `IntegrationInstanceDto`,
+- [x] **3. web_srv: экземпляры и назначение при создании.** `IntegrationInstanceDto`,
       `GET /api/integrations/{id}/instances`, `DeviceCreateRequest.InstanceAppId` → proto,
       комментарии, тест DTO/сериализации.
 - [ ] **4. Восстановление по id.** `CreateDeviceRequest.restore_device_id`, правила
