@@ -56,7 +56,7 @@ public class SpaceArmingTests
   private sealed record Fixture(
     VmsMapDbContext Db,
     MapDb Map,
-    DeviceNodeService Nodes,
+    CameraNodeService Nodes,
     NodeArmingService Arming,
     TestWiring.TestCfgArmingWriter Cfg,
     TestCameraState CameraState,

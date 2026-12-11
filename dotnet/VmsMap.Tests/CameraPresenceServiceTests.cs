@@ -53,7 +53,7 @@ public sealed class CameraPresenceServiceTests
 
   private sealed record Fixture(
     VmsMapDbContext Db,
-    DeviceNodeService Nodes,
+    CameraNodeService Nodes,
     CameraStateWriter Writer,
     FakeVideo Video,
     FakeProbe Probe,

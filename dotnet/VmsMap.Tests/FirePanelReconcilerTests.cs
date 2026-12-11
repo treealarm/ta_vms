@@ -45,15 +45,23 @@ public class FirePanelReconcilerTests
     var nodes = TestWiring.DeviceNodes(db, map, updates);
 
     var alarms = TestWiring.Alarms(db, map, states);
+    var stateWriter = new ObjectStateWriter(db, stateService, states);
+    var eventsWriter = new EventsWriter(db, new EventsService(db, map));
+    var faults = new DeviceFaultService(db, alarms);
+    var sensorAlarms = TestWiring.SensorAlarms(db, states, map);
+    var features = new DeviceFeatureStore(db);
+    var cameraTranslator = new CameraDeviceTranslator(
+      db, nodes, stateWriter, eventsWriter, new DeviceEventTranslator(),
+      new DeviceEventWriter(
+        db, stateWriter, eventsWriter, new DeviceEventTranslator(), sensorAlarms,
+        NullLogger<DeviceEventWriter>.Instance),
+      sensorAlarms, faults, features);
+    var genericTranslator = new GenericDeviceTranslator(
+      db, nodes.Devices, stateWriter, eventsWriter, faults, features,
+      new DeviceStateDictionary(db), NullLogger<GenericDeviceTranslator>.Instance);
     var reconciler = new DeviceEventReconciler(
-      db, nodes,
-      new ObjectStateWriter(db, stateService, states),
-      new EventsWriter(db, new EventsService(db, map)),
-      new DeviceEventTranslator(),
-      TestWiring.SensorAlarms(db, states, map),
-      new DeviceFaultService(db, alarms),
-      new FireStateTranslator(),
-      new FireAlarmService(db, alarms),
+      db, nodes.Devices, stateWriter, eventsWriter, cameraTranslator, genericTranslator, faults,
+      new FireStateTranslator(), new FireAlarmService(db, alarms),
       NullLogger<DeviceEventReconciler>.Instance);
 
     return new Services(
@@ -88,7 +96,7 @@ public class FirePanelReconcilerTests
     var s = Create();
     var epoch = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
 
     var panel = await s.Db.Markers.SingleAsync(m => m.id == s.Panel);
     Assert.Equal(PanelName, panel.name);
@@ -115,8 +123,8 @@ public class FirePanelReconcilerTests
     var s = Create();
     var epoch = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(2), true, Zone(Quiet)), default);
 
     Assert.Contains(FireStateTranslator.Norm, await States(s.Db, s.Zone));
     var alarm = await s.Db.Alarms.SingleAsync(a =>
@@ -132,8 +140,8 @@ public class FirePanelReconcilerTests
     var s = Create();
     var epoch = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), false), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(2), false), default);
 
     Assert.Contains(FireStateTranslator.PanelOffline, await States(s.Db, s.Panel));
     Assert.DoesNotContain(CameraStateWriter.Connected, await States(s.Db, s.Panel));
@@ -151,9 +159,9 @@ public class FirePanelReconcilerTests
     var s = Create();
     var epoch = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), false), default);
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(3), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(2), false), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(3), true, Zone(Quiet)), default);
 
     Assert.Contains(CameraStateWriter.Connected, await States(s.Db, s.Panel));
     Assert.DoesNotContain(FireStateTranslator.PanelOffline, await States(s.Db, s.Panel));
@@ -170,8 +178,8 @@ public class FirePanelReconcilerTests
     var s = Create();
     var epoch = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), true), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(1), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(2), true), default);
 
     var zone = await s.Db.DeviceNodes.SingleAsync(n => n.object_id == s.Zone);
     Assert.False(zone.present);
@@ -191,8 +199,8 @@ public class FirePanelReconcilerTests
     var newer = Guid.NewGuid().ToString();
     var older = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(newer, At(10), true, Zone(Alarm)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(older, At(1), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(newer, At(10), true, Zone(Alarm)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(older, At(1), true, Zone(Quiet)), default);
 
     Assert.Contains(FireStateTranslator.FireAlarm, await States(s.Db, s.Zone));
   }
@@ -207,12 +215,12 @@ public class FirePanelReconcilerTests
     var lateToken = "2";
     var lateZone = Guid.Parse(DeviceObjectId.ForBacnetZone(PanelId, lateToken));
 
-    await s.Reconciler.ApplyAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
     // The newest manifest no longer lists the zone: its node stays, marked absent.
-    await s.Reconciler.ApplyAsync(Snapshot(newest, At(5), true), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(newest, At(5), true), default);
     // An older snapshot still lists it and also a zone the tree has never seen. Neither may
     // touch the manifest: the panel's cursor rejects the whole snapshot.
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplyBacnetAsync(
       Snapshot(stale, At(2), true,
         Zone(Quiet), Zone(Quiet, token: lateToken)), default);
 
@@ -231,9 +239,9 @@ public class FirePanelReconcilerTests
     var newest = Guid.NewGuid().ToString();
     var stale = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(newest, At(10), true, Zone(Quiet)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(stale, At(2), false), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(newest, At(10), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(stale, At(2), false), default);
 
     var states = await States(s.Db, s.Panel);
     Assert.Contains(CameraStateWriter.Connected, states);
@@ -248,9 +256,9 @@ public class FirePanelReconcilerTests
     var newest = Guid.NewGuid().ToString();
     var stale = Guid.NewGuid().ToString();
 
-    await s.Reconciler.ApplyAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(newest, At(10), false), default);
-    await s.Reconciler.ApplyAsync(Snapshot(stale, At(2), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(first, At(1), true, Zone(Quiet)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(newest, At(10), false), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(stale, At(2), true, Zone(Quiet)), default);
 
     var states = await States(s.Db, s.Panel);
     Assert.Contains(FireStateTranslator.PanelOffline, states);

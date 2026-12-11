@@ -10,9 +10,15 @@ public sealed class VmsIntegrationOptions
   public string Version { get; set; } = string.Empty;
   public string ManifestPath { get; set; } = string.Empty;
 
+  // The bus the adapter's device messages travel on. Empty disables the device source and the
+  // publisher: an adapter that only implements the gRPC contract (a contract test, a diagnostic
+  // tool) needs neither a sidecar nor a bus.
+  public string PubSubName { get; set; } = string.Empty;
+
   // Production values. Tests shorten them; this is a testability point, not a product knob.
   public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(30);
   public TimeSpan RegistrationRetryInterval { get; set; } = TimeSpan.FromSeconds(5);
+  public TimeSpan DevicePollInterval { get; set; } = TimeSpan.FromSeconds(10);
 
   internal void Validate()
   {
@@ -30,6 +36,11 @@ public sealed class VmsIntegrationOptions
     if (RegistrationRetryInterval <= TimeSpan.Zero)
     {
       throw new InvalidOperationException("RegistrationRetryInterval must be positive");
+    }
+
+    if (DevicePollInterval <= TimeSpan.Zero)
+    {
+      throw new InvalidOperationException("DevicePollInterval must be positive");
     }
   }
 

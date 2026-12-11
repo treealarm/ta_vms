@@ -69,7 +69,7 @@ namespace VmsMap.Domain.Arming
     DeviceObjectSettingsStore settings,
     EffectiveArmingResolver arming,
     NodeArmingService nodeArming,
-    DeviceNodeService nodes,
+    CameraNodeService nodes,
     ICameraCatalog cameras,
     IDeviceSettingsSource configured,
     CameraArmingReconciler reconciler,
@@ -84,7 +84,7 @@ namespace VmsMap.Domain.Arming
       arming ?? throw new ArgumentNullException(nameof(arming));
     private readonly NodeArmingService _nodeArming =
       nodeArming ?? throw new ArgumentNullException(nameof(nodeArming));
-    private readonly DeviceNodeService _nodes = nodes ?? throw new ArgumentNullException(nameof(nodes));
+    private readonly CameraNodeService _nodes = nodes ?? throw new ArgumentNullException(nameof(nodes));
     private readonly ICameraCatalog _cameras = cameras ?? throw new ArgumentNullException(nameof(cameras));
     private readonly IDeviceSettingsSource _configured =
       configured ?? throw new ArgumentNullException(nameof(configured));

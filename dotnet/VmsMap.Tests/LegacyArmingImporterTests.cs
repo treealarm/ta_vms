@@ -69,7 +69,7 @@ public class LegacyArmingImporterTests
   }
 
   private sealed record Fixture(
-    VmsMapDbContext Db, DeviceObjectSettingsStore Store, Marker Marker, DeviceNodeService Nodes);
+    VmsMapDbContext Db, DeviceObjectSettingsStore Store, Marker Marker, CameraNodeService Nodes);
 
   private static async Task<Fixture> ImportAsync(
     string cameraMode = ArmMode.Inherit, DeviceSettingsInfo? settings = null, bool imported = false)
@@ -93,7 +93,7 @@ public class LegacyArmingImporterTests
       NullLogger<LegacyArmingImporter>.Instance);
 
     await importer.EnsureImportedAsync(
-      [new CameraInfo(CameraId, CameraName, ServerId)], CancellationToken.None);
+      [CameraId], CancellationToken.None);
 
     return new Fixture(db, store, marker, nodes);
   }
@@ -154,7 +154,7 @@ public class LegacyArmingImporterTests
       f.Store, new TestCameraState(armMode: ArmMode.Armed), new LegacySettings(null), f.Nodes,
       new Marker(false), NullLogger<LegacyArmingImporter>.Instance);
     await importer.EnsureImportedAsync(
-      [new CameraInfo(CameraId, CameraName, ServerId)], CancellationToken.None);
+      [CameraId], CancellationToken.None);
 
     Assert.Equal(ArmMode.Disarmed,
       (await f.Store.GetAsync(CameraObjectId.For(CameraId), default)).Mode);

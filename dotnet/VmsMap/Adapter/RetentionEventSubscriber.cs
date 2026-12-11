@@ -92,7 +92,7 @@ namespace VmsMap.Adapter
           return TopicResponseAction.Retry;
 
         using var scope = _scopes.CreateScope();
-        var nodes = scope.ServiceProvider.GetRequiredService<DeviceNodeService>();
+        var nodes = scope.ServiceProvider.GetRequiredService<CameraNodeService>();
         await nodes.EnsureCameraAsync(camera, ct);
 
         var alarms = scope.ServiceProvider.GetRequiredService<AlarmService>();

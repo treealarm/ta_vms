@@ -51,21 +51,22 @@ namespace VmsMap.Adapter
     DeviceObjectSettingsStore settings,
     ICameraStateSource cameraState,
     IDeviceSettingsSource legacySettings,
-    DeviceNodeService nodes,
+    CameraNodeService nodes,
     ILegacyImportMarker marker,
     ILogger<LegacyArmingImporter> logger)
   {
     private const int PageSize = 200;
 
-    public async Task EnsureImportedAsync(IReadOnlyList<CameraInfo> cameras, CancellationToken ct)
+    public async Task EnsureImportedAsync(
+      IReadOnlyList<string> cameraIds, CancellationToken ct)
     {
       if (await marker.IsImportedAsync(ct))
         return;
 
       var imported = 0;
-      foreach (var page in cameras.Chunk(PageSize))
+      foreach (var page in cameraIds.Chunk(PageSize))
       {
-        var ids = page.Select(c => c.CameraId).ToList();
+        var ids = page.ToList();
 
         IReadOnlyDictionary<string, CameraArmState> states;
         IReadOnlyDictionary<string, IReadOnlyList<DeviceSettingsInfo>> legacy;

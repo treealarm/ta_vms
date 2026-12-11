@@ -100,7 +100,7 @@ public class DeviceEventWriterTests
   private const string EmptyValue = "";
 
   private sealed record Services(
-    VmsMapDbContext Db, DeviceNodeService Nodes, DeviceEventWriter Writer,
+    VmsMapDbContext Db, CameraNodeService Nodes, DeviceEventWriter Writer,
     DeviceEventReconciler Reconciler, AlarmStore Alarms, string ObjectId);
 
   private static async Task<Services> CreateAsync(
@@ -137,8 +137,15 @@ public class DeviceEventWriterTests
       sensorAlarms,
       NullLogger<DeviceEventWriter>.Instance);
 
+    var features = new DeviceFeatureStore(db);
+    var cameraTranslator = new CameraDeviceTranslator(
+      db, nodes, stateWriter, eventsWriter, new DeviceEventTranslator(), writer, sensorAlarms,
+      faults, features);
+    var genericTranslator = new GenericDeviceTranslator(
+      db, nodes.Devices, stateWriter, eventsWriter, faults, features,
+      new DeviceStateDictionary(db), NullLogger<GenericDeviceTranslator>.Instance);
     var reconciler = new DeviceEventReconciler(
-      db, nodes, stateWriter, eventsWriter, new DeviceEventTranslator(), sensorAlarms, faults,
+      db, nodes.Devices, stateWriter, eventsWriter, cameraTranslator, genericTranslator, faults,
       new FireStateTranslator(), new FireAlarmService(db, alarms),
       NullLogger<DeviceEventReconciler>.Instance);
 
@@ -218,7 +225,7 @@ public class DeviceEventWriterTests
 
     await s.Writer.ApplyAsync(s.ObjectId, Input(OpenContact, first, 42, now), default);
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       new DeviceSnapshotMessage(
         CameraSourceKind, CameraId, Reachable: true, now.AddSeconds(1), second, Device: null,
         [new DeviceSnapshotPartMessage(
@@ -246,7 +253,7 @@ public class DeviceEventWriterTests
   {
     var s = await CreateAsync();
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       Snapshot(new DeviceInfoMessage(ManufacturerName, ModelName, FirmwareVersion)), default);
 
     // Stored, not remembered from the message: a diagram template must still match after the
@@ -264,12 +271,12 @@ public class DeviceEventWriterTests
   {
     var s = await CreateAsync();
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       Snapshot(new DeviceInfoMessage(ManufacturerName, ModelName, FirmwareVersion)), default);
 
     // A timeout is "not asked", not "says nothing": the network dropping for a minute must not
     // lose the model the diagram was matched by.
-    await s.Reconciler.ApplyAsync(Snapshot(device: null), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(device: null), default);
 
     var info = await s.Db.DeviceInfos.SingleAsync();
     Assert.Equal(ModelName, info.model);
@@ -280,9 +287,9 @@ public class DeviceEventWriterTests
   {
     var s = await CreateAsync();
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       Snapshot(new DeviceInfoMessage(ManufacturerName, ModelName, FirmwareVersion)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(new DeviceInfoMessage(EmptyValue, EmptyValue, EmptyValue)), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(Snapshot(new DeviceInfoMessage(EmptyValue, EmptyValue, EmptyValue)), default);
 
     // The camera answered. That is the fact the stored row follows, even when the answer is empty.
     var info = await s.Db.DeviceInfos.SingleAsync();
@@ -380,12 +387,12 @@ public class DeviceEventWriterTests
     var s = await CreateAsync(armed: true, settings: AlarmOn(ClosedContact));
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
 
     Assert.NotNull(await OpenAlarm(s.Db));
     Assert.Contains(DeviceEventTranslator.SensorClosed, await States(s.Db, s.ObjectId));
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
 
     var states = await States(s.Db, s.ObjectId);
     Assert.DoesNotContain(DeviceEventTranslator.SensorClosed, states);
@@ -406,10 +413,10 @@ public class DeviceEventWriterTests
     var s = await CreateAsync(armed: true, settings: AlarmOn(ClosedContact));
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
 
     for (var minute = 1; minute <= 3; minute++)
-      await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(minute), []), default);
+      await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(minute), []), default);
 
     Assert.Equal(AlarmStatus.Active, (await AlarmBySource(s.Db, AlarmSource.Sensor))!.status);
     Assert.Single(await s.Db.Alarms
@@ -426,9 +433,9 @@ public class DeviceEventWriterTests
     var s = await CreateAsync(armed: true, settings: AlarmOn(ClosedContact));
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
 
     Assert.Contains(DeviceEventTranslator.SensorClosed, await States(s.Db, s.ObjectId));
     Assert.True(await PresentAsync(s.Db, s.ObjectId));
@@ -448,8 +455,8 @@ public class DeviceEventWriterTests
     var s = await CreateAsync(armed: true, settings: AlarmOn(ClosedContact));
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
 
     var alarm = (await AlarmBySource(s.Db, AlarmSource.Sensor))!;
     var outcome = await s.Alarms.CloseAsync(
@@ -457,7 +464,7 @@ public class DeviceEventWriterTests
     Assert.Equal(AlarmMove.Applied, outcome.Move);
     Assert.Null(await AlarmBySource(s.Db, AlarmSource.Sensor));
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
 
     Assert.NotNull(await AlarmBySource(s.Db, AlarmSource.Sensor));
     Assert.Equal(AlarmStatus.Returned, (await AlarmBySource(s.Db, AlarmSource.Fault))!.status);
@@ -470,8 +477,8 @@ public class DeviceEventWriterTests
     var s = await CreateAsync();
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
 
     var fault = await AlarmBySource(s.Db, AlarmSource.Fault);
     Assert.NotNull(fault);
@@ -490,12 +497,12 @@ public class DeviceEventWriterTests
     var relay = Guid.Parse(DeviceObjectId.For(
       CameraSourceKind, CameraId, DeviceObjectId.RelayPart, "relay1"));
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at,
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at,
       [new DeviceSnapshotPartMessage(
         DeviceObjectId.RelayPart, "relay1", IdleState: null, Contact: null,
         Active: System.Text.Json.JsonSerializer.SerializeToElement(true), Present: true)]),
       default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
 
     var fault = await AlarmBySource(s.Db, AlarmSource.Fault);
     Assert.NotNull(fault);
@@ -511,7 +518,7 @@ public class DeviceEventWriterTests
       CameraSourceKind, CameraId, DeviceObjectId.DigitalInputPart, "configured", default);
     Assert.NotNull(configured);
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       SnapshotOf(DateTimeOffset.UtcNow, [Part(ClosedContact)]), default);
 
     var node = await s.Db.DeviceNodes.AsNoTracking()
@@ -529,12 +536,12 @@ public class DeviceEventWriterTests
     var s = await CreateAsync();
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
     var fault = await AlarmBySource(s.Db, AlarmSource.Fault);
     Assert.NotNull(fault);
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
 
     var row = await AlarmBySource(s.Db, AlarmSource.Fault);
     Assert.NotNull(row);
@@ -551,12 +558,12 @@ public class DeviceEventWriterTests
     var s = await CreateAsync();
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
     var first = (await AlarmBySource(s.Db, AlarmSource.Fault))!;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(3), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(2), [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(3), []), default);
 
     var again = await AlarmBySource(s.Db, AlarmSource.Fault);
     Assert.NotNull(again);
@@ -571,8 +578,8 @@ public class DeviceEventWriterTests
     var s = await CreateAsync();
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(SnapshotOf(at.AddMinutes(1), []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at.AddMinutes(1), []), default);
 
     Assert.DoesNotContain(CameraStateWriter.Alarm, await States(s.Db, s.ObjectId));
 
@@ -591,8 +598,8 @@ public class DeviceEventWriterTests
     var s = await CreateAsync(armed: true, settings: AlarmOn(ClosedContact));
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(at, [Part(ClosedContact)]), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       SnapshotOf(at.AddMinutes(1), [], reachable: false), default);
 
     Assert.True(await PresentAsync(s.Db, s.ObjectId));
@@ -606,11 +613,11 @@ public class DeviceEventWriterTests
     var s = await CreateAsync(armed: true, settings: AlarmOn(ClosedContact));
     var at = DateTimeOffset.UtcNow;
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       SnapshotOf(at, [Part(ClosedContact)], epoch: Guid.NewGuid().ToString()), default);
 
     // A process whose answer was observed five minutes ago, and which no longer lists the part.
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplySnapshotUncheckedAsync(
       SnapshotOf(at.AddMinutes(-5), [], epoch: Guid.NewGuid().ToString()), default);
 
     Assert.True(await PresentAsync(s.Db, s.ObjectId));
@@ -628,7 +635,7 @@ public class DeviceEventWriterTests
     await s.Alarms.RaiseAsync(new RaiseAlarmSpec(
       camera, AlarmSource.Retention, "retention:1"), default);
 
-    await s.Reconciler.ApplyAsync(SnapshotOf(DateTimeOffset.UtcNow, []), default);
+    await s.Reconciler.ApplySnapshotUncheckedAsync(SnapshotOf(DateTimeOffset.UtcNow, []), default);
 
     Assert.True(await PresentAsync(s.Db, camera.ToString()));
     Assert.NotNull(await OpenAlarm(s.Db));

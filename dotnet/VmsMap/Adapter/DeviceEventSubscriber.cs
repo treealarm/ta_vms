@@ -67,34 +67,26 @@ namespace VmsMap.Adapter
       if (evt is null || string.IsNullOrWhiteSpace(evt.SourceId) || string.IsNullOrWhiteSpace(evt.Token))
         return TopicResponseAction.Drop;
 
-      // The event stream is the camera adapter's: a BACnet panel publishes snapshots only. Presence
-      // is a camera fact, and EnsureAsync reads VmsCfg, so a non-camera event must not reach either.
+      // The event stream is not BACnet's: a panel publishes snapshots only.
       var sourceKind = evt.SourceKind ?? DeviceObjectId.CameraSource;
-      if (!string.Equals(sourceKind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
+      if (string.Equals(sourceKind, DeviceObjectId.BacnetSource, StringComparison.Ordinal))
         return TopicResponseAction.Drop;
 
       // A camera that emitted an event is on the network: positive evidence for presence, never a
       // negative one. The evaluation re-reads the video state and asks ONVIF where it matters.
-      _presence.Enqueue(evt.SourceId);
+      if (string.Equals(sourceKind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
+        _presence.Enqueue(evt.SourceId);
 
       try
       {
         using var scope = _scopes.CreateScope();
-        var nodes = scope.ServiceProvider.GetRequiredService<DeviceNodeService>();
+        var gate = scope.ServiceProvider.GetRequiredService<DeviceSnapshotGate>();
+        var context = await gate.AcceptEventAsync(evt, ct);
+        if (context is null)
+          return TopicResponseAction.Success;
 
-        var objectId = await nodes.EnsureAsync(
-          sourceKind,
-          evt.SourceId!,
-          evt.PartKind ?? string.Empty,
-          evt.Token!,
-          ct);
-
-        // The camera is gone from VmsCfg: there is no node to carry the state.
-        if (objectId is null)
-          return TopicResponseAction.Drop;
-
-        var writer = scope.ServiceProvider.GetRequiredService<DeviceEventWriter>();
-        await writer.ApplyAsync(objectId, evt, ct);
+        var reconciler = scope.ServiceProvider.GetRequiredService<DeviceEventReconciler>();
+        await reconciler.ApplyEventAsync(context, evt, ct);
         return TopicResponseAction.Success;
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -117,6 +109,13 @@ namespace VmsMap.Adapter
       if (snapshot is null || string.IsNullOrWhiteSpace(snapshot.SourceId))
         return TopicResponseAction.Drop;
 
+      if (snapshot.Parts is null)
+      {
+        _logger.LogWarning(
+          "Dropped a device-snapshot for {SourceId} without a parts list", snapshot.SourceId);
+        return TopicResponseAction.Success;
+      }
+
       var sourceKind = snapshot.SourceKind ?? DeviceObjectId.CameraSource;
       var isCamera = string.Equals(
         sourceKind, DeviceObjectId.CameraSource, StringComparison.Ordinal);
@@ -131,7 +130,21 @@ namespace VmsMap.Adapter
       {
         using var scope = _scopes.CreateScope();
         var reconciler = scope.ServiceProvider.GetRequiredService<DeviceEventReconciler>();
-        await reconciler.ApplyAsync(snapshot, ct);
+
+        if (string.Equals(sourceKind, DeviceObjectId.BacnetSource, StringComparison.Ordinal))
+        {
+          // The BACnet branch keeps its pre-D2 behaviour: its snapshots do not carry a generation
+          // yet, and D3 moves it onto the platform with the gate switched on.
+          await reconciler.ApplyBacnetAsync(snapshot, ct);
+          return TopicResponseAction.Success;
+        }
+
+        var gate = scope.ServiceProvider.GetRequiredService<DeviceSnapshotGate>();
+        var context = await gate.AcceptSnapshotAsync(snapshot, ct);
+        if (context is null)
+          return TopicResponseAction.Success;
+
+        await reconciler.ApplySnapshotAsync(context, snapshot, ct);
 
         // After the device, in the same order the plan fixes: the model was stored, the parts were
         // brought into the tree, and only then are the replicas in a diagram the administrator
@@ -176,8 +189,8 @@ namespace VmsMap.Adapter
       try
       {
         using var scope = _scopes.CreateScope();
-        var nodes = scope.ServiceProvider.GetRequiredService<DeviceNodeService>();
-        await nodes.RefreshPartNamesAsync(evt.CameraId!, ct);
+        var camera = scope.ServiceProvider.GetRequiredService<CameraDeviceTranslator>();
+        await camera.RefreshPartNamesAsync(evt.CameraId!, ct);
 
         // Arming an input whose contact is already in its trigger position must raise the alarm
         // now, not at the next heartbeat: the operator just put this input on guard.

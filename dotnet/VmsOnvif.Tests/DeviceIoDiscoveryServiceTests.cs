@@ -154,6 +154,28 @@ public class DeviceIoDiscoveryServiceTests
     Assert.Empty(sink.Reports);
   }
 
+  [Fact]
+  public async Task TheSnapshotCarriesTheCatalogIdentityTheMapGateChecks()
+  {
+    const string Generation = "33333333-3333-3333-3333-333333333333";
+    const ulong Revision = 7;
+    const string TelemetryFeature = "telemetry";
+
+    var identities = new DeviceIdentityCache();
+    identities.Set(CameraId, new DeviceIdentity(Generation, Revision, [TelemetryFeature]));
+    var publisher = new FakePublisher();
+    var service = new DeviceIoDiscoveryService(
+      cfg: null!, new FakeReader(), new FakeSink(), publisher, "srv1", TimeSpan.FromMinutes(5),
+      NullLogger<DeviceIoDiscoveryService>.Instance, identities);
+
+    await service.SweepCameraAsync(CameraId, default);
+
+    var snapshot = Assert.Single(publisher.Snapshots);
+    Assert.Equal(Generation, snapshot.Generation);
+    Assert.Equal(Revision, snapshot.ConfigRevision);
+    Assert.Equal([TelemetryFeature], snapshot.Features);
+  }
+
   private sealed class FakeReader : IDeviceIoReader
   {
     public List<OnvifRelayOutput> Relays { get; init; } = [];

@@ -58,7 +58,7 @@ public class ArmingBypassSweepTests
   private sealed record Fixture(
     VmsMapDbContext Db,
     MapDb Map,
-    DeviceNodeService Nodes,
+    CameraNodeService Nodes,
     NodeArmingService Arming,
     DeviceObjectSettingsStore Settings,
     TestCameraState CameraState,

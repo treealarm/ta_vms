@@ -4,8 +4,12 @@ using Vms.Cfg;
 namespace VmsOnvif;
 
 // The camera list and per-camera setup on the registry contract. The list is paged; the setup is
-// fetched for the cameras this node owns, and the enabled flag comes from the summary.
-public sealed record CameraDevice(CameraSetup Setup, bool Enabled);
+// fetched for the cameras this node owns, and the summary carries the flag, the generation and the
+// revision the map's gate expects.
+public sealed record CameraDevice(CameraSetup Setup, DeviceSummary Summary)
+{
+  public bool Enabled => Summary.Enabled;
+}
 
 internal static class CameraDevices
 {
@@ -36,7 +40,7 @@ internal static class CameraDevices
         var device = await cfg.GetDeviceAsync(
           new GetDeviceRequest { Id = summary.Id }, opts);
         if (device.Found && device.Device?.Camera is not null)
-          devices.Add(new CameraDevice(device.Device.Camera, device.Device.Summary.Enabled));
+          devices.Add(new CameraDevice(device.Device.Camera, device.Device.Summary));
       }
 
       token = page.NextPageToken;
@@ -54,7 +58,7 @@ internal static class CameraDevices
     var response = await cfg.GetDeviceAsync(
       new GetDeviceRequest { Id = cameraId }, opts);
     return response.Found && response.Device?.Camera is not null
-      ? new CameraDevice(response.Device.Camera, response.Device.Summary.Enabled)
+      ? new CameraDevice(response.Device.Camera, response.Device.Summary)
       : null;
   }
 }

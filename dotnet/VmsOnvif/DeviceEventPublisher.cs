@@ -29,6 +29,7 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
   private readonly DeviceIoStateService _state;
   private readonly DaprClient _dapr;
   private readonly string _pubSubName;
+  private readonly DeviceIdentityCache _identities;
   private readonly ILogger<DeviceEventPublisher> _logger;
 
   private readonly Channel<DeviceEvent> _events = Channel.CreateBounded<DeviceEvent>(
@@ -58,11 +59,13 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
     DeviceIoStateService state,
     DaprClient dapr,
     string pubSubName,
+    DeviceIdentityCache identities,
     ILogger<DeviceEventPublisher> logger)
   {
     _state = state;
     _dapr = dapr;
     _pubSubName = pubSubName;
+    _identities = identities;
     _logger = logger;
 
     _state.DeviceEventRaised += Enqueue;
@@ -102,6 +105,7 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
       {
         var key = (evt.CameraId, evt.Kind, evt.Token);
         var sequence = _sequences.GetOrAdd(key, _ => new Sequence());
+        var identity = _identities.Get(evt.CameraId);
 
         var payload = new DeviceEventPayload(
           SourceKind: "camera",
@@ -115,7 +119,9 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
           Initialized: evt.Initialized,
           ObservedAt: evt.ObservedAt,
           Epoch: _epoch,
-          Seq: sequence.Next());
+          Seq: sequence.Next(),
+          Generation: identity?.Generation,
+          ConfigRevision: identity?.ConfigRevision ?? 0);
 
         try
         {
@@ -154,7 +160,10 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
             snapshot.ObservedAt,
             _epoch,
             snapshot.Device,
-            snapshot.Parts);
+            snapshot.Parts,
+            snapshot.Generation,
+            snapshot.ConfigRevision,
+            snapshot.Features);
 
           await _dapr.PublishEventAsync(
             _pubSubName, SnapshotTopic, DeviceJson.Element(wire), ct);
@@ -192,7 +201,10 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
     DateTimeOffset ObservedAt,
     string Epoch,
     DeviceInfoPayload? Device,
-    IReadOnlyList<DeviceSnapshotPart> Parts);
+    IReadOnlyList<DeviceSnapshotPart> Parts,
+    string? Generation,
+    ulong ConfigRevision,
+    IReadOnlyList<string>? Features);
 
   private sealed record DeviceEventPayload(
     string SourceKind,
@@ -206,7 +218,9 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
     bool Initialized,
     DateTimeOffset ObservedAt,
     string Epoch,
-    long Seq);
+    long Seq,
+    string? Generation,
+    ulong ConfigRevision);
 
   private sealed class Sequence
   {

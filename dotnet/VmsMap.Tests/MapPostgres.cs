@@ -81,12 +81,12 @@ internal static class MapPostgres
   }
 
   /// <summary>The tree's writer for one device: the camera's node, its parts, and the removal that takes them.</summary>
-  public static DeviceNodeService Nodes(VmsMapDbContext db, ICameraCatalog catalog)
+  public static CameraNodeService Nodes(VmsMapDbContext db, ICameraCatalog catalog)
   {
     var (map, updates, _) = Wire(db);
-    return new DeviceNodeService(
-      db, map, updates, catalog, new NoDeviceSettings(),
-      NullLogger<DeviceNodeService>.Instance);
+    return new CameraNodeService(
+      new DeviceNodeService(db, map, updates), catalog, new NoDeviceSettings(),
+      new CameraDeviceRemovalHandler());
   }
 
   /// <summary>The map's own service: spaces, placements, and the general removal with its lock order.</summary>

@@ -8,14 +8,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using VmsMap.Clients;
+using VmsMap.Domain;
 
 namespace VmsMap.Adapter
 {
   // The mandatory safety net behind the event: a lost message, a replica that died between reading
   // and writing, a camera whose streams were edited — all converge here. The full pass walks every
   // camera once every five minutes and writes only what differs; the thirty-second pass re-checks
-  // the cameras whose video is known to be gone and the ones that have no video at all.
-  internal sealed class CameraPresenceSweep : BackgroundService
+  // the cameras whose video is known to be gone and the ones that have no video at all. The camera
+  // is its own presence source: the generic sweep leaves its kind alone.
+  internal sealed class CameraPresenceSweep : BackgroundService, IDevicePresenceSource
   {
     private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan FullInterval = TimeSpan.FromMinutes(5);
@@ -45,6 +47,9 @@ namespace VmsMap.Adapter
       _servers = servers ?? throw new ArgumentNullException(nameof(servers));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
+
+    public bool Handles(string kind) =>
+      string.Equals(kind, DeviceObjectId.CameraSource, StringComparison.Ordinal);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

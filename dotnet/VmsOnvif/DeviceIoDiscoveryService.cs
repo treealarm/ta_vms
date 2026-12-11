@@ -44,6 +44,7 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
   private readonly string _ownServerId;
   private readonly TimeSpan _interval;
   private readonly ILogger<DeviceIoDiscoveryService> _logger;
+  private readonly DeviceIdentityCache? _identities;
 
   // Consecutive failed sweeps per camera. A camera that recovers starts again from zero.
   private readonly ConcurrentDictionary<string, int> _failures = new(StringComparer.Ordinal);
@@ -55,7 +56,8 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
     IDeviceSnapshotPublisher snapshots,
     string ownServerId,
     TimeSpan interval,
-    ILogger<DeviceIoDiscoveryService> logger)
+    ILogger<DeviceIoDiscoveryService> logger,
+    DeviceIdentityCache? identities = null)
   {
     _cfg = cfg;
     _reader = reader;
@@ -64,6 +66,7 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
     _ownServerId = ownServerId;
     _interval = interval;
     _logger = logger;
+    _identities = identities;
   }
 
   /// <summary>The configured sweep interval; unset or malformed keeps the five-minute default.</summary>
@@ -100,9 +103,10 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
     // ONVIF connection was temporarily cleared is not forgotten.
     List<string> configured;
     List<string> cameras;
+    List<CameraDevice> devices;
     try
     {
-      var devices = await CameraDevices.ListAsync(_cfg, _ownServerId, ct);
+      devices = await CameraDevices.ListAsync(_cfg, _ownServerId, ct);
 
       configured = devices.Select(d => d.Setup.CameraId).ToList();
       cameras = devices
@@ -126,6 +130,17 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
     // as an empty entry so that opening its tile does not read it again.
     var configuredIds = configured.ToHashSet(StringComparer.Ordinal);
     await _presence.ForgetCamerasNotIn(configuredIds);
+
+    // The catalog identity travels with every snapshot: the map's gate rejects a device the
+    // catalog does not know, a disabled one, a stale revision and an old generation. Features are
+    // declared by the kind, so one read of the descriptors serves the whole sweep.
+    var features = await CameraKindFeaturesAsync(ct);
+    foreach (var device in devices)
+    {
+      _identities?.Set(device.Setup.CameraId, new DeviceIdentity(
+        device.Summary.Generation, device.Summary.ConfigRevision, features));
+    }
+    _identities?.ForgetNotIn(configuredIds);
 
     var current = cameras.ToHashSet(StringComparer.Ordinal);
     foreach (var gone in _failures.Keys.Where(id => !current.Contains(id)).ToList())
@@ -241,8 +256,10 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
         Present: true));
     }
 
+    var identity = _identities?.Get(cameraId);
     await _snapshots.PublishAsync(new DeviceSnapshotPayload(
-      "camera", cameraId, Reachable: true, DateTimeOffset.UtcNow, device, parts));
+      "camera", cameraId, Reachable: true, DateTimeOffset.UtcNow, device, parts,
+      identity?.Generation, identity?.ConfigRevision ?? 0, identity?.Features));
 
     _logger.LogDebug(
       "Camera {CameraId}: device snapshot with {Count} part(s) published", cameraId, parts.Count);
@@ -253,8 +270,35 @@ public sealed class DeviceIoDiscoveryService : BackgroundService
     // Reachable is the only thing this message changes. The parts list is empty on purpose: an
     // unreachable camera has no list to compare against, and only a successful answer may say a
     // part is absent. The device block is null for the same reason.
+    var identity = _identities?.Get(cameraId);
     return _snapshots.PublishAsync(new DeviceSnapshotPayload(
-      "camera", cameraId, Reachable: false, DateTimeOffset.UtcNow, Device: null, []));
+      "camera", cameraId, Reachable: false, DateTimeOffset.UtcNow, Device: null, [],
+      identity?.Generation, identity?.ConfigRevision ?? 0, identity?.Features));
+  }
+
+  /// <summary>The camera kind's declared features, or none when the descriptors cannot be read.</summary>
+  private async Task<IReadOnlyList<string>> CameraKindFeaturesAsync(CancellationToken ct)
+  {
+    try
+    {
+      var kinds = await _cfg.ListDeviceKindsAsync(
+        new ListDeviceKindsRequest { Integration = "onvif" },
+        deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct);
+      return kinds.Kinds
+        .FirstOrDefault(kind => string.Equals(kind.Kind, "camera", StringComparison.Ordinal))
+        ?.Features.ToList() ?? [];
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      // A missing descriptor only means no features on this sweep; the gate checks generation and
+      // revision, which came with the camera list.
+      _logger.LogDebug(ex, "Reading the camera kind's features failed");
+      return [];
+    }
   }
 
   private static async Task<(bool Ok, T Value)> ReadAsync<T>(

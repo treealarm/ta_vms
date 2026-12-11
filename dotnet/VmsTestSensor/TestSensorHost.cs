@@ -9,6 +9,7 @@ namespace VmsTestSensor;
 public static class TestSensorHost
 {
   public const string IntegrationId = "test";
+  public const string Kind = "test_sensor";
   public const string Version = "0.1.0";
 
   public static WebApplication Build(
@@ -16,7 +17,8 @@ public static class TestSensorHost
     int port,
     string cfgAppId,
     Action<IServiceCollection>? configureServices = null,
-    Action<VmsIntegrationOptions>? configureIntegration = null)
+    Action<VmsIntegrationOptions>? configureIntegration = null,
+    string? pubSubName = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Services.AddGrpc();
@@ -26,6 +28,10 @@ public static class TestSensorHost
     // test and keep it.
     configureServices?.Invoke(builder.Services);
 
+    // Registered before the SDK's device source: hosted services start in registration order, and
+    // the runtime must be listening when the source's first poll reports.
+    builder.Services.AddHostedService<TestSensorRuntime>();
+
     builder.Services.AddVmsIntegration(options =>
     {
       options.IntegrationId = IntegrationId;
@@ -33,6 +39,7 @@ public static class TestSensorHost
       options.CfgAppId = cfgAppId;
       options.Version = Version;
       options.ManifestPath = Path.Combine(AppContext.BaseDirectory, "manifest.yml");
+      options.PubSubName = pubSubName ?? string.Empty;
       configureIntegration?.Invoke(options);
     });
 
