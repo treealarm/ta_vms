@@ -75,7 +75,7 @@ public class DeviceNodeTests
   }
 
   private sealed record Services(
-    VmsMapDbContext Db, MapDb Map, StatesUpdateService States, DeviceNodeService Nodes, MapServiceImpl Grpc);
+    VmsMapDbContext Db, MapDb Map, StatesUpdateService States, CameraNodeService Nodes, MapServiceImpl Grpc);
 
   private static Services Create(bool cameraArmed = false)
   {

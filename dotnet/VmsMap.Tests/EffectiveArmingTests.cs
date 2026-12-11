@@ -26,7 +26,7 @@ public class EffectiveArmingTests
   private sealed record Fixture(
     VmsMapDbContext Db,
     MapDb Map,
-    DeviceNodeService Nodes,
+    CameraNodeService Nodes,
     TestCameraState CameraState,
     EffectiveArmingResolver Resolver,
     DeviceObjectSettingsStore Store,

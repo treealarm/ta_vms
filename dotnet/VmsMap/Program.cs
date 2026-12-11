@@ -131,7 +131,11 @@ builder.Services.AddScoped<IStatesUpdateService, StatesUpdateService>();
 // The adapter: camera nodes from the config events, one full reconcile at startup, retention
 // events into ALARM and the journal, and the sweep that takes a finished alarm away.
 builder.Services.AddScoped<DeviceNodeService>();
-builder.Services.AddScoped<IDeviceNodeService>(sp => sp.GetRequiredService<DeviceNodeService>());
+builder.Services.AddSingleton<CameraDeviceRemovalHandler>();
+// The camera's public node surface stays for the demo, arming, analytics and retention; it is an
+// adapter over the generic writer, not a second implementation.
+builder.Services.AddScoped<CameraNodeService>();
+builder.Services.AddScoped<IDeviceNodeService>(sp => sp.GetRequiredService<CameraNodeService>());
 // A device's diagram, drawn from a template for its model: one transaction and one advisory lock
 // per device, because a snapshot and a configuration change reconcile it independently. The
 // reconciler is the step that keeps the type and the managed replicas in line; the service owns
@@ -166,6 +170,8 @@ builder.Services.AddSingleton(sp => new AnalyticsSubscriptionGate(
 builder.Services.AddScoped<ObjectStateWriter>();
 builder.Services.AddScoped<EventsWriter>();
 builder.Services.AddScoped<DeviceEventTranslator>();
+builder.Services.AddScoped<DeviceFeatureStore>();
+builder.Services.AddScoped<DeviceStateDictionary>();
 // The contact-to-alarm rule, shared by the event, the snapshot and a settings change.
 builder.Services.AddScoped<SensorAlarmService>();
 // The presence-to-fault rule: one `source='fault'` alarm per part the manifest no longer lists.
@@ -175,6 +181,10 @@ builder.Services.AddScoped<FireStateTranslator>();
 builder.Services.AddScoped<FireAlarmService>();
 builder.Services.AddScoped<DeviceEventWriter>();
 builder.Services.AddScoped<DeviceSnapshotGate>();
+// The translators are dispatched by kind; the camera one is the same behaviour behind the
+// platform's interface, the generic one works from the manifest's descriptors alone.
+builder.Services.AddScoped<CameraDeviceTranslator>();
+builder.Services.AddScoped<GenericDeviceTranslator>();
 builder.Services.AddScoped<DeviceEventReconciler>();
 // The behaviour of a logical device object — its arming mode and its contact rule — kept in the
 // map, because the map is the only consumer.
@@ -218,8 +228,12 @@ builder.Services.AddScoped<CameraPresenceService>();
 builder.Services.AddScoped<WatchSnapshotService>();
 builder.Services.AddSingleton<MapWatchPoller>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MapWatchPoller>());
-builder.Services.AddHostedService<CameraChangeSubscriber>();
-builder.Services.AddHostedService<StartupResyncService>();
+// The one configuration pass, driven by device-config-changed, the shared version key and a
+// periodic full walk. The camera's runtime arming keeps its own topic and subscriber.
+builder.Services.AddSingleton<DeviceResyncService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceResyncService>());
+builder.Services.AddHostedService<DeviceConfigSubscriber>();
+builder.Services.AddHostedService<CameraStateSubscriber>();
 builder.Services.AddHostedService<RetentionEventSubscriber>();
 // The definitions the alarm store raises under; the subscription only shortens the cache's clock.
 builder.Services.AddHostedService<EventSubscriptionsSubscriber>();
@@ -243,7 +257,11 @@ builder.Services.AddHostedService<ArmingBypassSweep>();
 // Presence: the video event and a device event queue a camera, the drain evaluates it, and the
 // sweep is the safety net that converges without any message at all.
 builder.Services.AddHostedService<CameraPresenceSubscriber>();
-builder.Services.AddHostedService<CameraPresenceSweep>();
+builder.Services.AddSingleton<CameraPresenceSweep>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<CameraPresenceSweep>());
+builder.Services.AddSingleton<IDevicePresenceSource>(sp => sp.GetRequiredService<CameraPresenceSweep>());
+// Manifest-driven devices have no probe: a stale last observation is their connection loss.
+builder.Services.AddHostedService<GenericPresenceSweep>();
 // Cameras flagged geo_from_device follow their own ONVIF position; the rest are never asked.
 builder.Services.AddHostedService<CameraGeoFollower>();
 // Observations older than the retention window leave the table once an hour, in batches.

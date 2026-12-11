@@ -27,7 +27,7 @@ public class DeviceNodeServiceTests
   private const string ZoneName = "zone 101";
   private const string ZoneToken = "1";
 
-  private sealed record Services(VmsMapDbContext Db, MapDb Map, DeviceNodeService Nodes);
+  private sealed record Services(VmsMapDbContext Db, MapDb Map, CameraNodeService Nodes);
 
   private sealed class FrontDoorCatalog : ICameraCatalog
   {

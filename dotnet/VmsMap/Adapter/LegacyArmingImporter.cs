@@ -51,7 +51,7 @@ namespace VmsMap.Adapter
     DeviceObjectSettingsStore settings,
     ICameraStateSource cameraState,
     IDeviceSettingsSource legacySettings,
-    DeviceNodeService nodes,
+    CameraNodeService nodes,
     ILegacyImportMarker marker,
     ILogger<LegacyArmingImporter> logger)
   {

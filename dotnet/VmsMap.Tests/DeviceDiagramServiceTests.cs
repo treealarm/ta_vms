@@ -45,7 +45,7 @@ public class DeviceDiagramServiceTests
     VmsMapDbContext Db,
     MapDb Map,
     DeviceDiagramService Diagrams,
-    DeviceNodeService Nodes,
+    CameraNodeService Nodes,
     FakeSettings Settings,
     FakeCatalog Catalog);
 
@@ -110,8 +110,7 @@ public class DeviceDiagramServiceTests
 
     var settings = new FakeSettings();
     var catalog = new FakeCatalog();
-    var nodes = new DeviceNodeService(
-      db, map, updates, catalog, settings, NullLogger<DeviceNodeService>.Instance);
+    var nodes = TestWiring.DeviceNodes(db, map, updates, catalog, settings);
     var diagramRows = new DiagramService(db);
     var reconciler = new DeviceDiagramReconciler(
       db, map, updates, diagramRows, settings, NullLogger<DeviceDiagramReconciler>.Instance);

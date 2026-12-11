@@ -69,7 +69,7 @@ public class LegacyArmingImporterTests
   }
 
   private sealed record Fixture(
-    VmsMapDbContext Db, DeviceObjectSettingsStore Store, Marker Marker, DeviceNodeService Nodes);
+    VmsMapDbContext Db, DeviceObjectSettingsStore Store, Marker Marker, CameraNodeService Nodes);
 
   private static async Task<Fixture> ImportAsync(
     string cameraMode = ArmMode.Inherit, DeviceSettingsInfo? settings = null, bool imported = false)

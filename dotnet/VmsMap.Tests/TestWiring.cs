@@ -67,10 +67,11 @@ internal static class TestWiring
     null!, new DiagramTypeService(db), null!, null!, null!, null!, null!, null!, null!, null!,
     null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
-  public static DeviceNodeService DeviceNodes(
-    VmsMapDbContext db, MapDb map, MapUpdateService updates, ICameraCatalog? catalog = null) =>
-    new(db, map, updates, catalog ?? new AlwaysKnownCatalog(),
-        new NoDeviceSettings(), NullLogger<DeviceNodeService>.Instance);
+  public static CameraNodeService DeviceNodes(
+    VmsMapDbContext db, MapDb map, MapUpdateService updates, ICameraCatalog? catalog = null,
+    IDeviceSettingsSource? settings = null) =>
+    new(new DeviceNodeService(db, map, updates), catalog ?? new AlwaysKnownCatalog(),
+        settings ?? new NoDeviceSettings(), new CameraDeviceRemovalHandler());
 
   public static DeviceDiagramReconciler DiagramReconciler(
     VmsMapDbContext db, MapDb map, MapUpdateService updates,

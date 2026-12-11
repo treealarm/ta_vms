@@ -84,15 +84,23 @@ public class FirePanelMirrorPostgresTests
     var updates = new MapUpdateService(db, map, tracks, states);
     var nodes = TestWiring.DeviceNodes(db, map, updates);
     var alarms = TestWiring.Alarms(db, map, states);
+    var stateWriter = new ObjectStateWriter(db, stateService, states);
+    var eventsWriter = new EventsWriter(db, new EventsService(db, map));
+    var faults = new DeviceFaultService(db, alarms);
+    var sensorAlarms = TestWiring.SensorAlarms(db, states, map);
+    var features = new DeviceFeatureStore(db);
+    var cameraTranslator = new CameraDeviceTranslator(
+      db, nodes, stateWriter, eventsWriter, new DeviceEventTranslator(),
+      new DeviceEventWriter(
+        db, stateWriter, eventsWriter, new DeviceEventTranslator(), sensorAlarms,
+        NullLogger<DeviceEventWriter>.Instance),
+      sensorAlarms, faults, features);
+    var genericTranslator = new GenericDeviceTranslator(
+      db, nodes.Devices, stateWriter, eventsWriter, faults, features,
+      new DeviceStateDictionary(db), NullLogger<GenericDeviceTranslator>.Instance);
     var reconciler = new DeviceEventReconciler(
-      db, nodes,
-      new ObjectStateWriter(db, stateService, states),
-      new EventsWriter(db, new EventsService(db, map)),
-      new DeviceEventTranslator(),
-      TestWiring.SensorAlarms(db, states, map),
-      new DeviceFaultService(db, alarms),
-      new FireStateTranslator(),
-      new FireAlarmService(db, alarms),
+      db, nodes.Devices, stateWriter, eventsWriter, cameraTranslator, genericTranslator, faults,
+      new FireStateTranslator(), new FireAlarmService(db, alarms),
       NullLogger<DeviceEventReconciler>.Instance);
 
     return new Services(
@@ -177,7 +185,7 @@ public class FirePanelMirrorPostgresTests
     if (s is null)
       return;
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplyBacnetAsync(
       Snapshot(Guid.NewGuid().ToString(), At(1), true, Zone(Alarm)), default);
 
     var first = await AddSpaceAsync(s, FirstSpaceName);
@@ -212,7 +220,7 @@ public class FirePanelMirrorPostgresTests
     if (s is null)
       return;
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplyBacnetAsync(
       Snapshot(Guid.NewGuid().ToString(), At(1), true, Zone(Alarm)), default);
 
     // A diagram picture has no geometry: a fire in the tree must not count it as a place.
@@ -240,8 +248,8 @@ public class FirePanelMirrorPostgresTests
       return;
 
     var epoch = Guid.NewGuid().ToString();
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(1), true, Zone(Prealarm)), default);
-    await s.Reconciler.ApplyAsync(Snapshot(epoch, At(2), true, Zone(Fault)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(1), true, Zone(Prealarm)), default);
+    await s.Reconciler.ApplyBacnetAsync(Snapshot(epoch, At(2), true, Zone(Fault)), default);
 
     var space = await AddSpaceAsync(s, FirstSpaceName);
     var picture = await AddReplicaAsync(s, space, s.Panel, PanelPictureName, withPoint: true);
@@ -260,7 +268,7 @@ public class FirePanelMirrorPostgresTests
     if (s is null)
       return;
 
-    await s.Reconciler.ApplyAsync(
+    await s.Reconciler.ApplyBacnetAsync(
       Snapshot(Guid.NewGuid().ToString(), At(1), true, Zone(Alarm)), default);
 
     var space = await AddSpaceAsync(s, FirstSpaceName);
