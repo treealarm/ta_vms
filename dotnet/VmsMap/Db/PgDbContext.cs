@@ -39,6 +39,7 @@ namespace VmsMap.Db
     public DbSet<DBCameraPlacement> CameraPlacements { get; set; } = null!;
     public DbSet<DBDeviceNode> DeviceNodes { get; set; } = null!;
     public DbSet<DBDeviceInfo> DeviceInfos { get; set; } = null!;
+    public DbSet<DBDeviceFeature> DeviceFeatures { get; set; } = null!;
     public DbSet<DBDiagramTypePart> DiagramTypeParts { get; set; } = null!;
     public DbSet<DBDeviceDiagram> DeviceDiagrams { get; set; } = null!;
     public DbSet<DBDeviceDiagramPart> DeviceDiagramParts { get; set; } = null!;
@@ -90,6 +91,7 @@ namespace VmsMap.Db
       ConfigureCameraPlacements(modelBuilder);
       ConfigureDeviceNodes(modelBuilder);
       ConfigureDeviceInfos(modelBuilder);
+      ConfigureDeviceFeatures(modelBuilder);
       ConfigureLandmarks(modelBuilder);
       ConfigureGeoObservations(modelBuilder);
       ConfigureDemo(modelBuilder);
@@ -211,7 +213,20 @@ namespace VmsMap.Db
         entity.Property(e => e.last_epoch).HasColumnName("last_epoch");
         entity.Property(e => e.last_seq).HasColumnName("last_seq");
         entity.Property(e => e.last_observed_at).HasColumnName("last_observed_at");
+        entity.Property(e => e.generation).HasColumnName("generation");
         entity.HasIndex(e => new { e.source_kind, e.source_id, e.part_kind, e.part_token }).IsUnique();
+      });
+    }
+
+    private void ConfigureDeviceFeatures(ModelBuilder modelBuilder)
+    {
+      modelBuilder.Entity<DBDeviceFeature>(entity =>
+      {
+        entity.ToTable("device_feature");
+
+        entity.HasKey(e => new { e.node_id, e.feature });
+        entity.Property(e => e.node_id).HasColumnName("node_id");
+        entity.Property(e => e.feature).HasColumnName("feature").IsRequired();
       });
     }
 

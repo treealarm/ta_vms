@@ -995,8 +995,8 @@ dotnet/VmsTestSensor.Tests/
 
 ### D2 — ветка `device-integration/d2` от `master` после мержа D1
 
-- [ ] Ветка.
-- [ ] VmsMap миграция `0001_device_states_features.sql`, `DBDeviceNode.generation`,
+- [x] Ветка.
+- [x] VmsMap миграция `0001_device_states_features.sql`, `DBDeviceNode.generation`,
       `DBDeviceFeature`, `DeviceFeatureStore`, `DeviceStateDictionary`; тесты Postgres.
 - [ ] `IDeviceCatalog`/`VmsCfgDeviceCatalog`; общий путь (`DeviceResyncService`,
       `DeviceConfigSubscriber`, generic-переводчик) переводится на него. `ICameraCatalog`
