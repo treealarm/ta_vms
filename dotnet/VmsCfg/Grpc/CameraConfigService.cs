@@ -49,7 +49,7 @@ public sealed class CameraConfigService(
       DeviceKinds.Camera,
       DeviceKinds.Onvif,
       [request.CameraId],
-      result.ContainerId.Length == 0 ? [] : [result.ContainerId],
+      DeviceConfigNotifier.Containers(result.OldServer, result.ContainerId),
       ct);
 
     return new OperationStatus { Success = true };

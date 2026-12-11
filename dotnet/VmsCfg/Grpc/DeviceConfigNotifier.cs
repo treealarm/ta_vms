@@ -34,6 +34,22 @@ public sealed class DeviceConfigNotifier(DaprClient daprClient, ILogger<DeviceCo
     IReadOnlyList<string> containerIds) =>
     new(kind, integration, deviceIds, containerIds);
 
+  // The containers a write addresses: the one the device now lives in, and the one it left. A
+  // node-scoped subscriber drops a foreign event before any work, so a camera's old node must be
+  // named too — otherwise it keeps its ONVIF subscription until the periodic sweep. An empty
+  // container id (a manifest device) addresses nothing.
+  internal static IReadOnlyList<string> Containers(
+    string? previousContainerId, string containerId)
+  {
+    if (string.IsNullOrEmpty(containerId))
+      return [];
+
+    return string.IsNullOrEmpty(previousContainerId)
+           || string.Equals(previousContainerId, containerId, StringComparison.Ordinal)
+      ? [containerId]
+      : [previousContainerId, containerId];
+  }
+
   private static readonly string PubSubName =
     Environment.GetEnvironmentVariable("PUBSUB_NAME")
       ?? throw new InvalidOperationException("Required environment variable 'PUBSUB_NAME' is not set");

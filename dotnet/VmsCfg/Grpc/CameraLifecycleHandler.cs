@@ -27,7 +27,8 @@ public sealed class CameraLifecycleHandler(
     var result = await config.WriteAsync(db, camera, draft.Enabled, draft.InstanceAppId, ct);
     return new DeviceWriteResult(
       Build(result),
-      ct => config.AfterCommitAsync(result, ct));
+      ct => config.AfterCommitAsync(result, ct),
+      result.OldServer);
   }
 
   public async Task<DeviceWriteResult> UpdateAsync(
@@ -55,7 +56,8 @@ public sealed class CameraLifecycleHandler(
     var result = await config.WriteAsync(db, camera, draft.Enabled, draft.InstanceAppId, ct);
     return new DeviceWriteResult(
       Build(result),
-      ct => config.AfterCommitAsync(result, ct));
+      ct => config.AfterCommitAsync(result, ct),
+      result.OldServer);
   }
 
   public async Task<Device> LoadAsync(
@@ -88,7 +90,8 @@ public sealed class CameraLifecycleHandler(
     var result = await config.SetEnabledAsync(db, row, enabled, ct);
     return new DeviceWriteResult(
       Build(result),
-      ct => config.AfterCommitAsync(result, ct));
+      ct => config.AfterCommitAsync(result, ct),
+      result.OldServer);
   }
 
   public async Task<DeviceWriteResult> DeleteAsync(
@@ -99,7 +102,8 @@ public sealed class CameraLifecycleHandler(
     var result = await config.DeleteAsync(db, row, ct);
     return new DeviceWriteResult(
       Build(result),
-      ct => config.AfterCommitAsync(result, ct));
+      ct => config.AfterCommitAsync(result, ct),
+      result.OldServer);
   }
 
   private static Device Build(CameraWriteResult result) => new()

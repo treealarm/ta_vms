@@ -301,6 +301,39 @@ public class DeviceRegistryPostgresTests
   }
 
   [Fact]
+  public async Task MovingACameraToAnotherNodeAddressesBothNodes()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
+    }, default);
+
+    var newNode = await CreateServerAsync(fixture);
+    fixture.DeviceEvents.Calls.Clear();
+
+    var moved = await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    {
+      Id = cameraId,
+      Camera = Camera(cameraId, serverId: newNode),
+    }, default);
+
+    Assert.Equal(newNode, moved.Device.Summary.ContainerId);
+    // The old node is named too: otherwise it keeps its ONVIF subscription until the sweep.
+    var announced = Assert.Single(fixture.DeviceEvents.Calls);
+    Assert.Equal([ServerId, newNode], announced.Containers);
+  }
+
+  [Fact]
   public async Task AManifestDrivenKindIsCreatedAndEditedWithoutAKindTable()
   {
     var f = await OpenAsync();

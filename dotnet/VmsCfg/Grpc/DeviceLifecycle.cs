@@ -27,10 +27,12 @@ public sealed record DeviceDraft(
 // A kind's lifecycle. Camera and manifest-driven devices differ in where the detail lives and in
 // their side effects, not in the contract the RPCs expose. AfterCommit runs once the dispatcher's
 // transaction has committed: the default storage and the runtime signal must not be sent from an
-// uncommitted write.
+// uncommitted write. PreviousContainerId is the container the device left — a camera's old server
+// on a move — so the dispatcher can address both ends of the handover.
 public sealed record DeviceWriteResult(
   Device Device,
-  Func<CancellationToken, Task>? AfterCommit);
+  Func<CancellationToken, Task>? AfterCommit,
+  string? PreviousContainerId = null);
 
 public interface IDeviceLifecycleHandler
 {
@@ -145,7 +147,7 @@ public sealed class DeviceLifecycleService(
     var result = await handler.CreateAsync(db, draft, descriptor, ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(result, ct);
-    await NotifyAsync(result.Device, descriptor, ct);
+    await NotifyAsync(result, descriptor, ct);
     return new CreateDeviceResponse { Device = result.Device };
   }
 
@@ -196,7 +198,7 @@ public sealed class DeviceLifecycleService(
     var device = await handler.UpdateAsync(db, draft, descriptor, ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(device, ct);
-    await NotifyAsync(device.Device, descriptor, ct);
+    await NotifyAsync(device, descriptor, ct);
     return new UpdateDeviceResponse { Device = device.Device };
   }
 
@@ -213,7 +215,7 @@ public sealed class DeviceLifecycleService(
     var result = await handler.SetEnabledAsync(db, current, enabled, ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(result, ct);
-    await NotifyAsync(result.Device, kind.Descriptor, ct);
+    await NotifyAsync(result, kind.Descriptor, ct);
     return new OperationStatus { Success = true };
   }
 
@@ -229,7 +231,7 @@ public sealed class DeviceLifecycleService(
     var result = await handler.DeleteAsync(db, current, ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(result, ct);
-    await NotifyAsync(result.Device, kind.Descriptor, ct);
+    await NotifyAsync(result, kind.Descriptor, ct);
     return new OperationStatus { Success = true };
   }
 
@@ -237,22 +239,23 @@ public sealed class DeviceLifecycleService(
   // but a test double or a future implementation may not — must not turn a saved device into an
   // error: the version key and the periodic resync are what recover a missed signal.
   private async Task NotifyAsync(
-    Device device, DeviceKindDescriptor descriptor, CancellationToken ct)
+    DeviceWriteResult result, DeviceKindDescriptor descriptor, CancellationToken ct)
   {
     try
     {
+      var device = result.Device;
       var containerId = device.Summary?.ContainerId ?? string.Empty;
       await notifier.NotifyAsync(
         descriptor.Kind, descriptor.Integration,
         device.Summary is null ? [] : [device.Summary.Id],
-        containerId.Length == 0 ? [] : [containerId],
+        DeviceConfigNotifier.Containers(result.PreviousContainerId, containerId),
         ct);
     }
     catch (Exception ex)
     {
       logger.LogWarning(
         ex, "Announcing device '{DeviceId}' failed; resync will be the backstop",
-        device.Summary?.Id);
+        result.Device.Summary?.Id);
     }
   }
 
