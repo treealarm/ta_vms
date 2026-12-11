@@ -11,6 +11,10 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
   public ConcurrentQueue<RegisterIntegrationRequest> Registrations { get; } = new();
   public ConcurrentQueue<IntegrationHeartbeat> Heartbeats { get; } = new();
 
+  /// <summary>The registry's devices, by id, as the SDK reads them through the ordinary client.</summary>
+  public ConcurrentDictionary<string, Device> Devices { get; } = new(StringComparer.Ordinal);
+  public ListDeviceKindsResponse Kinds { get; } = new();
+
   // Dequeued one per call; an empty queue answers success.
   public ConcurrentQueue<StatusCode> RegistrationFailures { get; } = new();
   public ConcurrentQueue<StatusCode> HeartbeatFailures { get; } = new();
@@ -30,6 +34,42 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
     Heartbeats.Enqueue(request);
     return FailOrSucceed(HeartbeatFailures, "heartbeat");
   }
+
+  public override Task<ListDevicesResponse> ListDevices(
+    ListDevicesRequest request,
+    ServerCallContext context)
+  {
+    var response = new ListDevicesResponse();
+    response.Devices.AddRange(Devices.Values
+      .Select(device => device.Summary)
+      .Where(summary => string.IsNullOrEmpty(request.Kind) || summary.Kind == request.Kind)
+      .Where(summary =>
+        string.IsNullOrEmpty(request.Integration) || summary.Integration == request.Integration)
+      .OrderBy(summary => summary.Id, StringComparer.Ordinal));
+    return Task.FromResult(response);
+  }
+
+  public override Task<GetDeviceResponse> GetDevice(
+    GetDeviceRequest request,
+    ServerCallContext context) =>
+    Task.FromResult(Devices.TryGetValue(request.Id, out var device)
+      ? new GetDeviceResponse { Found = true, Device = device }
+      : new GetDeviceResponse { Found = false });
+
+  public override Task<ListDeviceKindsResponse> ListDeviceKinds(
+    ListDeviceKindsRequest request,
+    ServerCallContext context) =>
+    Task.FromResult(Kinds);
+
+  public override Task<IntegrationRoute> ResolveIntegrationRoute(
+    IntegrationRouteRequest request,
+    ServerCallContext context) =>
+    Task.FromResult(new IntegrationRoute
+    {
+      IntegrationId = request.IntegrationId,
+      AppId = request.DeviceId == string.Empty ? string.Empty : "vmstestsensor",
+      Available = request.DeviceId != string.Empty,
+    });
 
   private static Task<OperationStatus> FailOrSucceed(
     ConcurrentQueue<StatusCode> failures,

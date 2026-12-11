@@ -7,13 +7,25 @@ using VmsIntegration.Contracts;
 namespace VmsTestSensor;
 
 // The reference adapter: enough behaviour to exercise every method of the contract, no device
-// behind it. State is per device and lives in memory; nothing is published to the map in D0.
+// behind it. State is per device and lives in memory; the configuration, and therefore the set of
+// devices, comes from VmsCfg through the SDK's device source.
 public sealed class TestSensorService(VmsIntegrationOptions options)
   : DeviceIntegration.DeviceIntegrationBase
 {
-  private const string TelemetryFeature = "telemetry";
+  public const string TelemetryFeature = "telemetry";
+  public const string ProbePart = "probe";
+  public const string OkState = "TEST_SENSOR_OK";
+  public const string OpenState = "TEST_SENSOR_OPEN";
+  public const string AlarmState = "TEST_SENSOR_ALARM";
+
+  private const string LabelField = "label";
+  private const string ThresholdField = "threshold";
+  private const string AlarmThresholdField = "alarm_threshold";
+  private const string ValueField = "value";
+
   private const long DefaultThreshold = 10;
-  private const long MaxThreshold = 1000;
+  private const long DefaultAlarmThreshold = 500;
+  private const long MaxValue = 1000;
   private const double DeduplicationMinutes = 5;
 
   private static readonly TimeSpan DeduplicationWindow =
@@ -29,6 +41,9 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
   // in memory, so one gate for every device is enough.
   private readonly object _commandsGate = new();
 
+  /// <summary>Raised after a command changed a device's reading or threshold.</summary>
+  public event Action<string>? StateChanged;
+
   public override Task<ValidateConfigResponse> ValidateConfig(
     ValidateConfigRequest request,
     ServerCallContext context)
@@ -40,7 +55,7 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     {
       foreach (var field in fields)
       {
-        if (field.Key is not ("label" or "threshold" or "alarm_threshold"))
+        if (field.Key is not (LabelField or ThresholdField or AlarmThresholdField))
         {
           errors.Add(new ConfigError
           {
@@ -53,13 +68,13 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     }
 
     if (fields is null ||
-        !fields.TryGetValue("label", out var label) ||
+        !fields.TryGetValue(LabelField, out var label) ||
         label.KindCase != Value.KindOneofCase.StringValue ||
         string.IsNullOrEmpty(label.StringValue))
     {
       errors.Add(new ConfigError
       {
-        Field = "label",
+        Field = LabelField,
         Code = "required",
         Message = "label is required",
       });
@@ -68,7 +83,7 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     {
       errors.Add(new ConfigError
       {
-        Field = "label",
+        Field = LabelField,
         Code = "pattern",
         Message = "label must be at most 64 characters",
       });
@@ -76,7 +91,7 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
 
     if (fields is not null)
     {
-      foreach (var name in new[] { "threshold", "alarm_threshold" })
+      foreach (var name in new[] { ThresholdField, AlarmThresholdField })
       {
         if (fields.TryGetValue(name, out var value))
           CheckThreshold(name, value, errors);
@@ -100,22 +115,71 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
         Message = $"{name} must be an integer",
       });
     }
-    else if (value.NumberValue < 0 || value.NumberValue > MaxThreshold)
+    else if (value.NumberValue < 0 || value.NumberValue > MaxValue)
     {
       errors.Add(new ConfigError
       {
         Field = name,
         Code = "range",
-        Message = $"{name} must be between 0 and {MaxThreshold}",
+        Message = $"{name} must be between 0 and {MaxValue}",
       });
     }
+  }
+
+  /// <summary>
+  /// Replaces the set of devices with the registry's answer, keeping the readings of the ones
+  /// that are still configured. A device that lost its configuration is forgotten with its state.
+  /// </summary>
+  public void ApplyConfiguration(IReadOnlyList<IntegrationDevice> devices)
+  {
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+
+    foreach (var device in devices)
+    {
+      var id = device.Summary.Id;
+      seen.Add(id);
+
+      var label = Text(device.Fields, LabelField) ?? id;
+      var threshold = Number(device.Fields, ThresholdField) ?? DefaultThreshold;
+      var alarmThreshold = Number(device.Fields, AlarmThresholdField) ?? DefaultAlarmThreshold;
+
+      _devices.AddOrUpdate(
+        id,
+        _ => new DeviceState(label, threshold, alarmThreshold, Value: 0),
+        (_, current) => current with
+        {
+          Label = label,
+          Threshold = threshold,
+          AlarmThreshold = alarmThreshold,
+        });
+    }
+
+    foreach (var id in _devices.Keys.Where(id => !seen.Contains(id)))
+      _devices.TryRemove(id, out _);
+  }
+
+  /// <summary>The state code the reading implies, for the snapshot and the event.</summary>
+  public string StateCode(string deviceId)
+  {
+    var state = StateFor(deviceId);
+    if (state.Value >= state.AlarmThreshold)
+      return AlarmState;
+    return state.Value >= state.Threshold ? OpenState : OkState;
+  }
+
+  /// <summary>One device's whole report: its single <c>probe</c> part and its current state.</summary>
+  public DeviceStatePart ProbeState(string deviceId)
+  {
+    var state = StateFor(deviceId);
+    return new DeviceStatePart(ProbePart, deviceId, state.Label, StateCode(deviceId));
   }
 
   public override Task<ProbeDeviceResponse> ProbeDevice(
     ProbeDeviceRequest request,
     ServerCallContext context)
   {
-    var state = StateFor(request.Device?.DeviceId);
+    var deviceId = DeviceIdOf(request.Device?.DeviceId);
+    var state = StateFor(deviceId);
 
     return Task.FromResult(new ProbeDeviceResponse
     {
@@ -139,7 +203,7 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
       {
         new DevicePart
         {
-          Kind = "probe",
+          Kind = ProbePart,
           Token = deviceId,
           Name = state.Label,
           Present = true,
@@ -160,9 +224,13 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     if (string.IsNullOrEmpty(requestId))
     {
       // No identity, nothing to deduplicate.
-      return Task.FromResult(Execute(request, deviceId));
+      var response = Execute(request, deviceId);
+      RaiseIfChanged(response, deviceId);
+      return Task.FromResult(response);
     }
 
+    bool changed;
+    ExecuteCommandResponse answer;
     lock (_commandsGate)
     {
       PruneCommands(now);
@@ -173,10 +241,24 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
         return Task.FromResult(stored.Response.Clone());
       }
 
-      var response = Execute(request, deviceId);
-      _commands[(deviceId, requestId)] = new CommandRecord(now, response.Clone());
-      return Task.FromResult(response);
+      answer = Execute(request, deviceId);
+      changed = answer.Accepted
+                && request.CommandId is "set_value" or "set_threshold";
+      _commands[(deviceId, requestId)] = new CommandRecord(now, answer.Clone());
     }
+
+    if (changed)
+      StateChanged?.Invoke(deviceId);
+
+    return Task.FromResult(answer);
+  }
+
+  private void RaiseIfChanged(ExecuteCommandResponse response, string deviceId)
+  {
+    // The parameterless path is used by nothing but a diagnostic probe; raising for every accepted
+    // command there keeps it honest without tracking what changed.
+    if (response.Accepted)
+      StateChanged?.Invoke(deviceId);
   }
 
   public override Task<DiscoverResponse> Discover(
@@ -214,14 +296,12 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
         };
 
       case "set_threshold":
-        if (!TryReadThreshold(request.Params, out var threshold, out var error))
-        {
-          return new ExecuteCommandResponse { Accepted = false, Error = error };
-        }
+        if (!TryRead(request.Params, ThresholdField, out var threshold, out var thresholdError))
+          return new ExecuteCommandResponse { Accepted = false, Error = thresholdError };
 
         _devices.AddOrUpdate(
           deviceId,
-          _ => new DeviceState(deviceId, threshold),
+          _ => new DeviceState(deviceId, threshold, DefaultAlarmThreshold, Value: 0),
           (_, current) => current with { Threshold = threshold });
 
         return new ExecuteCommandResponse
@@ -229,7 +309,25 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
           Accepted = true,
           Result = new Struct
           {
-            Fields = { ["threshold"] = Value.ForNumber(threshold) },
+            Fields = { [ThresholdField] = Value.ForNumber(threshold) },
+          },
+        };
+
+      case "set_value":
+        if (!TryRead(request.Params, ValueField, out var value, out var valueError))
+          return new ExecuteCommandResponse { Accepted = false, Error = valueError };
+
+        _devices.AddOrUpdate(
+          deviceId,
+          _ => new DeviceState(deviceId, DefaultThreshold, DefaultAlarmThreshold, value),
+          (_, current) => current with { Value = value });
+
+        return new ExecuteCommandResponse
+        {
+          Accepted = true,
+          Result = new Struct
+          {
+            Fields = { [ValueField] = Value.ForNumber(value), ["state"] = Value.ForString(StateCode(deviceId)) },
           },
         };
 
@@ -242,27 +340,28 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     }
   }
 
-  private static bool TryReadThreshold(Struct? parameters, out long threshold, out string error)
+  private static bool TryRead(
+    Struct? parameters, string name, out long value, out string error)
   {
-    threshold = 0;
+    value = 0;
     error = string.Empty;
 
     if (parameters is null ||
-        !parameters.Fields.TryGetValue("threshold", out var value) ||
-        value.KindCase != Value.KindOneofCase.NumberValue ||
-        Math.Floor(value.NumberValue) != value.NumberValue)
+        !parameters.Fields.TryGetValue(name, out var field) ||
+        field.KindCase != Value.KindOneofCase.NumberValue ||
+        Math.Floor(field.NumberValue) != field.NumberValue)
     {
-      error = "params.threshold must be an integer";
+      error = $"params.{name} must be an integer";
       return false;
     }
 
-    if (value.NumberValue < 0 || value.NumberValue > MaxThreshold)
+    if (field.NumberValue < 0 || field.NumberValue > MaxValue)
     {
-      error = $"params.threshold must be between 0 and {MaxThreshold}";
+      error = $"params.{name} must be between 0 and {MaxValue}";
       return false;
     }
 
-    threshold = (long)value.NumberValue;
+    value = (long)field.NumberValue;
     return true;
   }
 
@@ -278,20 +377,36 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
   }
 
   private DeviceState StateFor(string? deviceId) =>
-    _devices.GetOrAdd(DeviceIdOf(deviceId), id => new DeviceState(id, DefaultThreshold));
+    _devices.GetOrAdd(DeviceIdOf(deviceId), id =>
+      new DeviceState(id, DefaultThreshold, DefaultAlarmThreshold, Value: 0));
 
   private static string DeviceIdOf(string? deviceId) =>
     string.IsNullOrEmpty(deviceId) ? "device" : deviceId;
+
+  private static string? Text(Struct? fields, string name) =>
+    fields is not null && fields.Fields.TryGetValue(name, out var value) &&
+    value.KindCase == Value.KindOneofCase.StringValue
+      ? value.StringValue
+      : null;
+
+  private static long? Number(Struct? fields, string name) =>
+    fields is not null && fields.Fields.TryGetValue(name, out var value) &&
+    value.KindCase == Value.KindOneofCase.NumberValue &&
+    Math.Floor(value.NumberValue) == value.NumberValue
+      ? (long)value.NumberValue
+      : null;
 
   private Struct DeviceInfo(DeviceState state) => new()
   {
     Fields =
     {
-      ["label"] = Value.ForString(state.Label),
+      [LabelField] = Value.ForString(state.Label),
       ["manufacturer"] = Value.ForString("ta_vms"),
       ["model"] = Value.ForString("test_sensor"),
       ["firmware"] = Value.ForString(options.Version),
-      ["threshold"] = Value.ForNumber(state.Threshold),
+      [ThresholdField] = Value.ForNumber(state.Threshold),
+      [AlarmThresholdField] = Value.ForNumber(state.AlarmThreshold),
+      [ValueField] = Value.ForNumber(state.Value),
     },
   };
 
@@ -301,13 +416,14 @@ public sealed class TestSensorService(VmsIntegrationOptions options)
     {
       Fields =
       {
-        ["label"] = Value.ForString(label),
-        ["threshold"] = Value.ForNumber(threshold),
+        [LabelField] = Value.ForString(label),
+        [ThresholdField] = Value.ForNumber(threshold),
       },
     },
   };
 
-  private sealed record DeviceState(string Label, long Threshold);
+  private sealed record DeviceState(
+    string Label, long Threshold, long AlarmThreshold, long Value);
 
   private sealed record CommandRecord(DateTime At, ExecuteCommandResponse Response);
 }

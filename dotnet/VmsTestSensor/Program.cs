@@ -4,7 +4,8 @@ using VmsTestSensor;
 var app = TestSensorHost.Build(
   Require("APP_ID"),
   RequirePort("TEST_SENSOR_PORT"),
-  Require("DAPR_CFG_APP_ID"));
+  Require("DAPR_CFG_APP_ID"),
+  pubSubName: Require("PUBSUB_NAME"));
 
 app.Run();
 

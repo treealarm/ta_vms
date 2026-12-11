@@ -1011,7 +1011,7 @@ dotnet/VmsTestSensor.Tests/
       записей с значениями по умолчанию: существующие `DeviceEventTests`,
       `FirePanelReconcilerTests`, `FirePanelMirrorPostgresTests` компилируются без переписывания.
 - [x] `GenericDeviceTranslator`, материализация состояний, features, fault, presence.
-- [ ] SDK: `IntegrationDeviceSource`, `DeviceStatePublisher`, `FakeCfgService` с
+- [x] SDK: `IntegrationDeviceSource`, `DeviceStatePublisher`, `FakeCfgService` с
       `ListDevices`/`GetDevice`/`ResolveIntegrationRoute`; `VmsTestSensor` читает конфигурацию,
       публикует снимки/события, alarm-состояние; тесты.
 - [ ] Доказательство `test_sensor` без кода VmsMap: создание → узел → часть → состояние →

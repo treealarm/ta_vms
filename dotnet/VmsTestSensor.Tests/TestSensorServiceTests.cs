@@ -1,4 +1,5 @@
 using Google.Protobuf.WellKnownTypes;
+using Vms.Cfg;
 using Vms.Integration;
 using VmsIntegration.Contracts;
 
@@ -11,6 +12,9 @@ public class TestSensorServiceTests
   private const string DeviceId = "sensor-1";
   private const string ThresholdField = "threshold";
   private const string AlarmThresholdField = "alarm_threshold";
+  private const string ValueField = "value";
+  private const string DefaultThreshold = "10";
+  private const string DefaultAlarmThreshold = "500";
 
   [Fact]
   public async Task ValidateConfigRequiresALabel()
@@ -130,6 +134,67 @@ public class TestSensorServiceTests
       Assert.True(device.Fields.Fields.ContainsKey("threshold"));
     });
   }
+
+  [Fact]
+  public async Task TheReadingMovesTheStateThroughTheDeclaredCodes()
+  {
+    var service = CreateService();
+    var changes = new List<string>();
+    service.StateChanged += changes.Add;
+
+    var open = await service.ExecuteCommand(ValueCommand("request-1", 10), null!);
+    var alarm = await service.ExecuteCommand(ValueCommand("request-2", 500), null!);
+
+    Assert.True(open.Accepted);
+    Assert.Equal(TestSensorService.OpenState, open.Result.Fields["state"].StringValue);
+    Assert.Equal(TestSensorService.AlarmState, alarm.Result.Fields["state"].StringValue);
+    Assert.Equal([DeviceId, DeviceId], changes);
+  }
+
+  [Fact]
+  public async Task TheConfigurationNamesTheDeviceAndItsThresholds()
+  {
+    var service = CreateService();
+
+    service.ApplyConfiguration([Configured(DeviceId, "roof", threshold: 7, alarmThreshold: 30)]);
+
+    var probe = await service.ProbeDevice(new ProbeDeviceRequest { Device = Device() }, null!);
+    Assert.Equal("roof", probe.Device.Fields["label"].StringValue);
+    Assert.Equal(7, probe.Device.Fields[ThresholdField].NumberValue);
+    Assert.Equal(30, probe.Device.Fields[AlarmThresholdField].NumberValue);
+
+    service.ApplyConfiguration([]);
+    var health = await service.Health(new HealthRequest(), null!);
+    Assert.Equal(0u, health.ActiveDevices);
+  }
+
+  private static ExecuteCommandRequest ValueCommand(string requestId, double value) => new()
+  {
+    Device = Device(),
+    CommandId = "set_value",
+    RequestId = requestId,
+    Params = new Struct { Fields = { [ValueField] = Value.ForNumber(value) } },
+  };
+
+  private static IntegrationDevice Configured(
+    string deviceId, string label, double threshold, double alarmThreshold) => new(
+    new DeviceSummary
+    {
+      Id = deviceId,
+      Kind = TestSensorHost.Kind,
+      Integration = TestSensorHost.IntegrationId,
+      Name = label,
+      Enabled = true,
+    },
+    new Struct
+    {
+      Fields =
+      {
+        ["label"] = Value.ForString(label),
+        [ThresholdField] = Value.ForNumber(threshold),
+        [AlarmThresholdField] = Value.ForNumber(alarmThreshold),
+      },
+    });
 
   private static TestSensorService CreateService() => new(new VmsIntegrationOptions
   {

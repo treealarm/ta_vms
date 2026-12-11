@@ -800,8 +800,8 @@ services:
       - vmsbacnet
 
   # The synthetic device adapter: a dev/test fixture behind the `test` profile, not a product.
-  # It registers with VmsCfg and speaks gRPC; it publishes no events, so it does not depend on
-  # RabbitMQ.
+  # It registers with VmsCfg, reads its devices from it, and publishes their snapshots and events
+  # on the shared bus — the proof that a kind needs no code in VmsMap.
   vmstestsensor:
     profiles: [test]
     build:
