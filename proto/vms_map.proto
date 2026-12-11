@@ -81,6 +81,10 @@ service MapService {
   // rights rule it computes for web_srv, so a node the caller may not see never leaves the service.
   rpc GetByParent(GetByParentRequest) returns (GetByParentResponse);
   rpc GetByIds(GetByIdsRequest) returns (Figures);
+  // Resolves device registry keys to their canonical map nodes. The node id is a one-way hash of
+  // the key, so the browser cannot compute it; a node the caller may not see comes back
+  // found=false, exactly as a missing one does. At most 500 keys per call.
+  rpc GetDeviceNodes(GetDeviceNodesRequest) returns (GetDeviceNodesResponse);
   rpc GetMarkersByIds(GetByIdsRequest) returns (MarkerList);
   // Figures inside a box, on a zoom layer, or by property. Above a thousand figures the answer is
   // clustered by zoom layer, exactly as Square's map did.
@@ -962,6 +966,30 @@ message GetDevicePartArmingResponse {
   // False while the part has no node yet: the adapter creates one from its first snapshot or event.
   bool found        = 1;
   NodeArming arming = 2;
+}
+
+// A device as the registry names it: the kind and the device id, not the map node id, which is a
+// one-way hash.
+message DeviceNodeKey {
+  string kind = 1;
+  string device_id = 2;
+}
+
+message GetDeviceNodesRequest {
+  repeated DeviceNodeKey keys = 1;
+  Caller caller = 2;
+}
+
+message DeviceNodeRef {
+  string kind = 1;
+  string device_id = 2;
+  // Empty when the node does not exist or the caller may not see it.
+  string node_id = 3;
+  bool found = 4;
+}
+
+message GetDeviceNodesResponse {
+  repeated DeviceNodeRef nodes = 1;
 }
 
 // ── The settings of a logical device object ──────────────────────────────────────────────────

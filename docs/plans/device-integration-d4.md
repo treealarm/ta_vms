@@ -450,7 +450,7 @@ wildcard-редирект и дефолт админки — на него; `cam
       `GET /api/integrations/{id}/health`, unit-тесты статусов
       `healthy/degraded/unavailable/builtin` и «обычная интеграция без экземпляров —
       `unavailable`».
-- [ ] **6. VmsMap: `GetDeviceNodes` + REST.** proto, `MapServiceImpl.Devices.cs`,
+- [x] **6. VmsMap: `GetDeviceNodes` + REST.** proto, `MapServiceImpl.Devices.cs`,
       `POST /api/map/objects/device-nodes`, тесты с Postgres и правами (найден, не найден, невидим,
       пакет > страницы).
 - [ ] **7. VmsMap: удаление без потери истории.** Миграция `0003_events_outlive_objects.sql`

@@ -49,6 +49,18 @@ public class MapObjectsController(MapProto.MapService.MapServiceClient map) : Co
     return MapApi.Json(response);
   }
 
+  // Device registry keys to their canonical tree nodes: a device card exists before its node does,
+  // and the browser cannot compute the hashed node id itself.
+  [HttpPost("device-nodes")]
+  public async Task<IActionResult> GetDeviceNodes(
+    [FromBody] JsonElement body, CancellationToken ct)
+  {
+    var request = MapApi.Parse<MapProto.GetDeviceNodesRequest>(body);
+    request.Caller = User.ToMapCaller();
+
+    return MapApi.Json(await map.GetDeviceNodesAsync(request, MapApi.Options(ct)));
+  }
+
   [HttpPost("markers")]
   public async Task<IActionResult> GetMarkersByIds(
     [FromBody] List<string> ids, CancellationToken ct)
