@@ -2114,5 +2114,21 @@
       "repeat": "Der Befehl ist nicht idempotent: Erneutes Ausführen wiederholt die Aktion.",
       "result": "Ergebnis"
     }
+  },
+  "deviceKind": {
+    "camera": "Kamera",
+    "firePanel": "Brandmelder",
+    "testSensor": "Testsensor"
+  },
+  "deviceObject": {
+    "digitalInput": "Digitaleingang",
+    "relay": "Relais",
+    "probe": "Messfühler",
+    "zone": "Zone"
+  },
+  "command": {
+    "ping": "Ping",
+    "setThreshold": "Schwelle setzen",
+    "setValue": "Wert setzen"
   }
 }

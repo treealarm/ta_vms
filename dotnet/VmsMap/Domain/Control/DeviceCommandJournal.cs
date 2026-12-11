@@ -49,6 +49,7 @@ namespace VmsMap.Domain.Control
       return events.WriteAsync([
         new EventDTO
         {
+          id = Guid.NewGuid().ToString(),
           timestamp = DateTime.UtcNow,
           object_id = entry.NodeId,
           event_name = EventName,

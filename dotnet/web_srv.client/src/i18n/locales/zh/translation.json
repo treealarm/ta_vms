@@ -2107,5 +2107,21 @@
       "repeat": "该命令不是幂等的：再次执行会重复该操作。",
       "result": "结果"
     }
+  },
+  "deviceKind": {
+    "camera": "摄像机",
+    "firePanel": "消防面板",
+    "testSensor": "测试传感器"
+  },
+  "deviceObject": {
+    "digitalInput": "数字输入",
+    "relay": "继电器",
+    "probe": "探头",
+    "zone": "区域"
+  },
+  "command": {
+    "ping": "Ping",
+    "setThreshold": "设置阈值",
+    "setValue": "设置值"
   }
 }

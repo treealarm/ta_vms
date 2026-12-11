@@ -2114,5 +2114,21 @@
       "repeat": "El comando no es idempotente: ejecutarlo de nuevo repetirá la acción.",
       "result": "Resultado"
     }
+  },
+  "deviceKind": {
+    "camera": "Cámara",
+    "firePanel": "Panel de incendios",
+    "testSensor": "Sensor de prueba"
+  },
+  "deviceObject": {
+    "digitalInput": "Entrada digital",
+    "relay": "Relé",
+    "probe": "Sonda",
+    "zone": "Zona"
+  },
+  "command": {
+    "ping": "Ping",
+    "setThreshold": "Fijar umbral",
+    "setValue": "Fijar valor"
   }
 }

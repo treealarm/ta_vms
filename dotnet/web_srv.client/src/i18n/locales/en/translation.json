@@ -2114,5 +2114,21 @@
       "repeat": "This command is not idempotent: running it again performs the action again.",
       "result": "Result"
     }
+  },
+  "deviceKind": {
+    "camera": "Camera",
+    "firePanel": "Fire panel",
+    "testSensor": "Test sensor"
+  },
+  "deviceObject": {
+    "digitalInput": "Digital input",
+    "relay": "Relay",
+    "probe": "Probe",
+    "zone": "Zone"
+  },
+  "command": {
+    "ping": "Ping",
+    "setThreshold": "Set threshold",
+    "setValue": "Set value"
   }
 }
