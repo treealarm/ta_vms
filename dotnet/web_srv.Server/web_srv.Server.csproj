@@ -42,6 +42,7 @@
     <Protobuf Include="..\..\proto\vms_analytics.proto" GrpcServices="Client" />
     <Protobuf Include="..\..\proto\vms_ptz_tracking.proto" GrpcServices="Client" />
     <Protobuf Include="..\..\proto\vms_map.proto" GrpcServices="Client" />
+    <Protobuf Include="..\..\proto\device_integration.proto" GrpcServices="Client" />
   </ItemGroup>
 
   <ItemGroup>

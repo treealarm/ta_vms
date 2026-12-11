@@ -26,6 +26,32 @@ namespace web_srv.Types.Dto
     public bool Available { get; init; }
   }
 
+  // The integration's aggregate health, one row per live instance. builtin comes from the
+  // manifest; a regular integration with no live instance is unavailable, not builtin.
+  public record IntegrationHealthDto
+  {
+    public string Status { get; init; } = string.Empty;
+    public int Probed { get; init; }
+    public int Failed { get; init; }
+    public int ActiveDevices { get; init; }
+    public string? LastError { get; init; }
+    public DateTimeOffset? CheckedAt { get; init; }
+    public IntegrationInvalidConfigDto[] InvalidConfigs { get; init; } = [];
+  }
+
+  public record IntegrationInvalidConfigDto
+  {
+    public string DeviceId { get; init; } = string.Empty;
+    public IntegrationConfigErrorDto[] Errors { get; init; } = [];
+  }
+
+  public record IntegrationConfigErrorDto
+  {
+    public string Field { get; init; } = string.Empty;
+    public string Code { get; init; } = string.Empty;
+    public string Message { get; init; } = string.Empty;
+  }
+
   public record IntegrationKindDto
   {
     required public string Kind { get; init; }

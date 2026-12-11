@@ -313,7 +313,8 @@ IntegrationHealthDto {
 
 Семантика: `builtin` — интеграция помечена `IntegrationSummary.Builtin` (встроенная, процесса нет);
 `unavailable` — интеграция обычная, но живых экземпляров нет (включая случай, когда ни один ещё не
-зарегистрировался); `degraded` — часть живых не ответила или ответила `ok = false`; `healthy` — все
+зарегистрировался) или ни один живой не ответил `ok`; `degraded` — часть живых не ответила или
+ответила `ok = false`; `healthy` — все
 живые ответили `ok`; `unknown` — не удалось прочитать интеграцию или список экземпляров. `builtin`
 определяется **типом интеграции**, а не отсутствием экземпляров: обычная интеграция без экземпляров —
 `unavailable`, а не `builtin`. `app_id` в ответе health нет. `Builtin` читается из
@@ -444,7 +445,7 @@ wildcard-редирект и дефолт админки — на него; `cam
 - [x] **4. Восстановление по id.** `CreateDeviceRequest.restore_device_id`, правила
       `DeviceIdentity.TryResolve`, `DeviceCreateRequest.RestoreDeviceId` в web_srv; тесты VmsCfg
       (server с id, uuid5 совпал/не совпал, кривой GUID, занятый id) и маппинга REST.
-- [ ] **5. web_srv: health интеграций.** `device_integration.proto` (Client),
+- [x] **5. web_srv: health интеграций.** `device_integration.proto` (Client),
       `IntegrationHealthProbe` (single-flight, лимит 4, дедлайн 5 с, `CheckedAt`) + агрегатор +
       `GET /api/integrations/{id}/health`, unit-тесты статусов
       `healthy/degraded/unavailable/builtin` и «обычная интеграция без экземпляров —
