@@ -1038,7 +1038,7 @@ VmsBacnet поднимается при недоступном VmsCfg, стен�
 - [x] VmsMap: `FirePanelTranslator`, резолвер `(kind, integration)`, grace-период sweep, снятие
       BACnet-обходов.
 - [x] web_srv: REST `/api/devices`; 409 на устаревшую ревизию.
-- [ ] Стенд `tests/fire-panel`: провижининг через REST, `OFFLINE`, удаление/пересоздание без файла.
+- [x] Стенд `tests/fire-panel`: провижининг через REST, `OFFLINE`, удаление/пересоздание без файла.
 - [ ] `../ta_install`: `BACNET_PANELS_FILE` и `init_files/bacnet` удалены.
 - [ ] Документация и future_plans; `fire_panel_bench.py all`, камера и синтетика зелёные.
 

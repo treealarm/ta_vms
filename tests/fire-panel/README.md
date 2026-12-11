@@ -45,14 +45,14 @@ path the browser uses, so the whole stack must be up: VmsBacnet, VmsMap, VmsCfg,
 Keycloak they log in to. The defaults are the dev ones (`http://127.0.0.1:5134`, `admin`/`admin`).
 
 ```sh
-python3 tests/fire-panel/fire_panel_bench.py provision      # panel and zones exist, CONNECTED
+python3 tests/fire-panel/fire_panel_bench.py provision      # API-created panel, polled without a restart
 python3 tests/fire-panel/fire_panel_bench.py alarm          # FIRE_ALARM, critical fire row, picture and space
 python3 tests/fire-panel/fire_panel_bench.py prealarm       # warning, not aggregated
 python3 tests/fire-panel/fire_panel_bench.py fault          # panel-reported fault, not source='fault'
 python3 tests/fire-panel/fire_panel_bench.py point          # a point placed after the fire shows it at once
 python3 tests/fire-panel/fire_panel_bench.py rights         # a right on one space reaches the whole family
-python3 tests/fire-panel/fire_panel_bench.py outage         # FIRE_PANEL_OFFLINE, fire survives recovery
-python3 tests/fire-panel/fire_panel_bench.py delete         # cascade, and unreachable snapshots do not revive
+python3 tests/fire-panel/fire_panel_bench.py outage         # OFFLINE, fire survives recovery
+python3 tests/fire-panel/fire_panel_bench.py delete         # cascade, no revival, then a new generation
 python3 tests/fire-panel/fire_panel_bench.py all            # all of the above, in order
 ```
 
@@ -62,9 +62,12 @@ uniquely named space, and removes it on the way out. `POLL` is read from
 restart processes: repeated delivery, a stale `observed_at`, a VmsMap or adapter restart and a
 single zone read failure are covered by the VmsMap and VmsBacnet test suites.
 
-`delete` demonstrates the documented boundary: while the panel is still in `panels.json`, the next
-successful snapshot after recovery re-creates the deleted node. Clearing the configuration and
-restarting the adapter is what makes a deletion hold.
+`provision` removes a panel left by an earlier run, then creates the device through
+`POST /api/devices` and waits for its node: the adapter read the registry without a restart.
+`delete` removes the device through `DELETE /api/devices/{id}` and proves that the nodes, pictures
+and rows go with it and that unreachable snapshots do not revive it; re-creating the same
+`network_key`/`device_instance` returns the same UUIDv5 id with a new generation, which the running
+adapter polls again.
 
 `reset` matters because the simulator latches `Present_Value`: setting tracking back to `quiet` does
 not clear the reported value, and a zone's tracking follows its members' `Present_Value`. The driver
@@ -92,36 +95,46 @@ part of `dotnet/ta_vms.sln` and is not production code.
 
 ## The adapter in the dev stack
 
-`VmsBacnet` is an `app` profile service, so a plain dev stack starts it with the quiet
-[panels.json](panels.json). To poll the simulator, add the bench override:
+`VmsBacnet` is an `app` profile service with no panel file: it registers with VmsCfg and polls the
+`fire_panel` devices the registry lists. The bench provisions its panel through REST, so the compose
+start needs no override:
 
 ```sh
-docker compose --profile app --profile bacnet \
-  -f docker-compose.yml -f tests/fire-panel/compose.bench.yml up -d
+docker compose --profile app --profile bacnet up -d
+FIRE_PANEL_HOST=bacnetsim python3 tests/fire-panel/fire_panel_bench.py all
 ```
+
+`FIRE_PANEL_HOST` is the address the *adapter* uses. The compose adapter reaches the simulator by
+its service name; a local (F5/`dev_stack.py`) adapter runs outside that network and uses the
+default `127.0.0.1`. The bench's own direct BACnet reads always use the published loopback port.
 
 The adapter listens on `BACNET_SRV_PORT` (5152) on its own loopback, inside the sidecar's network
 namespace; it has no published port. For an F5 run on a host with several interfaces, set
 `BACNET_LOCAL_IP` (the launch configuration uses `127.0.0.1`); a container with one interface can
 leave it unset.
 
-## Configuration for VmsBacnet
+## Panel configuration
 
-- [panels.json](panels.json) — empty, the quiet default for a dev stack.
-- [panels.bench.json](panels.bench.json) — the panel above, for the bench.
-- [panels.bench.local.json](panels.bench.local.json) — the same panel with `host` `127.0.0.1`, for a
-  `dev_stack.py`/F5 adapter; point `BACNET_PANELS_FILE` at it for a bench run and back at
-  `panels.json` afterwards.
-- [compose.bench.yml](compose.bench.yml) — mounts the bench list over the empty one.
+The panel is a VmsCfg device of kind `fire_panel` (`integration: bacnet`). The bench creates it with
+`POST /api/devices` from these fields:
 
-`host` may be a DNS name the adapter can resolve: the compose adapter reaches the simulator by
-its service name. A local (F5/`dev_stack.py`) adapter runs outside that network, so it uses the
-`127.0.0.1` copy; the BACnet/IP address itself carries an IPv4 literal.
+```json
+{ "network_key": "bench", "device_instance": 1002, "network": 100,
+  "address": "01", "host": "<FIRE_PANEL_HOST>", "port": 47808 }
+```
 
-`VmsBacnet` also needs `BACNET_SRV_PORT`, `BACNET_POLL_INTERVAL_SECONDS`, `PUBSUB_NAME` and
-`APP_ID`; it refuses to start without them.
+`network_key`/`device_instance` are the UUIDv5 identity VmsCfg computes; `network`/`address` are
+only the route, so moving the panel to another router or network number does not create a new
+device, while changing the key deliberately does. There is no panel file any more.
 
-`network_key` is the stable identity key: `source_id` is derived from
-`bacnet|{network_key}|{device_instance}`. `network` is only the BACnet DNET used for routing, so
-moving the panel to another router or network number does not create a new VmsMap device. Changing
-`network_key` deliberately does.
+`VmsBacnet` also needs `BACNET_SRV_PORT`, `BACNET_POLL_INTERVAL_SECONDS`, `APP_ID`, `PUBSUB_NAME`
+and `DAPR_CFG_APP_ID` — the Dapr app id of VmsCfg, which registration and the device read go
+through; it refuses to start without them. `BACNET_LOCAL_IP` is optional and names the interface the
+BACnet/IP stack binds to.
+
+### Old test data
+
+Before D3 the panel was a device of `source_kind='bacnet'`. Such nodes are not migrated or removed
+by the map (they are not in the catalog), so a dev map that still has them shows both. Recreate the
+test data — or delete the old `bacnet` nodes — before running the bench; the scenarios resolve their
+nodes by the device id, so a stale node cannot be mistaken for the new one.

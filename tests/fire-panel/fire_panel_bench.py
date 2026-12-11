@@ -3,7 +3,8 @@
 The simulator is driven over its HTTP API; the adapter reads only BACnet/IP. The checks read the
 map back through the gateway (web_srv.Server REST), so every scenario proves the same path the
 browser uses. Requires the bench stack from README.md: bacnetsim, postgres, rabbitmq, VmsBacnet,
-VmsMap, VmsCfg and web-vms, with the adapter polling the bench panel list.
+VmsMap, VmsCfg and web-vms. The panel is a device in VmsCfg, provisioned here through
+`POST /api/devices`; the adapter discovers it without a restart.
 
 Run from the repository root:
 
@@ -32,7 +33,7 @@ POLL = int(os.environ.get("BACNET_POLL_INTERVAL_SECONDS", "10"))
 FIRE_ALARM = "FIRE_ALARM"
 FIRE_PREALARM = "FIRE_PREALARM"
 FIRE_FAULT = "FIRE_FAULT"
-FIRE_PANEL_OFFLINE = "FIRE_PANEL_OFFLINE"
+OFFLINE = "OFFLINE"
 NORM = "NORM"
 CONNECTED = "CONNECTED"
 
@@ -102,20 +103,61 @@ def wait_until(what, check, timeout=None, interval=1.0):
 
 
 class Bench:
-    """The panel, its zones and the REST gateway, all resolved once."""
+    """The panel device in VmsCfg, its map nodes and the REST gateway."""
 
     def __init__(self):
         self.vms = vmsapi.Vms().login()
+        wait_until(
+            "VmsCfg to announce fire_panel/bacnet",
+            lambda: any(kind.get("kind") == panel.KIND
+                        and kind.get("integration") == panel.INTEGRATION
+                        for kind in self.vms.device_kinds()))
+        self.panel = None
+        self.device = None
+        self.zones = {}
+        self.ensure_panel()
+
+    def _configured_device(self):
+        answer = self.vms.devices(kind=panel.KIND, integration=panel.INTEGRATION)
+        for device in answer.get("devices") or []:
+            if device.get("name") == panel.DEVICE_NAME:
+                return device
+        return None
+
+    def _marker_for(self, name, device_id):
+        """The node of this device, by id — not merely the first marker with that name."""
+        for marker in self.vms.search(name, limit=50):
+            if marker.get("name") == name and marker.get("deviceId") == device_id:
+                return marker
+        return None
+
+    def ensure_panel(self):
+        """Provision the panel in VmsCfg when it is absent, then resolve its map nodes.
+
+        The adapter reads the registry, so a device created while it runs is polled without a
+        restart.
+        """
+        device = self._configured_device()
+        if device is None:
+            device = self.vms.create_device(
+                panel.KIND, panel.INTEGRATION, panel.DEVICE_NAME, panel.device_fields())
+            print(f"provisioned {panel.DEVICE_NAME} as device {device['id']}")
+
+        device_id = device["id"]
         marker = wait_until(
-            f"the map to know {panel.DEVICE_NAME}",
-            lambda: self.vms.by_name(panel.DEVICE_NAME))
+            f"the map to know {panel.DEVICE_NAME} (device {device_id})",
+            lambda: self._marker_for(panel.DEVICE_NAME, device_id))
         self.panel = marker["id"]
-        self.device = marker["deviceId"]
+        self.device = device_id
+
         self.zones = {}
         for zone in panel.ZONES:
             found = wait_until(
-                f"the map to know {zone.name}", lambda z=zone: self.vms.by_name(z.name))
+                f"the map to know {zone.name}",
+                lambda z=zone: self._marker_for(z.name, device_id))
             self.zones[zone.token] = found["id"]
+
+        return device
 
     def states(self, object_id):
         return self.vms.states([object_id]).get(object_id, set())
@@ -180,12 +222,27 @@ def quiet_start(bench):
 # ── Scenarios ──────────────────────────────────────────────────────────────────
 
 def scenario_provision(bench):
+    """The API creates the panel; the running adapter starts polling it without a restart."""
+    existing = bench._configured_device()
+    if existing is not None:
+        bench.vms.delete_device(existing["id"])
+        wait_until(
+            "the panel node to disappear",
+            lambda: bench._marker_for(panel.DEVICE_NAME, existing["id"]) is None,
+            timeout=max(30, 3 * POLL + 30))
+        require(bench._configured_device() is None, "the panel is gone from the registry")
+
+    device = bench.ensure_panel()
     require(bool(bench.panel), f"the panel node exists ({bench.panel})")
     require(len(bench.zones) == len(panel.ZONES),
             f"all {len(panel.ZONES)} zones exist as parts")
-    node = bench.vms.by_name(panel.DEVICE_NAME)
+    require(device.get("kind") == panel.KIND, "the device is a fire_panel")
+    require(device.get("integration") == panel.INTEGRATION,
+            "the device is served by the bacnet integration")
+    node = bench._marker_for(panel.DEVICE_NAME, device["id"])
     require(node.get("nodeKind") == "device", "the panel node kind is device")
-    require(node.get("sourceKind") == "bacnet", "the panel source kind is bacnet")
+    require(node.get("sourceKind") == "fire_panel",
+            "the panel source kind is fire_panel")
     require(CONNECTED in bench.panel_states(), "the panel reports CONNECTED")
 
 
@@ -334,8 +391,8 @@ def scenario_outage(bench):
     simapi.set_dcc("disable")
     try:
         wait_until(
-            "the panel to report FIRE_PANEL_OFFLINE",
-            lambda: FIRE_PANEL_OFFLINE in bench.panel_states(),
+            "the panel to report OFFLINE",
+            lambda: OFFLINE in bench.panel_states(),
             timeout=4 * POLL + 90)
         require(CONNECTED not in bench.panel_states(),
                 "an offline panel is not connected")
@@ -351,7 +408,7 @@ def scenario_outage(bench):
     wait_until(
         "the panel to come back online",
         lambda: CONNECTED in bench.panel_states()
-                and FIRE_PANEL_OFFLINE not in bench.panel_states(),
+                and OFFLINE not in bench.panel_states(),
         timeout=4 * POLL + 90)
     require(FIRE_ALARM in bench.zone_states(ZONE_101),
             "recovery does not clear a fire the panel still reports")
@@ -364,10 +421,15 @@ def scenario_outage(bench):
 
 
 def scenario_delete(bench):
-    """Deleting the node must take its parts, pictures and rows; the config decides revival."""
+    """Deleting the device takes its nodes, pictures and rows, and it is not revived."""
     quiet_start(bench)
     simapi.set_life_safety(panel.point_key(SMOKE), "alarm")
     expect_zone(bench, ZONE_101, FIRE_ALARM)
+
+    device = bench._configured_device()
+    require(device is not None, "the panel is in the registry before deletion")
+    device_id = device["id"]
+    old_generation = device.get("generation")
 
     with space(bench, "delete") as space_id:
         picture = bench.vms.create_replica(bench.panel, space_id)["id"]
@@ -375,35 +437,43 @@ def scenario_delete(bench):
         require(bench.vms.marker(picture) is not None, "the picture exists before deletion")
 
         # An unreachable panel keeps publishing snapshots, but they must not re-create the node:
-        # only a successful manifest may.
+        # the device is no longer in the registry, so the gate knows nothing about it.
         simapi.set_dcc("disable")
         try:
             wait_until(
-                "the panel to report FIRE_PANEL_OFFLINE",
-                lambda: FIRE_PANEL_OFFLINE in bench.panel_states(),
+                "the panel to report OFFLINE",
+                lambda: OFFLINE in bench.panel_states(),
                 timeout=4 * POLL + 90)
 
-            bench.vms.delete_objects([bench.panel])
-            require(bench.vms.by_name(panel.DEVICE_NAME) is None,
-                    "the panel node is gone")
-            require(all(bench.vms.by_name(z.name) is None for z in panel.ZONES),
+            bench.vms.delete_device(device_id)
+            wait_until(
+                "the panel node to disappear",
+                lambda: bench._marker_for(panel.DEVICE_NAME, device_id) is None,
+                timeout=max(30, 3 * POLL + 30))
+            require(bench._configured_device() is None,
+                    "the panel is gone from the registry")
+            require(all(bench._marker_for(z.name, device_id) is None for z in panel.ZONES),
                     "the zones are gone with the panel")
             require(not bench.alarms(), "the fire alarms are gone with the nodes")
             require(bench.vms.marker(picture) is None,
                     "the picture is gone with the panel")
 
             time.sleep(2 * POLL + 5)
-            require(bench.vms.by_name(panel.DEVICE_NAME) is None,
+            require(bench._marker_for(panel.DEVICE_NAME, device_id) is None,
                     "unreachable snapshots do not re-create the deleted panel")
         finally:
             simapi.set_dcc("enable")
 
-    # While the panel is in the adapter's configuration a successful snapshot brings it back.
+    # The UUIDv5 identity is the same device id, but a new generation; the running adapter polls
+    # it again without a restart.
+    recreated = bench.ensure_panel()
+    require(recreated["id"] == device_id, "the UUIDv5 identity survives the re-creation")
+    require(recreated.get("generation") != old_generation,
+            "the re-created panel is a new generation")
     wait_until(
-        f"{panel.DEVICE_NAME} to be re-created while it is configured",
-        lambda: bench.vms.by_name(panel.DEVICE_NAME),
-        timeout=4 * POLL + 90)
-    print("note: clearing panels.json and restarting VmsBacnet is what makes a deletion hold")
+        "the re-created panel to report CONNECTED",
+        lambda: CONNECTED in bench.panel_states(),
+        timeout=max(60, 3 * POLL + 30))
     reset_panel()
     expect_zone(bench, ZONE_101, NORM)
     close_returned(bench)
