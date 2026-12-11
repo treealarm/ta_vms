@@ -73,6 +73,35 @@ The adapter and the slice's limits — polling instead of COV, the simulator's `
 profile, Reset staying on the panel — are recorded in
 [../plans/device-integration.md](../plans/device-integration.md) and the bench's README.
 
+## A device the map has no code for
+
+A manifest-driven device is the third kind, and the one that proves the platform: VmsCfg's registry
+owns its identity and configuration, its adapter publishes snapshots, and VmsMap builds the tree
+from the manifest's descriptors alone. A camera and a BACnet panel go through the same path with
+a translator of their own; nothing in the generic one names a kind.
+
+- **The registry is the truth.** `IDeviceCatalog` reads `ListDevices`/`GetDevice`, the kinds every
+  integration declares and the route a command would take. Summaries are cached for the gate;
+  `DeviceResyncService` re-reads the registry on `device-config-changed`, on the shared
+  `device-config-version` key and on a periodic full walk, and removes what the registry no longer
+  lists. A message never creates a device — the configuration path does.
+- **The gate.** `DeviceSnapshotGate` drops a message for a kind the registry does not declare, a
+  device it does not know or has disabled, a revision older than the catalog's, and an old
+  generation. A new generation clears the node's cursor, states and alarms and keeps the journal.
+- **The translation.** `GenericDeviceTranslator` materialises the part's state from the
+  manifest — a code's `class` decides its colour and whether it aggregates into `ALARM` — writes an
+  absent part's fault, replaces the device's `device_feature` rows and shows the kind's
+  connection-loss state when the device is unreachable. `GenericPresenceSweep` marks a device whose
+  last observation is older than ninety seconds; a disabled device keeps `DISABLED` instead.
+- **Parts and placement.** Parts come with the snapshot (`parts[].parent_token` nests them); the
+  canonical node stands at the root, because a manifest-driven device has no deployment container
+  to stand under. Pictures are ordinary replicas.
+- **Removal** is `device-config-changed` → the subtree, its parts, pictures and diagrams; the
+  full walk is the backstop for a message this replica never received.
+
+[`tests/device-integration/README.md`](../../tests/device-integration/README.md) runs the
+`test_sensor` proof end to end.
+
 ## Detections on the map
 
 The operator's map shows the live detections of every fixed camera mapped onto the ground whose
