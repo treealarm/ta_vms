@@ -76,6 +76,8 @@ public class DeviceSnapshotGateTests
 
     public void Invalidate(string deviceId) { }
 
+    public void InvalidateKinds() { }
+
     public void InvalidateAll() { }
   }
 

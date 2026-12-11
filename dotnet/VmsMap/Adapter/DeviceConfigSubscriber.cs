@@ -79,6 +79,9 @@ namespace VmsMap.Adapter
 
       // The event reaches one replica; the version key reaches all of them. This cache is only
       // what makes this replica's gate see the change sooner than its next full pass.
+      // The kind descriptors are re-read on any event: an adapter that registered after this
+      // replica started has no event of its own, and its first device is the signal it exists.
+      _catalog.InvalidateKinds();
       if (ids.Count == 0)
         _catalog.InvalidateAll();
       else
