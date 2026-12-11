@@ -9,6 +9,10 @@ namespace VmsMap.Adapter
   /// One <c>device-event</c> as VmsOnvif publishes it. The payload carries addressing only; what a
   /// contact means is the map's business and is looked up here.
   /// </summary>
+  // The trailing fields are D2's generic wire: a device-event may carry the state code itself
+  // (manifest-driven kinds have no contact to translate) and the identity of the incarnation it
+  // belongs to. They are appended with defaults so every message the camera path already builds
+  // keeps its shape.
   internal sealed record DeviceEventMessage(
     string? SourceKind,
     string? SourceId,
@@ -21,7 +25,10 @@ namespace VmsMap.Adapter
     DateTimeOffset ObservedAt,
     string? Epoch,
     long Seq,
-    bool PolarityKnown);
+    bool PolarityKnown,
+    string? State = null,
+    string? Generation = null,
+    ulong ConfigRevision = 0);
 
   internal sealed record DeviceSnapshotMessage(
     string? SourceKind,
@@ -31,7 +38,10 @@ namespace VmsMap.Adapter
     string? Epoch,
     DeviceInfoMessage? Device,
     IReadOnlyList<DeviceSnapshotPartMessage>? Parts,
-    string? Name = null);
+    string? Name = null,
+    string? Generation = null,
+    ulong ConfigRevision = 0,
+    IReadOnlyList<string>? Features = null);
 
   /// <summary>
   /// What the device says about itself, or null when the sweep could not ask it. The difference
@@ -50,7 +60,8 @@ namespace VmsMap.Adapter
     JsonElement? Active,
     bool Present,
     string? Name = null,
-    string? State = null);
+    string? State = null,
+    string? ParentToken = null);
 
   internal static class DevicePayload
   {

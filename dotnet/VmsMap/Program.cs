@@ -174,6 +174,7 @@ builder.Services.AddScoped<DeviceFaultService>();
 builder.Services.AddScoped<FireStateTranslator>();
 builder.Services.AddScoped<FireAlarmService>();
 builder.Services.AddScoped<DeviceEventWriter>();
+builder.Services.AddScoped<DeviceSnapshotGate>();
 builder.Services.AddScoped<DeviceEventReconciler>();
 // The behaviour of a logical device object — its arming mode and its contact rule — kept in the
 // map, because the map is the only consumer.
