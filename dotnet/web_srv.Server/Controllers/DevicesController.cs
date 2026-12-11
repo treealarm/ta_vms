@@ -93,6 +93,8 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
     };
     if (!string.IsNullOrWhiteSpace(request.InstanceAppId))
       create.InstanceAppId = request.InstanceAppId;
+    if (!string.IsNullOrWhiteSpace(request.RestoreDeviceId))
+      create.RestoreDeviceId = request.RestoreDeviceId;
 
     var created = await cfg.CreateDeviceAsync(create, Options(ct));
 

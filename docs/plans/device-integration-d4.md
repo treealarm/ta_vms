@@ -441,7 +441,7 @@ wildcard-редирект и дефолт админки — на него; `cam
 - [x] **3. web_srv: экземпляры и назначение при создании.** `IntegrationInstanceDto`,
       `GET /api/integrations/{id}/instances`, `DeviceCreateRequest.InstanceAppId` → proto,
       комментарии, тест DTO/сериализации.
-- [ ] **4. Восстановление по id.** `CreateDeviceRequest.restore_device_id`, правила
+- [x] **4. Восстановление по id.** `CreateDeviceRequest.restore_device_id`, правила
       `DeviceIdentity.TryResolve`, `DeviceCreateRequest.RestoreDeviceId` в web_srv; тесты VmsCfg
       (server с id, uuid5 совпал/не совпал, кривой GUID, занятый id) и маппинга REST.
 - [ ] **5. web_srv: health интеграций.** `device_integration.proto` (Client),

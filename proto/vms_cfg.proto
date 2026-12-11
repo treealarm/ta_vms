@@ -1404,6 +1404,10 @@ message CreateDeviceRequest {
   // Assignment to an integration instance. web_srv fills it only from the create form's choice
   // among the registered instances (ListIntegrationInstances); VmsCfg validates the value.
   optional string instance_app_id = 8;
+  // Restore only: the id of a previously deleted device. For the server identity this assigns the
+  // id manually — the format is checked and the id must be free, but not that it belonged to a
+  // deleted device. For uuid5 it must match the derived id. For caller it is refused.
+  optional string restore_device_id = 9;
 }
 
 message CreateDeviceResponse {

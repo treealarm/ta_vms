@@ -39,6 +39,9 @@ namespace web_srv.Types.Dto
     // The instance to assign when the integration has more than one; empty lets VmsCfg choose.
     // The browser gets the list from /api/integrations/{id}/instances, and VmsCfg re-validates it.
     public string? InstanceAppId { get; init; }
+    // Restore only: the id of a previously deleted device. For a server identity this assigns the
+    // id manually; for uuid5 it must match the derived id. Cameras use the camera API instead.
+    public string? RestoreDeviceId { get; init; }
   }
 
   // A partial update: the fields present are merged into the stored configuration, the rest stay
