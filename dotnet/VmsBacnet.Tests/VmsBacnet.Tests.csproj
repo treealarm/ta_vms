@@ -20,6 +20,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\VmsBacnet\VmsBacnet.csproj" />
+    <ProjectReference Include="..\VmsIntegration.Testing\VmsIntegration.Testing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- BacnetHost reads the manifest from AppContext.BaseDirectory, which in this test process
+         is the test output directory. -->
+    <Content Include="..\VmsBacnet\manifest.yml"
+             Link="manifest.yml"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

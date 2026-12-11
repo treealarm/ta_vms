@@ -13,7 +13,7 @@ public class BacnetPanelClientTests
   private const uint DeviceInstance = 1002;
   private const uint ZoneInstance = 101;
   private const string ZoneName = "zone 101";
-  private const string AlarmState = "alarm";
+  private const string AlarmState = FireStates.FireAlarm;
 
   private static readonly PanelConfig Panel = new()
   {
@@ -109,15 +109,15 @@ public class BacnetPanelClientTests
   }
 
   [Fact]
-  public async Task AnUnknownLifeSafetyValueIsCarriedThrough()
+  public async Task AnUnknownLifeSafetyValueIsNoState()
   {
-    // 4 and 5 are faultPreAlarm and faultAlarm: not in the bench profile, and the map's
-    // translator leaves a value it does not know alone rather than guessing.
+    // 4 and 5 are faultPreAlarm and faultAlarm: not in the bench profile. Reporting no state
+    // makes the map show UNKNOWN rather than guessing a condition from a number it does not know.
     var answers = new PanelAnswers { Present = [new BacnetValue(4u)] };
 
     var reading = await Client(ReaderWith(answers)).ReadAsync(Panel, default);
 
-    Assert.Equal("4", Assert.Single(reading!.Zones).State);
+    Assert.Null(Assert.Single(reading!.Zones).State);
   }
 
   [Fact]

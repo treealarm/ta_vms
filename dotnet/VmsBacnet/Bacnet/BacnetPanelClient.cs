@@ -116,20 +116,7 @@ internal sealed class BacnetPanelClient : IBacnetPanelClient
     return new ZoneReading(
       id.Instance.ToString(CultureInfo.InvariantCulture),
       zoneName,
-      StateOf(present[0].Value),
+      FireStates.Of(present[0].Value),
       Present: true);
   }
-
-  // The bench profile: quiet, preAlarm, alarm, fault. Other Life Safety values are carried as
-  // their number; the map's translator leaves a value it does not know alone.
-  private static string? StateOf(object? value) => value is null
-    ? null
-    : Convert.ToUInt32(value, CultureInfo.InvariantCulture) switch
-    {
-      0 => "quiet",
-      1 => "pre-alarm",
-      2 => "alarm",
-      3 => "fault",
-      var other => other.ToString(CultureInfo.InvariantCulture),
-    };
 }

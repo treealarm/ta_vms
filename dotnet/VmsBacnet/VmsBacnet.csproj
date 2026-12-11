@@ -8,12 +8,17 @@
 
   <ItemGroup>
     <PackageReference Include="BACnet" Version="4.0.0" />
-    <PackageReference Include="Dapr.Client" Version="1.18.7" />
+    <PackageReference Include="Grpc.AspNetCore" Version="2.83.0" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\VmsIntegration.Contracts\VmsIntegration.Contracts.csproj" />
     <ProjectReference Include="..\VmsLog\VmsLog.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="manifest.yml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

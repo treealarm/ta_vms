@@ -1033,7 +1033,7 @@ VmsBacnet поднимается при недоступном VmsCfg, стен�
 
 - [x] Контракт: `ListDevicesRequest.instance_app_id`, `UpdateDeviceRequest.expected_config_revision`;
       SDK читает устройства своего экземпляра.
-- [ ] Манифест `bacnet`/`fire_panel`; `VmsBacnet` на SDK: регистрация, подписка, атомарная замена
+- [x] Манифест `bacnet`/`fire_panel`; `VmsBacnet` на SDK: регистрация, подписка, атомарная замена
       набора, снимки с `generation`/`config_revision`, `invalid_configs`.
 - [ ] VmsMap: `FirePanelTranslator`, резолвер `(kind, integration)`, grace-период sweep, снятие
       BACnet-обходов.

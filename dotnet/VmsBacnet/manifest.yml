@@ -1,0 +1,62 @@
+integration:
+  id: bacnet
+  api_version: 1
+
+kinds:
+  - kind: fire_panel
+    title_key: deviceKind.firePanel
+    icon: fire
+    container: root
+    config_storage: generic
+    config_schema_version: 1
+    connection_loss_state: OFFLINE
+    identity:
+      rule: uuid5
+      namespace: bacnet
+      fields: [network_key, device_instance]
+    config:
+      - name: network_key
+        type: string
+        required: true
+        editable_on_update: false
+        pattern: '^[A-Za-z0-9._:-]{1,64}$'
+      - name: device_instance
+        type: integer
+        required: true
+        editable_on_update: false
+        min: '0'
+        max: '4194302'
+      - name: network
+        type: integer
+        required: true
+        min: '1'
+        max: '65534'
+      - name: address
+        type: string
+        required: true
+        pattern: '^([0-9A-Fa-f]{2})+$'   # DADR in hex
+      - name: host
+        type: string
+        required: true
+        # DNS name or IPv4 literal; IPv6 is rejected locally — BACnet/IP is IPv4-only.
+        pattern: '^(?=.{1,255}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+      - name: port
+        type: integer
+        required: false
+        default_value: '47808'
+        min: '1'
+        max: '65535'
+    features: [telemetry]
+    capabilities: []
+    extensions: []
+    states:
+      - { code: NORM,          class: normal }
+      - { code: FIRE_ALARM,    class: alarm }
+      - { code: FIRE_PREALARM, class: warning }
+      - { code: FIRE_FAULT,    class: warning }
+    object_types:
+      - { kind: zone, title_key: deviceObject.zone }
+    map:
+      placeable: true
+      children_placeable: false
+    commands: []

@@ -754,9 +754,8 @@ services:
     depends_on:
       - web_vms
 
-  # The BACnet adapter: read-only panel polling, no database and no gRPC of its own. It publishes
-  # device-snapshot on the same bus VmsOnvif uses. The panel list is a file, because it is
-  # hardware configuration; an empty list is the quiet default.
+  # The BACnet adapter: read-only panel polling. Its panels are devices in VmsCfg, read through the
+  # integration contract; it has no configuration file and no database of its own.
   vmsbacnet:
     profiles: [app]
     build:
@@ -766,9 +765,6 @@ services:
       - .env
     environment:
       APP_ID: vmsbacnet
-      BACNET_PANELS_FILE: /config/panels.json
-    volumes:
-      - "./tests/fire-panel/panels.json:/config/panels.json:ro"
     depends_on:
       - rabbitmq
 
@@ -782,7 +778,7 @@ services:
       - "-app-port"
       - "${BACNET_SRV_PORT}"
       - "-app-protocol"
-      - "http"
+      - "grpc"
       - "-dapr-http-port"
       - "3500"
       - "-dapr-grpc-port"
