@@ -117,7 +117,7 @@ internal static class MapPostgres
       new DiagramService(db), null!, null!, new RightsService(db), null!,
       new VisualService(db), null!, null!,
       null!, null!, null!, null!, null!, null!, null!, null!,
-      new VmsMap.Domain.Context.ContextScopeQuery(db), null!, null!);
+      new VmsMap.Domain.Context.ContextScopeQuery(db), null!, null!, null!);
   }
 
   private sealed class KnownCatalog : ICameraCatalog

@@ -109,5 +109,28 @@ namespace VmsMap.Grpc
       DeviceId = deviceId,
       Found = false,
     };
+
+    public override async Task<MapProto.ExecuteDeviceCommandResponse> ExecuteDeviceCommand(
+      MapProto.ExecuteDeviceCommandRequest request, ServerCallContext context)
+    {
+      var outcome = await _deviceCommands.ExecuteAsync(
+        request.DeviceId,
+        request.CommandId,
+        request.Params,
+        request.RequestId,
+        ToCaller(request.Caller),
+        context.CancellationToken);
+
+      var response = new MapProto.ExecuteDeviceCommandResponse
+      {
+        Accepted = outcome.Accepted,
+        Error = outcome.Error,
+        RequestId = outcome.RequestId,
+      };
+      if (outcome.Result is not null)
+        response.Result = outcome.Result;
+
+      return response;
+    }
   }
 }

@@ -118,7 +118,7 @@ public class OperatorContextTests
       null!, null!, spatial, null!,
       null!, TestWiring.Arming(db), nodeArming, null!,
       null!, alarms, null!,
-      scope, contextStates, capabilities);
+      scope, contextStates, capabilities, null!);
 
     return new Services(db, map, spatial, geo, rights, scope, contextStates, capabilities,
       alarms, grpc);

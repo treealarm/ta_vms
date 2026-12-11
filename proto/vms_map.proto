@@ -1,6 +1,7 @@
 syntax = "proto3";
 
 import "google/protobuf/empty.proto";
+import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
 package vms.map;
@@ -164,6 +165,13 @@ service MapService {
   // The same row for one node, canonical or a replica of it: the map's inspector selects a node,
   // and a picture resolves through its owner. A node the caller may not see answers found=false.
   rpc GetControlObject(GetControlObjectRequest) returns (GetControlObjectResponse);
+  // Runs one command a manifest-driven kind declares. The caller needs `control` on the device's
+  // canonical node; the command must be in the kind's descriptor, the device must be enabled and
+  // assigned, and the route is resolved fresh for this call. `request_id` identifies the attempt:
+  // a retry with the same id returns the adapter's stored result instead of performing the action
+  // again. The journal records the attempt on the canonical node.
+  rpc ExecuteDeviceCommand(ExecuteDeviceCommandRequest)
+      returns (ExecuteDeviceCommandResponse);
   rpc GetStateDescriptions(GetStateDescriptionsRequest) returns (StateDescriptionList);
 
   // The operator's alarm entity, independent of the ALARM state: a row with a status, an
@@ -1139,6 +1147,23 @@ message GetControlObjectResponse {
   // are the same on purpose: what a caller may not see does not exist for it.
   bool           found  = 1;
   ControlObject  object = 2;
+}
+
+message ExecuteDeviceCommandRequest {
+  string device_id = 1;
+  string command_id = 2;
+  google.protobuf.Struct params = 3;
+  // Identifies the attempt: a retry with the same id is deduplicated by the adapter.
+  string request_id = 4;
+  Caller caller = 5;
+}
+
+message ExecuteDeviceCommandResponse {
+  bool accepted = 1;
+  google.protobuf.Struct result = 2;
+  string error = 3;
+  // Echoed so a client can pair the answer with the attempt it made.
+  string request_id = 4;
 }
 
 message AlarmStateList {

@@ -49,7 +49,7 @@ public class DeviceNodesReadTests
       null!, null!,
       null!, null!, null!, null!, null!, null!, null!,
       null!, null!, null!,
-      null!, null!);
+      null!, null!, null!);
 
     return new Services(db, grpc, map);
   }

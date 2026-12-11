@@ -461,7 +461,7 @@ wildcard-редирект и дефолт админки — на него; `cam
       Postgres-тесты: после удаления узла событие, `event_props` и закрытая тревога живы, живые
       состояния и открытая тревога удалены, повторное создание узла с тем же id возвращает журнал
       и закрытую тревогу, а новая тревога не блокируется `ux_alarms_open_dedup`.
-- [ ] **8. VmsMap: `ExecuteDeviceCommand`.** proto, контракт дедупликации в
+- [x] **8. VmsMap: `ExecuteDeviceCommand`.** proto, контракт дедупликации в
       `proto/device_integration.proto` (окно ≥ 5 мин, адаптер без неё не объявляет команды),
       `IAdapterCommandClient`/Dapr-клиент, `DeviceCommandService` (проверки из таблицы, пустой
       `request_id` — 400), `control` для `NodeKind.Device` + тест, журнал `device_command`, тесты с

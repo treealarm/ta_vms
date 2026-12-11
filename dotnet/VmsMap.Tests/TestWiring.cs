@@ -65,7 +65,7 @@ internal static class TestWiring
   public static VmsMap.Grpc.MapServiceImpl MapRpc(VmsMapDbContext db) => new(
     db, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
     null!, new DiagramTypeService(db), null!, null!, null!, null!, null!, null!, null!, null!,
-    null!, null!, null!, null!, null!, null!, null!, null!, null!);
+    null!, null!, null!, null!, null!, null!, null!, null!, null!, null!);
 
   public static CameraNodeService DeviceNodes(
     VmsMapDbContext db, MapDb map, MapUpdateService updates, ICameraCatalog? catalog = null,
