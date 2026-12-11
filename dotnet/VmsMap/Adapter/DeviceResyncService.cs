@@ -91,10 +91,14 @@ namespace VmsMap.Adapter
         try
         {
           var current = await _catalog.VersionAsync(stoppingToken);
+          var versionChanged = current is not null
+                               && !string.Equals(current, version, StringComparison.Ordinal);
+          if (current is not null)
+            version = current;
+
           var full = Interlocked.Exchange(ref _fullRequested, 0) == 1
-                     || !string.Equals(current, version, StringComparison.Ordinal)
+                     || versionChanged
                      || DateTime.UtcNow >= nextFullAt;
-          version = current;
 
           var pending = DrainPending();
 

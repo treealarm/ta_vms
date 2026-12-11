@@ -145,7 +145,7 @@ namespace VmsMap.Clients
       }
     }
 
-    public async Task<string> VersionAsync(CancellationToken ct)
+    public async Task<string?> VersionAsync(CancellationToken ct)
     {
       try
       {
@@ -155,8 +155,8 @@ namespace VmsMap.Clients
       catch (Exception)
       {
         // The version is a recovery signal, not the truth: a state store outage must not stop a
-        // resync. The periodic full pass runs either way.
-        return string.Empty;
+        // resync, and it must not read as a change that triggers a full pass on every tick.
+        return null;
       }
     }
 

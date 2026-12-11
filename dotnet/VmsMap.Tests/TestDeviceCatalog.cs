@@ -36,7 +36,8 @@ internal sealed class TestDeviceCatalog : IDeviceCatalog
     string integrationId, string deviceId, CancellationToken ct) =>
     Task.FromResult<IntegrationRoute?>(null);
 
-  public Task<string> VersionAsync(CancellationToken ct) => Task.FromResult(string.Empty);
+  public Task<string?> VersionAsync(CancellationToken ct) =>
+    Task.FromResult<string?>(string.Empty);
 
   public void Invalidate(string deviceId) { }
 

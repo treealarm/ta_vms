@@ -60,8 +60,11 @@ namespace VmsMap.Clients
     Task<IntegrationRoute?> ResolveRouteAsync(
       string integrationId, string deviceId, CancellationToken ct);
 
-    /// <summary>The signal a resync compares: it changes on every declarative write.</summary>
-    Task<string> VersionAsync(CancellationToken ct);
+    /// <summary>
+    /// The signal a resync compares: it changes on every declarative write. Null when it could
+    /// not be read — an outage must not look like a change and trigger a full walk every tick.
+    /// </summary>
+    Task<string?> VersionAsync(CancellationToken ct);
 
     /// <summary>A device changed: its cached summary is stale.</summary>
     void Invalidate(string deviceId);

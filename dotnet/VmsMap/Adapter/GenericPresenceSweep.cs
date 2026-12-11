@@ -58,7 +58,19 @@ namespace VmsMap.Adapter
         using var timer = new PeriodicTimer(Tick);
         do
         {
-          await RunPassAsync(stoppingToken);
+          try
+          {
+            await RunPassAsync(stoppingToken);
+          }
+          catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+          {
+            throw;
+          }
+          catch (Exception ex)
+          {
+            // A registry or a database that is briefly down must not stop the sweep for good.
+            _logger.LogWarning(ex, "Generic device presence pass failed");
+          }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
       }
