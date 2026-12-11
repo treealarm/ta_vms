@@ -16,7 +16,7 @@ namespace VmsMap.Tests;
 public class FireAlarmTests
 {
   private const string ZoneName = "zone";
-  private const string PanelSource = "bacnet";
+  private const string PanelSource = "fire_panel";
   private const string ZonePart = "zone";
   private const string ZoneToken = "1";
   private const string AlarmKind = "alarm";
@@ -193,13 +193,13 @@ public class FireAlarmTests
     var s = Create();
     var zone = await ZoneAsync(s);
 
-    await s.Fire.ApplyAsync([(zone, FireStateTranslator.FireAlarm)], default);
+    await s.Fire.ApplyAsync([(zone, FirePanelTranslator.FireAlarm)], default);
 
     var alarm = await ByDedup(s.Db, zone, AlarmKind);
     Assert.NotNull(alarm);
     Assert.Equal(AlarmSeverity.Critical, alarm!.severity);
 
-    await s.Fire.ApplyAsync([(zone, FireStateTranslator.FirePrealarm)], default);
+    await s.Fire.ApplyAsync([(zone, FirePanelTranslator.FirePrealarm)], default);
 
     Assert.Equal(AlarmStatus.Returned, (await ByDedup(s.Db, zone, AlarmKind))!.status);
     var prealarm = await ByDedup(s.Db, zone, PrealarmKind);
@@ -207,7 +207,7 @@ public class FireAlarmTests
     Assert.Equal(AlarmStatus.Active, prealarm!.status);
     Assert.Equal(AlarmSeverity.Warning, prealarm.severity);
 
-    await s.Fire.ApplyAsync([(zone, FireStateTranslator.Norm)], default);
+    await s.Fire.ApplyAsync([(zone, FirePanelTranslator.Norm)], default);
 
     var rows = await FireAlarms(s.Db, zone);
     Assert.All(rows, row => Assert.Equal(AlarmStatus.Returned, row.status));

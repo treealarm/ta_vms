@@ -28,6 +28,10 @@ namespace VmsMap.Db
     public long last_seq { get; set; }
     public DateTime? last_observed_at { get; set; }
 
+    // When this row appeared. A node that has never been observed is anchored to this instead of
+    // reading as lost on the sweep's first pass.
+    public DateTime created_at { get; set; } = DateTime.UtcNow;
+
     // The incarnation of the device this node belongs to, as the catalog knows it. Null until the
     // first message that carries one stamps it; a message carrying a different one belongs to a
     // recreated device and must not continue this node's cursor or its states.

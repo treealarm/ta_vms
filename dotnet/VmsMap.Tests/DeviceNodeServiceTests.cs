@@ -21,7 +21,7 @@ public class DeviceNodeServiceTests
   private const string ServerId = "srv1";
   private const string PartToken = "input1";
   private const string BuildingName = "building";
-  private const string PanelSource = "bacnet";
+  private const string PanelSource = "fire_panel";
   private const string PanelSourceId = "11111111-1111-1111-1111-111111111111";
   private const string PanelName = "fire panel";
   private const string ZoneName = "zone 101";
@@ -70,8 +70,8 @@ public class DeviceNodeServiceTests
   public async Task ANonCameraDeviceStandsAtTheRootWithItsZones()
   {
     var s = Create();
-    var panelId = DeviceObjectId.ForBacnetPanel(PanelSourceId);
-    var zoneId = DeviceObjectId.ForBacnetZone(PanelSourceId, ZoneToken);
+    var panelId = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.DevicePart, string.Empty);
+    var zoneId = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.ZonePart, ZoneToken);
 
     await s.Nodes.EnsureDeviceAsync(
       PanelSource, PanelSourceId, PanelName,
@@ -131,7 +131,7 @@ public class DeviceNodeServiceTests
   {
     var s = Create();
     var space = await Node(s.Map, BuildingName);
-    var panelId = DeviceObjectId.ForBacnetPanel(PanelSourceId);
+    var panelId = DeviceObjectId.For(DeviceObjectId.FirePanelSource, PanelSourceId, DeviceObjectId.DevicePart, string.Empty);
     await s.Nodes.EnsureDeviceAsync(
       PanelSource, PanelSourceId, PanelName,
       [(DeviceObjectId.ZonePart, ZoneToken, ZoneName)], default);

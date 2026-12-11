@@ -56,10 +56,10 @@ namespace VmsMap.Adapter
       foreach (var (objectId, state) in zones)
       {
         // An unknown profile value is not NORM: leave the rows alone rather than invent a change.
-        if (state is not (FireStateTranslator.Norm
-            or FireStateTranslator.FireAlarm
-            or FireStateTranslator.FirePrealarm
-            or FireStateTranslator.FireFault))
+        if (state is not (FirePanelTranslator.Norm
+            or FirePanelTranslator.FireAlarm
+            or FirePanelTranslator.FirePrealarm
+            or FirePanelTranslator.FireFault))
           continue;
 
         var desired = Desired(state);
@@ -90,9 +90,9 @@ namespace VmsMap.Adapter
 
     private static (string Kind, string Severity, string Trigger)? Desired(string state) => state switch
     {
-      FireStateTranslator.FireAlarm => ("alarm", AlarmSeverity.Critical, AlarmTrigger),
-      FireStateTranslator.FirePrealarm => ("prealarm", AlarmSeverity.Warning, PrealarmTrigger),
-      FireStateTranslator.FireFault => ("fault", AlarmSeverity.Warning, FaultTrigger),
+      FirePanelTranslator.FireAlarm => ("alarm", AlarmSeverity.Critical, AlarmTrigger),
+      FirePanelTranslator.FirePrealarm => ("prealarm", AlarmSeverity.Warning, PrealarmTrigger),
+      FirePanelTranslator.FireFault => ("fault", AlarmSeverity.Warning, FaultTrigger),
       _ => null,
     };
   }

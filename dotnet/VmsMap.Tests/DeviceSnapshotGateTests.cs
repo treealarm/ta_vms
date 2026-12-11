@@ -15,12 +15,14 @@ using Xunit;
 namespace VmsMap.Tests;
 
 // The gate between the wire and the tree: a device the catalog does not know, a disabled one, a
-// stale revision and a recreated incarnation are all stopped here. A message without a generation
-// or revision (the camera and BACnet paths) is not filtered by them.
+// stale revision, a recreated incarnation and a message that belongs to another integration's
+// descriptor are all stopped here.
 public class DeviceSnapshotGateTests
 {
   private const string Kind = "test_sensor";
   private const string Integration = "test";
+  private const string CameraKind = "camera";
+  private const string CameraIntegration = "onvif";
   private const string DeviceName = "probe";
   private const string AlarmState = "TEST_SENSOR_ALARM";
   private const string DeviceId = "11111111-1111-1111-1111-111111111111";
@@ -32,16 +34,19 @@ public class DeviceSnapshotGateTests
     VmsMapDbContext Db, DeviceSnapshotGate Gate, ObjectStateWriter States,
     FakeCatalog Catalog, string CanonicalId);
 
-  private sealed class FakeCatalog(DeviceSummaryInfo? summary) : IDeviceCatalog
+  private sealed class FakeCatalog(IReadOnlyList<DeviceKindDescriptor> descriptors,
+    DeviceSummaryInfo? summary) : IDeviceCatalog
   {
-    private readonly DeviceKindDescriptor _descriptor = Descriptor();
-
-    public static DeviceKindDescriptor Descriptor()
+    public static DeviceKindDescriptor Descriptor(
+      string kind = Kind,
+      string integration = Integration,
+      string configStorage = "generic")
     {
       var descriptor = new DeviceKindDescriptor
       {
-        Kind = Kind,
-        Integration = Integration,
+        Kind = kind,
+        Integration = integration,
+        ConfigStorage = configStorage,
         ConnectionLossState = "OFFLINE",
       };
       descriptor.States.Add(new StateDescriptor { Code = AlarmState, Class = "alarm" });
@@ -60,7 +65,7 @@ public class DeviceSnapshotGateTests
       Task.FromResult(new List<DeviceSummaryInfo>());
 
     public Task<IReadOnlyList<DeviceKindDescriptor>> ListKindsAsync(CancellationToken ct) =>
-      Task.FromResult<IReadOnlyList<DeviceKindDescriptor>>([_descriptor]);
+      Task.FromResult(descriptors);
 
     public Task<IntegrationRoute?> ResolveRouteAsync(
       string integrationId, string deviceId, CancellationToken ct) =>
@@ -75,12 +80,19 @@ public class DeviceSnapshotGateTests
   }
 
   private static DeviceSummaryInfo Summary(
-    bool enabled = true, ulong revision = KnownRevision, Guid? generation = null) => new(
-    DeviceId, Kind, Integration, DeviceName, enabled,
+    bool enabled = true,
+    ulong revision = KnownRevision,
+    Guid? generation = null,
+    string kind = Kind,
+    string integration = Integration) => new(
+    DeviceId, kind, integration, DeviceName, enabled,
     generation ?? Guid.Parse(FirstGeneration), revision, ContainerId: string.Empty);
 
   private static async Task<Services> CreateAsync(
-    DeviceSummaryInfo? summary, Guid? generation = null)
+    DeviceSummaryInfo? summary,
+    Guid? generation = null,
+    IReadOnlyList<DeviceKindDescriptor>? descriptors = null,
+    string kind = Kind)
   {
     var db = new VmsMapDbContext(new DbContextOptionsBuilder<VmsMapDbContext>()
       .UseInMemoryDatabase(Guid.NewGuid().ToString("N"))
@@ -89,13 +101,13 @@ public class DeviceSnapshotGateTests
     var statesUpdate = new StatesUpdateService(new StateService(db), map, db);
     var writer = new ObjectStateWriter(db, new StateService(db), statesUpdate);
 
-    var canonicalId = DeviceObjectId.For(Kind, DeviceId, DeviceObjectId.DevicePart, string.Empty);
+    var canonicalId = DeviceObjectId.For(kind, DeviceId, DeviceObjectId.DevicePart, string.Empty);
     var canonicalGuid = Guid.Parse(canonicalId);
     await map.UpdateHierarchyAsync([new BaseMarkerDTO { id = canonicalId, name = DeviceName }]);
     db.DeviceNodes.Add(new DBDeviceNode
     {
       object_id = canonicalGuid,
-      source_kind = Kind,
+      source_kind = kind,
       source_id = DeviceId,
       part_kind = DeviceObjectId.DevicePart,
       part_token = string.Empty,
@@ -103,14 +115,18 @@ public class DeviceSnapshotGateTests
     });
     await db.SaveChangesAsync();
 
-    var catalog = new FakeCatalog(summary);
+    var catalog = new FakeCatalog(descriptors ?? [FakeCatalog.Descriptor()], summary);
     return new Services(db, new DeviceSnapshotGate(
       db, catalog, writer, NullLogger<DeviceSnapshotGate>.Instance), writer, catalog, canonicalId);
   }
 
   private static DeviceSnapshotMessage Message(
-    string? generation = null, ulong revision = 0, string? sourceId = DeviceId) =>
-    new(Kind, sourceId, Reachable: true, DateTimeOffset.UtcNow,
+    string? generation = FirstGeneration,
+    ulong revision = KnownRevision,
+    string? sourceId = DeviceId,
+    string kind = Kind,
+    string? sourceKind = null) =>
+    new(sourceKind ?? kind, sourceId, Reachable: true, DateTimeOffset.UtcNow,
         Epoch: Guid.NewGuid().ToString(), Device: null,
         Parts: [new DeviceSnapshotPartMessage("probe", "p1", null, null, null, true)],
         Generation: generation, ConfigRevision: revision);
@@ -141,15 +157,63 @@ public class DeviceSnapshotGateTests
   }
 
   [Fact]
-  public async Task AMessageWithoutAGenerationIsAcceptedWithoutStamping()
+  public async Task AGenericMessageWithoutAGenerationIsDropped()
   {
     var s = await CreateAsync(Summary());
+
+    Assert.Null(await s.Gate.AcceptSnapshotAsync(Message(generation: null), default));
+  }
+
+  [Fact]
+  public async Task AGenericMessageWithoutARevisionIsDropped()
+  {
+    var s = await CreateAsync(Summary());
+
+    Assert.Null(await s.Gate.AcceptSnapshotAsync(Message(revision: 0), default));
+  }
+
+  [Fact]
+  public async Task ACameraMessageWithoutAGenerationStillPasses()
+  {
+    var descriptor = FakeCatalog.Descriptor(
+      kind: CameraKind, integration: CameraIntegration, configStorage: "typed");
+    var summary = Summary(generation: null, revision: 0, kind: CameraKind,
+      integration: CameraIntegration);
+    // The camera's message shape predates the platform's identity fields; it keeps working.
+    var s = await CreateAsync(
+      summary, descriptors: [descriptor], kind: CameraKind);
+
+    Assert.NotNull(await s.Gate.AcceptSnapshotAsync(
+      Message(generation: null, revision: 0, kind: CameraKind), default));
+  }
+
+  [Fact]
+  public async Task TheDescriptorIsChosenByTheIntegrationWhenTheKindIsShared()
+  {
+    var other = FakeCatalog.Descriptor(integration: "other");
+    var s = await CreateAsync(
+      Summary(integration: "other"), descriptors: [FakeCatalog.Descriptor(), other]);
 
     var context = await s.Gate.AcceptSnapshotAsync(Message(), default);
 
     Assert.NotNull(context);
-    var row = await s.Db.DeviceNodes.SingleAsync();
-    Assert.Null(row.generation);
+    Assert.Equal("other", context!.Descriptor.Integration);
+  }
+
+  [Fact]
+  public async Task AMessageWhoseIntegrationDoesNotServeTheKindIsDropped()
+  {
+    var s = await CreateAsync(Summary(integration: "elsewhere"));
+
+    Assert.Null(await s.Gate.AcceptSnapshotAsync(Message(), default));
+  }
+
+  [Fact]
+  public async Task AMessageWhoseSourceKindIsNotTheDevicesKindIsDropped()
+  {
+    var s = await CreateAsync(Summary());
+
+    Assert.Null(await s.Gate.AcceptSnapshotAsync(Message(sourceKind: "other_kind"), default));
   }
 
   [Fact]

@@ -1035,7 +1035,7 @@ VmsBacnet поднимается при недоступном VmsCfg, стен�
       SDK читает устройства своего экземпляра.
 - [x] Манифест `bacnet`/`fire_panel`; `VmsBacnet` на SDK: регистрация, подписка, атомарная замена
       набора, снимки с `generation`/`config_revision`, `invalid_configs`.
-- [ ] VmsMap: `FirePanelTranslator`, резолвер `(kind, integration)`, grace-период sweep, снятие
+- [x] VmsMap: `FirePanelTranslator`, резолвер `(kind, integration)`, grace-период sweep, снятие
       BACnet-обходов.
 - [ ] web_srv: REST `/api/devices`; 409 на устаревшую ревизию.
 - [ ] Стенд `tests/fire-panel`: провижининг через REST, `OFFLINE`, удаление/пересоздание без файла.

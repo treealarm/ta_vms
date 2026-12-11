@@ -66,15 +66,6 @@ namespace VmsMap.Adapter
         return null;
       }
 
-      var descriptors = await catalog.ListKindsAsync(ct);
-      var descriptor = descriptors.FirstOrDefault(candidate =>
-        string.Equals(candidate.Kind, kind, StringComparison.Ordinal));
-      if (descriptor is null)
-      {
-        logger.LogDebug("Dropped a device message for unknown kind '{Kind}'", kind);
-        return null;
-      }
-
       var summary = await catalog.GetSummaryAsync(sourceId!, ct);
       if (summary is null)
       {
@@ -85,6 +76,39 @@ namespace VmsMap.Adapter
       if (!summary.Enabled)
       {
         logger.LogDebug("Dropped a device message for disabled device '{DeviceId}'", sourceId);
+        return null;
+      }
+
+      if (!string.Equals(summary.Kind, kind, StringComparison.Ordinal))
+      {
+        logger.LogWarning(
+          "Dropped a device message for '{DeviceId}': source kind '{Kind}' is not its kind '{Known}'",
+          sourceId, kind, summary.Kind);
+        return null;
+      }
+
+      // The descriptor is the pair's: the same kind may be served by more than one integration,
+      // and the one that sent the message is the one whose behaviour applies.
+      var descriptors = await catalog.ListKindsAsync(ct);
+      if (!DeviceKindIndex.Build(descriptors).TryGet(kind, summary.Integration, out var descriptor))
+      {
+        logger.LogDebug(
+          "Dropped a device message for kind '{Kind}' of integration '{Integration}': not registered",
+          kind, summary.Integration);
+        return null;
+      }
+
+      // A manifest-driven device on the platform publishes the identity of its configuration.
+      // Without it there is no way to tell a late message from the previous incarnation from the
+      // current one, and the camera's older wire shape does not become a licence for new kinds.
+      if (string.Equals(descriptor.ConfigStorage, "generic", StringComparison.Ordinal)
+          && (configRevision == 0
+              || string.IsNullOrWhiteSpace(generation)
+              || !Guid.TryParse(generation, out _)))
+      {
+        logger.LogWarning(
+          "Dropped a device message for '{DeviceId}': a generic kind must carry a generation and a config revision",
+          sourceId);
         return null;
       }
 

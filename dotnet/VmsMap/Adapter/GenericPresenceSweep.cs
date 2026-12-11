@@ -86,29 +86,35 @@ namespace VmsMap.Adapter
 
     internal async Task RunPassAsync(CancellationToken ct)
     {
+      var started = System.Diagnostics.Stopwatch.StartNew();
       var descriptors = (await _catalog.ListKindsAsync(ct))
         .Where(descriptor => !_sources.Any(source => source.Handles(descriptor.Kind)))
-        .Where(descriptor =>
-          !string.Equals(descriptor.Kind, DeviceObjectId.BacnetSource, StringComparison.Ordinal))
-        .ToDictionary(descriptor => descriptor.Kind, StringComparer.Ordinal);
+        .ToList();
 
       if (descriptors.Count == 0)
         return;
 
-      var kinds = descriptors.Keys.ToList();
+      var index = DeviceKindIndex.Build(descriptors);
+      var kinds = descriptors
+        .Select(descriptor => descriptor.Kind)
+        .Distinct(StringComparer.Ordinal)
+        .ToList();
       var cutoff = DateTime.UtcNow - StaleAfter;
 
       await using var scope = _scopes.CreateAsyncScope();
       var db = scope.ServiceProvider.GetRequiredService<VmsMapDbContext>();
       var writer = scope.ServiceProvider.GetRequiredService<ObjectStateWriter>();
 
+      // A node that has never been observed is anchored to its creation: the sweep must not
+      // overtake the adapter's own three failed sweeps and call a brand-new panel lost.
       var stale = await db.DeviceNodes.AsNoTracking()
         .Where(node => kinds.Contains(node.source_kind)
                        && node.part_kind == DeviceObjectId.DevicePart
-                       && (node.last_observed_at == null || node.last_observed_at < cutoff))
+                       && ((node.last_observed_at != null && node.last_observed_at < cutoff)
+                           || (node.last_observed_at == null && node.created_at < cutoff)))
         .OrderBy(node => node.last_observed_at)
         .Take(BatchSize)
-        .Select(node => new { node.object_id, node.source_kind })
+        .Select(node => new { node.object_id, node.source_kind, node.source_id })
         .ToListAsync(ct);
 
       if (stale.Count == 0)
@@ -124,38 +130,53 @@ namespace VmsMap.Adapter
         })
         .ToListAsync(ct);
       var byId = states.ToDictionary(state => state.id, state => state.states);
+      var lookups = 0;
 
-      foreach (var group in stale.GroupBy(node => node.source_kind, StringComparer.Ordinal))
+      foreach (var node in stale)
       {
-        var loss = DeviceStateDictionary.ConnectionLoss(descriptors[group.Key]);
-
-        foreach (var node in group)
+        Vms.Cfg.DeviceKindDescriptor descriptor;
+        if (!index.TryGetUnique(node.source_kind, out descriptor))
         {
-          var current = byId.GetValueOrDefault(node.object_id) ?? [];
-          if (current.Contains(DeviceStateDictionary.Disabled, StringComparer.Ordinal))
-            continue; // disabled devices are not polled; DISABLED is the answer
-          if (current.Contains(loss, StringComparer.Ordinal))
+          // The node names only the kind; when two integrations serve it, the device's summary is
+          // what says whose descriptor applies. Bounded by the batch, and the count is logged.
+          lookups++;
+          var summary = await _catalog.GetSummaryAsync(node.source_id, ct);
+          if (summary is null
+              || !index.TryGet(node.source_kind, summary.Integration, out descriptor))
+          {
             continue;
-
-          try
-          {
-            await writer.ChangeAsync(
-              Utils.ConvertGuidToObjectId(node.object_id),
-              add: [loss],
-              remove: [DeviceStateDictionary.Connected],
-              ct);
-          }
-          catch (OperationCanceledException) when (ct.IsCancellationRequested)
-          {
-            throw;
-          }
-          catch (Exception ex)
-          {
-            _logger.LogWarning(ex,
-              "Marking stale device node {ObjectId} as {State} failed", node.object_id, loss);
           }
         }
+
+        var loss = DeviceStateDictionary.ConnectionLoss(descriptor);
+        var current = byId.GetValueOrDefault(node.object_id) ?? [];
+        if (current.Contains(DeviceStateDictionary.Disabled, StringComparer.Ordinal))
+          continue; // disabled devices are not polled; DISABLED is the answer
+        if (current.Contains(loss, StringComparer.Ordinal))
+          continue;
+
+        try
+        {
+          await writer.ChangeAsync(
+            Utils.ConvertGuidToObjectId(node.object_id),
+            add: [loss],
+            remove: [DeviceStateDictionary.Connected],
+            ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+          throw;
+        }
+        catch (Exception ex)
+        {
+          _logger.LogWarning(ex,
+            "Marking stale device node {ObjectId} as {State} failed", node.object_id, loss);
+        }
       }
+
+      _logger.LogInformation(
+        "Generic device presence pass: {Stale} stale node(s), {Lookups} summary lookup(s), {Elapsed} ms",
+        stale.Count, lookups, started.ElapsedMilliseconds);
     }
   }
 }

@@ -213,6 +213,7 @@ namespace VmsMap.Db
         entity.Property(e => e.last_epoch).HasColumnName("last_epoch");
         entity.Property(e => e.last_seq).HasColumnName("last_seq");
         entity.Property(e => e.last_observed_at).HasColumnName("last_observed_at");
+        entity.Property(e => e.created_at).HasColumnName("created_at");
         entity.Property(e => e.generation).HasColumnName("generation");
         entity.HasIndex(e => new { e.source_kind, e.source_id, e.part_kind, e.part_token }).IsUnique();
       });

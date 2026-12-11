@@ -177,8 +177,8 @@ builder.Services.AddScoped<SensorAlarmService>();
 // The presence-to-fault rule: one `source='fault'` alarm per part the manifest no longer lists.
 builder.Services.AddScoped<DeviceFaultService>();
 // The panel's own fire vocabulary: zone state to FIRE_* and source='fire' rows, never ALARM.
-builder.Services.AddScoped<FireStateTranslator>();
 builder.Services.AddScoped<FireAlarmService>();
+builder.Services.AddScoped<FirePanelTranslator>();
 builder.Services.AddScoped<DeviceEventWriter>();
 builder.Services.AddScoped<DeviceSnapshotGate>();
 // The translators are dispatched by kind; the camera one is the same behaviour behind the

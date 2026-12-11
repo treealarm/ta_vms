@@ -52,6 +52,26 @@ namespace VmsMap.Adapter
         .Select(part => new DevicePartSpec(part.Kind!, part.Token!, part.Name, part.ParentToken))
         .ToList();
 
+      // One snapshot is one observation of the whole device. A late one must not rename, add or
+      // restore a part, or flip the connection state before anything is brought into the tree.
+      if (Utils.ConvertObjectIdToGuid(canonicalId) is { } canonicalGuid)
+      {
+        var cursor = await db.DeviceNodes.AsNoTracking()
+          .Where(node => node.object_id == canonicalGuid)
+          .Select(node => new { node.last_epoch, node.last_seq, node.last_observed_at })
+          .FirstOrDefaultAsync(ct);
+        if (cursor is not null
+            && !DeviceCursor.Accept(
+              cursor.last_epoch, cursor.last_seq, cursor.last_observed_at,
+              message.Epoch, seq: null, message.ObservedAt))
+        {
+          logger.LogDebug(
+            "Dropped a stale device-snapshot for {Kind}/{DeviceId} observed at {ObservedAt}",
+            kind, id, message.ObservedAt);
+          return;
+        }
+      }
+
       if (message.Reachable)
       {
         await dictionary.MaterializeAsync(context.Descriptor, ct);

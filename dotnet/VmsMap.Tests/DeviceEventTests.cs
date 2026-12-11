@@ -144,10 +144,10 @@ public class DeviceEventWriterTests
     var genericTranslator = new GenericDeviceTranslator(
       db, nodes.Devices, stateWriter, eventsWriter, faults, features,
       new DeviceStateDictionary(db), NullLogger<GenericDeviceTranslator>.Instance);
+    var firePanelTranslator = new FirePanelTranslator(
+      db, genericTranslator, new FireAlarmService(db, alarms), stateWriter);
     var reconciler = new DeviceEventReconciler(
-      db, nodes.Devices, stateWriter, eventsWriter, cameraTranslator, genericTranslator, faults,
-      new FireStateTranslator(), new FireAlarmService(db, alarms),
-      NullLogger<DeviceEventReconciler>.Instance);
+      cameraTranslator, genericTranslator, firePanelTranslator);
 
     var objectId = await nodes.EnsureAsync(
       DeviceObjectId.CameraSource, CameraId, DeviceObjectId.DigitalInputPart, Token, default);
