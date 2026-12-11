@@ -117,7 +117,8 @@ FOREIGN KEY (integration, instance_app_id)
 ```
 
 - `app_id` — Dapr-адрес экземпляра; в `DeviceSummary`, `Device`, `ListDevices` и браузер не
-  попадает. Это внутренний deployment-факт.
+  попадает. Это внутренний deployment-факт. Исключение — admin-only список экземпляров для выбора
+  назначения при создании устройства (D4); свободного ввода нет, значение проверяет VmsCfg.
 - Назначение ставится при создании, регистрации экземпляра или явной правке; `ResolveIntegrationRoute`
   только читает.
 - Камера: если `camera_setup.server_id` известен, `instance_app_id = media_server_node.onvif_id`
