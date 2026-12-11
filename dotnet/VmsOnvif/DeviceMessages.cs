@@ -44,7 +44,10 @@ public sealed record DeviceSnapshotPayload(
   bool Reachable,
   DateTimeOffset ObservedAt,
   DeviceInfoPayload? Device,
-  IReadOnlyList<DeviceSnapshotPart> Parts);
+  IReadOnlyList<DeviceSnapshotPart> Parts,
+  string? Generation = null,
+  ulong ConfigRevision = 0,
+  IReadOnlyList<string>? Features = null);
 
 /// <summary>Publishes a device snapshot. Discovery owns the content; the publisher owns the wire.</summary>
 public interface IDeviceSnapshotPublisher

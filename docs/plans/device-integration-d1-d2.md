@@ -1018,7 +1018,7 @@ dotnet/VmsTestSensor.Tests/
       тревога → команда → удаление; bench.
 - [x] `CameraDeviceTranslator`; `DeviceNodeService` без камерных методов; removal handlers;
       presence source; `DeviceEventReconciler`-диспетчер, BACnet-ветка без изменений.
-- [ ] `VmsOnvif`: `generation`/`config_revision`/`features` в снимке; поведение ONVIF не
+- [x] `VmsOnvif`: `generation`/`config_revision`/`features` в снимке; поведение ONVIF не
       меняется.
 - [ ] Тесты VmsMap, SDK, адаптера; камерная страница, архив, PTZ, `fire_panel_bench.py all`.
 - [ ] Показать результат; документация.

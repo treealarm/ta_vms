@@ -92,12 +92,16 @@ builder.Services.AddSingleton<IDeviceIoPresence>(sp => sp.GetRequiredService<Dev
 // Reads the camera's I/O list on a miss and serves it from the presence afterwards; the sweep and
 // this class are the only two things that put a manifest in the cache.
 builder.Services.AddSingleton<DeviceIoCatalog>();
+// The identity the map's gate checks: discovery reads it with the camera list, the publisher
+// stamps every message with it.
+builder.Services.AddSingleton<DeviceIdentityCache>();
 // The publisher owns the epoch and the per-part sequence; discovery only builds the content of a
 // snapshot, so the process that produced every message is one and the same.
 builder.Services.AddSingleton(sp => new DeviceEventPublisher(
   sp.GetRequiredService<DeviceIoStateService>(),
   sp.GetRequiredService<DaprClient>(),
   pubSubName,
+  sp.GetRequiredService<DeviceIdentityCache>(),
   sp.GetRequiredService<ILogger<DeviceEventPublisher>>()));
 builder.Services.AddSingleton<IDeviceSnapshotPublisher>(sp => sp.GetRequiredService<DeviceEventPublisher>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceEventPublisher>());
@@ -114,7 +118,8 @@ builder.Services.AddHostedService(sp => new DeviceIoDiscoveryService(
   sp.GetRequiredService<IDeviceSnapshotPublisher>(),
   ownServerId,
   DeviceIoDiscoveryService.ConfiguredInterval(),
-  sp.GetRequiredService<ILogger<DeviceIoDiscoveryService>>()));
+  sp.GetRequiredService<ILogger<DeviceIoDiscoveryService>>(),
+  sp.GetRequiredService<DeviceIdentityCache>()));
 builder.Services.AddSingleton<AlarmEpisodeTracker>();
 builder.Services.AddSingleton<OnvifFilterCache>();
 builder.Services.AddSingleton<CameraArmedCache>();
