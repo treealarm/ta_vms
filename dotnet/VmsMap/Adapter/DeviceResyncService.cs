@@ -37,7 +37,6 @@ namespace VmsMap.Adapter
 
     private readonly IServiceScopeFactory _scopes;
     private readonly IDeviceCatalog _catalog;
-    private readonly ICameraCatalog _cameras;
     private readonly CameraDeviceRemovalHandler _cameraRemoval;
     private readonly ILogger<DeviceResyncService> _logger;
 
@@ -53,13 +52,11 @@ namespace VmsMap.Adapter
     public DeviceResyncService(
       IServiceScopeFactory scopes,
       IDeviceCatalog catalog,
-      ICameraCatalog cameras,
       CameraDeviceRemovalHandler cameraRemoval,
       ILogger<DeviceResyncService> logger)
     {
       _scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
       _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
-      _cameras = cameras ?? throw new ArgumentNullException(nameof(cameras));
       _cameraRemoval = cameraRemoval ?? throw new ArgumentNullException(nameof(cameraRemoval));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -181,7 +178,13 @@ namespace VmsMap.Adapter
           });
       }
 
-      await LegacyCameraPassAsync(ct);
+      await LegacyCameraPassAsync(
+        devices
+          .Where(device => string.Equals(
+            device.Kind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
+          .Select(device => device.Id)
+          .ToList(),
+        ct);
 
       // A device deleted while this replica was down has no event left to deliver.
       await using (var scope = _scopes.CreateAsyncScope())
@@ -284,29 +287,15 @@ namespace VmsMap.Adapter
     /// The camera-only start-of-life work: the arming columns still in VmsCfg move into the map
     /// once, and a zone armed while this replica was down is written into its cameras' flags.
     /// </summary>
-    private async Task LegacyCameraPassAsync(CancellationToken ct)
+    private async Task LegacyCameraPassAsync(
+      IReadOnlyList<string> cameraIds, CancellationToken ct)
     {
-      List<CameraInfo> cameras;
-      try
-      {
-        cameras = await _cameras.ListAsync(null, ct);
-      }
-      catch (OperationCanceledException) when (ct.IsCancellationRequested)
-      {
-        throw;
-      }
-      catch (Exception ex)
-      {
-        _logger.LogWarning(ex, "Listing the cameras for the arming import failed");
-        return;
-      }
-
       await using (var scope = _scopes.CreateAsyncScope())
       {
         try
         {
           var importer = scope.ServiceProvider.GetRequiredService<LegacyArmingImporter>();
-          await importer.EnsureImportedAsync(cameras, ct);
+          await importer.EnsureImportedAsync(cameraIds, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
