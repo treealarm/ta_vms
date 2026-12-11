@@ -1020,7 +1020,7 @@ dotnet/VmsTestSensor.Tests/
       presence source; `DeviceEventReconciler`-диспетчер, BACnet-ветка без изменений.
 - [x] `VmsOnvif`: `generation`/`config_revision`/`features` в снимке; поведение ONVIF не
       меняется.
-- [ ] Тесты VmsMap, SDK, адаптера; камерная страница, архив, PTZ, `fire_panel_bench.py all`.
+- [x] Тесты VmsMap, SDK, адаптера; камерная страница, архив, PTZ, `fire_panel_bench.py all`.
 - [x] Показать результат; документация.
 
 ## Готово, когда
