@@ -2112,6 +2112,7 @@
       "noNode": "El mapa aún no tiene el nodo de este dispositivo; los comandos no están disponibles.",
       "none": "Este tipo no declara comandos.",
       "repeat": "El comando no es idempotente: ejecutarlo de nuevo repetirá la acción.",
+      "repeatChanged": "Se desconoce el resultado del intento anterior y los parámetros han cambiado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
       "repeatExpired": "Se desconoce el resultado del intento anterior y la ventana de deduplicación del adaptador ha expirado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
       "result": "Resultado"
     }

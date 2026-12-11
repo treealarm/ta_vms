@@ -74,18 +74,16 @@ export function nextAttempt(
 }
 
 /**
- * A repeat after a definite result is a new action. For a command the manifest does not call
- * idempotent, the UI asks first: restarting a panel or unlocking a door twice is not a retry.
- *
- * An unresolved attempt is repeated silently only while the adapter still remembers it. Once the
- * deduplication window has expired the repeat is a new command too, so it needs the same warning.
+ * A repeat of a non-idempotent command asks unless it is the very same request: the same
+ * request_id inside the adapter's window is a retry the adapter deduplicates. Anything that starts
+ * a new request — a definite result, changed parameters, an expired window — can perform the
+ * action again, so it needs a warning. A first attempt has nothing to repeat.
  */
 export function requiresRepeatConfirmation(
   idempotent: boolean,
-  outcome: CommandAttemptOutcome | null,
-  expired = false,
+  previous: CommandAttempt | null,
+  next: CommandAttempt,
 ): boolean {
-  if (idempotent) return false
-  const definite = outcome === 'accepted' || outcome === 'rejected'
-  return definite || expired
+  if (idempotent || previous === null) return false
+  return next.requestId !== previous.requestId
 }
