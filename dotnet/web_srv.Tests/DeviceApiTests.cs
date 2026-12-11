@@ -70,36 +70,36 @@ public class DeviceApiTests
   }
 
   [Fact]
-  public void AnUpdateWithoutTheExpectedRevisionIsRejected()
+  public async Task AnUpdateWithoutTheExpectedRevisionIsRejected()
   {
-    var result = Controller().Update(DeviceId, new DeviceUpdateRequest(), default).Result;
+    var result = await Controller().Update(DeviceId, new DeviceUpdateRequest(), default);
 
     Assert.IsType<BadRequestObjectResult>(result);
   }
 
   [Fact]
-  public void ACameraIsNotCreatedThroughThisApi()
+  public async Task ACameraIsNotCreatedThroughThisApi()
   {
-    var result = Controller().Create(new DeviceCreateRequest
+    var result = await Controller().Create(new DeviceCreateRequest
     {
       Kind = "camera",
       Integration = "onvif",
       Name = "hall",
       Config = new JsonObject(),
-    }, default).Result;
+    }, default);
 
     Assert.IsType<BadRequestObjectResult>(result);
   }
 
   [Fact]
-  public void ADeviceWithoutAConfigurationIsRejected()
+  public async Task ADeviceWithoutAConfigurationIsRejected()
   {
-    var result = Controller().Create(new DeviceCreateRequest
+    var result = await Controller().Create(new DeviceCreateRequest
     {
       Kind = Kind,
       Integration = Integration,
       Name = DeviceName,
-    }, default).Result;
+    }, default);
 
     Assert.IsType<BadRequestObjectResult>(result);
   }
