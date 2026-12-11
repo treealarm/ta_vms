@@ -6,11 +6,16 @@ namespace VmsBacnet;
 
 /// <summary>
 /// Polls the panels the catalog currently holds and publishes one complete snapshot per panel per
-/// cycle. Three consecutive failed sweeps mark a panel unreachable; that transition is published
-/// once, and a successful sweep publishes again and resets the series. A panel whose configuration
+/// cycle. Three consecutive failed reads mark a panel unreachable; that transition is published
+/// once, and a successful read publishes again and resets the series. A panel whose configuration
 /// changed while it was being read is not published at all: the new configuration starts its own
 /// series, and the old one must not touch the map.
 /// </summary>
+/// <remarks>
+/// A failed delivery is not a failed panel: the broker being away says nothing about the equipment,
+/// so it never moves the reachability counter. The transition it was carrying is retried next
+/// cycle until it lands, because "once" means once delivered, not once attempted.
+/// </remarks>
 public sealed class PanelPoller : BackgroundService
 {
   public const int FailureThreshold = 3;
@@ -23,8 +28,14 @@ public sealed class PanelPoller : BackgroundService
 
   private readonly Dictionary<(string DeviceId, string Generation, ulong Revision), int> _failures = [];
 
-  // One error per device, so Health reports a broken panel rather than the last one that answered.
-  private readonly ConcurrentDictionary<string, string> _errors = new(StringComparer.Ordinal);
+  // The keys whose unreachable transition reached the map. A key is forgotten by a successful
+  // read (the next series may report again) and by the prune (the panel is gone).
+  private readonly HashSet<(string DeviceId, string Generation, ulong Revision)> _reported = [];
+
+  // One error per panel incarnation, so Health reports a broken panel rather than the last one that
+  // answered; a configuration change or a removal takes the old entry with it.
+  private readonly ConcurrentDictionary<(string DeviceId, string Generation, ulong Revision), string>
+    _errors = new();
 
   public PanelPoller(
     PanelCatalog catalog,
@@ -76,24 +87,12 @@ public sealed class PanelPoller : BackgroundService
   {
     var key = (panel.DeviceId, panel.Generation, panel.ConfigRevision);
 
+    PanelReading? reading;
     try
     {
-      var reading = await _client.ReadAsync(panel, ct);
+      reading = await _client.ReadAsync(panel, ct);
       if (reading is null)
         throw new InvalidOperationException("the panel returned no complete reading");
-
-      _failures.Remove(key);
-      _errors.TryRemove(panel.DeviceId, out _);
-
-      if (!_catalog.IsCurrent(panel))
-      {
-        _logger.LogDebug(
-          "Dropped the snapshot of BACnet panel {DeviceId}: its configuration changed mid-cycle",
-          panel.DeviceId);
-        return;
-      }
-
-      await _publisher.PublishSnapshotAsync(Report(panel, reading, reachable: true), ct);
     }
     catch (OperationCanceledException) when (ct.IsCancellationRequested)
     {
@@ -101,16 +100,65 @@ public sealed class PanelPoller : BackgroundService
     }
     catch (Exception ex)
     {
-      var failures = _failures.GetValueOrDefault(key) + 1;
-      _failures[key] = failures;
-      _errors[panel.DeviceId] = ex.Message;
-      _logger.LogWarning(ex,
-        "BACnet panel {Panel} ({DeviceId}) read failed ({Failures}/{Threshold})",
-        panel.Name, panel.DeviceId, failures, FailureThreshold);
+      await RecordReadFailureAsync(panel, key, ex, ct);
+      return;
+    }
 
-      // The transition, not a stream: further failures say nothing new until a success.
-      if (failures == FailureThreshold && _catalog.IsCurrent(panel))
-        await _publisher.PublishSnapshotAsync(Report(panel, null, reachable: false), ct);
+    _failures.Remove(key);
+    _errors.TryRemove(key, out _);
+    _reported.Remove(key);
+
+    if (!_catalog.IsCurrent(panel))
+    {
+      _logger.LogDebug(
+        "Dropped the snapshot of BACnet panel {DeviceId}: its configuration changed mid-cycle",
+        panel.DeviceId);
+      return;
+    }
+
+    await DeliverAsync(panel, Report(panel, reading, reachable: true), ct);
+  }
+
+  private async Task RecordReadFailureAsync(
+    PanelConfig panel, (string DeviceId, string Generation, ulong Revision) key,
+    Exception failure, CancellationToken ct)
+  {
+    var failures = _failures.GetValueOrDefault(key) + 1;
+    _failures[key] = failures;
+    _errors[key] = failure.Message;
+    _logger.LogWarning(failure,
+      "BACnet panel {Panel} ({DeviceId}) read failed ({Failures}/{Threshold})",
+      panel.Name, panel.DeviceId, failures, FailureThreshold);
+
+    // The transition, not a stream: after it lands, further failures say nothing new until a read
+    // succeeds. A delivery that failed is what the next cycle repeats.
+    if (failures >= FailureThreshold && !_reported.Contains(key) && _catalog.IsCurrent(panel)
+        && await DeliverAsync(panel, Report(panel, null, reachable: false), ct))
+      _reported.Add(key);
+  }
+
+  /// <summary>
+  /// Publishes one snapshot and answers whether it reached the map. A delivery failure is an
+  /// infrastructure problem, not a panel one: the reachability series is untouched by it.
+  /// </summary>
+  private async Task<bool> DeliverAsync(
+    PanelConfig panel, DeviceSnapshotReport report, CancellationToken ct)
+  {
+    try
+    {
+      await _publisher.PublishSnapshotAsync(report, ct);
+      return true;
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      _logger.LogError(ex,
+        "Could not deliver the snapshot of BACnet panel {Panel} ({DeviceId}); its reachability is unchanged",
+        panel.Name, panel.DeviceId);
+      return false;
     }
   }
 
@@ -122,6 +170,10 @@ public sealed class PanelPoller : BackgroundService
 
     foreach (var key in _failures.Keys.Where(key => !current.Contains(key)).ToList())
       _failures.Remove(key);
+    foreach (var key in _reported.Where(key => !current.Contains(key)).ToList())
+      _reported.Remove(key);
+    foreach (var key in _errors.Keys.Where(key => !current.Contains(key)).ToList())
+      _errors.TryRemove(key, out _);
   }
 
   private static DeviceSnapshotReport Report(
