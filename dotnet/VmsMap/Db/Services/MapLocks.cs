@@ -6,16 +6,19 @@ namespace VmsMap.Db
 {
   /// <summary>
   /// The map's transitive locks in the one order they may be taken:
-  /// <c>camera-state → camera-placement → alarm → device-diagram → hierarchy</c>.
+  /// <c>device-node → camera-state → camera-placement → alarm → device-diagram → hierarchy</c>.
   ///
-  /// The camera-state lock serialises the read-modify-write of an object's full state set; the alarm
-  /// lock serialises the aggregation that follows it. A placement comes before the alarm because
-  /// removing one recomputes alarms inside the same transaction; the hierarchy lock comes last
-  /// because the paths that write the tree and then recompute alarms — <see cref="MapUpdateService"/>
-  /// — take the alarm lock first, and <c>DeviceDiagramService</c> already holds camera-state and
-  /// alarm when it moves a node. Taking them in another order in one handler and this order in
-  /// another is a deadlock, so no new code writes <c>pg_advisory_xact_lock</c> by hand — a grep test
-  /// enforces that, and this class is the only place the lock names live.
+  /// The device-node lock serialises one device's snapshots and events: the cursor a message is
+  /// compared against and the rows it writes are one value. It comes first because a device's rows
+  /// are read before the states they change are written. The camera-state lock serialises the
+  /// read-modify-write of an object's full state set; the alarm lock serialises the aggregation
+  /// that follows it. A placement comes before the alarm because removing one recomputes alarms
+  /// inside the same transaction; the hierarchy lock comes last because the paths that write the
+  /// tree and then recompute alarms — <see cref="MapUpdateService"/> — take the alarm lock first,
+  /// and <c>DeviceDiagramService</c> already holds camera-state and alarm when it moves a node.
+  /// Taking them in another order in one handler and this order in another is a deadlock, so no
+  /// new code writes <c>pg_advisory_xact_lock</c> by hand — a grep test enforces that, and this
+  /// class is the only place the lock names live.
   /// <para>
   /// Which operation takes which key, and what each key protects, is the matrix in
   /// <c>docs/maps/locks.md</c>; a new write path belongs there before it writes a row.
@@ -31,6 +34,24 @@ namespace VmsMap.Db
 
     /// <summary>Installing or removing the demo world is once-only work for the whole deployment.</summary>
     private const long DemoInstallKey = 0x74615f64656d6f31; // "ta_demo1"
+
+    /// <summary>
+    /// Serialises one device's snapshots and events. A snapshot is one observation of the whole
+    /// device: the cursor it is compared against and the parts it writes must not be interleaved
+    /// with another message of the same device, or the older observation lands last. It is the
+    /// registry key, not user text — ids are coerced UUIDs.
+    /// <para>
+    /// It is the first lock of the map's order: the device's rows are read before the states they
+    /// change are written, and every writer of those rows takes it before <c>camera-state</c>.
+    /// </para>
+    /// </summary>
+    public static Task AcquireDeviceNodeAsync(
+      VmsMapDbContext db, string sourceKind, string sourceId, CancellationToken ct = default) =>
+      AcquireAsync(db, DeviceNodeKey(sourceKind, sourceId), ct);
+
+    /// <summary>The advisory key of one device, as <c>pg_locks</c> reports it.</summary>
+    internal static string DeviceNodeKey(string sourceKind, string sourceId) =>
+      $"ta_map_device_node:{sourceKind}:{sourceId}";
 
     /// <summary>Must be taken before the alarm lock.</summary>
     public static Task AcquireCameraStateAsync(VmsMapDbContext db, CancellationToken ct = default) =>
