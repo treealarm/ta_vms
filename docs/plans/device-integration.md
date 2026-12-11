@@ -1050,7 +1050,11 @@ VmsBacnet поднимается при недоступном VmsCfg, стен�
 - [x] Стенд `tests/fire-panel`: провижининг через REST, `OFFLINE`, удаление/пересоздание без файла.
 - [x] `../ta_install`: `BACNET_PANELS_FILE` и `init_files/bacnet` удалены.
 - [x] Документация и future_plans.
-- [ ] Живые проверки: `fire_panel_bench.py all`, камера и синтетика зелёные.
+- [x] Живые проверки: `fire_panel_bench.py all`, камера и синтетика зелёные.
+      Проверено 2026-12-11 на dev-стеке и compose: стенд `all` (провижининг, `OFFLINE`,
+      удаление/пересоздание), `devicebench` exit 0, `VmsBacnet` при остановленном VmsCfg
+      ретраит и регистрируется после подъёма, `PUT /api/devices` переводит панель на другой
+      `host` без рестарта, `Admin → Integrations` показывает `bacnet`/`fire_panel`.
 
 ### D4. Универсальный GUI
 
