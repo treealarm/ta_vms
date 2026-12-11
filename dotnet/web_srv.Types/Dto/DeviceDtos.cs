@@ -1,0 +1,56 @@
+using System.Text.Json.Nodes;
+
+namespace web_srv.Types.Dto
+{
+  // A device as the registry summarises it. app_id is deliberately absent: the instance a device
+  // is assigned to is an internal deployment fact, exactly as in the integrations list.
+  public record DeviceDto
+  {
+    public string Id { get; init; } = string.Empty;
+    public string Kind { get; init; } = string.Empty;
+    public string Integration { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public bool Enabled { get; init; }
+    public string Generation { get; init; } = string.Empty;
+    public ulong ConfigRevision { get; init; }
+    public DateTime? CreatedAt { get; init; }
+    public string ContainerId { get; init; } = string.Empty;
+  }
+
+  // The summary plus the manifest-driven configuration. A camera keeps its typed setup on the
+  // camera endpoints, so its detail carries no config here.
+  public record DeviceDetailDto : DeviceDto
+  {
+    public JsonObject? Config { get; init; }
+  }
+
+  public record DeviceListDto
+  {
+    public DeviceDto[] Devices { get; init; } = [];
+    public string NextPageToken { get; init; } = string.Empty;
+  }
+
+  public record DeviceCreateRequest
+  {
+    public string Kind { get; init; } = string.Empty;
+    public string Integration { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public JsonObject? Config { get; init; }
+  }
+
+  // A partial update: the fields present are merged into the stored configuration, the rest stay
+  // as they are. expectedRevision is the config_revision the caller read; a mismatch is a 409 and
+  // nothing is written.
+  public record DeviceUpdateRequest
+  {
+    public string? Name { get; init; }
+    public bool? Enabled { get; init; }
+    public JsonObject? Fields { get; init; }
+    public ulong? ExpectedRevision { get; init; }
+  }
+
+  public record DeviceEnabledRequest
+  {
+    public bool Enabled { get; init; }
+  }
+}

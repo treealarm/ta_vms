@@ -33,7 +33,11 @@ public sealed class RpcExceptionFilter : IExceptionFilter
       // A right the caller does not hold, and a transition the entity forbids — the two refusals
       // the alarm endpoints document as 403 and 409.
       StatusCode.PermissionDenied => StatusCodes.Status403Forbidden,
+      // A forbidden transition, a failed precondition, a duplicate and a lost optimistic-
+      // concurrency race are all "the state on the server says no", not a broken gateway.
       StatusCode.FailedPrecondition => StatusCodes.Status409Conflict,
+      StatusCode.Aborted => StatusCodes.Status409Conflict,
+      StatusCode.AlreadyExists => StatusCodes.Status409Conflict,
       StatusCode.Unavailable => StatusCodes.Status503ServiceUnavailable,
       _ => StatusCodes.Status502BadGateway
     };

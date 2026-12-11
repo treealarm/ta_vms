@@ -1,0 +1,124 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Dapr.Client;
+using Grpc.Core;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
+using Vms.Cfg;
+using web_srv;
+using web_srv.Controllers;
+using web_srv.Types.Dto;
+
+namespace web_srv.Tests;
+
+// The registry API and the shape the browser sees: the manifest-driven configuration is a plain
+// JSON object, the instance assignment never leaves the deployment, and a lost concurrency race is
+// a conflict rather than a broken gateway.
+public class DeviceApiTests
+{
+  private const string DeviceId = "11111111-1111-1111-1111-111111111111";
+  private const string Kind = "fire_panel";
+  private const string Integration = "bacnet";
+  private const string DeviceName = "fire panel";
+
+  private static DevicesController Controller() => new(
+    new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker("vmscfg")));
+
+  private static JsonObject Config() => new()
+  {
+    ["network_key"] = "bench",
+    ["device_instance"] = 1002,
+    ["host"] = "127.0.0.1",
+    ["port"] = 47808,
+    ["tags"] = new JsonArray("ground floor", "north"),
+    ["commissioned"] = true,
+  };
+
+  [Fact]
+  public void TheConfigurationSurvivesTheStructConversion()
+  {
+    var original = Config();
+
+    var roundTripped = StructJson.ToJson(StructJson.ToStruct(original));
+
+    Assert.True(JsonNode.DeepEquals(original, roundTripped));
+  }
+
+  [Fact]
+  public void TheDeviceDtoCarriesNoInstanceAssignment()
+  {
+    var json = JsonSerializer.SerializeToElement(new DeviceDetailDto
+    {
+      Id = DeviceId,
+      Kind = Kind,
+      Integration = Integration,
+      Name = DeviceName,
+      Enabled = true,
+      Generation = Guid.NewGuid().ToString(),
+      ConfigRevision = 3,
+      Config = Config(),
+    }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    var keys = json.EnumerateObject().Select(property => property.Name).ToArray();
+    Assert.Contains("configRevision", keys);
+    Assert.Contains("config", keys);
+    Assert.DoesNotContain("appId", keys);
+    Assert.DoesNotContain("instanceAppId", keys);
+  }
+
+  [Fact]
+  public void AnUpdateWithoutTheExpectedRevisionIsRejected()
+  {
+    var result = Controller().Update(DeviceId, new DeviceUpdateRequest(), default).Result;
+
+    Assert.IsType<BadRequestObjectResult>(result);
+  }
+
+  [Fact]
+  public void ACameraIsNotCreatedThroughThisApi()
+  {
+    var result = Controller().Create(new DeviceCreateRequest
+    {
+      Kind = "camera",
+      Integration = "onvif",
+      Name = "hall",
+      Config = new JsonObject(),
+    }, default).Result;
+
+    Assert.IsType<BadRequestObjectResult>(result);
+  }
+
+  [Fact]
+  public void ADeviceWithoutAConfigurationIsRejected()
+  {
+    var result = Controller().Create(new DeviceCreateRequest
+    {
+      Kind = Kind,
+      Integration = Integration,
+      Name = DeviceName,
+    }, default).Result;
+
+    Assert.IsType<BadRequestObjectResult>(result);
+  }
+
+  [Fact]
+  public void AConcurrencyConflictIsAnHttpConflict()
+  {
+    var context = new ExceptionContext(
+      new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor()),
+      [])
+    {
+      Exception = new RpcException(new Status(
+        StatusCode.Aborted, "device configuration changed; re-read and retry")),
+    };
+
+    new RpcExceptionFilter().OnException(context);
+
+    var result = Assert.IsType<ObjectResult>(context.Result);
+    Assert.Equal(StatusCodes.Status409Conflict, result.StatusCode);
+    Assert.True(context.ExceptionHandled);
+  }
+}
