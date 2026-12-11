@@ -467,7 +467,7 @@ wildcard-редирект и дефолт админки — на него; `cam
       `request_id` — 400), `control` для `NodeKind.Device` + тест, журнал `device_command`, тесты с
       фейками каталога/прав/адаптера + Postgres для узла и журнала; повтор после таймаута сохраняет
       `request_id` для адаптера.
-- [ ] **9. web_srv: endpoint команд.** `DeviceCommandsController`
+- [x] **9. web_srv: endpoint команд.** `DeviceCommandsController`
       (`POST /api/devices/{id}/commands/{commandId}`, Authenticated + `[NoRights]`, права — в
       VmsMap), всегда непустой `requestId` (генерируется, если клиент опустил),
       `DeviceCommandResultDto`, дедлайн 320 с, тест валидации запроса.

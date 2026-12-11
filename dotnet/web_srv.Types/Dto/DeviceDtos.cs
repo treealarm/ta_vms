@@ -59,4 +59,20 @@ namespace web_srv.Types.Dto
   {
     public bool Enabled { get; init; }
   }
+
+  // A command a manifest-driven kind declares. requestId identifies the attempt: a retry with the
+  // same id is deduplicated by the adapter instead of performing the action again.
+  public record DeviceCommandRequest
+  {
+    public JsonObject? Params { get; init; }
+    public string? RequestId { get; init; }
+  }
+
+  public record DeviceCommandResultDto
+  {
+    public bool Accepted { get; init; }
+    public JsonObject? Result { get; init; }
+    public string Error { get; init; } = string.Empty;
+    public string RequestId { get; init; } = string.Empty;
+  }
 }
