@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { mapApi, mapLiveUrl } from '../api/mapApi'
 import type { DeviceDto } from '../dto/dtos'
 import type { MapAlarmState, MapObjectState, MapStateDescription } from '../dto/mapDtos'
@@ -13,8 +13,9 @@ const keyOf = (kind: string, deviceId: string): string => `${kind}:${deviceId}`
 
 /**
  * The map's live view of the loaded devices. The browser knows a device by kind and id and cannot
- * compute its hashed node id, so the node ids come from the map once per page; from then on the
- * ordinary states read and the watch stream keep the dots and chips current.
+ * compute its hashed node id, so the node ids come from the map: each page asks only for the
+ * devices whose ids are not known yet, in batches of the server's limit. From then on the ordinary
+ * states read and the watch stream keep the dots and chips current.
  */
 export function useDeviceStates(devices: readonly DeviceDto[]) {
   const dispatch = useAppDispatch()
@@ -22,42 +23,44 @@ export function useDeviceStates(devices: readonly DeviceDto[]) {
   const alarms = useAppSelector((state) => state.states.alarms)
   const descriptions = useAppSelector((state) => state.states.descriptions)
   const [nodes, setNodes] = useState<Record<string, string>>({})
+  const known = useRef<Record<string, string>>({})
 
-  const signature = useMemo(
-    () => devices.map((device) => keyOf(device.kind, device.id)).join('|'),
+  const entries = useMemo(
+    () => devices.map((device) => ({
+      kind: device.kind,
+      deviceId: device.id,
+      key: keyOf(device.kind, device.id),
+    })),
     [devices],
   )
 
   useEffect(() => {
-    if (!signature) return
-
-    const keys = signature.split('|')
-      .slice(0, MaxNodeKeys)
-      .map((key) => {
-        const separator = key.indexOf(':')
-        return { kind: key.slice(0, separator), deviceId: key.slice(separator + 1) }
-      })
+    const missing = entries.filter((entry) => !(entry.key in known.current))
+    if (missing.length === 0) return
 
     let cancelled = false
-    void mapApi.getDeviceNodes(keys)
-      .then((response) => {
-        if (cancelled) return
-        const next: Record<string, string> = {}
-        for (const node of response.nodes ?? []) {
-          if (node?.found && node.nodeId && node.kind && node.deviceId) {
-            next[keyOf(node.kind, node.deviceId)] = node.nodeId
+    void (async () => {
+      for (let start = 0; start < missing.length; start += MaxNodeKeys) {
+        const chunk = missing.slice(start, start + MaxNodeKeys)
+        try {
+          const response = await mapApi.getDeviceNodes(
+            chunk.map(({ kind, deviceId }) => ({ kind, deviceId })))
+          for (const node of response.nodes ?? []) {
+            if (node?.found && node.nodeId && node.kind && node.deviceId) {
+              known.current[keyOf(node.kind, node.deviceId)] = node.nodeId
+            }
           }
+          setNodes({ ...known.current })
+        } catch {
+          // A map that is not answering leaves these devices "unknown"; the registry itself
+          // stays usable, which is what the page is for.
         }
-        setNodes(next)
-      })
-      .catch(() => {
-        // A map that is not answering leaves the status dots "unknown"; the registry itself
-        // stays usable, which is what the page is for.
-        if (!cancelled) setNodes({})
-      })
+        if (cancelled) return
+      }
+    })()
 
     return () => { cancelled = true }
-  }, [signature])
+  }, [entries])
 
   const idsKey = useMemo(() => Object.values(nodes).join('|'), [nodes])
 
