@@ -266,6 +266,10 @@ message CreateDeviceRequest {
 `ListInstancesAsync`, сортирует по `app_id`, считает `Available` через `IsFresh`; неизвестная
 интеграция — `NOT_FOUND`. Обновить комментарий у `CreateDeviceRequest.instance_app_id`.
 
+`IntegrationSummary.builtin` теперь берётся из манифеста (`integration.builtin`), а не из числа
+экземпляров: встроенный манифест камеры объявляет `builtin: true`, адаптеры ключ не пишут. Обычная
+интеграция без экземпляров остаётся `builtin: false` и `available: false`.
+
 `DeviceIdentity.TryResolve` получает `restoreId`:
 
 - `caller` — `restore_device_id` запрещён (камерное имя приходит в `id`);
@@ -430,9 +434,10 @@ wildcard-редирект и дефолт админки — на него; `cam
       `docs/future_plans/37-device-history-retention.md` (просмотр истории удалённых устройств,
       retention/purge, жёсткое удаление, отсутствие tombstone удалённых id) и обе строки в
       `docs/future_plans/README.md`. Кода нет.
-- [ ] **2. VmsCfg: `ListIntegrationInstances`.** proto, `CfgServiceImpl`,
-      `IntegrationRegistry.ListIntegrationInstancesAsync`, Postgres-тесты (все экземпляры,
-      stale, неизвестная интеграция).
+- [x] **2. VmsCfg: `ListIntegrationInstances`.** proto, `CfgServiceImpl`,
+      `IntegrationRegistry.ListIntegrationInstancesAsync`, декларативный `builtin` в манифесте
+      вместо «нет экземпляров», Postgres-тесты (все экземпляры, stale, неизвестная интеграция,
+      интеграция без экземпляров не builtin).
 - [ ] **3. web_srv: экземпляры и назначение при создании.** `IntegrationInstanceDto`,
       `GET /api/integrations/{id}/instances`, `DeviceCreateRequest.InstanceAppId` → proto,
       комментарии, тест DTO/сериализации.
