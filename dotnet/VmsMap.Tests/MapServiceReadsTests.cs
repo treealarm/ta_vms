@@ -160,7 +160,7 @@ public class MapServiceReadsTests
         deviceDiagrams),
       TestWiring.Arming(db, arming), TestWiring.NodeArming(db, map, cameraState: arming),
       null!, // the settings RPCs have their own tests
-      TestWiring.ControlObjects(db, map, rights), alarms,
+      TestWiring.ControlObjects(db, rights), alarms,
       deviceDiagrams,
       new VmsMap.Domain.Context.ContextScopeQuery(db),
       null!, // the context table has its own tests

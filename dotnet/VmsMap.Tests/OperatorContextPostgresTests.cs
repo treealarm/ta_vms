@@ -100,7 +100,7 @@ public class OperatorContextPostgresTests
       scope, stateQuery, null!, null!);
 
     return new Services(connection.DataSource, db, map, spatial, rights, scope, stateQuery,
-      alarms, TestWiring.ControlObjects(db, map, rights), grpc);
+      alarms, TestWiring.ControlObjects(db, rights), grpc);
   }
 
   [Fact]

@@ -10,6 +10,7 @@ using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Domain;
 using VmsMap.Domain.Arming;
+using VmsMap.Domain.Context;
 using VmsMap.Domain.Control;
 
 namespace VmsMap.Tests;
@@ -113,8 +114,9 @@ public class ControlObjectTests
     var cameraStates = new FakeCameraStates();
     var rights = new RightsService(db);
     var query = new ControlObjectQuery(
-      db, map, rights, settings, objectSettings, cameraStates,
-      new EffectiveArmingResolver(db, objectSettings, cameraStates));
+      db, rights, settings, objectSettings, cameraStates,
+      new EffectiveArmingResolver(db, objectSettings, cameraStates),
+      new ContextScopeQuery(db));
 
     var site = await Node(map, "site");
     var floor = await Node(map, "first floor", parentId: site.id);
@@ -172,16 +174,24 @@ public class ControlObjectTests
   }
 
   /// One placement of a camera: the reference by default, or an ordinary picture when asked.
-  private static async Task PlaceAsync(
-    VmsMapDbContext db, MapDb map, string cameraId, string spaceId, bool reference = true)
+  private static Task PlaceAsync(
+    VmsMapDbContext db, MapDb map, string cameraId, string spaceId, bool reference = true) =>
+    PlaceReplicaAsync(
+      db, map, CameraNamePrefix + cameraId, CameraObjectId.For(cameraId), cameraId, spaceId, reference);
+
+  /// One geographic replica of any device: the node the space draws, its point, and the placement
+  /// row the editor's palette writes. A camera is placed through its reference; another kind is
+  /// present in every space its picture is drawn in.
+  private static async Task PlaceReplicaAsync(
+    VmsMapDbContext db, MapDb map, string name, string ownerId, string deviceId, string spaceId,
+    bool reference)
   {
-    var replica = await Node(
-      map, CameraNamePrefix + cameraId, parentId: spaceId, ownerId: CameraObjectId.For(cameraId));
+    var replica = await Node(map, name, parentId: spaceId, ownerId: ownerId);
 
     db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(replica.id!),
-      device_id = cameraId,
+      device_id = deviceId,
       is_reference = reference,
     });
     db.GeoObjects.Add(new DBGeoObject
@@ -259,6 +269,38 @@ public class ControlObjectTests
     var page = await List(f, f.FloorId, kind: DigitalInputPart);
 
     Assert.DoesNotContain(page.Rows, r => r.SourceId == CameraC);
+  }
+
+  [Fact]
+  public async Task ANonCameraDeviceIsListedInEverySpaceItIsPicturedIn()
+  {
+    var f = await CreateAsync();
+    const string panelId = "55555555-5555-4555-8555-555555555555";
+    const string zoneToken = "1";
+    const string zoneName = "zone 101";
+    var canonical = Guid.Parse(await f.Nodes.EnsureDeviceAsync(
+      new DeviceNodeSpec(DeviceObjectId.FirePanelSource, panelId, "fire panel", string.Empty),
+      [new DevicePartSpec(DeviceObjectId.ZonePart, zoneToken, zoneName)], null, default)
+      ?? throw new InvalidOperationException("no panel node"));
+
+    // The reference stands on the floor; the second picture is drawn in the other space. A camera
+    // is present only through its reference (the test above); another kind through any picture.
+    await PlaceReplicaAsync(
+      f.Db, f.Map, "panel on the floor", canonical.ToString(), panelId, f.FloorId,
+      reference: true);
+    await PlaceReplicaAsync(
+      f.Db, f.Map, "panel in the other space", canonical.ToString(), panelId, f.OtherSiteId,
+      reference: false);
+
+    foreach (var spaceId in new[] { f.FloorId, f.OtherSiteId })
+    {
+      var page = await List(f, spaceId);
+      var panelRows = page.Rows.Where(r => r.SourceId == panelId).ToList();
+
+      Assert.Equal(2, panelRows.Count);
+      Assert.Contains(panelRows, r => r.Kind == DeviceKind);
+      Assert.Contains(panelRows, r => r.PartKind == DeviceObjectId.ZonePart);
+    }
   }
 
   [Fact]

@@ -103,14 +103,14 @@ internal static class TestWiring
   }
 
   public static ControlObjectQuery ControlObjects(
-    VmsMapDbContext db, MapDb map, IRightsService? rights = null,
+    VmsMapDbContext db, IRightsService? rights = null,
     IDeviceSettingsSource? settings = null, ICameraStateSource? cameraState = null,
     DeviceObjectSettingsStore? objectSettings = null)
   {
     var states = cameraState ?? new TestCameraState();
     var own = objectSettings ?? ObjectSettings(db);
-    return new(db, map, rights ?? new RightsService(db), settings ?? new NoDeviceSettings(),
-      own, states, Arming(db, states, own));
+    return new(db, rights ?? new RightsService(db), settings ?? new NoDeviceSettings(),
+      own, states, Arming(db, states, own), new ContextScopeQuery(db));
   }
 
   public static AlarmStore Alarms(

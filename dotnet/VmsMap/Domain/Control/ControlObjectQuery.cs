@@ -9,6 +9,7 @@ using Npgsql;
 using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Domain.Arming;
+using VmsMap.Domain.Context;
 
 namespace VmsMap.Domain.Control
 {
@@ -89,29 +90,29 @@ namespace VmsMap.Domain.Control
     private const string RelayInactive = "RELAY_INACTIVE";
 
     private readonly VmsMapDbContext _db;
-    private readonly IMapService _map;
     private readonly IRightsService _rights;
     private readonly IDeviceSettingsSource _settings;
     private readonly DeviceObjectSettingsStore _objectSettings;
     private readonly ICameraStateSource _cameraState;
     private readonly EffectiveArmingResolver _arming;
+    private readonly ContextScopeQuery _contextScope;
 
     public ControlObjectQuery(
       VmsMapDbContext db,
-      IMapService map,
       IRightsService rights,
       IDeviceSettingsSource settings,
       DeviceObjectSettingsStore objectSettings,
       ICameraStateSource cameraState,
-      EffectiveArmingResolver arming)
+      EffectiveArmingResolver arming,
+      ContextScopeQuery contextScope)
     {
       _db = db;
-      _map = map;
       _rights = rights;
       _settings = settings;
       _objectSettings = objectSettings;
       _cameraState = cameraState;
       _arming = arming;
+      _contextScope = contextScope;
     }
 
     /// <summary>
@@ -437,20 +438,15 @@ namespace VmsMap.Domain.Control
       string? afterId,
       CancellationToken ct)
     {
-      // The CTE and the parameter exist only when a space is asked for: a bound @space without a
-      // value is an error, and an unused parameter is not allowed either.
-      var spaceCte = spaceId is null
-        ? string.Empty
-        : """
-          WITH RECURSIVE sub AS (
-            SELECT id FROM objects WHERE id = @space
-            UNION ALL
-            SELECT o.id FROM objects o JOIN sub s ON o.parent_id = s.id
-          )
-          """;
-      var spaceClause = spaceId is null
-        ? string.Empty
-        : "AND p.object_id IN (SELECT id FROM sub)";
+      // The same scope the alarm list and the rights check use: a camera stands where its
+      // reference replica stands, another kind stands wherever any picture of it is drawn. One
+      // resolver, so a space's control list, its alarms and its rights cannot disagree.
+      var scope = spaceId is null
+        ? null
+        : _contextScope.BuildScope(
+            Guid.Parse(spaceId), includeDescendants: true, includeDevices: true);
+      var spaceCte = scope?.Cte ?? string.Empty;
+      var spaceClause = scope is null ? string.Empty : "AND dn.object_id IN (SELECT id FROM scope)";
       var deviceClause = deviceId is null ? string.Empty : "AND dn.source_id = @device";
       var cursorClause = afterName is null
         ? string.Empty
@@ -503,8 +499,11 @@ namespace VmsMap.Domain.Control
         cmd.CommandText = sql;
         cmd.Transaction = _db.Database.CurrentTransaction?.GetDbTransaction();
 
-        if (spaceId is not null)
-          cmd.Parameters.Add(new NpgsqlParameter("space", Guid.Parse(spaceId)));
+        if (scope is not null)
+        {
+          foreach (var parameter in scope.Parameters)
+            cmd.Parameters.Add(parameter);
+        }
         if (deviceId is not null)
           cmd.Parameters.Add(new NpgsqlParameter("device", Guid.Parse(deviceId)));
         if (parts is not null)
@@ -558,9 +557,12 @@ namespace VmsMap.Domain.Control
       string? afterId,
       CancellationToken ct)
     {
-      var subtree = spaceId is null
+      // The same rule the relational branch composes as SQL: a camera through its reference
+      // placement, another kind through every picture of it drawn in the area.
+      var scope = spaceId is null
         ? null
-        : await _map.GetSubtreeIdsAsync([spaceId]);
+        : await _contextScope.ResolveAsync(
+            Guid.Parse(spaceId), includeDescendants: true, includeDevices: true, ct);
 
       var nodes = await _db.DeviceNodes.AsNoTracking()
         .ToListAsync(ct);
@@ -587,14 +589,11 @@ namespace VmsMap.Domain.Control
       var rows = new List<ControlObjectRow>();
       foreach (var node in nodes)
       {
-        // A camera with no reference placement stands nowhere; the list still has it when no
-        // space was asked for, and a space filter leaves it out through the null placement.
+        // A camera with no reference placement stands nowhere; another kind stands wherever one
+        // of its pictures is drawn. The list still has both when no space was asked for.
         placements.TryGetValue(node.source_id, out var placement);
-        if (subtree is not null)
-        {
-          if (placement is null || !subtree.Contains(placement.object_id.ToString()))
-            continue;
-        }
+        if (scope is not null && !scope.Contains(node.object_id))
+          continue;
 
         var name = markers.GetValueOrDefault(node.object_id)?.name ?? node.part_token;
         if (afterName is not null && !IsAfter(name, node.object_id.ToString(), afterName, afterId!))

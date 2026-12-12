@@ -1063,8 +1063,9 @@ message SetDeviceArmingRequest {
 
 message ListControlObjectsRequest {
   // Empty asks for everything the caller may see. Otherwise this space and every space under it,
-  // which is the set the space's own armed property would reach. A device with no reference
-  // placement stands nowhere and is left out by a space filter, not by the unfiltered list.
+  // which is the set the space's own armed property would reach. A camera is brought in by its
+  // reference placement; another kind by any of its geographic replicas. A device with neither is
+  // left out by a space filter, not by the unfiltered list.
   string space_id  = 1;
   // Empty asks for every controllable kind: the whole device and its parts. Otherwise the union of
   // the kinds named — "device" for the device itself, a part kind for one of its parts.
@@ -1095,7 +1096,9 @@ message ControlObject {
   string part_token  = 6;
   string name        = 7;
   string device_name = 8;
-  // The canvas the device's reference replica stands on; the space the object belongs to.
+  // The canvas the device's reference replica stands on; the space the object belongs to. A
+  // device pictured in several spaces is named by its reference here; `space_id` in the request
+  // brings it in through any picture.
   string space_id    = 9;
   string space_name  = 10;
   // What the part reports right now: "open"/"closed" for an input, "active"/"inactive" for a
