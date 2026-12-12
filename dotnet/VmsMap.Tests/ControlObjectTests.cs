@@ -174,7 +174,7 @@ public class ControlObjectTests
   }
 
   /// One placement of a camera: the reference by default, or an ordinary picture when asked.
-  private static Task PlaceAsync(
+  private static Task<string> PlaceAsync(
     VmsMapDbContext db, MapDb map, string cameraId, string spaceId, bool reference = true) =>
     PlaceReplicaAsync(
       db, map, CameraNamePrefix + cameraId, CameraObjectId.For(cameraId), cameraId, spaceId, reference);
@@ -182,7 +182,7 @@ public class ControlObjectTests
   /// One geographic replica of any device: the node the space draws, its point, and the placement
   /// row the editor's palette writes. A camera is placed through its reference; another kind is
   /// present in every space its picture is drawn in.
-  private static async Task PlaceReplicaAsync(
+  private static async Task<string> PlaceReplicaAsync(
     VmsMapDbContext db, MapDb map, string name, string ownerId, string deviceId, string spaceId,
     bool reference)
   {
@@ -201,6 +201,7 @@ public class ControlObjectTests
       canvas_id = Guid.Parse(spaceId),
     });
     await db.SaveChangesAsync();
+    return replica.id!;
   }
 
   private static async Task StateAsync(VmsMapDbContext db, string nodeId, string state)
@@ -264,11 +265,15 @@ public class ControlObjectTests
   {
     var f = await CreateAsync();
     // A second, non-reference picture of C on the floor: a picture is not where the camera stands.
-    await PlaceAsync(f.Db, f.Map, CameraC, f.FloorId, reference: false);
+    var picture = await PlaceAsync(f.Db, f.Map, CameraC, f.FloorId, reference: false);
 
     var page = await List(f, f.FloorId, kind: DigitalInputPart);
 
     Assert.DoesNotContain(page.Rows, r => r.SourceId == CameraC);
+
+    // Reading the picture directly still names the reference: a camera stands where it stands.
+    var found = await Find(f, picture);
+    Assert.Equal(f.OtherSiteId, found!.SpaceId);
   }
 
   [Fact]
@@ -288,11 +293,11 @@ public class ControlObjectTests
     await PlaceReplicaAsync(
       f.Db, f.Map, "panel on the floor", canonical.ToString(), panelId, f.FloorId,
       reference: true);
-    await PlaceReplicaAsync(
+    var picture = await PlaceReplicaAsync(
       f.Db, f.Map, "panel in the other space", canonical.ToString(), panelId, f.OtherSiteId,
       reference: false);
 
-    foreach (var spaceId in new[] { f.FloorId, f.OtherSiteId })
+    foreach (var (spaceId, spaceName) in new[] { (f.FloorId, "first floor"), (f.OtherSiteId, "other site") })
     {
       var page = await List(f, spaceId);
       var panelRows = page.Rows.Where(r => r.SourceId == panelId).ToList();
@@ -300,7 +305,16 @@ public class ControlObjectTests
       Assert.Equal(2, panelRows.Count);
       Assert.Contains(panelRows, r => r.Kind == DeviceKind);
       Assert.Contains(panelRows, r => r.PartKind == DeviceObjectId.ZonePart);
+      // The row names the space it was listed through, not the reference on the other floor.
+      Assert.All(panelRows, r => Assert.Equal(spaceId, r.SpaceId));
+      Assert.All(panelRows, r => Assert.Equal(spaceName, r.SpaceName));
     }
+
+    // Reading the second picture directly answers its own space; the canonical node is the
+    // reference's, which is the row an operator gets from the registry's page.
+    var found = await Find(f, picture);
+    Assert.Equal(f.OtherSiteId, found!.SpaceId);
+    Assert.Equal("other site", found.SpaceName);
   }
 
   [Fact]

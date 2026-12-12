@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using Vms.Map;
 using VmsMap.Clients;
 using VmsMap.Db;
@@ -136,7 +137,17 @@ public class ControlObjectPostgresTests
         (await List(s, space.Id)).Rows, r => r.SourceId == PanelId);
       Assert.Equal(DeviceKind, row.Kind);
       Assert.Equal(PanelKind, row.SourceKind);
+      // The row names the space it was listed through, not the reference on the other floor.
+      Assert.Equal(space.Id, row.SpaceId);
+      Assert.Equal(space.Name, row.SpaceName);
     }
+
+    // Reading the second picture directly answers its own space too.
+    var picture = await s.Db.DevicePlacements
+      .SingleAsync(p => p.device_id == PanelId && !p.is_reference);
+    var found = await s.Query.FindAsync(
+      Utils.ConvertGuidToObjectId(picture.object_id), Admin(), default);
+    Assert.Equal(second.Id, found!.SpaceId);
   }
 
   [Fact]

@@ -1096,9 +1096,10 @@ message ControlObject {
   string part_token  = 6;
   string name        = 7;
   string device_name = 8;
-  // The canvas the device's reference replica stands on; the space the object belongs to. A
-  // device pictured in several spaces is named by its reference here; `space_id` in the request
-  // brings it in through any picture.
+  // The space the object is listed in. A camera is named by its reference replica. Another device
+  // is named by the picture that brought it into the queried space (the reference when that one is
+  // inside), by the selected picture in a direct read, and by the reference when no space was
+  // asked for — empty when it has no reference at all.
   string space_id    = 9;
   string space_name  = 10;
   // What the part reports right now: "open"/"closed" for an input, "active"/"inactive" for a

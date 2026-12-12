@@ -285,6 +285,16 @@ namespace VmsMap.Domain.Control
       var spaceId = reference is null
         ? string.Empty
         : await SpaceOfAsync(reference.object_id, ct);
+
+      // A non-camera's row names the space its selected picture is drawn in; a camera's row always
+      // names the reference it stands at, even when another picture of it was clicked.
+      if (!string.Equals(device.source_kind, CameraSource, StringComparison.Ordinal)
+          && marker.owner_id is not null)
+      {
+        var replicaSpace = await SpaceOfAsync(marker.id, ct);
+        if (!string.IsNullOrEmpty(replicaSpace))
+          spaceId = replicaSpace;
+      }
       var spaceName = string.IsNullOrEmpty(spaceId)
         ? string.Empty
         : (await _db.Markers.AsNoTracking()
@@ -445,8 +455,46 @@ namespace VmsMap.Domain.Control
         ? null
         : _contextScope.BuildScope(
             Guid.Parse(spaceId), includeDescendants: true, includeDevices: true);
-      var spaceCte = scope?.Cte ?? string.Empty;
+
+      // The space a non-camera row reports is the one its picture stands in, not the reference
+      // it may have elsewhere: a panel drawn on the second floor must not say "first floor" when
+      // the list is that floor's. The reference wins only when it is itself inside the area.
+      var matchedCte = scope is null
+        ? string.Empty
+        : """
+
+          ,
+          matched AS (
+            SELECT device.source_kind,
+                   device.source_id,
+                   COALESCE(
+                     MIN(CASE WHEN p.is_reference THEN g.canvas_id::text END),
+                     MIN(g.canvas_id::text))::uuid AS canvas_id
+            FROM objects replica
+            JOIN geo_objects g ON g.id = replica.id AND g.canvas_id IS NOT NULL
+            JOIN device_node device
+              ON device.object_id = replica.owner_id
+             AND device.source_kind <> 'camera'
+             AND device.part_kind = 'device'
+            LEFT JOIN device_placement p ON p.object_id = replica.id
+            WHERE replica.id IN (SELECT id FROM scope)
+            GROUP BY device.source_kind, device.source_id
+          )
+          """;
+      var spaceCte = scope is null ? string.Empty : scope.Cte + matchedCte;
       var spaceClause = scope is null ? string.Empty : "AND dn.object_id IN (SELECT id FROM scope)";
+      var matchedJoins = scope is null
+        ? string.Empty
+        : """
+          LEFT JOIN matched m
+                 ON m.source_kind = dn.source_kind
+                AND m.source_id = dn.source_id
+          LEFT JOIN objects mspace ON mspace.id = m.canvas_id
+          """;
+      var spaceIdColumn = scope is null
+        ? "g.canvas_id::text"
+        : "COALESCE(m.canvas_id::text, g.canvas_id::text)";
+      var spaceNameColumn = scope is null ? "space.name" : "COALESCE(mspace.name, space.name)";
       var deviceClause = deviceId is null ? string.Empty : "AND dn.source_id = @device";
       var cursorClause = afterName is null
         ? string.Empty
@@ -462,14 +510,15 @@ namespace VmsMap.Domain.Control
                dn.part_token,
                part.name,
                COALESCE(device.name, ''),
-               COALESCE(g.canvas_id::text, ''),
-               COALESCE(space.name, ''),
+               COALESCE({spaceIdColumn}, ''),
+               COALESCE({spaceNameColumn}, ''),
                COALESCE(sv.state, '')
         FROM device_node dn
         JOIN objects part ON part.id = dn.object_id
         LEFT JOIN device_placement p ON p.device_id = dn.source_id AND p.is_reference
         LEFT JOIN geo_objects g ON g.id = p.object_id
         LEFT JOIN objects space ON space.id = g.canvas_id
+        {matchedJoins}
         LEFT JOIN device_node device_dn
                ON device_dn.source_kind = dn.source_kind
               AND device_dn.source_id = dn.source_id
@@ -583,6 +632,37 @@ namespace VmsMap.Domain.Control
           .Select(n => new { n.source_kind, n.source_id, n.object_id })
           .ToListAsync(ct))
         .ToDictionary(n => (n.source_kind, n.source_id), n => n.object_id);
+
+      // The space each non-camera family reports in this query: the picture that brought it into
+      // the area, the reference winning when it is inside. A camera keeps its reference.
+      var matchedSpaces = new Dictionary<(string Kind, string Id), Guid>();
+      if (scope is not null)
+      {
+        var familyOf = deviceNodes.ToDictionary(entry => entry.Value, entry => entry.Key);
+        var candidates = new Dictionary<(string Kind, string Id), (Guid Canvas, Guid Replica, bool Reference)>();
+        foreach (var (objectId, marker) in markers)
+        {
+          if (marker.owner_id is null
+              || !scope.Contains(objectId)
+              || !canvases.TryGetValue(objectId, out var canvas)
+              || !familyOf.TryGetValue(marker.owner_id.Value, out var family)
+              || string.Equals(family.source_kind, CameraSource, StringComparison.Ordinal))
+            continue;
+
+          var isReference = placements.TryGetValue(family.source_id, out var reference)
+            && reference.object_id == objectId;
+          if (!candidates.TryGetValue(family, out var current)
+              || (isReference && !current.Reference)
+              || (isReference == current.Reference && objectId.CompareTo(current.Replica) < 0))
+          {
+            candidates[family] = (canvas, objectId, isReference);
+          }
+        }
+
+        foreach (var (family, candidate) in candidates)
+          matchedSpaces[family] = candidate.Canvas;
+      }
+
       var states = await LiveStatesAsync(
         nodes.Select(n => n.object_id).ToList(), ct);
 
@@ -599,9 +679,12 @@ namespace VmsMap.Domain.Control
         if (afterName is not null && !IsAfter(name, node.object_id.ToString(), afterName, afterId!))
           continue;
 
-        var spaceIdOfRow = placement is null
-          ? (Guid?)null
-          : canvases.GetValueOrDefault(placement.object_id);
+        var spaceIdOfRow = matchedSpaces.TryGetValue(
+          (node.source_kind, node.source_id), out var matched)
+            ? (Guid?)matched
+            : placement is null
+              ? (Guid?)null
+              : canvases.GetValueOrDefault(placement.object_id);
         var deviceName = deviceNodes.TryGetValue((node.source_kind, node.source_id), out var deviceNode)
           ? markers.GetValueOrDefault(deviceNode)?.name ?? string.Empty
           : string.Empty;
