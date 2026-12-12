@@ -147,8 +147,8 @@ CREATE TABLE camera_geometry (
 
 Семантика не меняется — это условие прохождения прежних тестов:
 
-- **Камера.** `RightsService.ReferenceAnchorsAsync`, `ContextScopeQuery`, `ControlObjectQuery`,
-  `StatesUpdateService.WriteMirrorsAsync`, `NodeCapabilitiesQuery`, `NodeArmingService`,
+- **Камера.** `RightsService.ReferenceAnchorsAsync`, `ContextScopeQuery`, `ControlObjectQuery`
+  (камерные строки), `StatesUpdateService.WriteMirrorsAsync`, `NodeCapabilitiesQuery`, `NodeArmingService`,
   `CameraArmingReconciler`, `EffectiveArmingResolver`, `SensorAlarmService`, `DeviceDiagramService`,
   `CameraIdLookup`: читают `p.device_id` и по-прежнему только `p.is_reference`. Запросы, которые
   получают id и затем кормят камерную охрану или PTZ, дополнительно фильтруют по
@@ -156,7 +156,9 @@ CREATE TABLE camera_geometry (
 - **Не-камерное устройство.** `RightsService` (ветка панелей), `ContextScopeQuery` (ветка
   `owner_id` + `geo_objects`) и `StatesUpdateService.WriteGeoMirrorsAsync` продолжают считать
   местом **каждую** гео-реплику, а не только опорную. Строка `device_placement` панели на это не
-  влияет: она говорит, что реплика — размещение, а не «опорная точка вида».
+  влияет: она говорит, что реплика — размещение, а не «опорная точка вида». Фильтр по пространству
+  в `ControlObjectQuery` собирает ровно этот `ContextScopeQuery`, поэтому части панели попадают в
+  список каждого пространства, где нарисована её реплика.
 - `NodeKindLookup` и `CameraIdLookup` перестают называть любую строку размещения камерой: только
   реплика камерного устройства отвечает `camera`/camera id; реплика панели наследует `device` у
   владельца.
@@ -177,14 +179,15 @@ CREATE TABLE camera_geometry (
 - точка статуса — `deviceStatus` (`disabled > alarm > offline > ok > unknown`), состояние связи —
   `connectionLossState` вида из дескриптора, узлы — `MapService.GetDeviceNodes` через
   `useDeviceStates`; палитра показывает `OFFLINE`/`DISCONNECTED` и при остановленном адаптере;
-- раскрытие строки (камера) по-прежнему показывает потоки из `live.cameraStatesById` и I/O-части из
-  `listControlObjects({ cameraId })`; не-камерные виды не раскрываются;
+- раскрытие строки показывает потоки камеры, если они есть (`live.cameraStatesById`), и части любого
+  вида из `listControlObjects({ deviceId })`; страницы частей читаются все до последней — предел в
+  200 объектов это размер страницы, а не устройства;
 - у строки, размещённой здесь, клик выбирает её; у неразмещённой — взводит `pendingNode`, и
   подсказка над картой называет устройство. Повторный клик по карте ставит реплику.
 
-Палитра не делает полного обхода: 100 000 устройств читаются страницами по мере прокрутки.
-Серверного поиска по имени в `ListDevices` нет; фильтр по виду — единственное сужение на сервере
-(ограничение записано в `future_plans/39`).
+Палитра не делает полного обхода: 100 000 устройств читаются страницами по мере прокрутки. Сужение
+выборки — серверное: поиск по имени, фильтры вида и сервера (ниже); порядок по имени держится на
+индексе `(name, id)`, добавленном миграцией `VmsCfg/0005`.
 
 **Поиск и навигация по большим спискам (по ревью 2026-12-12).** Одной прокрутки недостаточно:
 `ListDevices` получает `name` — регистронезависимую подстроку, ищущуюся по `pg_trgm`-индексу
@@ -488,6 +491,7 @@ geometry`, без — 200), список отдаёт `kind`/`nodeId`/`deviceNod
   «устройство — канонический узел, реплики и опорная» распространяется на все виды; палитра.
 - `docs/maps/devices.md` — панель размещается как устройство, `device_placement`, палитра из
   реестра, состояние в палитре, ограничения частей.
+- `docs/maps/control.md` — фильтр по пространству: камера по опорной реплике, другой вид по любой.
 - `docs/maps/locks.md` — ключ `ta_map_device_placement`, таблица операций размещения.
 - `docs/maps/states-and-alarms.md` — при необходимости уточнить, что камерное зеркалирование идёт
   по опорной реплике, а не-камерное — по всем гео-репликам.
@@ -495,6 +499,25 @@ geometry`, без — 200), список отдаёт `kind`/`nodeId`/`deviceNod
   палитре, полный обход при 100k, `children_placeable` и части не-камерных видов, столбец
   размещения на `Admin → Devices`, усыновление legacy-картинок.
 - `../ta_install` — изменений нет.
+
+## Исправления после ревью (2026-12-12)
+
+Ревью ветки нашло пять замечаний; все исправлены здесь же.
+
+- **Пространство и не-камеры.** `ControlObjectQuery` отдаёт строки в том же наборе, что
+  `ContextScopeQuery`: камера — по опорной реплике, другой вид — по любой гео-реплике. SQL собирает
+  CTE `BuildScope`, in-memory — `ResolveAsync`; правило одно для списка, прав и тревог. Тесты:
+  `ANonCameraDeviceIsListedInEverySpaceItIsPicturedIn` (InMemory) и
+  `ControlObjectPostgresTests` (SQL: панель на двух планах, камера только на опорной).
+- **Сортировка реестра.** Палитра и `Admin → Devices` сортируют по `(name, id)` без фильтра вида, а
+  `idx_device_kind_name` ведёт с `kind`. Миграция `VmsCfg/0005_device_name_order.sql` добавляет
+  индекс `(name, id)`: замер на 100 000 строк — ~15 мс на страницу против ~0,06 мс с ним.
+- **Части больше страницы.** `loadAllControlObjects` (`devices/deviceParts.ts`) читает курсор до
+  конца; палитра больше не обрезает устройство на 200 частях. Тест `deviceParts.test.ts`.
+- **Устаревшие ответы поиска.** `useDeviceList` — общий для палитры и `Admin → Devices`: номер
+  поколения отбрасывает страницы, запрошенные под прежним фильтром, курсор очищается сразу при его
+  смене, а `loadingMoreRef` не даёт двум подгрузкам идти одновременно.
+- **Escape.** Выход из режима размещения по `Escape` сбрасывает `pendingNode`, как кнопка Cancel.
 
 ## Вне D5
 
