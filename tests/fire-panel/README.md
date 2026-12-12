@@ -46,6 +46,9 @@ Keycloak they log in to. The defaults are the dev ones (`http://127.0.0.1:5134`,
 
 ```sh
 python3 tests/fire-panel/fire_panel_bench.py provision      # API-created panel, polled without a restart
+python3 tests/fire-panel/fire_panel_bench.py cold           # created while VmsBacnet is stopped, picked up on return
+python3 tests/fire-panel/fire_panel_bench.py enable         # disabled without polling, enabled again
+python3 tests/fire-panel/fire_panel_bench.py reconfigure    # address change mid-poll, OFFLINE and back
 python3 tests/fire-panel/fire_panel_bench.py alarm          # FIRE_ALARM, critical fire row, picture and space
 python3 tests/fire-panel/fire_panel_bench.py prealarm       # warning, not aggregated
 python3 tests/fire-panel/fire_panel_bench.py fault          # panel-reported fault, not source='fault'
@@ -54,13 +57,31 @@ python3 tests/fire-panel/fire_panel_bench.py rights         # a right on one spa
 python3 tests/fire-panel/fire_panel_bench.py outage         # OFFLINE, fire survives recovery
 python3 tests/fire-panel/fire_panel_bench.py delete         # cascade, no revival, then a new generation
 python3 tests/fire-panel/fire_panel_bench.py all            # all of the above, in order
+python3 tests/fire-panel/fire_panel_bench.py all --skip cold  # a dev-stack adapter without compose control
 ```
 
 Each scenario starts from a quiet panel (a reset plus closing returned fire rows), creates its own
 uniquely named space, and removes it on the way out. `POLL` is read from
 `BACNET_POLL_INTERVAL_SECONDS`, so the waits follow the adapter's own interval. The driver does not
-restart processes: repeated delivery, a stale `observed_at`, a VmsMap or adapter restart and a
-single zone read failure are covered by the VmsMap and VmsBacnet test suites.
+restart the stack; `cold` stops and starts the compose pair `vmsbacnet` + `vmsbacnet-dapr` (`FIRE_PANEL_ADAPTER_SERVICE`
+renames the app), and `all` requires that compose adapter. For a dev-stack or F5 adapter run
+`all --skip cold`: the scenario cannot control a process it did not start. `--skip` takes a
+comma-separated list; an unknown name is an error, not a silent skip.
+
+`cold` stops the adapter, checks `ListIntegrations`/`Health` report it unavailable, deletes the
+panel, creates it through `POST /api/devices` while the adapter is down, and checks that no map node
+exists. The restore runs in `finally`, so it is attempted even when the checks fail; its success is
+proved by `available=true` and `health=healthy`, not by `docker compose start` returning. If the
+adapter did not come back, the scenario fails with the last availability/health answers and `all`
+stops there. If both the check and the restore fail, both errors are reported and the check's error
+is the one that propagates.
+
+`enable` disables the panel through `PUT /api/devices/{id}/enabled`, waits for `DISABLED`, checks
+the zones keep their last domain state and the adapter stops counting the device in `Health`, then
+enables it and waits for `CONNECTED`. `reconfigure` changes `host` to an unreachable address while
+the panel is polling, waits for `OFFLINE`, checks that a fire opened before the change stays open,
+checks that an old `expectedRevision` is refused with 409, restores the host and waits for
+`CONNECTED`. The host is restored in `finally` even when a check fails.
 
 `provision` removes a panel left by an earlier run, then creates the device through
 `POST /api/devices` and waits for its node: the adapter read the registry without a restart.

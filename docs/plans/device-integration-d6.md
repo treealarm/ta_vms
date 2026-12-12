@@ -45,7 +45,7 @@ D5 вливает оператор сам; ветка `device-integration/d6` р
 | README | `dotnet/templates/ta-vms-integration/README.md` — единственный вход автора адаптера, разделённый на два маршрута: **Local development** (шаблон → генерация → ProjectReference → sidecar → регистрация → устройство → снимки/команды → отладка и контрактные тесты) и **Production deployment** (compose, env, порты, профили, `.sln`, launch/tasks, `ta_install`, отличие продуктового адаптера от dev-фикстуры). Ссылки из `docs/README.md` и `docs/maps/devices.md` |
 | Синтетический адаптер и шаблон | Шаблон выделен из `VmsTestSensor`; сам `VmsTestSensor` не перегенерируется и остаётся полным эталоном (состояния, dedup, discovery). Согласованность доказывает smoke-скрипт: генерирует одноразовый `Acme.Integration`, собирает его, гоняет его контрактные тесты и — отдельной проверкой — Docker-образ. Пункт «синтетический адаптер собирается по шаблону» трактуется так: шаблон — выделенный из него скелет, а не генератор самого `VmsTestSensor` |
 | Контрактные тесты | `VmsBacnet`, `VmsTestSensor` и сгенерированный шаблоном адаптер. `VmsOnvif` не реализует `DeviceIntegration` (переход отложен вместе с capabilities), поэтому его контрактный тест в D6 недостижим — `future_plans/40` |
-| Стенд панели | `fire_panel_bench.py`: новые сценарии `cold` (создание при остановленном адаптере, остановка/запуск в `try/finally`, готовность по `ListIntegrations` + `Health`), `enable` (disable/enable), `reconfigure` (смена `host` во время опроса); `all` включает их; управление адаптером — `docker compose stop/start vmsbacnet`, `--skip` для dev-стека |
+| Стенд панели | `fire_panel_bench.py`: новые сценарии `cold` (создание при остановленном адаптере, остановка/запуск в `try/finally`, готовность по `ListIntegrations` + `Health`), `enable` (disable/enable), `reconfigure` (смена `host` во время опроса); `all` включает их; управление адаптером — `docker compose stop/start vmsbacnet` вместе с его sidecar, `--skip` для dev-стека |
 | Синтетический путь | `devicebench`: к текущим шагам добавляются палитра (`ListDevices`/`ListDeviceKinds`/`GetDeviceNodes`) и размещение (`UpsertSpace` → `UpsertDevicePlacement` → `ListDevicePlacements` → `RemoveDevicePlacement` → `RemoveSpace`); проверяются запись, её устройство/пространство, `device_node_id`, отсутствие **камерной** геометрии и каскад при удалении |
 | Playwright | `tests/demo/gui/check_gui.cjs` получает условную проверку панели из палитры (обычный Demo smoke работает без панели) и строгий режим `REQUIRE_FIRE_PANEL=1` для приёмки D6: панель обязана быть в палитре и размещаться через GUI. Страница `Admin → Devices` проверяется ad-hoc сценарием (в репозиторий не коммитится, как в D4/D5) |
 | Документы | `docs/maps/devices.md` (раздел об адаптере и ограничениях), `docs/maps/states-and-alarms.md` (обобщить камерные формулировки), `docs/maps-and-plans.md` (устаревший `GetCamera`), `docs/future_plans/legacy/11-devices.md` (закрывающая пометка), `docs/README.md`, раздел D6 в `docs/plans/device-integration.md` |
@@ -280,13 +280,15 @@ README пишется по-английски (это код и документ
   последний статус `Health`, имя сервиса и подсказка проверить `docker compose logs <service>`.
   `all` останавливается на этой ошибке и не запускает следующие сценарии, чтобы они не работали
   с оставленным остановленным адаптером.
-  1. `docker compose stop vmsbacnet` (имя сервиса настраивается `FIRE_PANEL_ADAPTER_SERVICE`,
-     по умолчанию `vmsbacnet`); дождаться, что интеграция стала недоступной.
+  1. `docker compose stop vmsbacnet vmsbacnet-dapr` (имя приложения настраивается
+     `FIRE_PANEL_ADAPTER_SERVICE`, по умолчанию `vmsbacnet`; sidecar останавливается вместе с ним);
+     дождаться, что интеграция стала недоступной.
   2. Удалить панель, если была; создать заново через `POST /api/devices`.
   3. Проверить: `GET /api/devices` отдаёт устройство; `GET /api/integrations` показывает
      `available=false` при сохранённой строке экземпляра; `GET /api/integrations/bacnet/health` —
      `unavailable`; канонического узла нет.
-  4. В `finally` — `docker compose start vmsbacnet`; дождаться `available=true` и `health=healthy`.
+  4. В `finally` — `docker compose start vmsbacnet-dapr vmsbacnet`; дождаться `available=true` и
+     `health=healthy`.
   5. Проверить, что созданное во время недоступности устройство получило канонический узел,
      зоны и `CONNECTED`.
   6. Оставить панель для следующих сценариев (как `provision`): `Bench` переиспользует её.
@@ -558,7 +560,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
   `docs/README.md` и `docs/maps/devices.md`. Проверка: пройти README на одноразовом адаптере,
   сгенерировать, собрать, запустить с sidecar, зарегистрировать, создать устройство и увидеть его
   в `Admin → Devices`.
-- [ ] **4. Стенд панели: новые сценарии.** `fire_panel_bench.py`: `cold` (остановка/запуск в
+- [x] **4. Стенд панели: новые сценарии.** `fire_panel_bench.py`: `cold` (остановка/запуск в
   `try/finally`, обе ошибки в диагностике, готовность по `ListIntegrations` + `Health`, затем
   узел), `enable`, `reconfigure`, `--skip`, порядок `all`; `vmsapi.py` —
   `adapter_stop`/`adapter_start`/`integrations`/`integration_health`;

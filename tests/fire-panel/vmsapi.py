@@ -6,13 +6,66 @@ see README.md for the compose and dev-stack commands.
 """
 
 import json
+import os
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 DEFAULT_URL = "http://127.0.0.1:5134"
 USER = "admin"
 PASSWORD = "admin"
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ADAPTER_SERVICE = os.environ.get("FIRE_PANEL_ADAPTER_SERVICE", "vmsbacnet")
+
+
+def _compose(*args):
+    """Runs a compose command from the repository root; a failure names the command and stderr."""
+    try:
+        subprocess.run(
+            ["docker", "compose", *args],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except FileNotFoundError as error:
+        raise VmsError("docker is not available; run with --skip cold") from error
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip()
+        raise VmsError(f"docker compose {' '.join(args)} failed: {detail}") from error
+
+
+def _pair(service):
+    """The service and its Dapr sidecar when the sidecar has a container of its own.
+
+    A compose sidecar uses `network_mode: service:<app>`, so stopping the app alone can leave it
+    in a dead namespace and its mDNS resolver unusable. They are stopped and started together.
+    """
+    sidecar = f"{service}-dapr"
+    try:
+        result = subprocess.run(
+            ["docker", "compose", "ps", "--services", "--all"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return [service]
+
+    return [service, sidecar] if sidecar in result.stdout.split() else [service]
+
+
+def adapter_stop(service=None):
+    _compose("stop", *_pair(service or ADAPTER_SERVICE))
+
+
+def adapter_start(service=None):
+    names = _pair(service or ADAPTER_SERVICE)
+    _compose("start", *reversed(names))
 
 
 class VmsError(RuntimeError):
@@ -111,6 +164,13 @@ class Vms:
     def device_kinds(self, integration=None):
         suffix = f"?integration={urllib.parse.quote(integration)}" if integration else ""
         return self._call("GET", f"/api/devices/kinds{suffix}")
+
+    def integrations(self):
+        return self._call("GET", "/api/integrations")
+
+    def integration_health(self, integration_id):
+        return self._call(
+            "GET", f"/api/integrations/{urllib.parse.quote(integration_id)}/health")
 
     def create_device(self, kind, integration, name, config):
         return self._call("POST", "/api/devices", {

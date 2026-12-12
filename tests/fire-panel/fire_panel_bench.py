@@ -34,6 +34,7 @@ FIRE_ALARM = "FIRE_ALARM"
 FIRE_PREALARM = "FIRE_PREALARM"
 FIRE_FAULT = "FIRE_FAULT"
 OFFLINE = "OFFLINE"
+DISABLED = "DISABLED"
 NORM = "NORM"
 CONNECTED = "CONNECTED"
 
@@ -223,6 +224,42 @@ def quiet_start(bench):
         expect_zone(bench, zone.token, NORM)
     close_returned(bench)
     require(not bench.alarms(), "no fire alarm is open before the scenario")
+
+
+# ── Integration availability ──────────────────────────────────────────────────
+
+def integration_row(bench):
+    for row in bench.vms.integrations():
+        if row.get("id") == panel.INTEGRATION:
+            return row
+    return None
+
+
+def wait_integration(bench, available, what, timeout=None):
+    """Waits for the public availability, never for the internal stale constant."""
+    timeout = timeout or max(150, 6 * POLL + 90)
+
+    def check():
+        row = integration_row(bench)
+        if available:
+            return bool(row and row.get("available")
+                        and int(row.get("availableInstances") or 0) >= 1)
+        return not row or (not row.get("available")
+                           and int(row.get("availableInstances") or 0) == 0)
+
+    return wait_until(what, check, timeout)
+
+
+def health_status(bench):
+    try:
+        return bench.vms.integration_health(panel.INTEGRATION).get("status") or "unknown"
+    except vmsapi.VmsError:
+        return "unknown"
+
+
+def wait_health(bench, status, what, timeout=None):
+    timeout = timeout or max(120, 4 * POLL + 60)
+    return wait_until(what, lambda: health_status(bench) == status, timeout)
 
 
 # ── Scenarios ──────────────────────────────────────────────────────────────────
@@ -485,8 +522,163 @@ def scenario_delete(bench):
     close_returned(bench)
 
 
+def scenario_cold(bench):
+    """The API creates the panel while the adapter is stopped; the adapter picks it up on return."""
+    service = vmsapi.ADAPTER_SERVICE
+    quiet_start(bench)
+    primary = None
+    created_id = None
+
+    try:
+        vmsapi.adapter_stop(service)
+        wait_integration(bench, False, "the bacnet integration to become unavailable")
+        status = health_status(bench)
+        require(status in ("unavailable", "unknown"),
+                f"the adapter health is {status} while it is stopped")
+
+        existing = bench._configured_device()
+        if existing is not None:
+            bench.vms.delete_device(existing["id"])
+            wait_until(
+                "the panel node to disappear",
+                lambda: bench._marker_for(panel.DEVICE_NAME, existing["id"]) is None,
+                timeout=max(30, 3 * POLL + 30))
+
+        device = bench.vms.create_device(
+            panel.KIND, panel.INTEGRATION, panel.DEVICE_NAME, panel.device_fields())
+        created_id = device["id"]
+        require(bench._configured_device() is not None,
+                "the device is in the registry while the adapter is stopped")
+        require(bench._marker_for(panel.DEVICE_NAME, created_id) is None,
+                "no node exists without snapshots")
+    except BaseException as error:
+        primary = error
+        raise
+    finally:
+        try:
+            vmsapi.adapter_start(service)
+            wait_integration(bench, True, "the bacnet integration to come back")
+            wait_health(bench, "healthy", "the adapter health to become healthy")
+        except Exception as restore:
+            note = f"adapter restore also failed: {restore}"
+            if primary is not None:
+                if hasattr(primary, "add_note"):
+                    primary.add_note(note)
+                print(note, file=sys.stderr)
+            else:
+                raise
+
+    recreated = bench.ensure_panel()
+    require(recreated["id"] == created_id,
+            "the device created while the adapter was stopped is the one being polled")
+    require(CONNECTED in bench.panel_states(), "the restored adapter reports CONNECTED")
+    require(len(bench.zones) == len(panel.ZONES), "its zones are back")
+
+
+def scenario_enable(bench):
+    """A disabled device is not polled; enabling it brings the readings back."""
+    quiet_start(bench)
+    device = bench._configured_device()
+    require(device is not None, "the panel is in the registry")
+    device_id = device["id"]
+
+    active_before = int(bench.vms.integration_health(panel.INTEGRATION).get("activeDevices") or 0)
+    require(active_before >= 1, "the adapter polls the panel before it is disabled")
+
+    bench.vms.set_device_enabled(device_id, False)
+    wait_until(
+        "the panel to report DISABLED",
+        lambda: DISABLED in bench.panel_states(),
+        timeout=max(60, 3 * POLL + 30))
+    require(CONNECTED not in bench.panel_states(), "a disabled panel is not CONNECTED")
+    for zone in panel.ZONES:
+        require(NORM in bench.zone_states(zone.token),
+                f"{zone.name} keeps its last domain state while the panel is disabled")
+
+    wait_until(
+        "the adapter to stop counting the disabled panel",
+        lambda: int(bench.vms.integration_health(panel.INTEGRATION).get("activeDevices") or 0)
+                < active_before,
+        timeout=max(60, 3 * POLL + 30))
+
+    bench.vms.set_device_enabled(device_id, True)
+    wait_until(
+        "the panel to become CONNECTED again",
+        lambda: CONNECTED in bench.panel_states() and DISABLED not in bench.panel_states(),
+        timeout=max(60, 3 * POLL + 30))
+    for zone in panel.ZONES:
+        expect_zone(bench, zone.token, NORM)
+    wait_until(
+        "the adapter to count the panel again",
+        lambda: int(bench.vms.integration_health(panel.INTEGRATION).get("activeDevices") or 0)
+                >= active_before,
+        timeout=max(60, 3 * POLL + 30))
+
+
+def scenario_reconfigure(bench):
+    """Changing the address mid-poll moves the panel offline and back without closing its fire."""
+    quiet_start(bench)
+    device = bench._configured_device()
+    require(device is not None, "the panel is in the registry")
+    device_id = device["id"]
+    original_host = (device.get("config") or {}).get("host") or panel.PANEL_HOST
+    revision = device["configRevision"]
+
+    simapi.set_life_safety(panel.point_key(SMOKE), "alarm")
+    expect_zone(bench, ZONE_101, FIRE_ALARM)
+
+    try:
+        bench.vms.update_device(device_id, revision, fields={"host": "127.0.0.2"})
+        wait_until(
+            "the panel to report OFFLINE after the address change",
+            lambda: OFFLINE in bench.panel_states(),
+            timeout=4 * POLL + 90)
+        require(CONNECTED not in bench.panel_states(),
+                "a panel with an unreachable address is not CONNECTED")
+        require(FIRE_ALARM in bench.zone_states(ZONE_101),
+                "the zone keeps its fire while the adapter cannot reach the panel")
+        require(bench.active_fire(bench.zones[ZONE_101]) is not None,
+                "the fire alarm stays open while the panel is unreachable")
+
+        refused = False
+        try:
+            bench.vms.update_device(device_id, revision, fields={"host": original_host})
+        except vmsapi.VmsError as error:
+            refused = "-> 409" in str(error)
+        require(refused, "an old expected revision is refused with 409")
+
+        fresh = bench.vms.device(device_id)
+        require(fresh["configRevision"] > revision, "the address change moved the revision")
+        bench.vms.update_device(
+            device_id, fresh["configRevision"], fields={"host": original_host})
+
+        wait_until(
+            "the panel to come back after the address is restored",
+            lambda: CONNECTED in bench.panel_states() and OFFLINE not in bench.panel_states(),
+            timeout=4 * POLL + 90)
+        require(FIRE_ALARM in bench.zone_states(ZONE_101),
+                "recovery keeps the fire the panel still reports")
+        require(bench.active_fire(bench.zones[ZONE_101]) is not None,
+                "recovery does not close the fire alarm")
+    finally:
+        try:
+            current = bench.vms.device(device_id)
+            if (current.get("config") or {}).get("host") != original_host:
+                bench.vms.update_device(
+                    device_id, current["configRevision"], fields={"host": original_host})
+        except vmsapi.VmsError as error:
+            print(f"warning: could not restore the panel host: {error}", file=sys.stderr)
+
+    reset_panel()
+    expect_zone(bench, ZONE_101, NORM)
+    close_returned(bench, bench.zones[ZONE_101])
+
+
 SCENARIOS = {
     "provision": scenario_provision,
+    "cold": scenario_cold,
+    "enable": scenario_enable,
+    "reconfigure": scenario_reconfigure,
     "alarm": scenario_alarm,
     "prealarm": scenario_prealarm,
     "fault": scenario_fault,
@@ -513,7 +705,10 @@ def main(argv):
 
     for name in SCENARIOS:
         sub.add_parser(name, help=SCENARIOS[name].__doc__ or name)
-    sub.add_parser("all", help="the full lifecycle, in order")
+    all_parser = sub.add_parser("all", help="the full lifecycle, in order")
+    all_parser.add_argument(
+        "--skip", default="",
+        help="comma-separated scenario names to leave out, e.g. cold for a dev-stack adapter")
 
     args = parser.parse_args(argv)
     if args.command == "state":
@@ -529,7 +724,14 @@ def main(argv):
         print(f"panel communication: {args.state}")
     else:
         bench = Bench()
-        order = list(SCENARIOS) if args.command == "all" else [args.command]
+        if args.command == "all":
+            skipped = {name.strip() for name in args.skip.split(",") if name.strip()}
+            unknown = skipped - set(SCENARIOS)
+            if unknown:
+                parser.error(f"unknown scenario(s) to skip: {', '.join(sorted(unknown))}")
+            order = [name for name in SCENARIOS if name not in skipped]
+        else:
+            order = [args.command]
         for name in order:
             print(f"\n== {name}")
             SCENARIOS[name](bench)
