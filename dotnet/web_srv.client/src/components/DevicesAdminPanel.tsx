@@ -7,12 +7,13 @@ import FilterListIcon from '@mui/icons-material/FilterList'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import SearchIcon from '@mui/icons-material/Search'
 import { useTranslation } from 'react-i18next'
-import { getDevice, listDeviceKinds, listDevices } from '../api/devicesApi'
+import { getDevice, listDeviceKinds, type DeviceListQuery } from '../api/devicesApi'
 import { errorText } from '../api/requestJson'
 import type { DeviceDetailDto, DeviceDto, IntegrationKindDto } from '../dto/dtos'
 import DeviceKindIcon from '../devices/DeviceKindIcon'
 import { detailKind } from '../devices/deviceRegistry'
 import { DEVICE_STATUS_COLOR, deviceStatus } from '../devices/deviceStatus'
+import { useDeviceList } from '../devices/useDeviceList'
 import { useDeviceStates } from '../devices/useDeviceStates'
 import { translateKey } from '../i18n/translateKey'
 import CameraDeviceDetail from './devices/CameraDeviceDetail'
@@ -41,12 +42,7 @@ export default function DevicesAdminPanel(
 ) {
   const { t } = useTranslation()
 
-  const [devices, setDevices] = useState<DeviceDto[]>([])
   const [kinds, setKinds] = useState<IntegrationKindDto[]>([])
-  const [nextToken, setNextToken] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [kindFilter, setKindFilter] = useState('')
   const [needle, setNeedle] = useState('')
   const [nameFilter, setNameFilter] = useState('')
@@ -68,59 +64,29 @@ export default function DevicesAdminPanel(
     setSelection(next)
   }, [])
 
+  const listQuery = useMemo<DeviceListQuery>(() => ({
+    kind: kindFilter || undefined,
+    name: nameFilter || undefined,
+    pageSize: PageSize,
+  }), [kindFilter, nameFilter])
+
+  const {
+    devices, putDevice: mergeDevice, dropDevice, loading, loadingMore, error, setError,
+    nextToken, loadMore, reload,
+  } = useDeviceList(listQuery)
+
   useEffect(() => {
     let cancelled = false
     void listDeviceKinds()
       .then((next) => { if (!cancelled) setKinds(next) })
       .catch((e) => { if (!cancelled) setError(errorText(e)) })
     return () => { cancelled = true }
-  }, [])
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const page = await listDevices({
-        kind: kindFilter || undefined,
-        name: nameFilter || undefined,
-        pageSize: PageSize,
-      })
-      setDevices(page.devices)
-      setNextToken(page.nextPageToken ?? '')
-    } catch (e) {
-      setError(errorText(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [kindFilter, nameFilter])
+  }, [setError])
 
   useEffect(() => {
     const timer = setTimeout(() => setNameFilter(needle.trim()), SearchDebounceMs)
     return () => clearTimeout(timer)
   }, [needle])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  const loadMore = useCallback(async () => {
-    if (!nextToken || loadingMore) return
-    setLoadingMore(true)
-    try {
-      const page = await listDevices({
-        kind: kindFilter || undefined,
-        name: nameFilter || undefined,
-        pageSize: PageSize,
-        pageToken: nextToken,
-      })
-      setDevices((previous) => [...previous, ...page.devices])
-      setNextToken(page.nextPageToken ?? '')
-    } catch (e) {
-      setError(errorText(e))
-    } finally {
-      setLoadingMore(false)
-    }
-  }, [nextToken, loadingMore, kindFilter, nameFilter])
 
   // The last row coming into view is the request for the next page; there is no "load more" button
   // to explain. The observer is re-armed whenever the token changes.
@@ -146,16 +112,6 @@ export default function DevicesAdminPanel(
   const kindLabel = (kind: IntegrationKindDto | null, fallback: string) =>
     kind ? translateKey(t, kind.titleKey, kind.kind) : fallback
 
-  const mergeDevice = useCallback((device: DeviceDto) => {
-    setDevices((previous) => {
-      const index = previous.findIndex((known) => known.id === device.id)
-      if (index < 0) return [device, ...previous]
-      const next = [...previous]
-      next[index] = device
-      return next
-    })
-  }, [])
-
   const refreshDevice = useCallback(async (id: string) => {
     try {
       mergeDevice(await getDevice(id))
@@ -165,10 +121,10 @@ export default function DevicesAdminPanel(
   }, [mergeDevice])
 
   const removeFromList = useCallback((id: string) => {
-    setDevices((previous) => previous.filter((device) => device.id !== id))
+    dropDevice(id)
     setSelection((previous) =>
       previous.kind === 'device' && previous.id === id ? { kind: 'none' } : previous)
-  }, [])
+  }, [dropDevice])
 
   const kindOptions = useMemo(() => {
     const byKey = new Map<string, IntegrationKindDto>()
@@ -334,7 +290,7 @@ export default function DevicesAdminPanel(
               <IconButton
                 size="small"
                 aria-label={t('devices.refresh')}
-                onClick={() => void load()}
+                onClick={() => void reload()}
                 disabled={loading}
               >
                 <RefreshIcon fontSize="small" />
@@ -396,7 +352,7 @@ export default function DevicesAdminPanel(
       <OnvifDiscoveryDialog
         open={discoveryOpen}
         onClose={() => setDiscoveryOpen(false)}
-        onAdded={load}
+        onAdded={reload}
       />
     </MasterDetailLayout>
   )

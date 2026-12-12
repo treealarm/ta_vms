@@ -11,8 +11,7 @@ import SearchIcon from '@mui/icons-material/Search'
 import DashboardCustomizeIcon from '@mui/icons-material/DashboardCustomize'
 import { useTranslation } from 'react-i18next'
 import { listControlObjects } from '../../api/controlApi'
-import { listDeviceKinds, listDevices, type DeviceListQuery } from '../../api/devicesApi'
-import { errorText } from '../../api/requestJson'
+import { listDeviceKinds, type DeviceListQuery } from '../../api/devicesApi'
 import { mapApi } from '../../api/mapApi'
 import type { ControlObjectDto, DeviceDto, IntegrationKindDto, SpaceDto } from '../../dto/dtos'
 import type { MapMarker } from '../../dto/mapDtos'
@@ -20,7 +19,9 @@ import { useAppDispatch, useAppSelector } from '../../store'
 import { childrenOf, loadChildren, revealNodePath } from '../../store/objectsSlice'
 import { useMapChildren } from '../../hooks/useMapChildren'
 import DeviceKindIcon from '../../devices/DeviceKindIcon'
+import { loadAllControlObjects } from '../../devices/deviceParts'
 import { DEVICE_STATUS_COLOR, deviceStatus } from '../../devices/deviceStatus'
+import { useDeviceList } from '../../devices/useDeviceList'
 import { useDeviceStates } from '../../devices/useDeviceStates'
 import { translateKey } from '../../i18n/translateKey'
 import KindIcon from '../../map/KindIcon'
@@ -36,6 +37,8 @@ type SpaceTab = 'devices' | 'nodes' | 'landmarks'
 
 /** One page of the registry; the palette loads the next as the last row comes into view. */
 const PageSize = 50
+/** The control list's own cap. A device can have more parts than this, so every page is read. */
+const PartsPageSize = 200
 /** A name is searched after typing stops, not on every key. */
 const DebounceMs = 300
 /** The server filter's "no container" choice; not a server id, which the field also carries. */
@@ -226,12 +229,7 @@ function DevicesList({ space }: { space: SpaceDto }) {
     selection, pendingNode, setPendingNode, setMode, select,
   } = useEditorState()
 
-  const [devices, setDevices] = useState<DeviceDto[]>([])
   const [kinds, setKinds] = useState<IntegrationKindDto[]>([])
-  const [nextToken, setNextToken] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [needle, setNeedle] = useState('')
   const [query, setQuery] = useState('')
   const [kindFilter, setKindFilter] = useState('')
@@ -254,7 +252,7 @@ function DevicesList({ space }: { space: SpaceDto }) {
       (kind) => kind.kind === device.kind && kind.integration === device.integration) ?? null,
     [kinds])
 
-  const request = useCallback((): DeviceListQuery => ({
+  const listQuery = useMemo<DeviceListQuery>(() => ({
     name: query || undefined,
     kind: kindFilter || undefined,
     containerId: serverFilter && serverFilter !== Unassigned ? serverFilter : undefined,
@@ -262,37 +260,7 @@ function DevicesList({ space }: { space: SpaceDto }) {
     pageSize: PageSize,
   }), [query, kindFilter, serverFilter])
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const page = await listDevices(request())
-      setDevices(page.devices)
-      setNextToken(page.nextPageToken ?? '')
-    } catch (e) {
-      setError(errorText(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [request])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  const loadMore = useCallback(async () => {
-    if (!nextToken || loadingMore) return
-    setLoadingMore(true)
-    try {
-      const page = await listDevices({ ...request(), pageToken: nextToken })
-      setDevices((previous) => [...previous, ...page.devices])
-      setNextToken(page.nextPageToken ?? '')
-    } catch (e) {
-      setError(errorText(e))
-    } finally {
-      setLoadingMore(false)
-    }
-  }, [nextToken, loadingMore, request])
+  const { devices, loading, loadingMore, error, nextToken, loadMore } = useDeviceList(listQuery)
 
   // The last row coming into view is the request for the next page, as on Admin → Devices.
   useEffect(() => {
@@ -323,8 +291,9 @@ function DevicesList({ space }: { space: SpaceDto }) {
     if (parts[deviceId]?.loading || parts[deviceId]?.loaded) return
     setParts((prev) => ({ ...prev, [deviceId]: { loading: true, loaded: false, rows: [] } }))
     try {
-      const page = await listControlObjects({ deviceId, pageSize: 200 })
-      const rows = (page.objects ?? []).filter((row) => row.kind !== 'device')
+      const rows = (await loadAllControlObjects((after) =>
+        listControlObjects({ deviceId, pageSize: PartsPageSize, after })))
+        .filter((row) => row.kind !== 'device')
       setParts((prev) => ({ ...prev, [deviceId]: { loading: false, loaded: true, rows } }))
     } catch (e) {
       setParts((prev) => ({
