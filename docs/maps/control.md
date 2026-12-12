@@ -12,16 +12,17 @@ Relays — with one card per kind. A leaf has no group; a diagram of a device ha
 because its parts stand under another node, not under the diagram.
 
 The list itself stays server-side and is where the tab reads one object's row from:
-`GET api/control/objects?spaceId=&kind=&kind=&cameraId=&pageSize=&afterName=&afterId=`, backed by
-`MapService.ListControlObjects`. The administrator's placement palette reads a camera's parts from
-it, and a group card reads one page of its type. Three kinds share one row, and each answers with
-what its own action writes:
+`GET api/control/objects?spaceId=&kind=&kind=&deviceId=&pageSize=&afterName=&afterId=`, backed by
+`MapService.ListControlObjects`. The administrator's placement palette reads a device's parts from
+it, and a group card reads one page of its type. A row is the device itself or one of its parts,
+and each answers with what its own action writes:
 
-- **camera** (`part_kind='device'`) — arming answers the same scheme as a sensor: its own mode in
-  the map (`device_object_settings`, `inherit` by default), else the zone above its reference
-  replica, else off. An operator's toggle (`PUT api/cameras/{id}/state`, `SetDeviceArming`) is an
-  explicit command; who decides — the zone or the card — is the administrator's setting, and
-  `inherit` hands the flag back to the zone.
+- **device** (`part_kind='device'`) — one row per device, of any kind. A camera's arming answers the
+  same scheme as a sensor: its own mode in the map (`device_object_settings`, `inherit` by default),
+  else the zone above its reference replica, else off. An operator's toggle
+  (`PUT api/cameras/{id}/state`, `SetDeviceArming`) is an explicit command; who decides — the zone or
+  the card — is the administrator's setting, and `inherit` hands the flag back to the zone. Another
+  kind's row has no arming modes: only a camera has an armed flag to write.
 - **digital input** — the effective arming of `EffectiveArmingResolver`, its configured mode and
   alarm flag, and the contact the camera reports (`SENSOR_OPEN`/`SENSOR_CLOSED` on the part node).
 - **relay** — never armed: a relay is driven, not watched. Its action is its state
@@ -104,15 +105,15 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 - `space_id` covers the space **and everything under it**, which is the set the space's own `armed`
   property reaches; an empty id asks for everything the caller may see. A zone will arrive as a
   polygon in the same request, not as a second list.
-- `kind` is repeated: it narrows to the kinds named — `camera`, `digital_input`, `relay`, any
-  combination — and no kind asks for every kind. `camera_id` answers one device's objects wherever
+- `kind` is repeated: it narrows to the kinds named — `device`, `digital_input`, `relay`, or any
+  part kind a registry declares — and no kind asks for every kind. `device_id` answers one device's
+  objects wherever
   they stand — the administrator's placement palette asks this way.
-- Each row is addressed by `source_kind`/`source_id`/`part_kind`/`part_token`, never by camera:
-  a fire panel and its loops will join the same list under a kind of their own.
-- Rows are filtered by the caller's `view_live` before the page is cut, and `can_control` says
-  whether an action may be used. The two are independent: a row needs `view_live` to appear and
-  `control` to act, and one right never implies the other — a role may be allowed to act on a
-  device without being allowed to watch it. The page is a keyset one — ordered by the object's
+- Each row is addressed by `source_kind`/`source_id`/`part_kind`/`part_token`, never by a
+  camera-shaped id: a fire panel and its zones are in the same list under their own kind.
+- Rows are filtered before the page is cut: a camera by the caller's `view_live`, another device by
+  its `view` on the canonical node. `can_control` says whether an action may be used, and the two
+  are independent: a role may be allowed to act on a device without being allowed to watch it. The page is a keyset one — ordered by the object's
   name, `has_more` plus a cursor, no total — because rights can hide rows and an offset would shift
   the list every time somebody arms something.
 - A camera with no reference placement stands nowhere: a space filter leaves it out, the

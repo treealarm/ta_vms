@@ -19,7 +19,8 @@ one object tree: a space and a landmark are nodes of `objects` with side rows of
 |---|---|---|
 | Space | `spaces` | One world things are placed in; a node of `objects` with a row of its own. `map`: a root over map tiles, real coordinates. `plan`: a root or a nested space drawn on its own picture, in real or made-up coordinates. Has a default view, an order among siblings, a floor elevation and — when nested — a footprint polygon on its parent. |
 | Plan | `space_plan` | A plan space's picture and three of its corners in that space (top-left, top-right, bottom-left). |
-| Placement | `camera_placement` | Where a camera is drawn in one space: lat/lon, height, heading, view angle, range. One per camera and space; at most one per camera is its **reference**. |
+| Placement | `device_placement` | Where a device is drawn in one space: the device's id in the registry and whether this picture is its **reference**. One per device and space; at most one per device is its reference. |
+| Camera geometry | `camera_geometry` | A camera placement's height, heading, view angle and range. Another kind has a placement and no geometry. |
 | Landmark | `landmark` | A named point with a known position and height in a space, used only to calibrate cameras. A node of `objects` too. |
 | Observation | `ptz_geo_observation` | Where a PTZ pointed (its own pan/tilt units) when centred on a landmark. |
 | Ground mark | `ground_observation` | Where a landmark stands on the ground in a fixed camera's picture, normalised 0..1 like detection boxes. |
@@ -106,12 +107,13 @@ Conventions that hold everywhere:
   be aimed at, and (stage 3) which masters can drive which slaves. VmsCfg (`SpatialDb`), the
   tracking service (`CameraSpatialModel.SharesGeometryWith`) and the client (`sharesGeometry`)
   apply the same rule.
-- **A camera has one reference placement and any number of pictures.** The reference is where it
-  really stands, and aiming and calibration go by it; it belongs to a replica of the camera, not to
-  the camera's canonical node. Pictures — the camera drawn again on a detailed plan of its corner —
-  are replicas too, each with its own point and placement row, but no states of their own. A
-  camera's first placement becomes its reference; clearing the flag leaves the camera with none,
-  never quietly promoting another.
+- **A device has one reference placement and any number of pictures.** The reference is where it
+  really stands; for a camera aiming and calibration go by it; it belongs to a replica of the
+  device, not to the canonical node. Pictures — the device drawn again on a detailed plan of its
+  corner — are replicas too, each with its own point and placement row, but no states of their own.
+  A device's first placement becomes its reference; clearing the flag leaves it with none, never
+  quietly promoting another. Rights and alarm mirrors read the reference for a camera; for another
+  kind every geographic replica is a place, as it always was.
 - **A device is a canonical node; everything else is a replica of it.** Three words, one rule each:
   a **camera** is the device — its canonical node, id derived from the camera id, standing under its
   server's node, holding the meaning (states, events, alarms, rights) and no picture at all; a
@@ -191,12 +193,13 @@ Conventions that hold everywhere:
 - **web_srv.client**: Leaflet + react-leaflet 5. `src/map/` holds the map primitives (rotated plan
   layer, authenticated tiles, metric grid, markers, footprints); `src/components/maps/` the two tabs.
   The administrator's page is three columns: on the left what there is, as tabs that are always in
-  view — the spaces as a tree, every camera of the system by server (saying whether it is placed
-  here, stands elsewhere or nowhere yet), the open space's landmarks; the map in the middle, with
-  only the map's own tools above it; on the right the properties, the space's own on one tab and
-  the selected object's on the other. What is selected, which tool is active and which camera is
-  waiting to be placed is shared between the lists and the map (`EditorStateProvider`), so a list
-  never gives way to a property panel.
+  view — the spaces as a tree, the device registry by server (saying whether it is placed here,
+  stands elsewhere or nowhere yet), the open space's landmarks; the map in the middle, with only the
+  map's own tools above it; on the right the properties, the space's own on one tab and the selected
+  object's on the other. The device tab is a page of `ListDevices` with a debounced name search and
+  kind/server filters, and it opens a device into its parts of any kind. What is selected, which
+  tool is active and which device or part is waiting to be placed is shared between the lists and
+  the map (`EditorStateProvider`), so a list never gives way to a property panel.
 
 ## Map tiles
 

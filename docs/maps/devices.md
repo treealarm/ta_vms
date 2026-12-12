@@ -59,10 +59,13 @@ are shared; only the edges are its own.
   because a fire panel has no server identity to stand under. The node id derives from the source
   kind, the source id and the part, like a camera's.
 - **Pictures.** A panel is placed as ordinary replicas (`objects.owner_id`) with a point in
-  `geo_objects`; it has no `camera_placement`, no heading and no field of view. Every geographic
-  replica is a place the panel stands in, so every one anchors rights (a right on any of their
-  spaces reaches the panel and its zones) and carries the panel's `alarm_states` row. A replica
-  without geometry — a diagram picture — anchors nothing and carries no row.
+  `geo_objects` and a row in `device_placement`; it has no `camera_geometry`, no heading and no view
+  cone. The first placement is the device's reference, and a second space is a picture of it. Every
+  geographic replica is a place the panel stands in, so every one anchors rights (a right on any of
+  their spaces reaches the panel and its zones) and carries the panel's `alarm_states` row. A
+  replica without geometry — a diagram picture — anchors nothing and carries no row. The palette
+  lists the panel and its zones from the same registry and control list a camera's parts come from;
+  a zone placed on a plan is an ordinary replica of the zone's node.
 - **States and alarms.** Only the adapter writes what the device reports; the tree aggregates.
   `FIRE_ALARM` is the only fire state whose dictionary flag is raised, so only a real fire reaches
   `children_alarms` and colours a space. `FIRE_PREALARM` and the panel's `FIRE_FAULT` are the zone's
@@ -118,12 +121,12 @@ a translator of their own; nothing in the generic one names a kind.
 Admin → Devices is the registry's own page and the administration's default one. A camera keeps its
 specialized editor; every manifest-driven kind gets the universal form.
 
-- **The list** is paged (`pageSize`, `nextPageToken`), filtered by kind on the server, and the next
-  page loads as the last row comes into view. A row's dot is the map's state: disabled > alarm >
-  offline > ok > unknown. The kind's `connection_loss_state` reads as offline, and a node with no
-  live state row is unknown rather than ok. The node ids come from `MapService.GetDeviceNodes` once
-  per page — the browser cannot compute the hashed id — and the ordinary states read and watch
-  stream keep the dots current.
+- **The list** is paged (`pageSize`, `nextPageToken`), filtered by kind on the server, searchable by
+  a case-insensitive name substring (`pg_trgm`), and the next page loads as the last row comes into
+  view. A row's dot is the map's state: disabled > alarm > offline > ok > unknown. The kind's
+  `connection_loss_state` reads as offline, and a node with no live state row is unknown rather
+  than ok. The node ids come from `MapService.GetDeviceNodes` once per page — the browser cannot
+  compute the hashed id — and the ordinary states read and watch stream keep the dots current.
 - **The detail** is chosen by a small registry: a camera gets `CameraSetupPanel`, every other kind
   the universal form built from the manifest — types, required, pattern, min/max, enum, defaults,
   and an unknown type read-only with a warning. On update the identity fields are read-only because
@@ -145,6 +148,22 @@ specialized editor; every manifest-driven kind gets the universal form.
 - **Health** is on Admin → Integrations: an aggregate over the live instances, asked on demand.
   `builtin` is declared by the manifest; a regular integration with no live instance, or none
   answering, is `unavailable`; part of them failing is `degraded`.
+
+## The map palette
+
+Admin → Maps → Devices is where a device is put on a space. It reads `ListDevices` a page at a
+time and narrows on the server: a debounced name search, a kind filter and a server filter (with
+"no server" for the kinds that have no deployment container). Rows are grouped by `container_id`
+and ranked with what is drawn here first, what is still to be placed next and what stands in
+another space last. The dot is the same map state the Devices page shows, so a stopped adapter is
+visible in the palette as `OFFLINE`/`DISCONNECTED` rather than as a healthy row.
+
+One click arms a device (`pendingNode`), the next click on the map places it; no separate camera
+and part tools exist. A whole device gets a replica and a `device_placement` row, a camera with its
+`camera_geometry` copied from its reference (or the defaults) and a non-camera kind without; a part
+gets an ordinary replica of its node. A camera's picture keeps its specialized panel (height,
+bearing, cone, reference, calibration); another device's picture is drawn by the figures layer and
+gets a small panel that says what it is and takes it off the space.
 
 ## Detections on the map
 

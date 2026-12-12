@@ -45,7 +45,9 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   counters alone would stop above the camera. A camera whose row changes has that row mirrored onto
   its **reference replica** — the picture on the floor plan — and the spaces above it recount; a
   picture's row is never counted as a second alarm, and only the reference replica gets one. When a
-  placement moves the reference, the old picture's row goes and the new one's appears.
+  placement moves the reference, the old picture's row goes and the new one's appears. **Another
+  device's row is mirrored onto every geographic replica**, because for a panel any picture is a
+  place it stands in; a placement made after the alarm was raised carries it at once.
 - **A bypassed node's alarm belongs to the zone it is excluded from.** An explicit `disarmed`
   under an armed zone keeps its open alarms; they are grouped under that zone (the node
   `arming_source_object_id` names) and the zone's "Acknowledge all" reaches them, because the
