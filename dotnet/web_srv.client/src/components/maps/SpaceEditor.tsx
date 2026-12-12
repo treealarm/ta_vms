@@ -490,17 +490,20 @@ export default function SpaceEditor({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape'
-          && (DRAW_MODES.includes(mode) || mode === 'text' || mode === 'picture' || pendingNewDiagram)) {
+          && (DRAW_MODES.includes(mode) || mode === 'text' || mode === 'picture'
+            || pendingNewDiagram || pendingNode)) {
         setDraftPoints(null)
         setPendingPicture(null)
         setPendingNewDiagram(false)
+        setPendingNode(null)
         setMode('select')
       }
       if (event.key === 'Enter' && draftPoints) finishRef.current()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [mode, draftPoints, pendingNewDiagram, setMode, setPendingNewDiagram])
+  }, [mode, draftPoints, pendingNewDiagram, pendingNode, setMode, setPendingNewDiagram,
+    setPendingNode])
 
   /**
    * Shows the armed camera's diagram on the open mnemoscheme, where the paper was clicked: in the
