@@ -1,0 +1,51 @@
+integration:
+  id: __INTEGRATION__
+  api_version: 1
+
+kinds:
+  - kind: __KIND__
+    title_key: deviceKind.__KIND__
+    icon: sensor
+    container: root
+    config_storage: generic
+    config_schema_version: 1
+    connection_loss_state: OFFLINE
+    identity:
+      rule: server
+    config:
+      - name: label
+        type: string
+        required: true
+        pattern: '.{1,64}'
+      - name: value
+        type: integer
+        required: false
+        default_value: '0'
+        min: '0'
+        max: '1000'
+    features: [telemetry]
+    capabilities: []
+    extensions: []
+    states:
+      - { code: SAMPLE_OK,    class: normal }
+      - { code: SAMPLE_ALARM, class: alarm }
+    object_types:
+      - { kind: sensor, title_key: deviceObject.sensor }
+    map:
+      placeable: true
+      children_placeable: false
+    commands:
+      - id: ping
+        title_key: command.ping
+        idempotent: true
+        params: []
+      - id: set_value
+        title_key: command.setValue
+        idempotent: true
+        timeout_seconds: 5
+        params:
+          - name: value
+            type: integer
+            required: true
+            min: '0'
+            max: '1000'

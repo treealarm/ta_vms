@@ -1,0 +1,16 @@
+version: 1
+
+# A single-app run file for local development: `dapr run -f .` from this directory starts the
+# sidecar and the adapter. In the ta_vms dev stack the sidecar is declared in the root
+# dotnet/dapr.yaml instead, because the debugger starts the applications itself.
+apps:
+  - appID: __INTEGRATION__-integration
+    appDirPath: .
+    appProtocol: grpc
+    appPort: __PORT__
+    command: ["dotnet", "run", "--project", "Company.Integration.csproj"]
+    daprHTTPPort: 3620
+    daprGRPCPort: 19046
+    metricsPort: 9210
+    daprInternalGRPCPort: 19031
+    daprdLogDestination: fileAndConsole

@@ -546,7 +546,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
   `docs/future_plans/40-vmsonvif-device-contract.md`,
   `docs/future_plans/41-integration-sdk-distribution.md` и обе строки в
   `docs/future_plans/README.md`. Кода нет.
-- [ ] **2. Шаблон и smoke-проверка.** `dotnet/templates/ta-vms-integration`: `.template.config`,
+- [x] **2. Шаблон и smoke-проверка.** `dotnet/templates/ta-vms-integration`: `.template.config`,
   сервис, `manifest.yml`, `Dockerfile`, `dapr.yaml`, `Tests/` (контрактные и собственные тесты,
   включая дедупликацию по `TimeProvider`, выключенное устройство, `Generation`/`ConfigRevision` и
   недоступный VmsCfg); `tests/device-integration/check-template.sh` с режимом `--docker`;
