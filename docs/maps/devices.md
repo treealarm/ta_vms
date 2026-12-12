@@ -78,7 +78,7 @@ are shared; only the edges are its own.
 
 The adapter and the slice's limits — polling instead of COV, the simulator's `Present_Value`
 profile, Reset staying on the panel — are recorded in
-[../plans/device-integration.md](../plans/device-integration.md) and the bench's README.
+[../plans/archive/device-integration.md](../plans/archive/device-integration.md) and the bench's README.
 
 ## A device the map has no code for
 

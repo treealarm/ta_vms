@@ -115,7 +115,7 @@ host-network режим.
 ### Результат среза (2026-12-08)
 
 Срез сделан и проверен на SME BACnetSim; план и ограничения —
-[../plans/device-integration.md](../../plans/device-integration.md).
+[../plans/archive/device-integration.md](../../plans/archive/device-integration.md).
 
 - **Сервис.** `dotnet/VmsBacnet`: опрос `objectList`/`objectName`/`Present_Value`, публикация
   `device-snapshot` в Dapr, `/healthz`. Только чтение; `set`, `reset`, DCC остались в стендовом

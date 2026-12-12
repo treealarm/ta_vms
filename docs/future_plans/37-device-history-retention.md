@@ -1,6 +1,6 @@
 # 37 — История удалённых устройств: просмотр, retention, жёсткое удаление
 
-**Найдено 2026-12-11** при D4 (`docs/plans/device-integration-d4.md`).
+**Найдено 2026-12-11** при D4 (`docs/plans/archive/device-integration-d4.md`).
 
 D4 разделил жизненный цикл узла карты и жизненный цикл истории устройства:
 `events.object_id` и `alarms.object_id` больше не ссылаются на `objects`, поэтому журнал и

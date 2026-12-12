@@ -1,6 +1,6 @@
 # 41 — Распространение SDK интеграций и шаблона вне checkout
 
-**Найдено 2026-12-12** при D6 (`docs/plans/device-integration-d6.md`).
+**Найдено 2026-12-12** при D6 (`docs/plans/archive/device-integration-d6.md`).
 
 Шаблон `dotnet new ta-vms-integration` и его README рассчитаны на запуск внутри checkout ta_vms:
 `ProjectReference` на `VmsIntegration.Contracts`/`Manifest`/`Testing` идёт путём через

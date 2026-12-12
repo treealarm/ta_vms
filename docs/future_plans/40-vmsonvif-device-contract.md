@@ -1,6 +1,6 @@
 # 40 — VmsOnvif на контракте `DeviceIntegration`
 
-**Найдено 2026-12-12** при D6 (`docs/plans/device-integration-d6.md`).
+**Найдено 2026-12-12** при D6 (`docs/plans/archive/device-integration-d6.md`).
 
 D0–D5 перевели на контракт реестр устройств, карту и два адаптера: `VmsBacnet` и синтетический
 `VmsTestSensor`. Контрактные тесты `VmsIntegration.Testing.AdapterContractTests` покрывают оба и

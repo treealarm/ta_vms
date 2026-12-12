@@ -1,6 +1,6 @@
 # 36 — Fire panel: discovery, reset и вложенность detector/loop
 
-**Найдено 2026-12-11** при D3 (`docs/plans/device-integration.md`).
+**Найдено 2026-12-11** при D3 (`docs/plans/archive/device-integration.md`).
 
 D3 сознательно ограничил BACnet-адаптер: манифест `bacnet`/`fire_panel` не объявляет `discovery`
 и `reset`, адаптер read-only, части — только зоны плоско под панелью. Это проверяет универсальность

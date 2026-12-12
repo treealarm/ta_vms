@@ -1,7 +1,7 @@
 # 35 — Оставшиеся потребители `server-config-changed` для камер
 
 **Найдено 2026-12-10** при планировании D1/D2 интеграции устройств
-(`docs/plans/device-integration-d1-d2.md`).
+(`docs/plans/archive/device-integration-d1-d2.md`).
 
 D1/D2 переводят на `device-config-changed` согласованный набор потребителей: VmsFs (только
 конфигурация; runtime/расписание она по-прежнему читает из `server-config-changed`), VmsOnvif,
