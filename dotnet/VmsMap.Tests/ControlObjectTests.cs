@@ -394,6 +394,33 @@ public class ControlObjectTests
   }
 
   [Fact]
+  public async Task ADeviceOfAnotherKindIsShownByItsViewRight()
+  {
+    var f = await CreateAsync();
+    const string panelId = "44444444-4444-4444-4444-444444444444";
+    var panel = Guid.Parse(await f.Nodes.EnsureDeviceAsync(
+      new DeviceNodeSpec(DeviceObjectId.FirePanelSource, panelId, "Fire panel", ""),
+      null, null, default) ?? throw new InvalidOperationException("no panel node"));
+
+    f.Db.RightsModes.Add(new DBRightsMode { id = true, mode = EnforcedMode });
+    // The operator has the map's view right, not a camera's live view: a panel has no live feed.
+    f.Db.Rights.Add(new DBRight
+    {
+      object_id = panel,
+      subject = OperatorRole,
+      action = RightActions.View,
+    });
+    await f.Db.SaveChangesAsync();
+
+    var page = await f.Query.ListAsync(
+      null, [], panelId, 50, null, null, User(OperatorRole), default);
+
+    var row = Assert.Single(page.Rows);
+    Assert.Equal(DeviceObjectId.FirePanelSource, row.SourceKind);
+    Assert.False(row.CanControl);
+  }
+
+  [Fact]
   public async Task AControlGrantIsReportedPerRow()
   {
     var f = await CreateAsync();

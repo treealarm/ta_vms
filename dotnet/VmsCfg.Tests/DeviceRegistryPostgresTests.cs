@@ -625,7 +625,7 @@ public class DeviceRegistryPostgresTests
     // The search is case-insensitive and matches a substring, not a prefix.
     var lobby = await fixture.Devices.ListAsync(new ListDevicesRequest
     {
-      Name = "lobby",
+      Name = $"{prefix} lobby",
       PageSize = 100,
     }, default);
     Assert.Contains(lobby.Devices, device => device.Id == cameraIds[0]);
@@ -636,7 +636,7 @@ public class DeviceRegistryPostgresTests
     var lobbyCameras = await fixture.Devices.ListAsync(new ListDevicesRequest
     {
       Kind = DeviceKinds.Camera,
-      Name = "lobby",
+      Name = $"{prefix} lobby",
       PageSize = 100,
     }, default);
     Assert.Equal(
@@ -646,7 +646,7 @@ public class DeviceRegistryPostgresTests
     // "Without a container" is the palette's "no server" group: a sensor has none, a camera does.
     var withoutContainer = await fixture.Devices.ListAsync(new ListDevicesRequest
     {
-      Name = "lobby",
+      Name = $"{prefix} lobby",
       Unassigned = true,
       PageSize = 100,
     }, default);

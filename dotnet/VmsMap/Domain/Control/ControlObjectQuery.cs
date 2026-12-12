@@ -175,8 +175,22 @@ namespace VmsMap.Domain.Control
         }
 
         scanned += page.Count;
-        var allowed = await _rights.AllowedAsync(
-          page.Select(r => r.ObjectId).ToList(), RightActions.ViewLive, caller, ct);
+        // A camera is shown to a operator who may watch it live; another device has no live view
+        // right of its own, and the map's view right is what puts it in front of the operator.
+        var cameraNodes = page
+          .Where(r => string.Equals(r.SourceKind, CameraSource, StringComparison.Ordinal))
+          .Select(r => r.ObjectId)
+          .ToList();
+        var otherNodes = page
+          .Where(r => !string.Equals(r.SourceKind, CameraSource, StringComparison.Ordinal))
+          .Select(r => r.ObjectId)
+          .ToList();
+        var allowed = await _rights.AllowedAsync(cameraNodes, RightActions.ViewLive, caller, ct);
+        if (otherNodes.Count > 0)
+        {
+          allowed.UnionWith(
+            await _rights.AllowedAsync(otherNodes, RightActions.View, caller, ct));
+        }
 
         // The cursor may only move past rows this page actually considered. When the page fills
         // in the middle of a chunk, the rows behind it are not "hidden", they are "not read yet":
@@ -246,7 +260,11 @@ namespace VmsMap.Domain.Control
         return null;
 
       var canonicalId = Utils.ConvertGuidToObjectId(canonicalGuid);
-      var allowed = await _rights.AllowedAsync([canonicalId], RightActions.ViewLive, caller, ct);
+      // The same rule the list uses: a camera needs its live-view grant, another device its view.
+      var action = string.Equals(device.source_kind, CameraSource, StringComparison.Ordinal)
+        ? RightActions.ViewLive
+        : RightActions.View;
+      var allowed = await _rights.AllowedAsync([canonicalId], action, caller, ct);
       if (!allowed.Contains(canonicalId))
         return null;
 
