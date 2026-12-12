@@ -680,7 +680,21 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
 на панельной проверке (34/35, exit 1), что и требуется. Ad-hoc `Admin → Devices` создал,
 отредактировал, отключил и удалил `test_sensor` через универсальную форму.
 
+### Правки по ревью после реализации
 
+Ревью ветки нашло четыре пункта; все исправлены, границы D6 не расширялись.
+
+| Замечание | Исправление |
+|---|---|
+| Команда без `request_id` выполнялась без дедупликации | `IntegrationService` отвергает пустой `request_id` с ошибкой `request_id is required: a command without it cannot be retried safely`; тест `ACommandWithoutARequestIdIsRefused` |
+| Переход состояния мог потеряться: событие несло только `device_id`, а поллер читал состояние позже, уже после следующей команды | `StateChanged` несёт неизменяемый `DeviceTransition` (состояние, `Generation`, `ConfigRevision`), зафиксированный в критической секции команды; `SamplePoller` складывает переходы в очередь и публикует их в порядке выполнения. Тесты: `ATransitionKeepsTheStateItCaused`, `ConcurrentCommandsEachCaptureTheirOwnTransition`, `ThePollerPublishesTransitionsInExecutionOrder` |
+| Smoke-скрипт с постоянным тегом мог удалить уже существовавший образ разработчика | тег включает PID запуска: `acme-integration-smoke:$$`; `trap` удаляет только свой образ |
+| CI не запускался при изменении самого smoke-скрипта | `tests/device-integration/**` добавлен в `paths` для `pull_request` и `push` |
+
+Шаблонный smoke после правок: 16 тестов зелёные; `--docker` собрал образ
+`acme-integration-smoke:<pid>` и удалил его вместе со сгенерированным проектом. README шаблона
+дополнен отказом на пустой `request_id` и правилом «переход фиксируется при выполнении команды,
+публикуется очередью поллера».
 
 - Smoke шаблона проходит в CI: генерация, `dotnet test`, `docker build`, очистка образа и проекта;
   плейсхолдеров в результате нет.

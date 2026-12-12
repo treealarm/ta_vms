@@ -28,8 +28,12 @@ public sealed class IntegrationService(
   // request_id cannot both execute.
   private readonly object _commandsGate = new();
 
-  /// <summary>Raised after a command changed a device's reading.</summary>
-  public event Action<string>? StateChanged;
+  /// <summary>
+  /// Raised after a command changed a device's reading, with the transition captured at execution.
+  /// Handlers run while the command gate is held: enqueue and return, never publish here, so a
+  /// later command cannot overtake this transition.
+  /// </summary>
+  public event Action<DeviceTransition>? StateChanged;
 
   public override Task<ValidateConfigResponse> ValidateConfig(
     ValidateConfigRequest request,
@@ -152,14 +156,12 @@ public sealed class IntegrationService(
 
     if (string.IsNullOrEmpty(requestId))
     {
-      // No identity, nothing to deduplicate.
-      var (answer, didChange) = Execute(request, deviceId);
-      if (didChange)
-        StateChanged?.Invoke(deviceId);
-      return Task.FromResult(answer);
+      // Without an identity the adapter cannot tell a retry from a new command, so it cannot honour
+      // the deduplication the contract requires. Refuse instead of performing the action unguarded.
+      return Task.FromResult(Refused(
+        "request_id is required: a command without it cannot be retried safely"));
     }
 
-    bool changed;
     ExecuteCommandResponse response;
     lock (_commandsGate)
     {
@@ -172,12 +174,15 @@ public sealed class IntegrationService(
         return Task.FromResult(stored.Response.Clone());
       }
 
-      (response, changed) = Execute(request, deviceId);
+      DeviceTransition? transition;
+      (response, transition) = Execute(request, deviceId);
       _commands[(deviceId, requestId)] = new CommandRecord(now, response.Clone());
-    }
 
-    if (changed)
-      StateChanged?.Invoke(deviceId);
+      // Raising inside the critical section keeps transitions in execution order. The handler only
+      // enqueues; publication happens in the poller, outside this lock.
+      if (transition is not null)
+        StateChanged?.Invoke(transition);
+    }
 
     return Task.FromResult(response);
   }
@@ -190,18 +195,18 @@ public sealed class IntegrationService(
       ActiveDevices = (uint)devices.EnabledCount,
     });
 
-  private (ExecuteCommandResponse Response, bool Changed) Execute(
+  private (ExecuteCommandResponse Response, DeviceTransition? Transition) Execute(
     ExecuteCommandRequest request,
     string deviceId)
   {
     if (!devices.TryGet(deviceId, out var device))
     {
-      return (Refused($"unknown device '{deviceId}'"), false);
+      return (Refused($"unknown device '{deviceId}'"), null);
     }
 
     if (!device.Enabled)
     {
-      return (Refused($"device '{deviceId}' is disabled"), false);
+      return (Refused($"device '{deviceId}' is disabled"), null);
     }
 
     switch (request.CommandId)
@@ -214,14 +219,14 @@ public sealed class IntegrationService(
           {
             Fields = { ["pong"] = Value.ForBool(true) },
           },
-        }, false);
+        }, null);
 
       case "set_value":
         if (!TryReadValue(request.Params, out var value, out var error))
-          return (Refused(error), false);
+          return (Refused(error), null);
 
-        if (!devices.TrySetValue(deviceId, value, out var changed))
-          return (Refused($"unknown device '{deviceId}'"), false);
+        if (!devices.TrySetValue(deviceId, value, out var changed, out var updated))
+          return (Refused($"unknown device '{deviceId}'"), null);
 
         return (new ExecuteCommandResponse
         {
@@ -231,13 +236,13 @@ public sealed class IntegrationService(
             Fields =
             {
               [ValueField] = Value.ForNumber(value),
-              ["state"] = Value.ForString(devices.StateCode(deviceId)),
+              ["state"] = Value.ForString(SampleDeviceRegistry.StateOf(updated.Value)),
             },
           },
-        }, changed);
+        }, changed ? SampleDeviceRegistry.Transition(updated) : null);
 
       default:
-        return (Refused($"unknown command '{request.CommandId}'"), false);
+        return (Refused($"unknown command '{request.CommandId}'"), null);
     }
   }
 

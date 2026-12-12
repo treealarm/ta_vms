@@ -142,8 +142,10 @@ i18n keys — and it cannot grant rights, raise alarms or place anything on the 
 **Deduplication is part of `ExecuteCommand`.** Store the answer for at least five minutes keyed by
 `(device_id, request_id)`; a retry with the same id returns the stored answer and does not perform
 the action again, even if the parameters differ. An adapter that cannot do this does not declare
-commands. `request_id` identifies the attempt; the command and its parameters do not. The sample
-uses `TimeProvider` and a five-minute window; replace the clock only in tests.
+commands. `request_id` identifies the attempt; the command and its parameters do not. An empty
+`request_id` is refused: without it the adapter cannot tell a retry from a new command, so it must
+not perform the action unguarded. The sample uses `TimeProvider` and a five-minute window; replace
+the clock only in tests.
 
 ### 7. Reading devices
 
@@ -187,6 +189,11 @@ Rules the map relies on:
   alarm; its history stays. Dynamic things (radar tracks, access-control cards) belong in an
   extension channel, not in `parts`.
 - **Features** are the actual set this device reports, not the kind's promise.
+- **A transition is captured when the command runs.** `IntegrationService` raises `StateChanged`
+  with an immutable `DeviceTransition` (state, `Generation`, `ConfigRevision`) while its command
+  gate is held; `SamplePoller` only queues it and publishes the queue in order. Reading the
+  device's state again at publication time would let the next command rewrite the transition and
+  lose an alarm. Keep publishers out of the `StateChanged` handler.
 
 ### 9. The sample flow
 
@@ -195,8 +202,9 @@ Rules the map relies on:
    adapter instance; the map creates the canonical node on the next resync.
 3. `IntegrationDeviceSource` reads it; `SamplePoller` publishes a snapshot with one `sensor` part
    and `SAMPLE_OK`.
-4. The `set_value` command changes the reading; `IntegrationService` raises `StateChanged` and the
-   poller publishes `device-event`, then a snapshot. At `value >= 500` the state is `SAMPLE_ALARM`.
+4. The `set_value` command changes the reading; `IntegrationService` raises `StateChanged` with the
+   captured transition, and the poller publishes `device-event` from that transition, then a
+   snapshot. At `value >= 500` the state is `SAMPLE_ALARM`.
 5. `SampleDeviceRegistry` reads `value` from the configuration only when the device is first seen;
    later configuration updates keep the runtime value. A real adapter would read it from the device.
 
@@ -241,6 +249,7 @@ Typical failures:
 | Registration keeps retrying | VmsCfg is not reachable through Dapr; check the sidecar and `DAPR_CFG_APP_ID`. |
 | Device is not polled | It is assigned to another instance, is disabled, or its `instance_app_id` filter differs. |
 | `UNAVAILABLE` on a command | No live instance, or the route is unresolved; check Admin → Integrations. |
+| A command is refused with `request_id is required` | An out-of-band caller reached the adapter without an id; web_srv always generates one, so the normal path does not. |
 | A snapshot is ignored | The device is unknown to the map, disabled, or the snapshot's generation/revision is old. |
 
 ### 11. Contract tests
@@ -251,9 +260,10 @@ dotnet test dotnet/Acme.Integration/Tests/Acme.Integration.Tests.csproj
 
 `ContractTests` inherits `AdapterContractTests` and checks registration, heartbeats, re-registration
 after a lost `NotFound`, every required method's structure and `Discover` when declared. The sample's
-own tests check deduplication (including the side effects), the disabled device, the generation and
-revision in a snapshot, and a VmsCfg outage. Extend them with your protocol's semantics; do not
-weaken the contract set.
+own tests check deduplication (including the side effects), the refusal of an empty `request_id`,
+the disabled device, the generation and revision in a snapshot, a VmsCfg outage, and that a
+transition keeps the state it caused even when another command follows immediately. Extend them
+with your protocol's semantics; do not weaken the contract set.
 
 The smoke check of the template itself, from the repository root:
 

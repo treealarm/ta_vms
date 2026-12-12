@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using VmsIntegration.Contracts;
 
 namespace Company.Integration;
@@ -18,6 +19,10 @@ public sealed class SamplePoller : BackgroundService
   private readonly IDeviceStatePublisher _publisher;
   private readonly ILogger<SamplePoller> _logger;
   private readonly SemaphoreSlim _wake = new(0, 1);
+
+  // Transitions are queued in execution order and drained by the loop, so publishing them never
+  // happens on the command's thread or under its lock.
+  private readonly ConcurrentQueue<DeviceTransition> _pending = new();
 
   public SamplePoller(
     IntegrationDeviceSource source,
@@ -56,6 +61,7 @@ public sealed class SamplePoller : BackgroundService
   {
     while (!stoppingToken.IsCancellationRequested)
     {
+      await PublishPendingChangesAsync(stoppingToken);
       await PublishAllSnapshotsAsync(stoppingToken);
 
       try
@@ -75,9 +81,11 @@ public sealed class SamplePoller : BackgroundService
     Wake();
   }
 
-  private void OnStateChanged(string deviceId)
+  private void OnStateChanged(DeviceTransition transition)
   {
-    _ = PublishChangeAsync(deviceId);
+    // The command's transition is already captured; queue it and return. A later command cannot
+    // replace this one, and the loop publishes the queue in order.
+    _pending.Enqueue(transition);
     Wake();
   }
 
@@ -101,28 +109,36 @@ public sealed class SamplePoller : BackgroundService
     }
   }
 
-  private async Task PublishChangeAsync(string deviceId)
+  private async Task PublishPendingChangesAsync(CancellationToken ct)
   {
-    if (!_devices.TryGet(deviceId, out var device))
-      return;
-
-    try
+    while (_pending.TryDequeue(out var transition))
     {
-      await _publisher.PublishEventAsync(new DeviceEventReport(
-        IntegrationHost.Kind,
-        deviceId,
-        SampleDeviceRegistry.SensorPart,
-        SampleDeviceRegistry.SensorPart,
-        _devices.StateCode(deviceId),
-        Generation: device.Generation,
-        ConfigRevision: device.ConfigRevision), CancellationToken.None);
+      // A removed device has no node to carry the transition; the snapshot that follows the
+      // configuration change already tells the map what it needs.
+      if (!_devices.TryGet(transition.DeviceId, out _))
+        continue;
 
-      // The event carries the transition; the snapshot is what a lost event is repaired from.
-      await _publisher.PublishSnapshotAsync(_devices.Snapshot(deviceId), CancellationToken.None);
-    }
-    catch (Exception ex)
-    {
-      _logger.LogWarning(ex, "Publishing the change of {DeviceId} failed", deviceId);
+      try
+      {
+        await _publisher.PublishEventAsync(new DeviceEventReport(
+          IntegrationHost.Kind,
+          transition.DeviceId,
+          SampleDeviceRegistry.SensorPart,
+          SampleDeviceRegistry.SensorPart,
+          transition.State,
+          Generation: transition.Generation,
+          ConfigRevision: transition.ConfigRevision), ct);
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        // A lost event is repaired by the snapshot; the next cycle publishes both again.
+        _logger.LogWarning(
+          ex, "Publishing the change of {DeviceId} failed", transition.DeviceId);
+      }
     }
   }
 

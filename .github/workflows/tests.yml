@@ -12,12 +12,14 @@ on:
     paths:
       - dotnet/**
       - proto/**
+      - tests/device-integration/**
       - .github/workflows/tests.yml
   push:
     branches: [master]
     paths:
       - dotnet/**
       - proto/**
+      - tests/device-integration/**
       - .github/workflows/tests.yml
   workflow_dispatch:
 

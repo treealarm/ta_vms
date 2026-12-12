@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +19,7 @@ public class IntegrationServiceTests
   private const string SecondRequestId = "req-2";
   private const long FirstValue = 100;
   private const long SecondValue = 600;
+  private const int DevicePollIntervalMs = 100;
 
   [Fact]
   public async Task ARepeatedRequestIdDoesNotExecuteOrPublishAgain()
@@ -54,6 +56,120 @@ public class IntegrationServiceTests
     Assert.Equal(2, Volatile.Read(ref changes));
     Assert.True(registry.TryGet(DeviceId, out var device));
     Assert.Equal(SecondValue, device.Value);
+  }
+
+  [Fact]
+  public async Task ACommandWithoutARequestIdIsRefused()
+  {
+    var (service, registry, _) = Build(TestDevices.Configured(DeviceId));
+    var changes = 0;
+    service.StateChanged += _ => Interlocked.Increment(ref changes);
+
+    var answer = await service.ExecuteCommand(Command(string.Empty, SecondValue), null!);
+
+    Assert.False(answer.Accepted);
+    Assert.Contains("request_id", answer.Error, StringComparison.Ordinal);
+    Assert.Equal(0, Volatile.Read(ref changes));
+    Assert.True(registry.TryGet(DeviceId, out var device));
+    Assert.Equal(TestDevices.InitialValue, device.Value);
+  }
+
+  [Fact]
+  public async Task ATransitionKeepsTheStateItCaused()
+  {
+    var (service, registry, _) = Build(TestDevices.Configured(DeviceId));
+    var transitions = new List<DeviceTransition>();
+    service.StateChanged += transitions.Add;
+
+    Assert.True((await service.ExecuteCommand(Command(FirstRequestId, SecondValue), null!)).Accepted);
+    Assert.True((await service.ExecuteCommand(Command(SecondRequestId, FirstValue), null!)).Accepted);
+
+    // The second command has already moved the device back to SAMPLE_OK. The first transition must
+    // still say SAMPLE_ALARM: it is the state at execution, not the state read at publication.
+    Assert.Collection(
+      transitions,
+      alarm => Assert.Equal(SampleDeviceRegistry.AlarmState, alarm.State),
+      normal => Assert.Equal(SampleDeviceRegistry.OkState, normal.State));
+
+    Assert.True(registry.TryGet(DeviceId, out var device));
+    Assert.Equal(FirstValue, device.Value);
+  }
+
+  [Fact]
+  public async Task ConcurrentCommandsEachCaptureTheirOwnTransition()
+  {
+    var (service, registry, _) = Build(TestDevices.Configured(DeviceId));
+    var transitions = new ConcurrentQueue<DeviceTransition>();
+    service.StateChanged += transitions.Enqueue;
+
+    var alarm = Task.Run(() => service.ExecuteCommand(Command(FirstRequestId, SecondValue), null!));
+    var normal = Task.Run(() => service.ExecuteCommand(Command(SecondRequestId, FirstValue), null!));
+    var answers = await Task.WhenAll(alarm, normal);
+
+    Assert.All(answers, answer => Assert.True(answer.Accepted));
+    Assert.Equal(2, transitions.Count);
+    Assert.Equal(1, transitions.Count(transition =>
+      transition.State == SampleDeviceRegistry.AlarmState));
+    Assert.Equal(1, transitions.Count(transition =>
+      transition.State == SampleDeviceRegistry.OkState));
+
+    Assert.True(registry.TryGet(DeviceId, out var device));
+    Assert.Contains(device.Value, new[] { FirstValue, SecondValue });
+  }
+
+  [Fact]
+  public async Task ThePollerPublishesTransitionsInExecutionOrder()
+  {
+    using var cfg = FakeCfgHost.Start();
+    cfg.Service.Devices[DeviceId] = TestDevices.RegistryDevice(DeviceId);
+    cfg.Service.Assignments[DeviceId] = TestDevices.AppId;
+
+    var options = new VmsIntegrationOptions
+    {
+      IntegrationId = IntegrationHost.IntegrationId,
+      AppId = TestDevices.AppId,
+      CfgAppId = "vmscfg",
+      Version = "test",
+      ManifestPath = TestDevices.ManifestPath,
+      PubSubName = string.Empty,
+      DevicePollInterval = TimeSpan.FromMilliseconds(DevicePollIntervalMs),
+    };
+
+    using var provider = new ServiceCollection().BuildServiceProvider();
+    var source = new IntegrationDeviceSource(
+      provider, cfg.Client, options, NullLogger<IntegrationDeviceSource>.Instance);
+    var registry = new SampleDeviceRegistry();
+    var service = new IntegrationService(registry, TimeProvider.System, options);
+    var publisher = new RecordingPublisher();
+    var poller = new SamplePoller(
+      source, registry, service, publisher, NullLogger<SamplePoller>.Instance);
+
+    try
+    {
+      await source.StartAsync(CancellationToken.None);
+      await Until.Async(() => source.Current.Count == 1);
+
+      await poller.StartAsync(CancellationToken.None);
+
+      Assert.True(
+        (await service.ExecuteCommand(Command(FirstRequestId, SecondValue), null!)).Accepted);
+      Assert.True(
+        (await service.ExecuteCommand(Command(SecondRequestId, FirstValue), null!)).Accepted);
+
+      await Until.Async(() => publisher.Events.Count == 2);
+
+      Assert.Collection(
+        publisher.Events.ToArray(),
+        alarm => Assert.Equal(SampleDeviceRegistry.AlarmState, alarm.State),
+        normal => Assert.Equal(SampleDeviceRegistry.OkState, normal.State));
+    }
+    finally
+    {
+      await poller.StopAsync(CancellationToken.None);
+      poller.Dispose();
+      await source.StopAsync(CancellationToken.None);
+      source.Dispose();
+    }
   }
 
   [Fact]
@@ -211,7 +327,7 @@ public class DeviceSourceTests
     try
     {
       await source.StartAsync(CancellationToken.None);
-      await UntilAsync(() => source.Current.Count == 1);
+      await Until.Async(() => source.Current.Count == 1);
 
       var before = Volatile.Read(ref changes);
 
@@ -225,7 +341,7 @@ public class DeviceSourceTests
       Assert.Equal(before, Volatile.Read(ref changes));
 
       // Once the failures are consumed, the next successful poll reports again.
-      await UntilAsync(() => Volatile.Read(ref changes) > before);
+      await Until.Async(() => Volatile.Read(ref changes) > before);
       Assert.Single(source.Current);
     }
     finally
@@ -234,8 +350,12 @@ public class DeviceSourceTests
       source.Dispose();
     }
   }
+}
 
-  private static async Task UntilAsync(Func<bool> condition, int timeoutMilliseconds = 10_000)
+// Waits for a condition the adapter reaches asynchronously; a fixed sleep would be flaky.
+internal static class Until
+{
+  public static async Task Async(Func<bool> condition, int timeoutMilliseconds = 10_000)
   {
     var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
     while (!condition())
@@ -245,6 +365,25 @@ public class DeviceSourceTests
 
       await Task.Delay(20);
     }
+  }
+}
+
+// Captures what the poller actually publishes, in the order it does so.
+internal sealed class RecordingPublisher : IDeviceStatePublisher
+{
+  public ConcurrentQueue<DeviceEventReport> Events { get; } = new();
+  public ConcurrentQueue<DeviceSnapshotReport> Snapshots { get; } = new();
+
+  public Task PublishSnapshotAsync(DeviceSnapshotReport snapshot, CancellationToken ct)
+  {
+    Snapshots.Enqueue(snapshot);
+    return Task.CompletedTask;
+  }
+
+  public Task PublishEventAsync(DeviceEventReport evt, CancellationToken ct)
+  {
+    Events.Enqueue(evt);
+    return Task.CompletedTask;
   }
 }
 

@@ -23,7 +23,8 @@ esac
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$script_dir/../.." && pwd)
 template="$repo/dotnet/templates/ta-vms-integration"
-image="acme-integration-smoke"
+# A per-run tag: a fixed one would make the trap delete an image the developer already had.
+image="acme-integration-smoke:$$"
 
 cli_home=$(mktemp -d)
 work_dir=""
