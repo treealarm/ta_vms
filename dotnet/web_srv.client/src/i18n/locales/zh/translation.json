@@ -1731,7 +1731,8 @@
         "vehicle": "车辆",
         "animal": "动物"
       }
-    }
+    },
+    "devicePlacementHint": "设备的图像：拖动即可移动，属性在“对象”选项卡中。"
   },
   "ptzGeo": {
     "open": "按标志点标定…",

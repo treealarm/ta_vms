@@ -235,7 +235,7 @@ export default function NodesAdminPanel(
 
   const selectedCamera = selected?.cameraId ? camerasById[selected.cameraId] : undefined
   const reference = selected?.cameraId
-    ? placements.find((placement) => placement.cameraId === selected.cameraId && placement.isReference)
+    ? placements.find((placement) => placement.deviceId === selected.cameraId && placement.isReference)
     : undefined
   const referenceSpace = spaces.find((space) => space.id === reference?.spaceId)
 

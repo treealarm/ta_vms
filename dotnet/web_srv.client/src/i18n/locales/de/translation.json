@@ -1738,7 +1738,8 @@
         "vehicle": "Fahrzeug",
         "animal": "Tier"
       }
-    }
+    },
+    "devicePlacementHint": "Ein Bild des Geräts: zum Verschieben ziehen; die Eigenschaften stehen im Objekt-Tab."
   },
   "ptzGeo": {
     "open": "Anhand von Orientierungspunkten kalibrieren…",

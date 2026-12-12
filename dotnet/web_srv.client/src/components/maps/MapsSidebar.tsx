@@ -52,7 +52,7 @@ export default function MapsSidebar({ tree, loaded, space, onSelectSpace }: Prop
   const { revealed } = useEditorState()
   const cameraCount = useAppSelector((s) => Object.keys(s.live.cameraStatesById).length)
   const placedHere = useAppSelector((s) => new Set(
-    s.spatial.placements.filter((p) => p.spaceId === space?.id).map((p) => p.cameraId)).size)
+    s.spatial.placements.filter((p) => p.spaceId === space?.id).map((p) => p.deviceId)).size)
   const landmarkCount = useAppSelector((s) => s.spatial.landmarksBySpace[space?.id ?? '']?.length ?? 0)
   const { markers } = useMapChildren(space?.id ?? null)
 
@@ -136,14 +136,14 @@ function TabLabel({ label, count }: { label: string; count: string }): ReactNode
 /** Adding to the list is done on the map, so this only arms the tool. */
 function AddLandmarkButton() {
   const { t } = useTranslation()
-  const { mode, setMode, setPendingCameraId } = useEditorState()
+  const { mode, setMode, setPendingNode } = useEditorState()
   return (
     <Tooltip title={t('maps.addLandmark')}>
       <IconButton
         size="small"
         sx={{ mx: 0.5 }}
         color={mode === 'landmark' ? 'primary' : 'default'}
-        onClick={() => { setPendingCameraId(null); setMode(mode === 'landmark' ? 'select' : 'landmark') }}
+        onClick={() => { setPendingNode(null); setMode(mode === 'landmark' ? 'select' : 'landmark') }}
       >
         <PlaceIcon fontSize="small" />
       </IconButton>
@@ -207,7 +207,7 @@ function DevicesList({ space }: { space: SpaceDto }) {
   const canvasIds = useAppSelector((s) => (space.id ? s.objects.canvases[space.id]?.ids : undefined))
   const figuresById = useAppSelector((s) => s.objects.figures)
   const {
-    selection, pendingCameraId, setPendingCameraId, pendingPart, setPendingPart, setMode, select,
+    selection, pendingNode, setPendingNode, setMode, select,
   } = useEditorState()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [parts, setParts] = useState<Record<string, DeviceParts>>({})
@@ -261,8 +261,8 @@ function DevicesList({ space }: { space: SpaceDto }) {
       { title: t('maps.noServer'), cameras: cameras.filter((c) => !c.serverId || !known.has(c.serverId)) },
     ]
     const where = (cameraId: string) => {
-      const here = placements.find((p) => p.cameraId === cameraId && p.spaceId === space.id)
-      const reference = placements.find((p) => p.cameraId === cameraId && p.isReference)
+      const here = placements.find((p) => p.deviceId === cameraId && p.spaceId === space.id)
+      const reference = placements.find((p) => p.deviceId === cameraId && p.isReference)
       const elsewhere = reference && reference.spaceId !== space.id ? spaces.find((s) => s.id === reference.spaceId) : undefined
       return { here, elsewhere }
     }
@@ -293,13 +293,13 @@ function DevicesList({ space }: { space: SpaceDto }) {
                 sx={{ mt: 0.25 }}
               />
             ),
-          selected: here ? selection?.kind === 'camera' && selection.id === c.cameraId : pendingCameraId === c.cameraId,
+          selected: here ? selection?.kind === 'camera' && selection.id === c.cameraId : pendingNode?.deviceId === c.cameraId,
           onClick: () => {
             if (here) {
               select('camera', c.cameraId, here)
             } else {
               setMode('select')
-              setPendingCameraId(c.cameraId)
+              setPendingNode({ nodeId: '', name: c.name || c.cameraId, kind: 'camera', deviceId: c.cameraId })
             }
           },
           action: {
@@ -339,10 +339,10 @@ function DevicesList({ space }: { space: SpaceDto }) {
                 ? `${kindLabel} · ${part.partToken} · ${t('maps.devices.here')}`
                 : `${kindLabel} · ${part.partToken}`,
               indent: true,
-              selected: pendingPart?.id === part.objectId,
+              selected: pendingNode?.nodeId === part.objectId,
               onClick: () => {
                 setMode('select')
-                setPendingPart({ id: part.objectId, name: part.name || part.partToken, kind })
+                setPendingNode({ nodeId: part.objectId, name: part.name || part.partToken, kind })
               },
             })
           }
@@ -353,8 +353,8 @@ function DevicesList({ space }: { space: SpaceDto }) {
 
       return { title: g.title, items }
     })
-  }, [camerasById, servers, placements, spaces, space.id, selection, pendingCameraId, pendingPart,
-    select, setMode, setPendingCameraId, setPendingPart, t, expanded, parts, toggle, placedOwners])
+  }, [camerasById, servers, placements, spaces, space.id, selection, pendingNode,
+    select, setMode, setPendingNode, t, expanded, parts, toggle, placedOwners])
 
   return (
     <>

@@ -1665,19 +1665,27 @@ export type SpaceDto = {
   plan?: SpacePlanDto | null
 }
 
-export type CameraPlacementDto = {
-  cameraId: string
+export type DevicePlacementDto = {
+  deviceId: string
+  /** The registry kind: camera, fire_panel, ... */
+  kind: string
+  /** The replica carrying the placement: the node the editor selects and removes. */
+  nodeId: string
+  /** The device's canonical node; a non-camera kind's rights are checked against it. */
+  deviceNodeId: string
   spaceId: string
-  /** Where the camera really stands; aiming and calibration go by it. Its other placements are pictures. */
+  /** Where the device really stands. For a camera, aiming and calibration go by it; its other
+   *  placements are pictures of it. */
   isReference: boolean
   lat: number
   lon: number
-  heightM: number
+  /** A camera's, like the three fields below it; absent for another kind. */
+  heightM?: number | null
   /** Compass bearing of the optical axis: 0 = north, clockwise. */
-  headingDeg: number
+  headingDeg?: number | null
   /** Only draw the view cone, like rangeM. */
-  hfovDeg: number
-  rangeM: number
+  hfovDeg?: number | null
+  rangeM?: number | null
 }
 
 /** A named point with a known position, used to calibrate cameras. */

@@ -1,4 +1,4 @@
-import type { CameraPlacementDto, GeoPointDto, SpaceDto } from '../../dto/dtos'
+import type { DevicePlacementDto, GeoPointDto, SpaceDto } from '../../dto/dtos'
 
 const byOrder = (a: SpaceDto, b: SpaceDto) => a.ordinal - b.ordinal || a.name.localeCompare(b.name)
 
@@ -50,10 +50,10 @@ export const sharesGeometry = (a: SpaceDto | undefined, b: SpaceDto | undefined)
  * it stands and its pictures alike — and every space those are nested in, so the outline of a
  * building on the site map burns when a camera on any of its floors does.
  */
-export function alarmedSpaces(spaces: SpaceDto[], placements: CameraPlacementDto[], cameraIds: ReadonlySet<string>): Set<string> {
+export function alarmedSpaces(spaces: SpaceDto[], placements: DevicePlacementDto[], cameraIds: ReadonlySet<string>): Set<string> {
   const out = new Set<string>()
   for (const p of placements) {
-    if (!cameraIds.has(p.cameraId) || out.has(p.spaceId)) continue
+    if (!cameraIds.has(p.deviceId) || out.has(p.spaceId)) continue
     for (const s of pathTo(spaces, p.spaceId)) if (s.id) out.add(s.id)
   }
   return out

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { CameraPlacementDto } from '../dto/dtos'
+import type { DevicePlacementDto } from '../dto/dtos'
 import type { MapFigure } from '../dto/mapDtos'
 import { figureAtPlacement } from './geo'
 
@@ -9,9 +9,9 @@ const PLACED = 'placed'
 const READINGS = 'readings'
 
 const placement = {
-  cameraId: CAMERA, spaceId: 's-1', isReference: true,
+  deviceId: CAMERA, kind: 'camera', nodeId: PLACED, deviceNodeId: '', spaceId: 's-1', isReference: true,
   lat: 38.9928120, lon: -76.9378925, heightM: 2.8,
-} as CameraPlacementDto
+} as DevicePlacementDto
 
 const at = (id: string, cameraId: string, lat: number, lon: number): MapFigure => ({
   id, cameraId, geometry: { type: 'Point', coord: [{ lat, lon }] },

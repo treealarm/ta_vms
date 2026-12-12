@@ -393,7 +393,7 @@ Source = Action)` остаётся — проверка обоих прав вн
   `Find` без камерной проверки; `ControlController` и `controlApi`/UI (`cameraId` → `deviceId`,
   `cameraName` → `deviceName`, `camera` → `device` в видах и `groupControl`); тесты списка частей
   панели.
-- [ ] **7. Frontend: контракт и одно действие.** `DevicePlacementDto`, API/store, `pendingNode`,
+- [x] **7. Frontend: контракт и одно действие.** `DevicePlacementDto`, API/store, `pendingNode`,
   `SpaceEditor` (камера — панель с геометрией, прочее — `DevicePlacementPanel`), `CameraMarker` с
   необязательной геометрией, операторские вызовы; `tsc` и `vitest` зелёные.
 - [ ] **8. Frontend: палитра и навигация.** `MapsSidebar.DevicesList` из

@@ -18,9 +18,13 @@ import TextFieldsIcon from '@mui/icons-material/TextFields'
 import { useMap } from 'react-leaflet'
 import L from 'leaflet'
 import { useTranslation } from 'react-i18next'
-import type { CameraPlacementDto, GeoPointDto, PlanCornersDto, SpaceDto } from '../../dto/dtos'
+import type {
+  DevicePlacementDto, GeoPointDto, IntegrationKindDto, PlanCornersDto, SpaceDto,
+} from '../../dto/dtos'
 import type { MapDiagramCoordinate, MapFigure, MapGeometry } from '../../dto/mapDtos'
 import { useAppDispatch, useAppSelector } from '../../store'
+import { listDeviceKinds } from '../../api/devicesApi'
+import { translateKey } from '../../i18n/translateKey'
 import {
   errorText, loadLandmarks, loadPlacements, removeLandmark, removePlacement, removeSpacePlan, setPlanCorners,
   upsertLandmark, upsertPlacement, upsertSpace, uploadSpacePlan,
@@ -39,11 +43,11 @@ import DrawingPreview, { FinishOnDoubleClick } from '../../map/DrawingPreview'
 import { CameraMarker, LandmarkMarker } from '../../map/markers'
 import { FootprintEditor, Footprints } from '../../map/footprints'
 import { cameraMapStatus, STATUS_COLOR } from '../../map/cameraStatus'
-import { cornersAround, distance, figureAtPlacement, pointsCentre, rescaleCorners } from '../../map/geo'
+import { cornersAround, distance, pointsCentre, rescaleCorners } from '../../map/geo'
 import { freeFigureAt } from '../../map/freeFigures'
 import { PlanImageError, preparePlanImage } from '../../map/planImage'
 import { readVisualImage, type VisualImage } from '../../map/visualImage'
-import { CameraPlacementPanel, FootprintPanel, LandmarkPanel } from './PlacementPanels'
+import { CameraPlacementPanel, DevicePlacementPanel, FootprintPanel, LandmarkPanel } from './PlacementPanels'
 import MoveToField from './MoveToField'
 import ObjectPropsEditor from './ObjectPropsEditor'
 import { useConfirm } from '../settings/confirmContext'
@@ -111,12 +115,12 @@ export default function SpaceEditor({
   const landmarks = useMemo(() => loadedLandmarks ?? [], [loadedLandmarks])
 
   const {
-    mode, setMode, selection, setSelection, pendingCameraId, setPendingCameraId,
-    pendingDiagramId, setPendingDiagramId, pendingPart, setPendingPart, pendingNewDiagram,
+    mode, setMode, selection, setSelection, pendingNode, setPendingNode,
+    pendingDiagramId, setPendingDiagramId, pendingNewDiagram,
     setPendingNewDiagram, focus, select,
     sideTab, setSideTab, openDiagramId, openDiagram, showInTree, focusOn,
   } = useEditorState()
-  const [draft, setDraft] = useState<CameraPlacementDto | null>(null)
+  const [draft, setDraft] = useState<DevicePlacementDto | null>(null)
   const [draftCorners, setDraftCorners] = useState<PlanCornersDto | null>(null)
   const [draftFootprint, setDraftFootprint] = useState<GeoPointDto[] | null>(null)
   // The shape being drawn, click by click, and the one being dragged, before it is saved.
@@ -128,16 +132,22 @@ export default function SpaceEditor({
   /** A picture chosen for the plan tool, waiting for the click that lays it down. */
   const [pendingPicture, setPendingPicture] = useState<(VisualImage & { name: string }) | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** The registry's kind descriptors: the label of a non-camera device's panel. */
+  const [kinds, setKinds] = useState<IntegrationKindDto[]>([])
   const mapRef = useRef<L.Map | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const pictureRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    void listDeviceKinds().then(setKinds).catch(() => setKinds([]))
+  }, [])
 
   const spaceId = space.id ?? ''
   const { openDeviceDiagram, placeDeviceDiagram, placeDeviceDiagramOnCanvas } = useDeviceDiagram(spaceId)
   // The map is taking a click rather than selecting what is under it: a part, a camera or a
   // device's diagram, or a shape being drawn. What the click is for always wins over what it lands
   // on — the crosshair says so, and nothing under it is interactive while it is aimed.
-  const picking = !!pendingPart || !!pendingCameraId || !!pendingDiagramId || pendingNewDiagram
+  const picking = !!pendingNode || !!pendingDiagramId || pendingNewDiagram
     || mode === 'landmark' || mode === 'text' || mode === 'picture' || DRAW_MODES.includes(mode)
   // The modes whose clicks build a run of points rather than one shape at one click.
   const drawingPath = mode === 'line' || mode === 'polygon' || mode === 'footprint'
@@ -169,7 +179,7 @@ export default function SpaceEditor({
     // this canvas's, not among every node the store happens to hold.
     const cameraId = marker.cameraId
     const placement = cameraId
-      ? placements.find((candidate) => candidate.cameraId === cameraId && candidate.spaceId === spaceId)
+      ? placements.find((candidate) => candidate.deviceId === cameraId && candidate.spaceId === spaceId)
       : undefined
     const onThisCanvas = mapData.figures.find((figure) => figure.id === id)
     const at = pointsCentre(onThisCanvas?.geometry?.coord ?? [])
@@ -245,12 +255,13 @@ export default function SpaceEditor({
   for (const s of nested) {
     if (s.id) spaceZoomLevels[s.id] = figuresById[s.id]?.zoomLevel
   }
-  const placementHere = (cameraId: string) => here.find((p) => p.cameraId === cameraId)
-  // The node that carries a placement is a replica of the camera -- always, reference or picture:
-  // the canonical node stands under its server and is never drawn on a canvas.
-  const nodeForPlacement = (p: CameraPlacementDto) =>
-    figureAtPlacement(mapData.figures, p) ?? mapData.markers.find((m) => m.cameraId === p.cameraId)
-  const referenceOf = (cameraId: string) => placements.find((p) => p.cameraId === cameraId && p.isReference)
+  const placementHere = (deviceId: string) => here.find((p) => p.deviceId === deviceId)
+  // The node that carries a placement is its replica — never the canonical node, which stands
+  // under its container and is not drawn on a canvas.
+  const nodeForPlacement = (p: DevicePlacementDto) =>
+    markersById[p.nodeId] ?? mapData.markers.find((m) => m.id === p.nodeId)
+  const referenceOf = (deviceId: string) =>
+    placements.find((p) => p.deviceId === deviceId && p.isReference)
   const spaceById = (id: string | undefined) => spaces.find((s) => s.id === id)
   // The camera behind the selection: a picture clicked on the canvas names it, a row picked in the
   // tree names its node. Only the node a placement draws is that placement — another picture of the
@@ -259,19 +270,27 @@ export default function SpaceEditor({
     ? selection.id
     : selection?.kind === 'node'
       ? (() => {
-          const cameraId = markersById[selection.id]?.cameraId
-          if (!cameraId) return undefined
-          const placement = placementHere(cameraId)
-          return placement && nodeForPlacement(placement)?.id === selection.id ? cameraId : undefined
+          const deviceId = markersById[selection.id]?.deviceId
+          if (!deviceId) return undefined
+          const placement = placementHere(deviceId)
+          return placement?.kind === 'camera' && placement.nodeId === selection.id
+            ? deviceId
+            : undefined
         })()
       : undefined
   const selectedPlacement = selectedCameraId ? placementHere(selectedCameraId) : undefined
+  // Another kind's picture: its replica is selected by node, and the panel says what it is and
+  // takes it off the canvas.
+  const selectedDevicePlacement = selection?.kind === 'node'
+    ? here.find((p) => p.nodeId === selection.id && p.kind !== 'camera')
+    : undefined
   const selectedLandmark = selection?.kind === 'landmark' ? landmarks.find((m) => m.id === selection.id) : undefined
   const selectedNested = selection?.kind === 'footprint' ? nested.find((s) => s.id === selection.id) : undefined
   // The node the selection stands for, whichever panel shows it: the one to move and to put a
   // new object under.
   const selectionNodeId = selectedNodeId
-    ?? (selectedPlacement ? nodeForPlacement(selectedPlacement)?.id : undefined)
+    ?? selectedPlacement?.nodeId
+    ?? selectedDevicePlacement?.nodeId
     ?? selectedLandmark?.id
     ?? selectedNested?.id
     ?? undefined
@@ -288,7 +307,8 @@ export default function SpaceEditor({
   // "Show on map" names a place on this canvas: a node drawn nowhere here — a container, a camera
   // part — has none to name, and a node inside the open diagram is already where it is.
   const selectionDrawn = !!selectedFigure
-    || (!!selectedNode?.cameraId && here.some((placement) => placement.cameraId === selectedNode.cameraId))
+    || (!!selectedNode?.deviceId
+        && here.some((placement) => placement.deviceId === selectedNode.deviceId))
 
   // What the side tabs act on, named once above them: without it "Select", "Object" and "Rights"
   // leave the reader to work out which object they are about.
@@ -345,21 +365,31 @@ export default function SpaceEditor({
       })).unwrap()
     })
 
-  const savePlacement = (p: CameraPlacementDto) =>
-    run(async () => {
+  const savePlacement = async (p: DevicePlacementDto): Promise<DevicePlacementDto | undefined> => {
+    setError(null)
+    try {
       // A placement this canvas did not have before is a new node here; one written while a
       // container is selected goes inside it.
-      const isNew = !here.some((stored) => stored.cameraId === p.cameraId)
-      await dispatch(upsertPlacement(p)).unwrap()
-      if (isNew && containerId) {
+      const isNew = !here.some((stored) => stored.deviceId === p.deviceId)
+      const placements = await dispatch(upsertPlacement(p)).unwrap()
+      if (isNew && containerId && p.kind === 'camera') {
         await dispatch(movePlacedCamera({
-          cameraId: p.cameraId,
+          deviceId: p.deviceId,
           canvasId: spaceId,
           containerId,
         })).unwrap()
       }
       setDraft(null)
-    })
+      // Another kind is drawn from its figure, so the canvas is re-read; a camera is drawn from
+      // the placement itself, but the read also names the replica the caller selects next.
+      await dispatch(loadCanvas(spaceId)).unwrap()
+      return placements.find(
+        (stored) => stored.deviceId === p.deviceId && stored.spaceId === spaceId)
+    } catch (e) {
+      setError(errorText(e))
+      return undefined
+    }
+  }
 
   const saveFootprint = (of: SpaceDto, footprint: GeoPointDto[]) =>
     run(async () => {
@@ -538,21 +568,54 @@ export default function SpaceEditor({
       setDraftPoints((previous) => (previous ? [...previous, at] : [at]))
       return
     }
-    if (pendingPart && spaceId) {
-      // A part has no placement row of its own: the replica is an ordinary picture of the part's
-      // node, and its colour says which kind of contact it is. Its name is the part's and its own
-      // number — `relay4 rep1` — and the server picks the number, so the client sends none.
-      const part = pendingPart
-      setPendingPart(null)
+    if (pendingNode && spaceId) {
+      const node = pendingNode
+      setPendingNode(null)
+      if (!node.deviceId) {
+        // A part has no placement row of its own: the replica is an ordinary picture of the part's
+        // node, and its colour says which kind of contact it is. Its name is the part's and its own
+        // number — `relay4 rep1` — and the server picks the number, so the client sends none.
+        void run(async () => {
+          const marker = await dispatch(createReplicaAt({
+            ownerId: node.nodeId,
+            parentId: spaceId,
+            lat: at.lat,
+            lon: at.lon,
+            visual: { color: node.kind === 'relay' ? '#ffb300' : '#26a69a' },
+          })).unwrap()
+          setSelection({ kind: 'node', id: marker.id })
+        })
+        return
+      }
+
+      // A device drawn here for the first time is copied from where it really stands, so a camera's
+      // picture does not contradict its reference; another kind has no cone to copy.
+      const reference = referenceOf(node.deviceId)
+      const isCamera = node.kind === 'camera'
       void run(async () => {
-        const marker = await dispatch(createReplicaAt({
-          ownerId: part.id,
-          parentId: spaceId,
+        const saved = await savePlacement({
+          deviceId: node.deviceId!,
+          kind: node.kind,
+          nodeId: '',
+          deviceNodeId: '',
+          spaceId,
+          isReference: false,
           lat: at.lat,
           lon: at.lon,
-          visual: { color: part.kind === 'relay' ? '#ffb300' : '#26a69a' },
-        })).unwrap()
-        setSelection({ kind: 'node', id: marker.id })
+          ...(isCamera
+            ? reference?.kind === 'camera'
+              ? {
+                  heightM: reference.heightM, headingDeg: reference.headingDeg,
+                  hfovDeg: reference.hfovDeg, rangeM: reference.rangeM,
+                }
+              : DEFAULT_PLACEMENT
+            : {}),
+        })
+        if (saved) {
+          setSelection(isCamera
+            ? { kind: 'camera', id: node.deviceId! }
+            : { kind: 'node', id: saved.nodeId })
+        }
       })
       return
     }
@@ -565,23 +628,6 @@ export default function SpaceEditor({
         const placed = await placeDeviceDiagram(cameraId, { lat: at.lat, lon: at.lon })
         if (!placed) throw new Error(t('diagramEditor.noDeviceDiagram'))
       })
-      return
-    }
-    if (pendingCameraId) {
-      // A camera drawn here for the first time looks the way it does where it really stands: the
-      // picture should not contradict the original.
-      const reference = referenceOf(pendingCameraId)
-      const cameraId = pendingCameraId
-      setPendingCameraId(null)
-      void savePlacement({
-        ...DEFAULT_PLACEMENT,
-        ...(reference ? { heightM: reference.heightM, headingDeg: reference.headingDeg, hfovDeg: reference.hfovDeg, rangeM: reference.rangeM } : {}),
-        cameraId,
-        spaceId,
-        isReference: false,
-        lat: at.lat,
-        lon: at.lon,
-      }).then(() => setSelection({ kind: 'camera', id: cameraId }))
       return
     }
     if (mode === 'landmark' && spaceId) {
@@ -659,12 +705,12 @@ export default function SpaceEditor({
 
   const hint = pendingNewDiagram
     ? t('diagramEditor.placeNewDiagramHint')
-    : pendingPart
-    ? t('maps.placePartHint', { name: pendingPart.name })
+    : pendingNode
+    ? (pendingNode.deviceId
+        ? t('maps.placeHint', { name: pendingNode.name })
+        : t('maps.placePartHint', { name: pendingNode.name }))
     : pendingDiagramId
     ? t('diagramEditor.placeDiagramHint', { name: camerasById[pendingDiagramId]?.name || pendingDiagramId })
-    : pendingCameraId
-    ? t('maps.placeHint', { name: camerasById[pendingCameraId]?.name || pendingCameraId })
     : mode === 'landmark' ? t('maps.landmarkModeHint')
     : mode === 'plan' ? t('maps.planModeHint')
     : mode === 'text' ? t('maps.editor.textHint')
@@ -685,7 +731,7 @@ export default function SpaceEditor({
   const initialApplied = useRef(false)
   useEffect(() => {
     if (initialApplied.current || !initialCameraId) return
-    const placement = here.find((p) => p.cameraId === initialCameraId)
+    const placement = here.find((p) => p.deviceId === initialCameraId)
     if (!placement) return
     initialApplied.current = true
     select('camera', initialCameraId, placement)
@@ -722,36 +768,66 @@ export default function SpaceEditor({
   }, [initialFootprintId])
 
   const selectionPanel = selectedPlacement ? (() => {
-    const reference = referenceOf(selectedPlacement.cameraId)
+    const reference = referenceOf(selectedPlacement.deviceId)
     const referenceSpace = reference && reference.spaceId !== spaceId ? spaceById(reference.spaceId) ?? null : null
     return (
       <CameraPlacementPanel
-        key={selectedPlacement.cameraId}
-        camera={camerasById[selectedPlacement.cameraId]}
+        key={selectedPlacement.deviceId}
+        camera={camerasById[selectedPlacement.deviceId]}
         placement={selectedPlacement}
-        nodeId={nodeForPlacement(selectedPlacement)?.id}
+        nodeId={selectedPlacement.nodeId}
         node={nodeForPlacement(selectedPlacement)}
         // A plan is looked at at one scale: the layer is a map's way of hiding what is far away.
         showLayer={space.kind === 'map'}
         referenceSpace={referenceSpace}
         onDeviceDiagram={() => void run(async () => {
-          if (!await openDeviceDiagram(selectedPlacement.cameraId)) {
+          if (!await openDeviceDiagram(selectedPlacement.deviceId)) {
             throw new Error(t('diagramEditor.noDeviceDiagram'))
           }
         })}
         onChange={(p) => void savePlacement(p)}
         onRemove={() => void run(async () => {
-          const cameraName = camerasById[selectedPlacement.cameraId]?.name || selectedPlacement.cameraId
+          const cameraName = camerasById[selectedPlacement.deviceId]?.name || selectedPlacement.deviceId
           if (!await confirm({
             title: t('maps.confirmRemovePlacement', { camera: cameraName, space: space.name }),
             message: t('maps.confirmRemovePlacementMessage'),
             confirmLabel: t('common.remove'),
           })) return
-          await dispatch(removePlacement({ cameraId: selectedPlacement.cameraId, spaceId })).unwrap()
+          await dispatch(removePlacement({ deviceId: selectedPlacement.deviceId, spaceId })).unwrap()
           setSelection(null)
         })}
-        onCalibrate={() => setCalibrating(selectedPlacement.cameraId)}
+        onCalibrate={() => setCalibrating(selectedPlacement.deviceId)}
         onGoToReference={() => referenceSpace?.id && onOpenSpace(referenceSpace.id)}
+        onClose={() => setSelection(null)}
+      />
+    )
+  })() : selectedDevicePlacement ? (() => {
+    const descriptor = kinds.find((kind) => kind.kind === selectedDevicePlacement.kind)
+    return (
+      <DevicePlacementPanel
+        key={selectedDevicePlacement.nodeId}
+        placement={selectedDevicePlacement}
+        name={selectedNode?.name || selectedDevicePlacement.deviceId}
+        kindLabel={descriptor
+          ? translateKey(t, descriptor.titleKey, descriptor.kind)
+          : selectedDevicePlacement.kind}
+        nodeId={selectedDevicePlacement.nodeId}
+        showLayer={space.kind === 'map'}
+        onRemove={() => void run(async () => {
+          if (!await confirm({
+            title: t('maps.confirmRemovePlacement', {
+              camera: selectedNode?.name || selectedDevicePlacement.deviceId,
+              space: space.name,
+            }),
+            message: t('maps.confirmRemovePlacementMessage'),
+            confirmLabel: t('common.remove'),
+          })) return
+          await dispatch(removePlacement({
+            deviceId: selectedDevicePlacement.deviceId,
+            spaceId,
+          })).unwrap()
+          setSelection(null)
+        })}
         onClose={() => setSelection(null)}
       />
     )
@@ -938,9 +1014,8 @@ export default function SpaceEditor({
                     return
                   }
                   setMode(v)
-                  setPendingCameraId(null)
+                  setPendingNode(null)
                   setPendingDiagramId(null)
-                  setPendingPart(null)
                   setPendingPicture(null)
                   setPendingNewDiagram(false)
                   setDraftPoints(null)
@@ -980,9 +1055,8 @@ export default function SpaceEditor({
                 .then((image) => {
                   setPendingPicture({ ...image, name: file.name })
                   setMode('picture')
-                  setPendingCameraId(null)
+                  setPendingNode(null)
                   setPendingDiagramId(null)
-                  setPendingPart(null)
                   setPendingNewDiagram(false)
                   setDraftPoints(null)
                 })
@@ -1006,12 +1080,11 @@ export default function SpaceEditor({
               {hint}
             </Typography>
           )}
-          {(pendingCameraId || pendingDiagramId || pendingPart || pendingPicture || pendingNewDiagram
+          {(pendingNode || pendingDiagramId || pendingPicture || pendingNewDiagram
             || mode === 'text' || mode === 'picture') && (
             <Button size="small" onClick={() => {
-              setPendingCameraId(null)
+              setPendingNode(null)
               setPendingDiagramId(null)
-              setPendingPart(null)
               setPendingPicture(null)
               setPendingNewDiagram(false)
               if (mode === 'text' || mode === 'picture') setMode('select')
@@ -1092,10 +1165,11 @@ export default function SpaceEditor({
                 // A camera placed here is drawn by its marker, not by the shape the node carries. A
                 // diagram that is a replica of a camera is not that picture: it is a node of its own
                 // on this canvas, and hiding it hid the whole readings panel. So only the replica
-                // standing exactly on a placement is skipped.
+                // standing exactly on a placement is skipped. Another kind's picture is an ordinary
+                // figure and stays with the figures layer.
                 skipIds={new Set(here
-                  .map((placement) => figureAtPlacement(mapData.figures, placement)?.id)
-                  .filter((id): id is string => !!id))}
+                  .filter((placement) => placement.kind === 'camera')
+                  .map((placement) => placement.nodeId))}
                 editable={mode === 'select'}
                 interactive={!picking}
                 onGeometryChange={handleGeometryChange}
@@ -1116,16 +1190,16 @@ export default function SpaceEditor({
                   onChange={(f, commit) => (commit ? commitFootprint(selectedNested, f) : setDraftFootprint(f))}
                 />
               )}
-              {here.map((stored) => {
-                const p = draft?.cameraId === stored.cameraId ? draft : stored
-                const camera = camerasById[p.cameraId]
+              {here.filter((placement) => placement.kind === 'camera').map((stored) => {
+                const p = draft?.deviceId === stored.deviceId ? draft : stored
+                const camera = camerasById[p.deviceId]
                 // The node behind the placement carries the camera's scale layer.
                 const node = nodeForPlacement(p)
                 return (
                   <CameraMarker
-                    key={p.cameraId}
+                    key={p.deviceId}
                     placement={p}
-                    label={camera?.name || p.cameraId}
+                    label={camera?.name || p.deviceId}
                     color={STATUS_COLOR[cameraMapStatus(camera)]}
                     // The picture is the placement node's own: the map turns it by the heading, as it
                     // turns its dot.
@@ -1133,8 +1207,8 @@ export default function SpaceEditor({
                     // A marker is the picture the placement draws: the one node, not every picture
                     // of that camera.
                     selected={selection?.kind === 'camera'
-                      ? selection.id === p.cameraId
-                      : nodeForPlacement(p)?.id === selectedNodeId}
+                      ? selection.id === p.deviceId
+                      : p.nodeId === selectedNodeId}
                     // The device's diagram is a link beside the picked camera, not a node of its own:
                     // clicking it opens the diagram, and the plan stays one point per camera.
                     diagramLink={deviceDiagram && node?.id === selectedNodeId
@@ -1148,10 +1222,7 @@ export default function SpaceEditor({
                     interactive={!picking}
                     levels={levels}
                     zoomLevel={node ? figuresById[node.id]?.zoomLevel : undefined}
-                    onSelect={() => {
-                      const node = nodeForPlacement(p)
-                      setSelection(node ? { kind: 'node', id: node.id } : { kind: 'camera', id: p.cameraId })
-                    }}
+                    onSelect={() => setSelection({ kind: 'camera', id: p.deviceId })}
                     onChange={(next, commit) => (commit ? void savePlacement(next) : setDraft(next))}
                   />
                 )
@@ -1166,7 +1237,7 @@ export default function SpaceEditor({
                   // A landmark is picked while selecting and while placing one; the drawing tools,
                   // a camera waiting for its spot and a part about to be dropped take the click
                   // instead.
-                  interactive={!pendingCameraId && !pendingPart && !pendingDiagramId
+                  interactive={!pendingNode && !pendingDiagramId
                     && (mode === 'select' || mode === 'landmark')}
                   editable={mode === 'select'}
                   levels={levels}

@@ -1738,7 +1738,8 @@
         "vehicle": "vehículo",
         "animal": "animal"
       }
-    }
+    },
+    "devicePlacementHint": "Una imagen del dispositivo: arrástrela para moverla; sus propiedades están en la pestaña Objeto."
   },
   "ptzGeo": {
     "open": "Calibrar con puntos de referencia…",

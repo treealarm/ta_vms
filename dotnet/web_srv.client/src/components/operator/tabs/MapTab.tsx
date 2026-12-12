@@ -7,7 +7,7 @@ import PersonPinCircleIcon from '@mui/icons-material/PersonPinCircle'
 import TimelineIcon from '@mui/icons-material/Timeline'
 import { Polyline } from 'react-leaflet'
 import { useTranslation } from 'react-i18next'
-import type { CameraPlacementDto, GeoPointDto, PtzGeoAimResultDto } from '../../../dto/dtos'
+import type { DevicePlacementDto, GeoPointDto, PtzGeoAimResultDto } from '../../../dto/dtos'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { loadCameras } from '../../../store/liveSlice'
 import { errorText, loadPlacements, loadSpaces } from '../../../store/spatialSlice'
@@ -107,8 +107,8 @@ export default function MapTab() {
 
     const cameraId = marker.cameraId
     if (cameraId) {
-      const placement = placements.find((p) => p.cameraId === cameraId && p.isReference)
-        ?? placements.find((p) => p.cameraId === cameraId && p.spaceId === space?.id)
+      const placement = placements.find((p) => p.deviceId === cameraId && p.isReference)
+        ?? placements.find((p) => p.deviceId === cameraId && p.spaceId === space?.id)
       if (placement && placement.spaceId !== space?.id) mapView.openSpace(placement.spaceId)
       if (placement) mapView.focusOn({ lat: placement.lat, lon: placement.lon })
       return
@@ -123,9 +123,9 @@ export default function MapTab() {
   }, [marker?.id, marker?.nodeKind, marker?.cameraId, space?.id])
 
   const here = placements
-    .filter((p) => p.spaceId === space?.id && camerasById[p.cameraId])
-    .sort((a, b) => (camerasById[a.cameraId].name || a.cameraId)
-      .localeCompare(camerasById[b.cameraId].name || b.cameraId))
+    .filter((p) => p.spaceId === space?.id && camerasById[p.deviceId])
+    .sort((a, b) => (camerasById[a.deviceId].name || a.deviceId)
+      .localeCompare(camerasById[b.deviceId].name || b.deviceId))
 
   const nested = useMemo(() => {
     const onCanvas = new Set(spaceData.markers.filter((m) => m.nodeKind === 'space').map((m) => m.id))
@@ -148,11 +148,11 @@ export default function MapTab() {
     return bySpace
   }, [spaces, figureById])
 
-  const nodeForPlacement = (p: { cameraId: string }) =>
-    figureAtPlacement(spaceData.figures, p as CameraPlacementDto)
-      ?? spaceData.markers.find((m) => m.cameraId === p.cameraId)
+  const nodeForPlacement = (p: DevicePlacementDto) =>
+    spaceData.markers.find((m) => m.id === p.nodeId)
+      ?? spaceData.figures.find((f) => f.id === p.nodeId)
 
-  const placementColor = (p: { cameraId: string; isReference: boolean }) => {
+  const placementColor = (p: DevicePlacementDto) => {
     const node = nodeForPlacement(p)
     if (!node) return DEFAULT_NODE_COLOR
     return nodeStyle(
@@ -311,17 +311,17 @@ export default function MapTab() {
               }}
             />
             {here.map((p) => {
-              const camera = camerasById[p.cameraId]
+              const camera = camerasById[p.deviceId]
               const node = nodeForPlacement(p)
               return (
                 <CameraMarker
-                  key={p.cameraId}
+                  key={p.deviceId}
                   placement={p}
-                  label={camera?.name || p.cameraId}
+                  label={camera?.name || p.deviceId}
                   color={placementColor(p)}
-                  selected={p.cameraId === selectedCameraId}
-                  dimmed={!!selectedCameraId && p.cameraId !== selectedCameraId}
-                  alarm={byCamera.get(p.cameraId) ?? null}
+                  selected={p.deviceId === selectedCameraId}
+                  dimmed={!!selectedCameraId && p.deviceId !== selectedCameraId}
+                  alarm={byCamera.get(p.deviceId) ?? null}
                   levels={levels}
                   visual={node ? figureById.get(node.id)?.visual : undefined}
                   zoomLevel={node ? figureById.get(node.id)?.zoomLevel : undefined}
@@ -335,7 +335,7 @@ export default function MapTab() {
                         },
                       }
                     : undefined}
-                  onSelect={() => void selectCamera(p.cameraId)}
+                  onSelect={() => void selectCamera(p.deviceId)}
                 />
               )
             })}

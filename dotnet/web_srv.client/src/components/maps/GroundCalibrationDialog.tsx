@@ -41,7 +41,7 @@ const fmtM = (v: number | null | undefined) => (v === null || v === undefined ? 
 export default function GroundCalibrationDialog({ cameraId, space, landmarks, onClose }: Props) {
   const { t } = useTranslation()
   const camera = useAppSelector((s) => s.live.cameraStatesById[cameraId])
-  const placement = useAppSelector((s) => s.spatial.placements.find((p) => p.cameraId === cameraId && p.isReference))
+  const placement = useAppSelector((s) => s.spatial.placements.find((p) => p.deviceId === cameraId && p.isReference))
   const [calibration, setCalibration] = useState<GroundCalibrationDto | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   // A mark being dragged, shown where it is until it is let go and saved.

@@ -1738,7 +1738,8 @@
         "vehicle": "vehicle",
         "animal": "animal"
       }
-    }
+    },
+    "devicePlacementHint": "A picture of the device: drag it to move, its properties are on the Object tab."
   },
   "ptzGeo": {
     "open": "Calibrate by landmarks…",
