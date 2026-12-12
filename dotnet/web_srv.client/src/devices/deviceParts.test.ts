@@ -45,8 +45,9 @@ describe('loadAllControlObjects', () => {
       return page(names(1, 1), stuck)
     })
 
-    // The first answer has no cursor to compare with, so it is read; the second repeats it and ends.
+    // The first answer has no cursor to compare with, so it is read; the second repeats it, and
+    // its page is dropped instead of adding the same row again.
     expect(asked).toHaveLength(2)
-    expect(rows).toHaveLength(2)
+    expect(rows).toHaveLength(1)
   })
 })

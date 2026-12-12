@@ -16,13 +16,16 @@ export async function loadAllControlObjects(
   let after: ControlObjectCursorDto | null = null
   for (;;) {
     const page = await fetchPage(after)
-    rows.push(...(page.objects ?? []))
-    if (!page.hasMore || !page.next) return rows
+    // A cursor that returns the position it was sent cannot be trusted to have advanced: the page
+    // it answered with may be the one already read. Drop it and end, rather than repeat rows.
     if (after
+        && page.next
         && page.next.afterName === after.afterName
         && page.next.afterId === after.afterId) {
       return rows
     }
+    rows.push(...(page.objects ?? []))
+    if (!page.hasMore || !page.next) return rows
     after = page.next
   }
 }

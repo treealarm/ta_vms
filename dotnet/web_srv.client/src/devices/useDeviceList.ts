@@ -25,6 +25,10 @@ export type DeviceListState = {
  * the cursor is cleared at once so a page still in flight cannot ask for the next page of a
  * search nobody is looking at any more.
  *
+ * The "one more page at a time" guard is per generation, not global: a next-page request left over
+ * from the previous filter must not stop the new search from filling its own second page while the
+ * stale request finishes. The stale answer is then dropped by the generation check.
+ *
  * The caller must pass a memoised query: its identity is what says "the filters changed".
  */
 export function useDeviceList(query: DeviceListQuery): DeviceListState {
@@ -34,7 +38,7 @@ export function useDeviceList(query: DeviceListQuery): DeviceListState {
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const generation = useRef(0)
-  const loadingMoreRef = useRef(false)
+  const inFlightGeneration = useRef<number | null>(null)
 
   const reload = useCallback(async () => {
     const id = ++generation.current
@@ -58,9 +62,9 @@ export function useDeviceList(query: DeviceListQuery): DeviceListState {
   }, [reload])
 
   const loadMore = useCallback(async () => {
-    if (!nextToken || loadingMoreRef.current) return
+    if (!nextToken || inFlightGeneration.current === generation.current) return
     const id = generation.current
-    loadingMoreRef.current = true
+    inFlightGeneration.current = id
     setLoadingMore(true)
     try {
       const page = await listDevices({ ...query, pageToken: nextToken })
@@ -70,8 +74,12 @@ export function useDeviceList(query: DeviceListQuery): DeviceListState {
     } catch (e) {
       if (generation.current === id) setError(errorText(e))
     } finally {
-      loadingMoreRef.current = false
-      setLoadingMore(false)
+      // Only the request that owns the slot clears it: a stale answer from the previous filter
+      // must not hide the spinner of the page the current search is already loading.
+      if (inFlightGeneration.current === id) {
+        inFlightGeneration.current = null
+        setLoadingMore(false)
+      }
     }
   }, [nextToken, query])
 
