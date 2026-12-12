@@ -604,7 +604,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
   `docs/maps-and-plans.md`, `docs/future_plans/legacy/11-devices.md`; сверка терминов и ссылок;
   `grep` на `camera_placement`, `GetCamera`, `server-config-changed` в местах, где уже должно быть
   общее; `BACNET_PANELS_FILE` и `init_files/bacnet` отсутствуют.
-- [ ] **9. Финализация.** Полный прогон тестов, стендов и Playwright; чекбоксы этого плана и
+- [x] **9. Финализация.** Полный прогон тестов, стендов и Playwright; чекбоксы этого плана и
   раздела D6; удалить одноразовый сгенерированный адаптер; проверить, что `docker compose` и
   `docs/README` не противоречат друг другу.
 
@@ -664,7 +664,23 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
    `BACNET_PANELS_FILE` и `init_files/bacnet`.
 6. **CI.** Прогон `.github/workflows/tests.yml` с шагом шаблона (после пуша — по просьбе).
 
-## Критерии готовности
+**Выполнено 2026-12-12.** Шаблон собран и проверен: `check-template.sh` (12 тестов) и
+`--docker` (образ `acme-integration-smoke`, затем удалён); сгенерированный `Acme.Integration`
+поднят с sidecar, зарегистрировался, устройство создано и прошло путь `SAMPLE_OK` →
+`SAMPLE_ALARM`, команда `set_value` дошла, строка видна в `Admin → Devices`. После этого
+`FakeCfgService` получил очередь ошибок `ListDevices`, а в шаблоне появились тесты дедупликации,
+выключенного устройства, `Generation`/`ConfigRevision` и недоступного VmsCfg.
+
+Стенд панели: `provision`, `cold`, `enable`, `reconfigure` и `all` зелёные на compose-стеке
+(`bacnetsim`, `VmsBacnet`); `cold` останавливает и поднимает пару `vmsbacnet`+`vmsbacnet-dapr`,
+готовность ждёт по `ListIntegrations` и `Health`, а `reconfigure` проверяет 409 на старую
+`configRevision` и сохраняет открытую тревогу. `devicebench` завершился 0 и прошёл палитру и
+размещение синтетического вида, включая отсутствие камерной геометрии и каскад. GUI: обычный
+`check_gui.cjs` — 38/38, строгий `REQUIRE_FIRE_PANEL=1` — 38/38; без панели строгий прогон падает
+на панельной проверке (34/35, exit 1), что и требуется. Ad-hoc `Admin → Devices` создал,
+отредактировал, отключил и удалил `test_sensor` через универсальную форму.
+
+
 
 - Smoke шаблона проходит в CI: генерация, `dotnet test`, `docker build`, очистка образа и проекта;
   плейсхолдеров в результате нет.
