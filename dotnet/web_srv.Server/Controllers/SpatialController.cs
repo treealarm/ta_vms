@@ -9,7 +9,7 @@ using web_srv.Types.Dto;
 
 namespace web_srv;
 
-/// <summary>Spaces and their landmarks: the worlds cameras are placed in.</summary>
+/// <summary>Spaces and their landmarks: the worlds devices are placed in.</summary>
 /// <remarks>
 /// Reading the spaces is open to every signed-in user, because the operator's map is drawn on them;
 /// a space is not a camera and shows no video. Landmarks exist only to calibrate cameras, so they
@@ -26,7 +26,7 @@ public class SpatialController(MapService.MapServiceClient _map) : ControllerBas
 
   [HttpGet("spaces")]
   [Authorize(Policy = AuthPolicies.Authenticated)]
-  [NoRights("Spaces are the map itself, not a camera; placements are filtered on their own endpoint")]
+  [NoRights("Spaces are the map itself, not a device; placements are filtered on their own endpoint")]
   public async Task<ActionResult<IReadOnlyList<SpaceDto>>> ListSpaces(CancellationToken ct)
   {
     var response = await _map.ListSpacesAsync(new Google.Protobuf.WellKnownTypes.Empty(), Options(ct));

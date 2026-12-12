@@ -426,6 +426,29 @@ Ad-hoc (не коммитится): `Admin → Devices` — создать `test
   калибровка), случайное (общий путь всё ещё называет камеру), future_plans. Случайное чинится в
   D6; найденное, но не следующее — в `40`/`41` или `39`.
 
+## Ревью «камера vs устройство»
+
+Пройдены места, где камерная специализация ещё видна. Случайных камерных ветвей в общем пути
+(`DeviceNodeService`, `GenericDeviceTranslator`, `DeviceRegistryStorage`, `DevicesController`,
+`GenericDeviceForm`) не найдено: камера отличается типом конфигурации и своим рабочим местом, а не
+копией общего механизма.
+
+| Место | Что делает | Классификация | Действие |
+|---|---|---|---|
+| `VmsCfg.CameraLifecycleHandler`, `CameraSetup` в `oneof`, камерные контроллеры | типизированная конфигурация и побочные эффекты камеры | намеренно: core-owned вид | нет |
+| `VmsMap.ICameraCatalog` в `CameraNodeService`, `CameraPresence*`, `CameraGeoFollower`, `DeviceDiagramService`, `RetentionEventSubscriber`, `AnalyticsEventSubscriber`, `DemoSeeder`, калибровочная часть `SpatialDb` | камерные имена частей, presence, наведение, диаграммы, видео-тревоги, демо-мир, калибровка | намеренно: видео/PTZ/ONVIF-домен | нет |
+| `DeviceResyncService.LegacyCameraPassAsync` / `LegacyArmingImporter` | импорт режима охраны из legacy-колонок VmsCfg | переходное, только для старых установок | `future_plans/23` |
+| `DeviceResyncService` добавляет `camera` в набор видов каталога | страховка, если встроенный манифест камеры не вернулся | намеренно до регистрации `VmsOnvif` | `future_plans/40` |
+| `DeviceSnapshotGate` принимает камерный снимок без `generation`/`config_revision` | старый wire shape камерного пути | намеренно до контракта `VmsOnvif` | `future_plans/40` |
+| `web_srv.CameraManager`, `CameraDeviceDetail`, камерные страницы | рабочее место камеры, потоки и discovery | намеренно | нет |
+| `SpatialController` — комментарии «worlds cameras are placed in» | формулировка до D5 | случайное, только текст | исправлено в D6 |
+| `docs/maps-and-plans.md` (`GetCamera`), `docs/maps/states-and-alarms.md` (камерный первый раздел) | документация до D5 | случайное | шаг 8 |
+| `VmsOnvif` не реализует `DeviceIntegration` | камера ещё на камерном пути | отложено | `future_plans/40` |
+
+`DeviceDiagramService` остаётся камерным по источнику модели (`device_infos` наполняет камера);
+обобщение — `future_plans/39`. `children_placeable` и размещение частей не-камерных видов уже
+записаны там же.
+
 ## Контракты
 
 ### `template.json` (эскиз)
@@ -574,7 +597,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
   строгий режим `REQUIRE_FIRE_PANEL=1`; ad-hoc сценарий `Admin → Devices` в `/tmp`;
   `tests/demo/gui/README.md` — как прогнать оба режима. Проверка: обычный smoke зелёный с панелью
   и без; строгий прогон с панелью зелёный, без панели — падает; ad-hoc сценарий зелёный.
-- [ ] **7. Ревью «камера vs устройство».** Пройти по списку мест из раздела выше; таблица
+- [x] **7. Ревью «камера vs устройство».** Пройти по списку мест из раздела выше; таблица
   «намеренно / случайное / future_plans» в этом файле; мелкие исправления случайных швов; новые
   пункты в `40`/`41`/`39`, если нашлись. Тесты затронутых проектов зелёные.
 - [ ] **8. Документы.** `docs/maps/devices.md`, `docs/maps/states-and-alarms.md`,
