@@ -159,8 +159,22 @@ The demo's own elements, driven as an operator would:
   tab): the closed sensor adds an alarm row the Alarms tab lists;
 - a part picked from the palette (`Admin → Maps → Devices`) arms the click, and the click on empty
   map places a replica the server names;
+- a **fire panel** picked from the palette, when one is provisioned: the click places it, the
+  placement row names the right device and space, and the row is removed again;
 - the camera's rear panel reached from the map: one element per bound part, all five of them;
 - the demo put back at the end: relay off, camera off guard.
+
+Two modes:
+
+```sh
+node check_gui.cjs                     # ordinary smoke: no panel needed
+REQUIRE_FIRE_PANEL=1 node check_gui.cjs  # D6 acceptance: the panel is mandatory
+```
+
+The ordinary smoke reports the panel section as skipped when the registry has no `fire_panel`; the
+strict run fails instead. Only the strict run proves the D6 GUI criterion. Provision the panel
+first with `python3 tests/fire-panel/fire_panel_bench.py provision` (the bench leaves `FirePanel-1`
+in the registry), and keep the demo world installed.
 
 Deep links are the way in: `/operator/map?node=<id>` opens the object on its Overview tab, and the
 journal uses the same one. Read the ids at runtime (`demoNodes`), never from a constant — a space's

@@ -570,7 +570,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
   `RemoveDevicePlacement`/`RemoveSpace`; проверки записи, устройства/пространства, `device_node_id`,
   отсутствия камерной геометрии и каскада; `tests/device-integration/README.md`. Проверка:
   `docker compose --profile app --profile test up -d`, `docker compose wait devicebench` → 0.
-- [ ] **6. Playwright: панель из палитры.** Условная секция в `tests/demo/gui/check_gui.cjs` и
+- [x] **6. Playwright: панель из палитры.** Условная секция в `tests/demo/gui/check_gui.cjs` и
   строгий режим `REQUIRE_FIRE_PANEL=1`; ad-hoc сценарий `Admin → Devices` в `/tmp`;
   `tests/demo/gui/README.md` — как прогнать оба режима. Проверка: обычный smoke зелёный с панелью
   и без; строгий прогон с панелью зелёный, без панели — падает; ad-hoc сценарий зелёный.
