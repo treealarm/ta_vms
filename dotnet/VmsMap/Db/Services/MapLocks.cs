@@ -6,7 +6,7 @@ namespace VmsMap.Db
 {
   /// <summary>
   /// The map's transitive locks in the one order they may be taken:
-  /// <c>device-node → camera-state → camera-placement → alarm → device-diagram → hierarchy</c>.
+  /// <c>device-node → camera-state → device-placement → alarm → device-diagram → hierarchy</c>.
   ///
   /// The device-node lock serialises one device's snapshots and events: the cursor a message is
   /// compared against and the rows it writes are one value. It comes first because a device's rows
@@ -71,18 +71,18 @@ namespace VmsMap.Db
       AcquireAsync(db, Hierarchy, ct);
 
     /// <summary>
-    /// Serialises one camera's placements. Two requests for the same canvas both find no picture
+    /// Serialises one device's placements. Two requests for the same canvas both find no picture
     /// and each would create one; the canvas is derived (geo_objects.canvas_id), so the schema
-    /// cannot say "one picture per camera per canvas" and the write is serialised per camera.
+    /// cannot say "one picture per device per canvas" and the write is serialised per device.
     /// </summary>
-    public static async Task AcquireCameraPlacementAsync(
-      VmsMapDbContext db, string cameraId, CancellationToken ct = default)
+    public static async Task AcquireDevicePlacementAsync(
+      VmsMapDbContext db, string deviceId, CancellationToken ct = default)
     {
       if (!db.Database.IsRelational())
         return;
       RequireTransaction(db);
 
-      var name = $"ta_map_camera_placement:{cameraId}";
+      var name = $"ta_map_device_placement:{deviceId}";
       await db.Database.ExecuteSqlInterpolatedAsync(
         $"SELECT pg_advisory_xact_lock(hashtext({name}));", ct);
     }

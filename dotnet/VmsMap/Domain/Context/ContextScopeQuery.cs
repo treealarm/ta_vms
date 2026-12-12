@@ -77,8 +77,8 @@ namespace VmsMap.Domain.Context
           UNION
           SELECT dn.object_id
             FROM device_node dn
-            JOIN camera_placement p
-              ON p.camera_id = dn.source_id
+            JOIN device_placement p
+              ON p.device_id = dn.source_id
              AND dn.source_kind = 'camera'
            WHERE @scope_devices
              AND p.is_reference
@@ -166,9 +166,9 @@ namespace VmsMap.Domain.Context
 
       if (includeDevices)
       {
-        var cameras = await _db.CameraPlacements.AsNoTracking()
+        var cameras = await _db.DevicePlacements.AsNoTracking()
           .Where(p => p.is_reference && area.Contains(p.object_id))
-          .Select(p => p.camera_id)
+          .Select(p => p.device_id)
           .Distinct()
           .ToListAsync(ct);
 

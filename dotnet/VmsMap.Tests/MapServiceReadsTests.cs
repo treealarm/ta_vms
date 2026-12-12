@@ -2072,9 +2072,9 @@ public class MapServiceReadsTests
       id = replica.ToString(), parent_id = space.ToString(),
       owner_id = cameraNode.ToString(), name = "camera on the plan",
     }]);
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
-      object_id = replica, camera_id = cameraId, is_reference = true,
+      object_id = replica, device_id = cameraId, is_reference = true,
     });
     await s.Db.SaveChangesAsync();
 

@@ -258,14 +258,25 @@ namespace VmsMap.Db
 
       var cameras = new HashSet<string>(StringComparer.Ordinal);
 
-      // The placement rows in the subtree belong to replicas of cameras, not to the cameras'
-      // canonical nodes -- those stand under their server, outside any space. A camera whose
-      // reference was here loses its position and stays in the tree; the rows go with their nodes.
-      var placements = await _db.CameraPlacements
+      // The placement rows in the subtree belong to replicas of devices, not to the devices'
+      // canonical nodes -- those stand under their container or at the root, outside any space. A
+      // device whose reference was here loses its position and stays in the tree; the rows go with
+      // their nodes. Only a camera's id feeds the arming reconciler and the notification: another
+      // kind's placement says nothing about a camera.
+      var placements = await _db.DevicePlacements
         .Where(p => allIds.Contains(p.object_id))
         .ToListAsync(ct);
-      cameras.UnionWith(placements.Select(p => p.camera_id));
-      _db.CameraPlacements.RemoveRange(placements);
+      _db.DevicePlacements.RemoveRange(placements);
+      var placedDeviceIds = placements.Select(p => p.device_id).Distinct().ToList();
+      if (placedDeviceIds.Count > 0)
+      {
+        cameras.UnionWith(await _db.DeviceNodes.AsNoTracking()
+          .Where(n => n.source_kind == DeviceObjectId.CameraSource
+                      && n.part_kind == DeviceObjectId.DevicePart
+                      && placedDeviceIds.Contains(n.source_id))
+          .Select(n => n.source_id)
+          .ToListAsync(ct));
+      }
 
       // Landmarks go with the subtree, and the observations made on them with the landmarks. The
       // cameras that made them lose a model, so they are named in the notification.
@@ -386,10 +397,21 @@ namespace VmsMap.Db
         .Select(g => g!.Value)
         .ToList();
 
-      var cameras = await _db.CameraPlacements.AsNoTracking()
+      var devices = await _db.DevicePlacements.AsNoTracking()
         .Where(p => guids.Contains(p.object_id))
-        .Select(p => p.camera_id)
+        .Select(p => p.device_id)
         .Distinct()
+        .ToListAsync(ct);
+      if (devices.Count == 0)
+        return new HashSet<string>(StringComparer.Ordinal);
+
+      // Only a camera's placement can be its reference for arming; a fire panel's row is a place
+      // on a plan, not a camera the reconciler knows.
+      var cameras = await _db.DeviceNodes.AsNoTracking()
+        .Where(n => n.source_kind == DeviceObjectId.CameraSource
+                    && n.part_kind == DeviceObjectId.DevicePart
+                    && devices.Contains(n.source_id))
+        .Select(n => n.source_id)
         .ToListAsync(ct);
       return cameras.ToHashSet(StringComparer.Ordinal);
     }
@@ -489,23 +511,26 @@ namespace VmsMap.Db
       return true;
     }
 
-    // ── Camera placements ─────────────────────────────────────────────────────
+    // ── Device placements ─────────────────────────────────────────────────────
 
     public async Task<List<CameraPlacement>> ListPlacementsAsync(CancellationToken ct)
     {
       // The space a placement is in is the canvas its point is drawn on, not the node's parent: a
-      // camera may hang under a container on that canvas. See CanvasResolver.
-      var rows = await (from p in _db.CameraPlacements.AsNoTracking()
+      // device may hang under a container on that canvas. See CanvasResolver.
+      var rows = await (from p in _db.DevicePlacements.AsNoTracking()
                         join g in _db.GeoObjects.AsNoTracking() on p.object_id equals g.id
+                        join geometry in _db.CameraGeometries.AsNoTracking()
+                          on p.object_id equals geometry.object_id into geometries
+                        from geometry in geometries.DefaultIfEmpty()
                         where g.canvas_id != null
-                        select new { p, spaceId = g.canvas_id!.Value }).ToListAsync(ct);
+                        select new { p, geometry, spaceId = g.canvas_id!.Value }).ToListAsync(ct);
       var points = await LoadPointsAsync(rows.Select(r => r.p.object_id).ToList(), ct);
 
       var result = new List<CameraPlacement>();
       foreach (var row in rows)
       {
         if (points.TryGetValue(row.p.object_id, out var point))
-          result.Add(ToPlacementProto(row.p, row.spaceId, point.Lat, point.Lon));
+          result.Add(ToPlacementProto(row.p, row.geometry, row.spaceId, point.Lat, point.Lon));
       }
       return result;
     }
@@ -525,19 +550,22 @@ namespace VmsMap.Db
       var spaceObject = await _db.Markers.AsNoTracking().FirstOrDefaultAsync(m => m.id == space.object_id, ct);
       if (spaceObject is null)
         return null;
+      var geometry = await _db.CameraGeometries.AsNoTracking()
+        .FirstOrDefaultAsync(g => g.object_id == placement.object_id, ct);
       var footprints = await LoadFootprintsAsync([space.object_id], ct);
       return (
-        ToPlacementProto(placement, space.object_id, point.Lat, point.Lon),
+        ToPlacementProto(placement, geometry, space.object_id, point.Lat, point.Lon),
         ToProto(space, spaceObject, null, footprints.GetValueOrDefault(space.object_id)));
     }
 
-    /// Stores one placement. A placement is always a replica of the camera's canonical node: the
-    /// canonical node stands under its server and never moves, and what is drawn on a map, a plan or
-    /// a diagram is a node of the camera's own there. A camera's first placement becomes its
-    /// reference; making a placement the reference takes the flag from whichever one had it, and
-    /// leaves that one as an ordinary picture, its drawing untouched. Clearing the flag leaves the
-    /// camera with no reference at all -- another placement is never promoted behind the
-    /// administrator's back, since that would quietly change where the camera is aimed from.
+    /// Stores one placement. A placement is always a replica of the device's canonical node: the
+    /// canonical node stands under its container (a camera's server) or at the root, and never
+    /// moves, and what is drawn on a map, a plan or a diagram is a node of the device's own there.
+    /// A device's first placement becomes its reference; making a placement the reference takes the
+    /// flag from whichever one had it, and leaves that one as an ordinary picture, its drawing
+    /// untouched. Clearing the flag leaves the device with no reference at all -- another placement
+    /// is never promoted behind the administrator's back, since for a camera that would quietly
+    /// change where it is aimed from.
     public async Task UpsertPlacementAsync(CameraPlacement placement, CancellationToken ct)
     {
       RequireLatLon(placement.Lat, placement.Lon, "camera");
@@ -562,14 +590,14 @@ namespace VmsMap.Db
       // whose `owner_id` names the canonical node. A removal reads the pictures an owner has under
       // this same key before it deletes them, so the two serialise — a picture created here is
       // either inside the set the removal takes, or made after it, when `EnsureCanonicalNodeAsync`
-      // below has put the owner back. The per-camera key alone does not conflict with the removal's
+      // below has put the owner back. The per-device key alone does not conflict with the removal's
       // keys, and reading and locking afterwards would let a picture outlive the node it names.
       await MapLocks.AcquireCameraStateAsync(_db, ct);
 
-      // Two placements of one camera on one canvas would both find no picture and each create
+      // Two placements of one device on one canvas would both find no picture and each create
       // one; the canvas is derived, so nothing in the schema says otherwise. Serialising the
-      // camera's placement writes makes the second call update the row the first created.
-      await MapLocks.AcquireCameraPlacementAsync(_db, placement.CameraId, ct);
+      // device's placement writes makes the second call update the row the first created.
+      await MapLocks.AcquireDevicePlacementAsync(_db, placement.CameraId, ct);
 
       if (!await _db.Spaces.AnyAsync(s => s.object_id == spaceId, ct))
         throw new SpatialConfigException($"Space '{placement.SpaceId}' does not exist");
@@ -577,13 +605,13 @@ namespace VmsMap.Db
       var canonicalId = Utils.ConvertObjectIdToGuid(CameraObjectId.For(placement.CameraId))!.Value;
       await EnsureCanonicalNodeAsync(canonicalId, camera, ct);
 
-      var oldReference = await _db.CameraPlacements
-        .FirstOrDefaultAsync(p => p.camera_id == placement.CameraId && p.is_reference, ct);
+      var oldReference = await _db.DevicePlacements
+        .FirstOrDefaultAsync(p => p.device_id == placement.CameraId && p.is_reference, ct);
       var target = await RowInSpaceAsync(placement.CameraId, spaceId, ct);
 
-      // A camera's first placement becomes its reference; after that the caller decides.
+      // A device's first placement becomes its reference; after that the caller decides.
       var isReference = placement.IsReference
-        || (!await _db.CameraPlacements.AnyAsync(p => p.camera_id == placement.CameraId, ct));
+        || (!await _db.DevicePlacements.AnyAsync(p => p.device_id == placement.CameraId, ct));
 
       var replicaId = target?.object_id ?? Guid.NewGuid();
       var changed = new HashSet<string>(StringComparer.Ordinal) { replicaId.ToString() };
@@ -591,8 +619,8 @@ namespace VmsMap.Db
       if (target is null)
       {
         // A picture of its own on this canvas, under whatever container the administrator gave it;
-        // the placement editor creates a node per space, not per camera. It is named after the
-        // camera it is a picture of and its own number — `cam1 rep1` — and the server picks the
+        // the placement editor creates a node per space, not per device. It is named after the
+        // device it is a picture of and its own number — `cam1 rep1` — and the server picks the
         // number, so a client cannot guess one another client already took.
         var replicaNames = await _db.Markers.AsNoTracking()
           .Where(m => m.owner_id == canonicalId)
@@ -607,25 +635,32 @@ namespace VmsMap.Db
           name = ReplicaNames.Next(camera.Name, replicaNames),
         }]);
 
-        target = new DBCameraPlacement
+        target = new DBDevicePlacement
         {
           object_id = replicaId,
-          camera_id = placement.CameraId,
+          device_id = placement.CameraId,
         };
-        _db.CameraPlacements.Add(target);
+        _db.DevicePlacements.Add(target);
       }
 
       if (isReference && oldReference is not null && oldReference.object_id != replicaId)
       {
         // Demoted before the new one takes the flag: the schema allows one reference row per
-        // camera, and a single SaveChanges would order the two updates by key.
+        // device, and a single SaveChanges would order the two updates by key.
         oldReference.is_reference = false;
         await _db.SaveChangesAsync(ct);
         changed.Add(oldReference.object_id.ToString());
       }
 
       target.is_reference = isReference;
-      ApplyValues(target, placement);
+      var geometry = await _db.CameraGeometries
+        .FirstOrDefaultAsync(g => g.object_id == replicaId, ct);
+      if (geometry is null)
+      {
+        geometry = new DBCameraGeometry { object_id = replicaId };
+        _db.CameraGeometries.Add(geometry);
+      }
+      ApplyValues(geometry, placement);
       // The figure belongs to the replica: the canonical node carries meaning, not a picture.
       await _geoService.CreateGeo([
         PointFigure(replicaId, placement.Lat, placement.Lon, await ShapeOfAsync(replicaId, ct))]);
@@ -653,8 +688,8 @@ namespace VmsMap.Db
     /// <returns>Null when the camera has no reference placement or no point on a canvas.</returns>
     public async Task<CameraGeoPoint?> GetReferencePointAsync(string cameraId, CancellationToken ct)
     {
-      var reference = await _db.CameraPlacements.AsNoTracking()
-        .FirstOrDefaultAsync(p => p.camera_id == cameraId && p.is_reference, ct);
+      var reference = await _db.DevicePlacements.AsNoTracking()
+        .FirstOrDefaultAsync(p => p.device_id == cameraId && p.is_reference, ct);
       if (reference is null)
         return null;
 
@@ -662,7 +697,9 @@ namespace VmsMap.Db
       if (!points.TryGetValue(reference.object_id, out var point))
         return null;
 
-      return new CameraGeoPoint(point.Lat, point.Lon, reference.heading_deg);
+      var geometry = await _db.CameraGeometries.AsNoTracking()
+        .FirstOrDefaultAsync(g => g.object_id == reference.object_id, ct);
+      return new CameraGeoPoint(point.Lat, point.Lon, geometry?.heading_deg ?? 0);
     }
 
     /// <summary>
@@ -687,14 +724,14 @@ namespace VmsMap.Db
 
       await using var tx = await BeginTransactionAsync(ct);
 
-      // The reference is read under the camera's placement lock, the same key a placement write
+      // The reference is read under the device's placement lock, the same key a placement write
       // takes: promoting another picture and this move cannot then act on two different rows. Read
       // outside the lock, the move could write the device's point onto a picture that stopped
       // being the reference before the write.
-      await MapLocks.AcquireCameraPlacementAsync(_db, cameraId, ct);
+      await MapLocks.AcquireDevicePlacementAsync(_db, cameraId, ct);
 
-      var reference = await _db.CameraPlacements.AsNoTracking()
-        .FirstOrDefaultAsync(p => p.camera_id == cameraId && p.is_reference, ct);
+      var reference = await _db.DevicePlacements.AsNoTracking()
+        .FirstOrDefaultAsync(p => p.device_id == cameraId && p.is_reference, ct);
       if (reference is null)
         return false;
 
@@ -702,10 +739,12 @@ namespace VmsMap.Db
         PointFigure(reference.object_id, lat, lon, await ShapeOfAsync(reference.object_id, ct))]);
       if (headingDeg is { } heading)
       {
-        // Tracked, not no-tracking: the same row the figure belongs to, turned to the bearing the
-        // device reports.
-        var row = await _db.CameraPlacements.FirstAsync(p => p.object_id == reference.object_id, ct);
-        row.heading_deg = NormalizeBearing(heading);
+        // The camera's own geometry row: the bearing belongs to the camera, not to the placement
+        // every kind has.
+        var row = await _db.CameraGeometries
+          .FirstOrDefaultAsync(g => g.object_id == reference.object_id, ct);
+        if (row is not null)
+          row.heading_deg = NormalizeBearing(heading);
       }
       await _db.SaveChangesAsync(ct);
       if (tx is not null)
@@ -721,9 +760,9 @@ namespace VmsMap.Db
     {
       await using var tx = await BeginTransactionAsync(ct);
 
-      // A placement write on this canvas is serialised with this removal by the camera's lock:
+      // A placement write on this canvas is serialised with this removal by the device's lock:
       // otherwise the write could create a picture while this deletes the row it found.
-      await MapLocks.AcquireCameraPlacementAsync(_db, cameraId, ct);
+      await MapLocks.AcquireDevicePlacementAsync(_db, cameraId, ct);
 
       var row = await RowInSpaceAsync(cameraId, spaceId, ct);
       if (row is null)
@@ -967,9 +1006,9 @@ namespace VmsMap.Db
       if (landmarkIds.Count == 0)
         return;
 
-      var cameraSpaceId = await (from p in _db.CameraPlacements.AsNoTracking()
+      var cameraSpaceId = await (from p in _db.DevicePlacements.AsNoTracking()
                                  join g in _db.GeoObjects.AsNoTracking() on p.object_id equals g.id
-                                 where p.camera_id == cameraId && p.is_reference
+                                 where p.device_id == cameraId && p.is_reference
                                  select g.canvas_id).FirstOrDefaultAsync(ct);
       if (cameraSpaceId is null)
         throw new SpatialConfigException(
@@ -1016,10 +1055,14 @@ namespace VmsMap.Db
         ?? throw new SpatialConfigException($"Space '{spaceId}' does not exist");
 
       var marked = _db.GroundObservations.Select(o => o.camera_id);
-      var placed = await (from p in _db.CameraPlacements.AsNoTracking()
+      // Only a camera's placement carries geometry, so the inner join is what tells the camera's
+      // rows apart in the shared table; another kind has a reference row and no cone.
+      var placed = await (from p in _db.DevicePlacements.AsNoTracking()
                           join g in _db.GeoObjects.AsNoTracking() on p.object_id equals g.id
                           join s in _db.Spaces.AsNoTracking() on g.canvas_id equals s.object_id
-                          where p.is_reference && marked.Contains(p.camera_id)
+                          join geometry in _db.CameraGeometries.AsNoTracking()
+                            on p.object_id equals geometry.object_id
+                          where p.is_reference && marked.Contains(p.device_id)
                           select new { p, s }).ToListAsync(ct);
 
       var sharing = placed
@@ -1033,13 +1076,13 @@ namespace VmsMap.Db
       return response;
     }
 
-    private async Task<(DBCameraPlacement Placement, DBSpace Space)?> PlacedReferenceAsync(
+    private async Task<(DBDevicePlacement Placement, DBSpace Space)?> PlacedReferenceAsync(
       string cameraId, CancellationToken ct)
     {
-      var found = await (from p in _db.CameraPlacements.AsNoTracking()
+      var found = await (from p in _db.DevicePlacements.AsNoTracking()
                          join g in _db.GeoObjects.AsNoTracking() on p.object_id equals g.id
                          join s in _db.Spaces.AsNoTracking() on g.canvas_id equals s.object_id
-                         where p.camera_id == cameraId && p.is_reference
+                         where p.device_id == cameraId && p.is_reference
                          select new { p, s }).FirstOrDefaultAsync(ct);
       return found is null ? null : (found.p, found.s);
     }
@@ -1047,15 +1090,19 @@ namespace VmsMap.Db
     /// Two queries however many cameras there are: their observations are read together and sorted
     /// out here, each kept only where its landmark shares geometry with that camera's own space.
     private async Task<List<CameraSpatialModelResponse>> BuildSpatialModelsAsync(
-      IReadOnlyList<(DBCameraPlacement Placement, DBSpace Space)> placed,
+      IReadOnlyList<(DBDevicePlacement Placement, DBSpace Space)> placed,
       CancellationToken ct)
     {
       var result = new List<CameraSpatialModelResponse>();
       if (placed.Count == 0)
         return result;
 
-      var cameraIds = placed.Select(x => x.Placement.camera_id).Distinct().ToList();
+      var cameraIds = placed.Select(x => x.Placement.device_id).Distinct().ToList();
       var points = await LoadPointsAsync(placed.Select(x => x.Placement.object_id).ToList(), ct);
+      var objectIds = placed.Select(x => x.Placement.object_id).ToList();
+      var geometries = await _db.CameraGeometries.AsNoTracking()
+        .Where(g => objectIds.Contains(g.object_id))
+        .ToDictionaryAsync(g => g.object_id, ct);
 
       var observations = (await (from o in _db.PtzGeoObservations.AsNoTracking()
                                  join l in _db.Landmarks.AsNoTracking() on o.landmark_id equals l.object_id
@@ -1099,11 +1146,13 @@ namespace VmsMap.Db
         var model = new CameraSpatialModelResponse
         {
           Found = true,
-          Placement = ToPlacementProto(placement, space.object_id, point.Lat, point.Lon),
+          Placement = ToPlacementProto(
+            placement, geometries.GetValueOrDefault(placement.object_id),
+            space.object_id, point.Lat, point.Lon),
           Space = ToProto(space, spaceObject, null, footprints.GetValueOrDefault(space.object_id)),
         };
 
-        foreach (var y in observations[placement.camera_id].Where(y => SharesGeometry(space, y.s)))
+        foreach (var y in observations[placement.device_id].Where(y => SharesGeometry(space, y.s)))
         {
           if (!landmarkPoints.TryGetValue(y.l.object_id, out var landmarkPoint))
             continue;
@@ -1122,7 +1171,7 @@ namespace VmsMap.Db
           model.Observations.Add(observation);
         }
 
-        foreach (var y in ground[placement.camera_id].Where(y => SharesGeometry(space, y.s)))
+        foreach (var y in ground[placement.device_id].Where(y => SharesGeometry(space, y.s)))
         {
           if (!landmarkPoints.TryGetValue(y.l.object_id, out var landmarkPoint))
             continue;
@@ -1147,10 +1196,10 @@ namespace VmsMap.Db
     // ── Placement helpers ─────────────────────────────────────────────────────
 
     /// The placement row this camera has on this canvas, whichever node carries it.
-    private async Task<DBCameraPlacement?> RowInSpaceAsync(string cameraId, Guid spaceId, CancellationToken ct) =>
-      await (from p in _db.CameraPlacements
+    private async Task<DBDevicePlacement?> RowInSpaceAsync(string cameraId, Guid spaceId, CancellationToken ct) =>
+      await (from p in _db.DevicePlacements
              join g in _db.GeoObjects on p.object_id equals g.id
-             where p.camera_id == cameraId && g.canvas_id == spaceId
+             where p.device_id == cameraId && g.canvas_id == spaceId
              select p).FirstOrDefaultAsync(ct);
 
     /// The camera's canonical node, under its server. A placement write can reach a camera the
@@ -1211,7 +1260,7 @@ namespace VmsMap.Db
       }
     }
 
-    private static void ApplyValues(DBCameraPlacement row, CameraPlacement placement)
+    private static void ApplyValues(DBCameraGeometry row, CameraPlacement placement)
     {
       row.height_m = placement.HeightM;
       row.heading_deg = NormalizeBearing(placement.HeadingDeg);
@@ -1448,17 +1497,17 @@ namespace VmsMap.Db
     }
 
     private static CameraPlacement ToPlacementProto(
-      DBCameraPlacement p, Guid spaceId, double lat, double lon) => new()
+      DBDevicePlacement p, DBCameraGeometry? geometry, Guid spaceId, double lat, double lon) => new()
     {
-      CameraId = p.camera_id,
+      CameraId = p.device_id,
       SpaceId = spaceId.ToString(),
       IsReference = p.is_reference,
       Lat = lat,
       Lon = lon,
-      HeightM = p.height_m,
-      HeadingDeg = p.heading_deg,
-      HfovDeg = p.hfov_deg,
-      RangeM = p.range_m,
+      HeightM = geometry?.height_m ?? 0,
+      HeadingDeg = geometry?.heading_deg ?? 0,
+      HfovDeg = geometry?.hfov_deg ?? 0,
+      RangeM = geometry?.range_m ?? 0,
     };
 
     private static Landmark ToProto(DBLandmark l, Guid spaceId, string? name, double lat, double lon) => new()

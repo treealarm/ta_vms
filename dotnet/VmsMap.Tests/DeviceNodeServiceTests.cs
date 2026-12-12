@@ -202,14 +202,11 @@ public class DeviceNodeServiceTests
       new BaseMarkerDTO {
         id = replicaId.ToString(), name = CameraName, parent_id = container.id, owner_id = canonicalId.ToString() }
     ]);
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = replicaId,
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = true,
-      height_m = 3,
-      hfov_deg = 60,
-      range_m = 30,
     });
     await s.Db.SaveChangesAsync();
 
@@ -245,23 +242,17 @@ public class DeviceNodeServiceTests
     var replicaMarker = await s.Db.Markers.SingleAsync(m => m.owner_id == canonicalId);
     var replica = replicaMarker.id;
 
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = canonicalId,
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = true,
-      height_m = 3,
-      hfov_deg = 60,
-      range_m = 30,
     });
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = replica,
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = false,
-      height_m = 3,
-      hfov_deg = 60,
-      range_m = 30,
     });
     s.Db.PtzGeoObservations.Add(new DBPtzGeoObservation
     {
@@ -282,7 +273,7 @@ public class DeviceNodeServiceTests
     await s.Nodes.RemoveCameraAsync(TestCameras.One, default);
 
     Assert.False(await s.Db.Markers.AnyAsync(m => m.id == canonicalId || m.id == replica));
-    Assert.Empty(await s.Db.CameraPlacements.ToListAsync());
+    Assert.Empty(await s.Db.DevicePlacements.ToListAsync());
     Assert.Empty(await s.Db.PtzGeoObservations.ToListAsync());
     Assert.Empty(await s.Db.GroundObservations.ToListAsync());
     Assert.Empty(await s.Db.DeviceNodes.ToListAsync());

@@ -179,9 +179,15 @@ namespace VmsMap.Domain.Arming
         .Select(g => g!.Value)
         .ToList();
 
-      var cameraIds = await _db.CameraPlacements.AsNoTracking()
-        .Where(p => p.is_reference && guids.Contains(p.object_id))
-        .Select(p => p.camera_id)
+      // A camera's reference row only: the placement table is shared with every other kind, and a
+      // panel standing on this plan is not a camera to reconcile.
+      var cameraIds = await (from p in _db.DevicePlacements.AsNoTracking()
+                             join n in _db.DeviceNodes.AsNoTracking() on p.device_id equals n.source_id
+                             where p.is_reference
+                                   && guids.Contains(p.object_id)
+                                   && n.source_kind == DeviceObjectId.CameraSource
+                                   && n.part_kind == DeviceObjectId.DevicePart
+                             select p.device_id)
         .Distinct()
         .ToListAsync(ct);
 

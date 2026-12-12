@@ -258,7 +258,7 @@ public class DemoSeederTests
 
     Assert.Equal([MissingCamera], report.SkippedCameras);
     Assert.True((await s.Seeder.GetStatusAsync(Key, CancellationToken.None)).Installed);
-    Assert.Equal(DemoIds.Camera(MasterCamera), (await s.Db.CameraPlacements.SingleAsync()).camera_id);
+    Assert.Equal(DemoIds.Camera(MasterCamera), (await s.Db.DevicePlacements.SingleAsync()).device_id);
   }
 
   [Fact]
@@ -269,14 +269,14 @@ public class DemoSeederTests
 
     var without = await s.Seeder.InstallAsync(world, CancellationToken.None);
     Assert.Single(without.SkippedCameras);
-    Assert.Empty(await s.Db.CameraPlacements.ToListAsync());
+    Assert.Empty(await s.Db.DevicePlacements.ToListAsync());
 
     // The installation provisions the camera; the same world now places it.
     s.Catalog.Add(MasterCamera);
     var placed = await s.Seeder.InstallAsync(world, CancellationToken.None);
 
     Assert.Empty(placed.SkippedCameras);
-    Assert.Single(await s.Db.CameraPlacements.ToListAsync());
+    Assert.Single(await s.Db.DevicePlacements.ToListAsync());
   }
 
   [Fact]
@@ -344,7 +344,7 @@ public class DemoSeederTests
     Assert.Equal(DemoIds.For(PartButtonKey), picture.id);
     Assert.Equal(mapSpace.id, picture.parent_id);
     Assert.Equal(PartButtonName, picture.name);
-    Assert.Empty(await s.Db.CameraPlacements.AsNoTracking()
+    Assert.Empty(await s.Db.DevicePlacements.AsNoTracking()
       .Where(placement => placement.object_id == picture.id).ToListAsync());
 
     await s.Seeder.InstallAsync(world, CancellationToken.None);
@@ -492,12 +492,12 @@ public class DemoSeederTests
     var s = Create(MovedMasterCamera);
     var inTheRoom = World(placements: [new DemoPlacement(MovedMasterCamera, RoomSpaceKey, 39.015, -76.985)]);
     await s.Seeder.InstallAsync(inTheRoom, CancellationToken.None);
-    Assert.Single(await s.Db.CameraPlacements.ToListAsync());
+    Assert.Single(await s.Db.DevicePlacements.ToListAsync());
 
     var onTheMap = World(placements: [new DemoPlacement(MovedMasterCamera, MapSpaceKey, 39.05, -76.95)]);
     var report = await s.Seeder.InstallAsync(onTheMap, CancellationToken.None);
 
-    var placement = Assert.Single(await s.Db.CameraPlacements.ToListAsync());
+    var placement = Assert.Single(await s.Db.DevicePlacements.ToListAsync());
     var node = await s.Db.Markers.AsNoTracking().SingleAsync(m => m.id == placement.object_id);
     // A space's id is the server's, so the map is found by the name the world gives it.
     var mapSpace = await s.Db.Markers.AsNoTracking().SingleAsync(m => m.name == MapSpaceName);

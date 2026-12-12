@@ -458,10 +458,10 @@ namespace VmsMap.Db
     {
       var replicas = new List<(Guid Id, Guid CameraId, bool IsReference, Guid? ParentId)>();
       await using (var cmd = CreateCommand("""
-        SELECT p.object_id, p.camera_id, p.is_reference, o.parent_id
-        FROM camera_placement p
+        SELECT p.object_id, p.device_id, p.is_reference, o.parent_id
+        FROM device_placement p
         JOIN objects o ON o.id = p.object_id
-        WHERE p.camera_id = ANY(@cams);
+        WHERE p.device_id = ANY(@cams);
         """))
       {
         cmd.Parameters.Add(new NpgsqlParameter("cams", cameras.Values.Distinct().ToArray()));

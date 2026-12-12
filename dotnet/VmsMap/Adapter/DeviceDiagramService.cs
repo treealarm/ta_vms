@@ -709,18 +709,18 @@ namespace VmsMap.Adapter
 
     /// The camera's picture on this space, when the camera is drawn there.
     private Task<Guid?> PictureAsync(string cameraId, Guid spaceId, CancellationToken ct) =>
-      (from p in _db.CameraPlacements
+      (from p in _db.DevicePlacements
        join m in _db.Markers on p.object_id equals m.id
-       where p.camera_id == cameraId && m.parent_id == spaceId
+       where p.device_id == cameraId && m.parent_id == spaceId
        select (Guid?)p.object_id).FirstOrDefaultAsync(ct);
 
     /// The picture the camera really stands on: its reference placement. A diagram kept with the
     /// camera without a space of its own hangs under it, and that is the one the reader arrives at
     /// from anywhere in the deployment.
     private Task<Guid?> ReferencePictureAsync(string cameraId, CancellationToken ct) =>
-      (from p in _db.CameraPlacements
+      (from p in _db.DevicePlacements
        join m in _db.Markers on p.object_id equals m.id
-       where p.camera_id == cameraId && p.is_reference
+       where p.device_id == cameraId && p.is_reference
        select (Guid?)p.object_id).FirstOrDefaultAsync(ct);
 
     /// Where the diagram stands now, when it already has a figure of its own.

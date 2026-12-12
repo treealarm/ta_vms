@@ -77,14 +77,16 @@ public class CameraArmingTests
     await f.Map.UpdateHierarchyAsync([
       new BaseMarkerDTO { id = CameraObjectId.For(cameraId), name = "camera" }
     ]);
+    f.Db.DeviceNodes.Add(
+      TestCameras.DeviceNode(cameraId, Guid.Parse(CameraObjectId.For(cameraId))));
 
     var replica = await NodeAsync(
       f, "camera picture", parentId: spaceId, ownerId: CameraObjectId.For(cameraId));
 
-    f.Db.CameraPlacements.Add(new DBCameraPlacement
+    f.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(replica),
-      camera_id = cameraId,
+      device_id = cameraId,
       is_reference = true,
     });
     await f.Db.SaveChangesAsync();

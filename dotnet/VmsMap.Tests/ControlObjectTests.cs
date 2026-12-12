@@ -176,10 +176,10 @@ public class ControlObjectTests
     var replica = await Node(
       map, CameraNamePrefix + cameraId, parentId: spaceId, ownerId: CameraObjectId.For(cameraId));
 
-    db.CameraPlacements.Add(new DBCameraPlacement
+    db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(replica.id!),
-      camera_id = cameraId,
+      device_id = cameraId,
       is_reference = reference,
     });
     db.GeoObjects.Add(new DBGeoObject

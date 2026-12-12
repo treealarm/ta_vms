@@ -299,7 +299,7 @@ Source = Action)` остаётся — проверка обоих прав вн
 - [x] **1. План в репозитории.** Этот файл, ссылка из раздела D5 `docs/plans/device-integration.md`,
   строка в `docs/README.md`; `docs/future_plans/39-map-palette-scale-and-part-placement.md` и строка
   в его README. Кода нет.
-- [ ] **2. VmsMap: схема и общий тип размещения.** Миграция `0004_device_placement.sql`,
+- [x] **2. VmsMap: схема и общий тип размещения.** Миграция `0004_device_placement.sql`,
   `DBDevicePlacement`/`DBCameraGeometry`, DbContext, миграция всех запросов с `camera_placement` на
   `device_placement`/`camera_geometry` (RightsService, ContextScopeQuery, ControlObjectQuery,
   StatesUpdateService, MapLocks, CameraIdLookup, NodeKindLookup, NodeArmingService,

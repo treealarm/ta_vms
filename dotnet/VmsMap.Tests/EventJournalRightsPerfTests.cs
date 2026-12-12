@@ -202,7 +202,7 @@ public class EventJournalRightsPerfTests
 
     await db.Database.ExecuteSqlRawAsync(
       "TRUNCATE events, alarms, objects CASCADE; DELETE FROM rights; DELETE FROM device_node; "
-      + "DELETE FROM camera_placement;");
+      + "DELETE FROM device_placement;");
 
     // Postgres has no uuid arithmetic, so a node id is built from its decimal number in SQL.
     static string Node(long baseNumber, string offset) =>
@@ -243,7 +243,7 @@ public class EventJournalRightsPerfTests
       + $"SELECT {Node(partBase, "i")}, 'camera', {Node(cameraBase, "i")}, 'digital_input', '1' "
       + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT DO NOTHING;");
     await db.Database.ExecuteSqlRawAsync(
-      "INSERT INTO camera_placement (object_id, camera_id, is_reference) "
+      "INSERT INTO device_placement (object_id, device_id, is_reference) "
       + $"SELECT {Node(replicaBase, "i")}, {Node(cameraBase, "i")}, true "
       + $"FROM generate_series(0, {cameras - 1}) i ON CONFLICT DO NOTHING;");
 
@@ -286,7 +286,7 @@ public class EventJournalRightsPerfTests
 
     await db.Database.ExecuteSqlRawAsync(
       "ANALYZE events; ANALYZE objects; ANALYZE rights; ANALYZE device_node; "
-      + "ANALYZE camera_placement;");
+      + "ANALYZE device_placement;");
     await db.Database.ExecuteSqlRawAsync(
       $"INSERT INTO perf_dataset (key, cameras, events, version) "
       + $"VALUES ('{key}', {cameras}, {Events}, {SeedVersion}) "

@@ -87,8 +87,8 @@ public class DemoSeederPostgresTests
     {
       await using var db = new VmsMapDbContext(options);
 
-      var reference = await db.CameraPlacements.AsNoTracking()
-        .Where(p => p.camera_id == cameraId && p.is_reference)
+      var reference = await db.DevicePlacements.AsNoTracking()
+        .Where(p => p.device_id == cameraId && p.is_reference)
         .Select(p => (Guid?)p.object_id)
         .FirstOrDefaultAsync(ct);
       if (reference is null)

@@ -305,10 +305,10 @@ public class SensorAlarmTests
       owner_id = CameraObjectId.For(s.CameraId),
     };
     await s.Map.UpdateHierarchyAsync([replica]);
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(replica.id!),
-      camera_id = s.CameraId,
+      device_id = s.CameraId,
       is_reference = true,
     });
 

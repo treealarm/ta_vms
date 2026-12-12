@@ -578,8 +578,15 @@ namespace VmsMap.Domain.Arming
 
       while (frontier.Count > 0)
       {
-        if (await _db.CameraPlacements.AsNoTracking()
-              .AnyAsync(p => p.is_reference && frontier.Contains(p.object_id), ct))
+        // A camera's reference replica only: another kind's placement row says where the device
+        // stands, not that a camera is on guard here.
+        if (await (from p in _db.DevicePlacements.AsNoTracking()
+                   join n in _db.DeviceNodes.AsNoTracking() on p.device_id equals n.source_id
+                   where p.is_reference
+                         && frontier.Contains(p.object_id)
+                         && n.source_kind == DeviceObjectId.CameraSource
+                         && n.part_kind == DeviceObjectId.DevicePart
+                   select p.object_id).AnyAsync(ct))
         {
           return true;
         }

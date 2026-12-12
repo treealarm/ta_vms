@@ -551,10 +551,10 @@ public class DeviceDiagramServiceTests
         name = CameraNamePrefix + cameraId,
       }
     ]);
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = picture,
-      camera_id = cameraId,
+      device_id = cameraId,
       is_reference = reference,
     });
     await s.Db.SaveChangesAsync();

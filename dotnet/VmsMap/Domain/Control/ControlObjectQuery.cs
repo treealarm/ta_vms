@@ -268,8 +268,8 @@ namespace VmsMap.Domain.Control
         : (await _db.Markers.AsNoTracking()
             .FirstOrDefaultAsync(m => m.id == cameraNode.object_id, ct))?.name ?? string.Empty;
 
-      var reference = await _db.CameraPlacements.AsNoTracking()
-        .FirstOrDefaultAsync(p => p.camera_id == device.source_id && p.is_reference, ct);
+      var reference = await _db.DevicePlacements.AsNoTracking()
+        .FirstOrDefaultAsync(p => p.device_id == device.source_id && p.is_reference, ct);
       var spaceId = reference is null
         ? string.Empty
         : await SpaceOfAsync(reference.object_id, ct);
@@ -455,7 +455,7 @@ namespace VmsMap.Domain.Control
                COALESCE(sv.state, '')
         FROM device_node dn
         JOIN objects part ON part.id = dn.object_id
-        LEFT JOIN camera_placement p ON p.camera_id = dn.source_id AND p.is_reference
+        LEFT JOIN device_placement p ON p.device_id = dn.source_id AND p.is_reference
         LEFT JOIN geo_objects g ON g.id = p.object_id
         LEFT JOIN objects space ON space.id = g.canvas_id
         LEFT JOIN device_node cam_dn
@@ -548,9 +548,9 @@ namespace VmsMap.Domain.Control
         .Where(n => n.source_kind == CameraSource && parts.Contains(n.part_kind))
         .Where(n => cameraId == null || n.source_id == cameraId)
         .ToListAsync(ct);
-      var placements = await _db.CameraPlacements.AsNoTracking()
+      var placements = await _db.DevicePlacements.AsNoTracking()
         .Where(p => p.is_reference)
-        .ToDictionaryAsync(p => p.camera_id, StringComparer.Ordinal, ct);
+        .ToDictionaryAsync(p => p.device_id, StringComparer.Ordinal, ct);
       var canvases = await _db.GeoObjects.AsNoTracking()
         .Where(g => g.canvas_id != null)
         .ToDictionaryAsync(g => g.id, g => g.canvas_id!.Value, ct);

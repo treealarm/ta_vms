@@ -78,8 +78,8 @@ namespace VmsMap.Domain.Context
           || !string.Equals(device.source_kind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
         return false;
 
-      return await _db.CameraPlacements.AsNoTracking()
-        .AnyAsync(p => p.is_reference && p.camera_id == device.source_id, ct);
+      return await _db.DevicePlacements.AsNoTracking()
+        .AnyAsync(p => p.is_reference && p.device_id == device.source_id, ct);
     }
   }
 }

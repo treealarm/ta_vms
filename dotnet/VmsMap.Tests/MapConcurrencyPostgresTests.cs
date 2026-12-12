@@ -235,15 +235,15 @@ public class MapConcurrencyPostgresTests
     Assert.All(outcomes, outcome => Assert.Null(outcome));
 
     // One picture on the map and one on the plan: the second write found the row the first made.
-    var rows = await first.Db.CameraPlacements.AsNoTracking()
-      .Where(placement => placement.camera_id == TestCameras.One)
+    var rows = await first.Db.DevicePlacements.AsNoTracking()
+      .Where(placement => placement.device_id == TestCameras.One)
       .ToListAsync();
     Assert.Equal(2, rows.Count);
 
-    var onPlan = await (from placement in first.Db.CameraPlacements.AsNoTracking()
+    var onPlan = await (from placement in first.Db.DevicePlacements.AsNoTracking()
                         join figure in first.Db.GeoObjects.AsNoTracking()
                           on placement.object_id equals figure.id
-                        where placement.camera_id == TestCameras.One
+                        where placement.device_id == TestCameras.One
                               && figure.canvas_id == Guid.Parse(plan.Id)
                         select placement).ToListAsync();
     Assert.Single(onPlan);

@@ -203,9 +203,9 @@ namespace VmsMap.Domain.Arming
     {
       var result = new Dictionary<string, SpaceAnswer?>(StringComparer.Ordinal);
 
-      var references = await _db.CameraPlacements.AsNoTracking()
-        .Where(p => cameraIds.Contains(p.camera_id) && p.is_reference)
-        .Select(p => new { p.camera_id, p.object_id })
+      var references = await _db.DevicePlacements.AsNoTracking()
+        .Where(p => cameraIds.Contains(p.device_id) && p.is_reference)
+        .Select(p => new { p.device_id, p.object_id })
         .ToListAsync(ct);
 
       // The walk starts at the replica's space, not at the replica itself: the picture is not a
@@ -226,8 +226,8 @@ namespace VmsMap.Domain.Arming
       {
         if (parentOf.TryGetValue(reference.object_id, out var space))
         {
-          current.TryAdd(reference.camera_id, space);
-          visited[reference.camera_id] = [space];
+          current.TryAdd(reference.device_id, space);
+          visited[reference.device_id] = [space];
         }
       }
 

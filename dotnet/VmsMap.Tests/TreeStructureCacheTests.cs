@@ -192,17 +192,17 @@ public class TreeStructureCacheTests
 
     await s.Db.DeviceNodes.AddRangeAsync(
       TestCameras.DeviceNode(TestCameras.One, Guid.Parse(camera.id!)));
-    s.Db.CameraPlacements.AddRange(
-      new DBCameraPlacement
+    s.Db.DevicePlacements.AddRange(
+      new DBDevicePlacement
       {
         object_id = Guid.Parse(reference.id!),
-        camera_id = TestCameras.One,
+        device_id = TestCameras.One,
         is_reference = true,
       },
-      new DBCameraPlacement
+      new DBDevicePlacement
       {
         object_id = Guid.Parse(picture.id!),
-        camera_id = TestCameras.One,
+        device_id = TestCameras.One,
         is_reference = false,
       });
     await s.Db.SaveChangesAsync();
@@ -237,7 +237,7 @@ public class TreeStructureCacheTests
 
   private static async Task MoveReferenceAsync(VmsMapDbContext db, BaseMarkerDTO to)
   {
-    foreach (var placement in await db.CameraPlacements.ToListAsync())
+    foreach (var placement in await db.DevicePlacements.ToListAsync())
     {
       placement.is_reference = placement.object_id == Guid.Parse(to.id!);
     }
