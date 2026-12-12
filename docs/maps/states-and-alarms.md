@@ -7,41 +7,47 @@
 The tree is also where the system's states, journal and permissions live; nothing in video_srv,
 VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
 
-- **Every camera is a node from creation.** The adapter (`VmsMap/Adapter/`) creates the canonical
-  node from `server-config-changed`, **always under its server node**: the canonical tree of a
-  device is one place, and where the camera is drawn is a replica's business. Any placement — map,
-  plan or diagram — is a replica (`objects.owner_id`) with its own view; the reference placement
-  (`is_reference`, what aiming and calibration go by) belongs to a replica, not to the canonical
-  node, which carries no `visual` and no `geo_objects`. `device_node` (`source_kind`, `source_id`,
-  `part_kind`, `part_token`) maps a device or one of its parts back to its node, because the node id
-  is a one-way MD5; parts are rows of the same registry with their own `part_kind`. A camera VmsCfg
-  no longer lists is removed with its replicas, placements and observations.
-- **Device rights are anchored to the space of the reference replica.** A canonical node under the
-  server does not inherit a right granted on the space the camera is drawn in, so a device node (a
-  camera or one of its parts) is also checked from its reference replica and that replica's space;
-  with no reference replica the server node's path is all there is.
+- **Every device is a node from creation.** `DeviceNodeService` (`VmsMap/Adapter/`) creates the
+  canonical node from the registry, which is the truth: a camera's node stands **under its server
+  node**, a manifest-driven device's at the root because it has no deployment container. The node
+  id is derived from `(kind, device id, part, token)`; `device_node` (`source_kind`, `source_id`,
+  `part_kind`, `part_token`) maps a device or one of its parts back to its node, because the id is
+  a one-way MD5. Any drawing — map, plan or diagram — is a replica (`objects.owner_id`) with its
+  own view; the reference placement (`is_reference`, what aiming and calibration go by) belongs to
+  a replica, not to the canonical node, which carries no `visual` and no `geo_objects`. Parts are
+  rows of the same registry. A device VmsCfg no longer lists is removed with its replicas,
+  placements and observations; the full resync is the backstop for a lost event. The journal and
+  closed alarms stay (below), live states and open alarms go with the subtree.
+- **A camera's rights follow its reference replica; another kind's follow every geographic
+  replica.** A canonical node under the server does not inherit a right granted on the space the
+  camera is drawn in, so a camera node (and its parts) is also checked from its reference replica
+  and that replica's space; with no reference replica the server's path is all there is. A
+  manifest-driven device's canonical node is at the root, and every geographic replica is a place
+  it stands in, so a right on any of their spaces reaches the device and its parts.
 - **A device's parts are nodes of the same device, and a node need not be placed.** A digital input
-  or a relay is a canonical node under its camera (`device_node.part_kind`), created from
-  `device-event`/`device-snapshot` and named by the settings that configure it; it has no geometry
+  or a relay is a canonical node under its device (`device_node.part_kind`), created from  `device-event`/`device-snapshot` and named by the settings that configure it; it has no geometry
   and no placement of its own, and is drawn only when placed as an ordinary replica (see
   [Maps & plans](../maps-and-plans.md), Model). **Admin → Nodes** shows the whole
-  logical tree (server → camera → parts) a level at a time, with a server-side search; **Admin →
-  Maps → Devices** is the placement palette (a click makes a picture, and the first placement
-  becomes the reference); the map's **Nodes** tab is only what is drawn on that canvas.
+  logical tree a level at a time, with a server-side search; **Admin → Maps → Devices** is the
+  placement palette (a click makes a picture, and the first placement becomes the reference); the
+  map's **Nodes** tab is only what is drawn on that canvas.
 - **States come from their owners, not from the map.** `retention-event-created` becomes `ALARM`
   plus one `alarm` event (the event id is the episode's `event_uuid`, so a redelivery is a no-op);
-  a sweep re-checks VmsFs before it puts `NORM` back. `CONNECTED`/`DISCONNECTED` are the camera's
+  a sweep re-checks VmsFs before it puts `NORM` back. A camera's `CONNECTED`/`DISCONNECTED` are its
   **presence on the network**, evidenced by any channel: a live video stream (VmsFs derives each
   stream's state from the heartbeats), an answer to the ONVIF probe, or a device event.
   `DISCONNECTED` is written only when no channel reports life; it is the alarming state.
   `NO_VIDEO` — every configured stream known dead — travels beside it and is **not** an alarm. The
   sources are deliberately not an archive outage (written only where recording was expected) and
   not a MediaMTX path (torn down by `video_srv` when nobody watches); a `video_srv` that stops
-  reporting makes the video unknown, not the cameras absent. `camera-state-changed` re-derives a
-  camera's arming and re-checks its sensors — it does not write a property on the camera's node:
-  the camera's mode is the map's row and its flag is VmsCfg's, which the map writes. The alarm
-  counters bubble up `alarm_states` in the same transaction as the state write.
-- **An alarm reaches the room the camera stands in.** The canonical tree ends at the server, so the
+  reporting makes the video unknown, not the cameras absent. Another kind has no presence
+  composition of its own: its manifest names `connection_loss_state` (`OFFLINE` or `DISCONNECTED`),
+  the generic presence sweep writes it from snapshot freshness, and a disabled device keeps
+  `DISABLED` instead. `camera-state-changed` re-derives a camera's arming and re-checks its
+  sensors — it does not write a property on the camera's node: the camera's mode is the map's row
+  and its flag is VmsCfg's, which the map writes. The alarm counters bubble up `alarm_states` in
+  the same transaction as the state write.
+- **An alarm reaches the room the device stands in.** The canonical tree ends at the server, so the
   counters alone would stop above the camera. A camera whose row changes has that row mirrored onto
   its **reference replica** — the picture on the floor plan — and the spaces above it recount; a
   picture's row is never counted as a second alarm, and only the reference replica gets one. When a

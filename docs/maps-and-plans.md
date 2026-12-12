@@ -179,8 +179,8 @@ Conventions that hold everywhere:
   `Db/Services/SpatialDb.cs`) and the gRPC contract (`proto/vms_map.proto`, section
   "Maps & plans"). Plan images are `bytea` in its database and travel as chunked gRPC streams,
   because Dapr service invocation caps one message at 4 MiB. Limit: 20 MiB per image. A placement
-  write checks the camera exists in VmsCfg through `GetCamera`: cameras stay VmsCfg's, and no
-  foreign key spans the two databases.
+  write checks the device exists through `IDeviceCatalog.GetAsync`: devices stay VmsCfg's, and no
+  foreign key spans the two databases. The placement is any device kind's, not only a camera's.
 - **VmsPtzTrackingSingleton** owns the geometry (`Geo/`): the local frame, bearings, the
   pan/tilt-against-azimuth/elevation fit with leave-one-out residuals, `AimAtWorldPoint`, and the
   picture-to-ground homography of a fixed camera (`GroundHomography`). It is the one owner of a

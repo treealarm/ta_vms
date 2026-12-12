@@ -118,6 +118,29 @@ a translator of their own; nothing in the generic one names a kind.
 [`dotnet/templates/ta-vms-integration/README.md`](../../dotnet/templates/ta-vms-integration/README.md):
 the template generates the service, manifest, Dockerfile, Dapr run file and contract tests.
 
+## Writing an adapter
+
+A new integration is a service, not a change to VmsCfg, VmsMap or web_srv. `dotnet new
+ta-vms-integration` generates the service, the manifest, a Dockerfile, a Dapr run file and the
+contract tests; [`dotnet/templates/ta-vms-integration/README.md`](../../dotnet/templates/ta-vms-integration/README.md)
+walks from that skeleton to a registered adapter, a device, a snapshot and a command. The adapter
+implements `DeviceIntegration`, reads its devices through `IntegrationDeviceSource`, publishes
+snapshots through `IDeviceStatePublisher`, and answers the commands its manifest declares. It never
+touches a database, the map or rights.
+
+The README is the only author's guide; this document describes what the map does with the result.
+`tests/device-integration/README.md` is the end-to-end proof: it creates a manifest-driven kind,
+follows its palette row and placement, drives its state, alarm and command, and removes it without
+kind-specific code in VmsMap. The template's smoke check (`tests/device-integration/check-template.sh`)
+generates a throwaway adapter, runs its contract tests and, with `--docker`, builds its image.
+
+The limits are those of the contract, not of the map: the SDK is a `ProjectReference` inside this
+checkout (not a NuGet package yet), `config_storage: typed` belongs to the core-owned camera alone,
+the `secret` field type has no defined semantics, and `VmsOnvif` still runs on its camera path
+without registering on `DeviceIntegration`. The first two are recorded in
+[future_plans/41](../future_plans/41-integration-sdk-distribution.md), the last in
+[future_plans/40](../future_plans/40-vmsonvif-device-contract.md).
+
 ## The Devices page
 
 Admin → Devices is the registry's own page and the administration's default one. A camera keeps its

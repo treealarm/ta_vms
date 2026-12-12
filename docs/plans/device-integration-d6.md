@@ -600,7 +600,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
 - [x] **7. Ревью «камера vs устройство».** Пройти по списку мест из раздела выше; таблица
   «намеренно / случайное / future_plans» в этом файле; мелкие исправления случайных швов; новые
   пункты в `40`/`41`/`39`, если нашлись. Тесты затронутых проектов зелёные.
-- [ ] **8. Документы.** `docs/maps/devices.md`, `docs/maps/states-and-alarms.md`,
+- [x] **8. Документы.** `docs/maps/devices.md`, `docs/maps/states-and-alarms.md`,
   `docs/maps-and-plans.md`, `docs/future_plans/legacy/11-devices.md`; сверка терминов и ссылок;
   `grep` на `camera_placement`, `GetCamera`, `server-config-changed` в местах, где уже должно быть
   общее; `BACNET_PANELS_FILE` и `init_files/bacnet` отсутствуют.
