@@ -17,6 +17,8 @@ const { chromium } = require('playwright')
 const path = require('path')
 
 const BASE = process.env.VMS_WEB || 'http://localhost:5173'
+// The ordinary smoke runs without a fire panel; the D6 acceptance run requires one.
+const REQUIRE_FIRE_PANEL = process.env.REQUIRE_FIRE_PANEL === '1'
 const USER = process.env.VMS_USER || 'admin'
 const PASS = process.env.VMS_PASS || 'admin'
 const SHOTS = process.env.SHOTS || path.join(__dirname, 'shots')
@@ -67,28 +69,41 @@ async function demoNodes(page) {
       .sort((a, b) => Number(a.name.split('rep')[1]) - Number(b.name.split('rep')[1]))
     const cameraPicture = (await kids(plan1.id)).find((node) => node.cameraId === cam1.cameraId)
 
-    return { relay: pictures[0], cameraPicture, camera: cam1, plan: plan1 }
+    return { relay: pictures[0], cameraPicture, camera: cam1, plan: plan1, map: map1 }
   })
 }
 
-/** The Material switch as the browser really has it: a checkbox input, not an aria-checked div. */
-const guardSwitch = (page) => page.locator('[role="switch"]').first()
+/** The relay's controls are operation buttons, not a switch: one turns it on, one off. */
+const relayButton = (page, on) =>
+  page.getByRole('button', { name: on ? /^turn on$/i : /^turn off$/i }).first()
 
-async function setSwitch(page, want, timeout = 20000) {
-  const sw = guardSwitch(page)
+/** A guard is set with the Arm/Disarm operations of the same control block. */
+const guardButton = (page, on) =>
+  page.getByRole('button', { name: on ? /^arm$/i : /^disarm$/i }).first()
+
+async function clickWhenReady(page, button, timeout = 20000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
-    // The inspector asks the server what the object is before it can offer a switch; a missing
-    // switch is "not yet", never "off".
-    if ((await sw.count()) > 0) {
-      if ((await sw.isChecked()) === want) return true
-      await sw.click()
+    // The inspector asks the server what the object is before it can offer its operations; a
+    // missing button is "not yet", never "off".
+    if ((await button.count()) > 0) {
+      await button.click()
       await page.waitForTimeout(1500)
-    } else {
-      await page.waitForTimeout(500)
+      return true
     }
+    await page.waitForTimeout(500)
   }
   return false
+}
+
+async function setRelay(page, on, timeout = 20000) {
+  if (!(await clickWhenReady(page, relayButton(page, on), timeout))) return false
+  const state = page.getByText(on ? 'Active' : 'Inactive', { exact: true }).first()
+  return state.waitFor({ timeout: 10000 }).then(() => true).catch(() => false)
+}
+
+async function setGuard(page, on, timeout = 20000) {
+  return clickWhenReady(page, guardButton(page, on), timeout)
 }
 
 /** Open a node on the operator's map by its deep link — the way the journal opens one. */
@@ -129,6 +144,28 @@ const relayPictureIds = (page) => page.evaluate(async () => {
     .map((node) => node.id)
 })
 
+/** The first fire panel in the registry, or null when the stack has none. */
+const firePanel = (page) => page.evaluate(async () => {
+  const response = await fetch('/api/devices?kind=fire_panel')
+  if (!response.ok) throw new Error(`/api/devices?kind=fire_panel answered ${response.status}`)
+  const data = await response.json()
+  return (data.devices ?? [])[0] ?? null
+})
+
+/** The panel's placement on map1, if this run (or an earlier one) left it there. */
+const panelPlacement = (page, deviceId, spaceId) => page.evaluate(async ([id, space]) => {
+  const response = await fetch('/api/spatial/placements')
+  if (!response.ok) throw new Error(`/api/spatial/placements answered ${response.status}`)
+  const rows = await response.json()
+  return (rows ?? []).find((row) => row.deviceId === id && row.spaceId === space) ?? null
+}, [deviceId, spaceId])
+
+const removePanelPlacement = (page, deviceId, spaceId) => page.evaluate(async ([id, space]) => {
+  await fetch(`/api/spatial/placements/${id}/${space}`, { method: 'DELETE' })
+}, [deviceId, spaceId])
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 /** Taking away what this check placed is housekeeping, not acceptance: the session's own API. */
 const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
   await fetch('/api/map/admin/objects', {
@@ -156,14 +193,13 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       // The deep link opens the object's Overview, not an alarm list: the workplace's whole point.
       const overviewLeaf = navLeaf(page, 'Overview')
       check(await overviewLeaf.count() > 0, 'a node deep link opens the object on its Overview tab')
-      const appeared = await guardSwitch(page).waitFor({ timeout: 20000 })
-        .then(() => true).catch(() => false)
-      const switches = appeared ? await page.locator('[role="switch"]').count() : 0
-      check(switches === 1, 'the object overview offers one switch for the relay', `${switches} switches`)
-      check(await setSwitch(page, false), 'the relay starts off')
+      const relayControls = await page.getByRole('button', { name: /^turn (on|off)$/i }).count()
+      check(relayControls === 2,
+        'the object overview offers the relay on and off controls', `${relayControls} buttons`)
+      check(await setRelay(page, false), 'the relay starts off')
       await shot(page, '01-map-relay.png')
 
-      check(await setSwitch(page, true), 'the switch on the map turns the relay on')
+      check(await setRelay(page, true), 'the control on the map turns the relay on')
       await shot(page, '02-map-relay-active.png')
     } catch (e) {
       check(false, 'the relay on the map', e.message)
@@ -185,18 +221,18 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
         .waitFor({ timeout: 30000 })
       await navLeaf(page, 'Control').click()
       await page.waitForTimeout(2000)
-      check(await setSwitch(page, true), 'the camera is armed from its Control tab')
+      check(await setGuard(page, true), 'the camera is armed from its Control tab')
       await shot(page, '03-camera-armed.png')
 
       await openOnMap(page, nodes.relay.id)
       await page.getByText(nodes.relay.name, { exact: true }).first().waitFor({ timeout: 30000 })
-      check(await setSwitch(page, false), 'the relay is off: the sensor is open')
+      check(await setRelay(page, false), 'the relay is off: the sensor is open')
       await page.waitForTimeout(3000)
       const before = await activeAlarms(page)
       check(before === 0, 'nothing is alarming while the contact is open', `${before} active`)
 
       // The switch is on the object's own tab; the queue has its own tab beside it.
-      check(await setSwitch(page, true), 'the relay is switched on from the overview')
+      check(await setRelay(page, true), 'the relay is switched on from the overview')
 
       const deadline = Date.now() + 60000
       let after = before
@@ -216,7 +252,7 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
 
       // The contact is opened again here, so the checks after this one run on a quiet demo.
       await navLeaf(page, 'Overview').click()
-      check(await setSwitch(page, false), 'the relay is switched off, the alarm with it')
+      check(await setRelay(page, false), 'the relay is switched off, the alarm with it')
     } catch (e) {
       check(false, 'the alarm through the browser', e.message)
     }
@@ -259,7 +295,57 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       check(false, 'placing a part from the palette', e.message)
     }
 
-    // ── 4. The camera's rear panel ────────────────────────────────────────────
+    // ── 4. A fire panel from the palette (the strict D6 acceptance) ───────────
+    try {
+      const panel = await firePanel(page)
+      if (!panel) {
+        check(!REQUIRE_FIRE_PANEL,
+          REQUIRE_FIRE_PANEL
+            ? 'the fire panel is provisioned for the strict D6 run'
+            : 'skipped: no panel provisioned (ordinary smoke)')
+      } else {
+        // A placement left by an earlier run would make the row select the picture instead of
+        // arming the placement; remove it and read the placements again.
+        if (await panelPlacement(page, panel.id, nodes.map.id))
+          await removePanelPlacement(page, panel.id, nodes.map.id)
+
+        await page.goto(`${BASE}/admin/maps`, { waitUntil: 'domcontentloaded' })
+        await page.getByRole('button', { name: 'map1' }).first().click()
+        await page.locator('.leaflet-container').waitFor({ timeout: 30000 })
+        await page.getByPlaceholder('Search devices by name').fill(panel.name)
+
+        const row = page.locator('[role="button"]').filter({ hasText: panel.name }).first()
+        await row.waitFor({ timeout: 30000 })
+        await row.click()
+
+        const hint = await page.getByText(`Click the map to place ${panel.name}`, { exact: true })
+          .waitFor({ timeout: 10000 }).then(() => true).catch(() => false)
+        check(hint, 'picking the panel from the palette arms the placement')
+        await shot(page, '05b-panel-picking.png')
+        if (!hint) throw new Error('the panel click was not armed')
+
+        const box = await page.locator('.leaflet-container').boundingBox()
+        await page.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.2)
+        await page.waitForTimeout(2500)
+
+        const placed = await page.getByText(new RegExp(`^${escapeRegex(panel.name)} rep\\d+$`))
+          .last().waitFor({ timeout: 15000 }).then(() => true).catch(() => false)
+        check(placed, 'the click places the panel')
+        await shot(page, '05c-panel-placed.png')
+
+        check(await panelPlacement(page, panel.id, nodes.map.id) !== null,
+          'the map has a placement row for the panel')
+
+        await removePanelPlacement(page, panel.id, nodes.map.id)
+        await page.waitForTimeout(1000)
+        check(await panelPlacement(page, panel.id, nodes.map.id) === null,
+          'the panel placement is removed again')
+      }
+    } catch (e) {
+      check(false, 'placing the fire panel from the palette', e.message)
+    }
+
+    // ── 5. The camera's rear panel ────────────────────────────────────────────
     try {
       await openOnMap(page, nodes.cameraPicture.id)
       await page.getByRole('button', { name: /Device diagram/i }).click()
@@ -276,23 +362,23 @@ const deleteNodes = (page, ids) => page.evaluate(async (ids) => {
       check(false, 'the camera panel', e.message)
     }
 
-    // ── 5. Put the demo back: the relay off, the camera off guard ─────────────
+    // ── 6. Put the demo back: the relay off, the camera off guard ─────────────
     try {
       await openOnMap(page, nodes.relay.id)
       await page.getByText(nodes.relay.name, { exact: true }).first().waitFor({ timeout: 30000 })
-      check(await setSwitch(page, false), 'the relay is switched off again')
+      check(await setRelay(page, false), 'the relay is switched off again')
 
       await openOnMap(page, nodes.cameraPicture.id)
       await page.getByText(nodes.cameraPicture.name, { exact: true }).first()
         .waitFor({ timeout: 30000 })
       await navLeaf(page, 'Control').click()
       await page.waitForTimeout(2000)
-      check(await setSwitch(page, false), 'the camera is left off guard')
+      check(await setGuard(page, false), 'the camera is left off guard')
     } catch (e) {
       check(false, 'putting the demo back', e.message)
     }
 
-    // ── 6. The workplace's context: a deep link, its restore, the scope and the tree ──
+    // ── 7. The workplace's context: a deep link, its restore, the scope and the tree ──
     try {
       await page.goto(`${BASE}/operator/map?node=${nodes.plan.id}&tab=alarms&scope=all`,
         { waitUntil: 'domcontentloaded' })

@@ -12,12 +12,14 @@ on:
     paths:
       - dotnet/**
       - proto/**
+      - tests/device-integration/**
       - .github/workflows/tests.yml
   push:
     branches: [master]
     paths:
       - dotnet/**
       - proto/**
+      - tests/device-integration/**
       - .github/workflows/tests.yml
   workflow_dispatch:
 
@@ -63,3 +65,8 @@ jobs:
 
       - name: Test VmsBacnet
         run: dotnet test dotnet/VmsBacnet.Tests/VmsBacnet.Tests.csproj --nologo
+
+      # Generates an adapter from dotnet/templates/ta-vms-integration, runs its contract tests and
+      # builds its image. The generated project and image are removed by the script's trap.
+      - name: Check the adapter template
+        run: bash tests/device-integration/check-template.sh --docker

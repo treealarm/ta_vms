@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "treealarm",
+  "classifications": [ "VMS", "Device integration" ],
+  "identity": "TreeAlarm.Vms.Integration",
+  "name": "ta_vms device integration adapter",
+  "description": "A device integration adapter: manifest, contract service, sample poller, Dockerfile, Dapr run file and contract tests.",
+  "shortName": "ta-vms-integration",
+  "sourceName": "Company.Integration",
+  "defaultName": "Company.Integration",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "sources": [
+    {
+      "source": "./",
+      "target": "./",
+      "exclude": [ ".template.config/**", "README.md", "**/bin/**", "**/obj/**" ]
+    }
+  ],
+  "symbols": {
+    "integration": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "company",
+      "replaces": "__INTEGRATION__",
+      "description": "The integration id, e.g. acme. It is the manifest's integration.id."
+    },
+    "kind": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "company_sensor",
+      "replaces": "__KIND__",
+      "description": "The device kind, e.g. acme_sensor. It is the manifest's kinds[0].kind."
+    },
+    "port": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "5160",
+      "replaces": "__PORT__",
+      "description": "The adapter's gRPC port; the process still reads INTEGRATION_PORT from its environment."
+    },
+    "sdkRoot": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "..",
+      "replaces": "__SDK_ROOT__",
+      "description": "Path from the service project to the dotnet directory that holds the SDK projects."
+    },
+    "sdkRootTests": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "../..",
+      "replaces": "__SDK_ROOT_TESTS__",
+      "description": "Path from the Tests project to the dotnet directory that holds the SDK projects."
+    }
+  }
+}

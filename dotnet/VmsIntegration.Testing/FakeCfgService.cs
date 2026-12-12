@@ -21,6 +21,7 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
   // Dequeued one per call; an empty queue answers success.
   public ConcurrentQueue<StatusCode> RegistrationFailures { get; } = new();
   public ConcurrentQueue<StatusCode> HeartbeatFailures { get; } = new();
+  public ConcurrentQueue<StatusCode> ListDeviceFailures { get; } = new();
 
   public override Task<OperationStatus> RegisterIntegration(
     RegisterIntegrationRequest request,
@@ -42,6 +43,9 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
     ListDevicesRequest request,
     ServerCallContext context)
   {
+    if (ListDeviceFailures.TryDequeue(out var status))
+      throw new RpcException(new Status(status, "fake ListDevices failure"));
+
     var response = new ListDevicesResponse();
     response.Devices.AddRange(Devices.Values
       .Select(device => device.Summary)

@@ -1,0 +1,21 @@
+version: 1
+
+# A single-app run file for local development: `dapr run -f .` from this directory starts the
+# sidecar and the adapter. The resources path points at this checkout's components (RabbitMQ and
+# the state store); a project outside the checkout points it at its own components. In the ta_vms
+# dev stack the sidecar is declared in the root dotnet/dapr.yaml instead, because the debugger
+# starts the applications itself.
+common:
+  resourcesPath: ../../init_files/dapr_components
+
+apps:
+  - appID: __INTEGRATION__-integration
+    appDirPath: .
+    appProtocol: grpc
+    appPort: __PORT__
+    command: ["dotnet", "run", "--project", "Company.Integration.csproj"]
+    daprHTTPPort: 3620
+    daprGRPCPort: 19047
+    metricsPort: 9211
+    daprInternalGRPCPort: 19048
+    daprdLogDestination: fileAndConsole
