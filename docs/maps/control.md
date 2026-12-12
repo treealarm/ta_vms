@@ -17,7 +17,10 @@ The list itself stays server-side and is where the tab reads one object's row fr
 it, and a group card reads one page of its type. A space filter is the same scope the alarm list
 and the rights check use: a camera is brought in by its reference placement, another device by any
 geographic replica of it, so the list, the alarms and the rights of one space cannot disagree. A
-row is the device itself or one of its parts, and each answers with what its own action writes:
+row's `space_id`/`space_name` names the space it is listed through: a camera's reference placement
+always, another device's picture standing in the queried space — or the selected picture when one
+node is read directly. A row is the device itself or one of its parts, and each answers with what
+its own action writes:
 
 - **device** (`part_kind='device'`) — one row per device, of any kind. A camera's arming answers the
   same scheme as a sensor: its own mode in the map (`device_object_settings`, `inherit` by default),
