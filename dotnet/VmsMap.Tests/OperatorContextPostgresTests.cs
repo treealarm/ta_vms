@@ -390,9 +390,9 @@ public class OperatorContextPostgresTests
     },
   };
 
-  private static CameraPlacement Placement(string cameraId, string spaceId, bool reference) => new()
+  private static DevicePlacement Placement(string cameraId, string spaceId, bool reference) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = 0.5,

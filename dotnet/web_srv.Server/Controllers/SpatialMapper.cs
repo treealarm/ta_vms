@@ -62,31 +62,40 @@ public static class SpatialMapper
     return space;
   }
 
-  public static CameraPlacementDto ToDto(CameraPlacement p) => new()
+  public static DevicePlacementDto ToDto(DevicePlacement p) => new()
   {
-    CameraId = p.CameraId,
+    DeviceId = p.DeviceId,
+    Kind = p.Kind,
+    NodeId = p.NodeId,
+    DeviceNodeId = p.DeviceNodeId,
     SpaceId = p.SpaceId,
     IsReference = p.IsReference,
     Lat = p.Lat,
     Lon = p.Lon,
-    HeightM = p.HeightM,
-    HeadingDeg = p.HeadingDeg,
-    HfovDeg = p.HfovDeg,
-    RangeM = p.RangeM,
+    HeightM = p.HasHeightM ? p.HeightM : null,
+    HeadingDeg = p.HasHeadingDeg ? p.HeadingDeg : null,
+    HfovDeg = p.HasHfovDeg ? p.HfovDeg : null,
+    RangeM = p.HasRangeM ? p.RangeM : null,
   };
 
-  public static CameraPlacement ToProto(string cameraId, string spaceId, CameraPlacementDto p) => new()
+  /// The ids in the route name the device and the space; the body carries the values the editor
+  /// changed. A field the body omits stays absent, which the service reads as "no geometry".
+  public static DevicePlacement ToProto(string deviceId, string spaceId, DevicePlacementDto p)
   {
-    CameraId = cameraId,
-    SpaceId = spaceId,
-    IsReference = p.IsReference,
-    Lat = p.Lat,
-    Lon = p.Lon,
-    HeightM = p.HeightM,
-    HeadingDeg = p.HeadingDeg,
-    HfovDeg = p.HfovDeg,
-    RangeM = p.RangeM,
-  };
+    var placement = new DevicePlacement
+    {
+      DeviceId = deviceId,
+      SpaceId = spaceId,
+      IsReference = p.IsReference,
+      Lat = p.Lat,
+      Lon = p.Lon,
+    };
+    if (p.HeightM is { } height) placement.HeightM = height;
+    if (p.HeadingDeg is { } heading) placement.HeadingDeg = heading;
+    if (p.HfovDeg is { } hfov) placement.HfovDeg = hfov;
+    if (p.RangeM is { } range) placement.RangeM = range;
+    return placement;
+  }
 
   public static LandmarkDto ToDto(Landmark m) => new()
   {

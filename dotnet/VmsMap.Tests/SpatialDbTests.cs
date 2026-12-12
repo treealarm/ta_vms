@@ -73,9 +73,15 @@ public class SpatialDbTests
     var tracks = new TracksUpdateService(map, trackService, geo);
     var updates = new MapUpdateService(db, map, tracks, states);
     var catalog = new FakeCatalog();
+    var devices = new TestDeviceCatalog();
+    foreach (var id in catalog.Known)
+    {
+      devices.Summaries[id] = new DeviceSummaryInfo(
+        id, DeviceObjectId.CameraSource, "onvif", CameraNamePrefix + id, true, null, 1, ServerId);
+    }
     var notifier = new RecordingNotifier();
 
-    return new Services(db, map, new SpatialDb(db, map, updates, geo, catalog, notifier, TestWiring.CameraArming(db, map)), catalog, notifier);
+    return new Services(db, map, new SpatialDb(db, map, updates, geo, catalog, devices, notifier, TestWiring.CameraArming(db, map)), catalog, notifier);
   }
 
   private static Space MapSpace(string name = "main map") => new()
@@ -108,10 +114,10 @@ public class SpatialDbTests
     return space;
   }
 
-  private static CameraPlacement Placement(
+  private static DevicePlacement Placement(
     string cameraId, string spaceId, bool reference, double lat = 0.5, double lon = 0.5) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = lat,
@@ -233,9 +239,11 @@ public class SpatialDbTests
     Assert.False(await test.Db.GeoObjects.AnyAsync(g => g.id == canonical));
     Assert.False(await test.Db.DevicePlacements.AnyAsync(p => p.object_id == canonical));
 
-    var reference = await test.Spatial.GetReferencePlacementAsync(TestCameras.One, CancellationToken.None);
-    Assert.NotNull(reference);
-    Assert.Equal(0.5, reference!.Value.Placement.Lat);
+    var reference = (await test.Spatial.ListPlacementsAsync(CancellationToken.None))
+      .Single(placement => placement.IsReference);
+    Assert.Equal(0.5, reference.Lat);
+    Assert.Equal(DeviceObjectId.CameraSource, reference.Kind);
+    Assert.Equal(row.object_id.ToString(), reference.NodeId);
   }
 
   // A position is not the whole figure: the zoom layer the administrator put the picture on, and
@@ -487,7 +495,7 @@ public class SpatialDbTests
   }
 
   [Fact]
-  public async Task UnknownCameraIsRejected()
+  public async Task UnknownDeviceIsRejected()
   {
     var test = Create();
     var map = await test.Spatial.UpsertSpaceAsync(MapSpace(), CancellationToken.None);

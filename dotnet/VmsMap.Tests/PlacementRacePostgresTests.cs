@@ -45,10 +45,10 @@ public class PlacementRacePostgresTests
     },
   };
 
-  private static CameraPlacement Placement(
+  private static DevicePlacement Placement(
     string cameraId, string spaceId, bool reference, double lat, double lon) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = lat,

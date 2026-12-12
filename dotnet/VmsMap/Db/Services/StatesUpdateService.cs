@@ -345,7 +345,17 @@ namespace VmsMap.Db
       if (ids.Count == 0)
         return;
 
-      var replicas = new List<(Guid Id, Guid Owner, bool HasGeo, Guid? ParentId)>();
+      // A placement write calls this after its own transaction committed, when EF has closed the
+      // connection; a figure write calls it inside its transaction. Open what is closed and leave
+      // the caller's connection as it was.
+      var connection = _db.Database.GetDbConnection();
+      var opened = connection.State != System.Data.ConnectionState.Open;
+      if (opened)
+        await _db.Database.OpenConnectionAsync();
+
+      try
+      {
+        var replicas = new List<(Guid Id, Guid Owner, bool HasGeo, Guid? ParentId)>();
       await using (var cmd = CreateCommand("""
         SELECT o.id, o.owner_id, (g.id IS NOT NULL), o.parent_id
         FROM objects o
@@ -412,6 +422,12 @@ namespace VmsMap.Db
 
       if (parents.Count > 0)
         await RecomputeAsync(parents);
+      }
+      finally
+      {
+        if (opened)
+          await _db.Database.CloseConnectionAsync();
+      }
     }
 
     /// <summary>

@@ -57,21 +57,27 @@ public sealed record SpaceDto
   public SpacePlanDto? Plan { get; init; }
 }
 
-/// <param name="IsReference">Where the camera really stands; aiming and calibration go by it. Its
-/// other placements are only pictures of it.</param>
-/// <param name="HeadingDeg">Compass bearing of the optical axis: 0 = north, clockwise.</param>
-/// <param name="HfovDeg">Only draws the view cone, like RangeM.</param>
-public sealed record CameraPlacementDto
+/// <param name="IsReference">Where a device really stands. For a camera, aiming and calibration go
+/// by it; its other placements are only pictures of it.</param>
+/// <param name="HeightM">A camera's, like the three fields below it; absent for another kind.</param>
+/// <param name="NodeId">The replica carrying this placement.</param>
+/// <param name="DeviceNodeId">The device's canonical node, which its rights are checked against.</param>
+public sealed record DevicePlacementDto
 {
-  public string CameraId { get; init; } = string.Empty;
+  public string DeviceId { get; init; } = string.Empty;
+  public string Kind { get; init; } = string.Empty;
+  public string NodeId { get; init; } = string.Empty;
+  public string DeviceNodeId { get; init; } = string.Empty;
   public string SpaceId { get; init; } = string.Empty;
   public bool IsReference { get; init; }
   public double Lat { get; init; }
   public double Lon { get; init; }
-  public double HeightM { get; init; }
-  public double HeadingDeg { get; init; }
-  public double HfovDeg { get; init; }
-  public double RangeM { get; init; }
+  public double? HeightM { get; init; }
+  /// <summary>Compass bearing of the optical axis: 0 = north, clockwise.</summary>
+  public double? HeadingDeg { get; init; }
+  /// <summary>Only draws the view cone, like RangeM.</summary>
+  public double? HfovDeg { get; init; }
+  public double? RangeM { get; init; }
 }
 
 /// <summary>A named point with a known position, used to calibrate cameras.</summary>

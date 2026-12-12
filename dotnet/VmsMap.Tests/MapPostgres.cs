@@ -95,7 +95,7 @@ internal static class MapPostgres
   {
     var (map, updates, geo) = Wire(db);
     return new SpatialDb(
-      db, map, updates, geo, new KnownCatalog(), new SilentNotifier(),
+      db, map, updates, geo, new KnownCatalog(), TestWiring.DevicesForCameras(), new SilentNotifier(),
       TestWiring.CameraArming(db, map));
   }
 

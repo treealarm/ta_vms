@@ -68,7 +68,7 @@ internal static class TwoCameraWorld
     {
       Found = true,
       Space = space,
-      Placement = new CameraPlacement { CameraId = "master", SpaceId = space.Id, IsReference = true, Lat = lat, Lon = lon, HeightM = Master.Height },
+      Placement = new DevicePlacement { DeviceId = "master", SpaceId = space.Id, IsReference = true, Lat = lat, Lon = lon, HeightM = Master.Height },
     };
     if (marked)
     {
@@ -95,7 +95,7 @@ internal static class TwoCameraWorld
     {
       Found = true,
       Space = space,
-      Placement = new CameraPlacement { CameraId = "slave", SpaceId = space.Id, IsReference = true, Lat = lat, Lon = lon, HeightM = Slave.Height },
+      Placement = new DevicePlacement { DeviceId = "slave", SpaceId = space.Id, IsReference = true, Lat = lat, Lon = lon, HeightM = Slave.Height },
     };
     if (calibrated)
     {

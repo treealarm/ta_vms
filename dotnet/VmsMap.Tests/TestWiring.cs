@@ -202,6 +202,41 @@ internal static class TestWiring
     public Task<List<CameraInfo>> ListAsync(string? serverId, CancellationToken ct) =>
       Task.FromResult(new List<CameraInfo>());
   }
+
+  /// <summary>A registry in which every id is a camera: the placement tests that predate the
+  /// shared table seed cameras and nothing else. A test for another kind passes an explicit
+  /// <see cref="TestDeviceCatalog"/> instead.</summary>
+  public static IDeviceCatalog DevicesForCameras() => new AlwaysCameraDevices();
+
+  private sealed class AlwaysCameraDevices : IDeviceCatalog
+  {
+    private static DeviceSummaryInfo Summary(string deviceId) =>
+      new(deviceId, DeviceObjectId.CameraSource, "onvif", "Camera " + deviceId,
+        true, null, 1, "srv");
+
+    public Task<DeviceInfo?> GetAsync(string deviceId, CancellationToken ct) =>
+      Task.FromResult<DeviceInfo?>(new DeviceInfo(Summary(deviceId), null, null));
+
+    public Task<DeviceSummaryInfo?> GetSummaryAsync(string deviceId, CancellationToken ct) =>
+      Task.FromResult<DeviceSummaryInfo?>(Summary(deviceId));
+
+    public Task<List<DeviceSummaryInfo>> ListAsync(
+      string? kind, string? integration, string? containerId, CancellationToken ct) =>
+      Task.FromResult(new List<DeviceSummaryInfo>());
+
+    public Task<IReadOnlyList<Vms.Cfg.DeviceKindDescriptor>> ListKindsAsync(CancellationToken ct) =>
+      Task.FromResult<IReadOnlyList<Vms.Cfg.DeviceKindDescriptor>>([]);
+
+    public Task<Vms.Cfg.IntegrationRoute?> ResolveRouteAsync(
+      string integrationId, string deviceId, CancellationToken ct) =>
+      Task.FromResult<Vms.Cfg.IntegrationRoute?>(null);
+
+    public Task<string?> VersionAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+
+    public void Invalidate(string deviceId) { }
+    public void InvalidateKinds() { }
+    public void InvalidateAll() { }
+  }
 }
 
 

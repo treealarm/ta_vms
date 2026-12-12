@@ -107,7 +107,7 @@ public class SpatialPostgresTests
 
     return new Services(
       dataSource, db, map, updates,
-      new SpatialDb(db, map, updates, geo, new FakeCatalog(geoFromDevice), notifier, TestWiring.CameraArming(db, map)), notifier);
+      new SpatialDb(db, map, updates, geo, new FakeCatalog(geoFromDevice), TestWiring.DevicesForCameras(), notifier, TestWiring.CameraArming(db, map)), notifier);
   }
 
   private static Space MapSpace(string name = "main map") => new()
@@ -135,10 +135,10 @@ public class SpatialPostgresTests
     },
   };
 
-  private static CameraPlacement Placement(
+  private static DevicePlacement Placement(
     string cameraId, string spaceId, bool reference, double lat = 0.5, double lon = 0.5) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = lat,

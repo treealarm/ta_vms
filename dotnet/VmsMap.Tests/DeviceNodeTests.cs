@@ -93,7 +93,7 @@ public class DeviceNodeTests
     var tracks = new TracksUpdateService(map, trackService, geo);
     var updates = new MapUpdateService(db, map, tracks, states);
     var rights = new RightsService(db);
-    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), new TestNotifier(), TestWiring.CameraArming(db, map));
+    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), TestWiring.DevicesForCameras(), new TestNotifier(), TestWiring.CameraArming(db, map));
     var nodes = TestWiring.DeviceNodes(db, map, updates);
 
     var events = new EventsService(db, map);

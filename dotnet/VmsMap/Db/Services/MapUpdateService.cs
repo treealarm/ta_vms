@@ -135,6 +135,9 @@ namespace VmsMap.Db
     public Task RefreshPlacementMirrorsAsync(IReadOnlyCollection<string> cameraIds) =>
       _statesUpdateService.RefreshPlacementMirrorsAsync(cameraIds);
 
+    public Task RefreshGeoReplicaMirrorsAsync(IReadOnlyCollection<string> nodeIds) =>
+      _statesUpdateService.RefreshGeoReplicaMirrorsAsync(nodeIds);
+
     public async Task<long> Delete(List<string> ids)
     {
       var affected = new HashSet<string>();

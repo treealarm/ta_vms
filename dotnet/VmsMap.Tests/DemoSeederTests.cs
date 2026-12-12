@@ -72,7 +72,7 @@ public class DemoSeederTests
     var cameraState = new TestCameraState();
     var cfg = new TestWiring.TestCfgArmingWriter(cameraState);
     var arming = TestWiring.CameraArming(db, map, cameraState, cfg);
-    var spatial = new SpatialDb(db, map, updates, geo, catalog, new TestNotifier(), arming);
+    var spatial = new SpatialDb(db, map, updates, geo, catalog, TestWiring.DevicesForCameras(), new TestNotifier(), arming);
 
     var seeder = new DemoSeeder(
       db, updates, new DiagramService(db), new DiagramTypeService(db), levels, states,

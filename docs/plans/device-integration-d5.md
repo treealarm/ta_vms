@@ -42,9 +42,11 @@ D4 закрыт и слит в master (HEAD `b6518776`). Устройство у
 | gRPC | `ListDevicePlacements` / `UpsertDevicePlacement` / `RemoveDevicePlacement` и сообщение `DevicePlacement` с `device_id`, `kind`, `node_id`, `device_node_id` и `optional`-геометрией. `GetReferencePlacement` удаляется: потребителей нет |
 | REST | `GET /api/spatial/placements`, `PUT`/`DELETE /api/spatial/placements/{deviceId}/{spaceId}`; DTO `DevicePlacementDto`. Права: камера — `view_live` по camera id (как было), остальные виды — `view` по каноническому узлу |
 | Палитра | Источник — `ListDevices` (страницы по 50, догрузка при появлении последней строки), `ListDeviceKinds` и `useDeviceStates`. Фильтр по виду на сервере, группировка по `container_id` («сервер») и группе «без сервера», точка статуса — `deviceStatus` |
+| Поиск и навигация | `ListDevices` получает `name` (регистронезависимая подстрока; `pg_trgm`-индекс) и `unassigned`; REST — `name`, `containerId`, `unassigned`. Палитра — строка поиска с debounce, фильтр вида и выбор сервера / «без сервера»; `Admin → Devices` получает ту же строку поиска. Список остаётся страничным, полного обхода нет |
+| Обобщение ControlObjects | `ControlObjectQuery` работает с любым `device_node`: `camera_id` → `device_id`, `camera_name` → `device_name`, вид целого устройства — `device` (не `camera`); фильтр видов параметризован (`= ANY`). Части палитры — любого вида, а не только камеры |
 | Одно действие | `pendingCameraId` и `pendingPart` обобщаются до `pendingNode`: клик по строке взводит, клик по карте ставит. Устройство — `upsertPlacement` (реплика + строка размещения), часть — `createReplicaAt` (реплика без размещения, как сейчас) |
 | Отображение на карте | Камера — `CameraMarker` и `CameraPlacementPanel` (высота, курс, сектор, эталон, калибровка). Не-камерное устройство — обычная реплика, рисуется `FiguresLayer`; выбранная реплика показывает `DevicePlacementPanel` с «убрать с пространства» |
-| Части не-камерных видов | В D5 из палитры не размещаются: `children_placeable` не используется, `ControlObjectQuery` остаётся камерным. Записано в `future_plans/39` |
+| Части не-камерных видов | Размещаются из палитры наравне с камерными: `ControlObjectQuery` больше не привязан к `source_kind = 'camera'`. `children_placeable` по-прежнему не используется — список частей берётся из `device_node`, а не из манифеста (`future_plans/39`) |
 | Столбец размещения в Admin → Devices | Не вводится; палитра карты — единственное место размещения в D5 |
 
 Сознательные отклонения, которые фиксируются в плане и docs:
@@ -184,6 +186,31 @@ CREATE TABLE camera_geometry (
 Серверного поиска по имени в `ListDevices` нет; фильтр по виду — единственное сужение на сервере
 (ограничение записано в `future_plans/39`).
 
+**Поиск и навигация по большим спискам (по ревью 2026-12-12).** Одной прокрутки недостаточно:
+`ListDevices` получает `name` — регистронезависимую подстроку, ищущуюся по `pg_trgm`-индексу
+(миграция `VmsCfg/0004_device_name_search.sql`), — и `unassigned` (устройства без контейнера).
+REST `/api/devices` отдаёт `name`, `containerId` и `unassigned`. Палитра: строка поиска с debounce
+(300 мс), фильтр вида и выбор сервера из `live.servers` / «без сервера»; любой из них сбрасывает
+страницы и спрашивает сервер заново. `Admin → Devices` получает ту же строку поиска, чтобы реестр
+на 100 000 устройств не приходилось листать. Список везде остаётся страничным — поиск сужает
+выборку на сервере, а не тянет её целиком.
+
+**Никакой привязки к камере там, где функциональность общая (по ревью 2026-12-12).**
+`ControlObjectQuery` — единственное оставшееся место, где общий путь списка объектов был привязан к
+`source_kind = 'camera'`:
+
+- список и `Find` читают любой `device_node`, а не только камерный;
+- параметр `device_id` (был `camera_id`) называет устройство любого вида;
+- вид целого устройства — `device`, а не `camera`; `camera_name` переименован в `device_name`;
+- фильтр видов параметризован (`part_kind = ANY(...)`), поэтому новый вид части не требует правки
+  SQL; части палитры берутся у любого устройства (`kinds` не задан — все части), а не только у
+  камеры.
+
+Арминг на строке целого устройства остаётся осмысленным только для камеры (у неё есть флаг
+`armed` в VmsCfg); остальные виды получают строку без режима охраны. Это предметная разница, а не
+привязка запроса к камере. Диаграммы устройств остаются камерными по источнику модели
+(`device_infos` наполняет камера); обобщение — `future_plans/39`.
+
 ### Отображение и выбор
 
 - `CameraMarker` рисует камеру и сектор; поля геометрии необязательны и берутся с умолчаниями
@@ -246,13 +273,53 @@ message ListDevicePlacementsResponse { repeated DevicePlacement placements = 1; 
   `IStatesUpdateService`, чтобы `SpatialDb` мог перезеркалить панель после размещения.
 - `Program.cs` уже регистрирует `IDeviceCatalog`; новых env и сервисов нет.
 
+### VmsCfg — поиск устройств
+
+`proto/vms_cfg.proto`:
+
+```proto
+message ListDevicesRequest {
+  // ...
+  // Case-insensitive substring of the name; empty means any. Backed by a pg_trgm index.
+  string name = 8;
+  // Only devices with no container (a manifest-driven kind has none); the palette's
+  // "without server" group. Mutually exclusive with container_id.
+  bool   unassigned = 9;
+}
+```
+
+`DeviceRegistryStorage.ListAsync` добавляет `AND name ILIKE '%' || @name || '%'` (или
+`unassigned`, что значит «нет строки `camera_setup` для этого устройства»). Миграция
+`VmsCfg/0004_device_name_search.sql`: `CREATE EXTENSION IF NOT EXISTS pg_trgm` и
+`CREATE INDEX idx_device_name_trgm ON device USING gin (name gin_trgm_ops)`. Keyset-страницы по
+`(name, id)` сохраняются; фильтр сужает выборку до `ORDER BY`/`LIMIT`.
+
+### Стол управления — без камеры
+
+`proto/vms_map.proto`, `ControlObject`:
+
+```proto
+// "device" for the whole device itself, otherwise its part kind.
+string kind = 2;
+string source_kind = 3;  // camera, fire_panel, ...
+string source_id   = 4;
+string device_name = 8;  // was camera_name: the device the part belongs to
+```
+
+`ListControlObjectsRequest.camera_id` переименовывается в `device_id`. `ParseKinds` принимает
+`device`, `digital_input`, `relay` и любой другой `part_kind` по формату
+`^[a-z][a-z0-9_]*$`; SQL использует `dn.part_kind = ANY(@parts)`, а не склейку строк. Пустой
+список видов означает все строки `device_node` (устройство и его части) — это запрос палитры.
+
 ### web_srv
 
 | Маршрут | Назначение |
 |---|---|
+| `GET /api/devices` | + `name`, `containerId`, `unassigned` — навигация по большим спискам |
 | `GET /api/spatial/placements` | `DevicePlacementDto[]`; фильтр: камера — `view_live` по `deviceId`, прочие — `view` по `deviceNodeId` |
 | `PUT /api/spatial/placements/{deviceId}/{spaceId}` | Upsert; тело `DevicePlacementDto` |
 | `DELETE /api/spatial/placements/{deviceId}/{spaceId}` | Снять с пространства |
+| `GET /api/control/objects` | `deviceId` вместо `cameraId`; `kinds` — любые виды частей |
 
 `DevicePlacementDto`:
 
@@ -284,7 +351,9 @@ Source = Action)` остаётся — проверка обоих прав вн
 | `dto/dtos.tsx` | `CameraPlacementDto` → `DevicePlacementDto` (`deviceId`, `kind`, `nodeId`, `deviceNodeId`, `spaceId`, `isReference`, `lat`, `lon`, `heightM?`, `headingDeg?`, `hfovDeg?`, `rangeM?`) |
 | `store/spatialSlice.ts` | `upsertPlacement`/`removePlacement` по `deviceId`; после записи — `loadPlacements` |
 | `components/maps/editorState.ts` | `PendingNode { nodeId, name, kind, deviceId? }`; `pendingNode`/`setPendingNode` вместо `pendingCameraId`+`pendingPart` |
-| `components/maps/MapsSidebar.tsx` | палитра из `listDevices`/`listDeviceKinds`, страницы, фильтр по виду, группы, `useDeviceStates` |
+| `components/maps/MapsSidebar.tsx` | палитра из `listDevices`/`listDeviceKinds`, страницы, строка поиска (debounce), фильтр вида, выбор сервера/«без сервера», группы, `useDeviceStates`; части любого вида через `listControlObjects({ deviceId })` |
+| `components/DevicesAdminPanel.tsx` | строка поиска по имени рядом с фильтром вида |
+| `api/controlApi.ts`, `components/control/ObjectControl.tsx`, `components/operator/groupControl.ts` | `cameraId` → `deviceId`, `cameraName` → `deviceName`, вид целого устройства `device` вместо `camera` |
 | `components/maps/SpaceEditor.tsx` | одно действие размещения, `nodeForPlacement` по `nodeId`, `DevicePlacementPanel` для не-камерной реплики |
 | `components/maps/PlacementPanels.tsx` | камерная панель читает `?? 0`; новый `DevicePlacementPanel` |
 | `map/markers.tsx`, `map/geo.ts` | необязательная геометрия, сектор только при ней |
@@ -306,20 +375,32 @@ Source = Action)` остаётся — проверка обоих прав вн
   CameraArmingReconciler, EffectiveArmingResolver, SensorAlarmService, DeviceDiagramService,
   IDeviceRemovalHandler, SpatialDb), камерные фильтры там, где id кормят охрану/PTZ; обновление
   тестов и raw-SQL вставок. Поведение камеры не меняется.
-- [ ] **3. VmsMap: размещение любого вида.** Proto `DevicePlacement`/RPC, `UpsertPlacementAsync`
-  через `IDeviceCatalog`, общий `EnsureCanonicalNodeAsync`, `kind`/`node_id`/`device_node_id` в
-  списке, геометрия только у камеры, перезеркаливание не-камеры после коммита, удаление
-  `GetReferencePlacement`, обновление `CameraSpatialModel` в VmsPtzTrackingSingleton;
-  Postgres-тесты: панель размещается и показывает тревогу, камера сохраняет геометрию, отказы.
-- [ ] **4. web_srv: API размещений.** `DevicePlacementDto`, `DevicePlacementController`, маппер,
-  раздельная проверка прав в списке; тесты сериализации/фильтра прав.
-- [ ] **5. Frontend: контракт и одно действие.** `DevicePlacementDto`, API/store, `pendingNode`,
+- [x] **3. VmsMap и web_srv: размещение любого вида.** Proto `DevicePlacement`/RPC,
+  `UpsertPlacementAsync` через `IDeviceCatalog`, общий `EnsureCanonicalNodeAsync`,
+  `kind`/`node_id`/`device_node_id` в списке, геометрия только у камеры, перезеркаливание
+  не-камеры после коммита, удаление `GetReferencePlacement`, обновление `CameraSpatialModel` в
+  VmsPtzTrackingSingleton; `DevicePlacementDto`, `DevicePlacementController`, раздельная проверка
+  прав. Шаги 3 и 4 в первоначальной нумерации легли одним коммитом: proto меняет форму
+  `CameraPlacement`, и web_srv не собрался бы между ними.
+- [x] **4. web_srv: тесты размещений.** Сериализация `DevicePlacementDto` без геометрии,
+  отображение геометрии камеры и обратный маппинг (`SpatialPlacementMappingTests`).
+- [ ] **5. VmsCfg: поиск по имени и «без сервера».** `ListDevicesRequest.name`/`unassigned`,
+  `pg_trgm`-миграция `VmsCfg/0004_device_name_search.sql`, `DeviceRegistryStorage` (filter, keyset,
+  unassigned), `DevicesController` (`name`, `containerId`, `unassigned`), Postgres-тесты поиска
+  (регистр, подстрока, комбинация с видом и страницами) и «без сервера».
+- [ ] **6. ControlObjects без камеры.** Proto (`device_id`, `device_name`, `kind = device`),
+  `ControlObjectQuery`: любой `device_node`, параметризованный `part_kind = ANY`, `device_id`,
+  `Find` без камерной проверки; `ControlController` и `controlApi`/UI (`cameraId` → `deviceId`,
+  `cameraName` → `deviceName`, `camera` → `device` в видах и `groupControl`); тесты списка частей
+  панели.
+- [ ] **7. Frontend: контракт и одно действие.** `DevicePlacementDto`, API/store, `pendingNode`,
   `SpaceEditor` (камера — панель с геометрией, прочее — `DevicePlacementPanel`), `CameraMarker` с
   необязательной геометрией, операторские вызовы; `tsc` и `vitest` зелёные.
-- [ ] **6. Frontend: палитра.** `MapsSidebar.DevicesList` из `listDevices`/`listDeviceKinds`,
-  фильтр по виду, страницы, группы по контейнеру, `useDeviceStates`/`deviceStatus`, раскрытие
-  камерных потоков и частей; `devicePalette.ts` + vitest.
-- [ ] **7. Финализация.** Документы (`docs/maps-and-plans.md`, `docs/maps/devices.md`,
+- [ ] **8. Frontend: палитра и навигация.** `MapsSidebar.DevicesList` из
+  `listDevices`/`listDeviceKinds`: страницы, строка поиска с debounce, фильтр вида, выбор
+  сервера/«без сервера», группы по контейнеру, `useDeviceStates`/`deviceStatus`, раскрытие частей
+  любого вида; `DevicesAdminPanel` — строка поиска; `devicePalette.ts` + vitest.
+- [ ] **9. Финализация.** Документы (`docs/maps-and-plans.md`, `docs/maps/devices.md`,
   `docs/maps/locks.md`, `docs/maps/states-and-alarms.md` при необходимости), чекбоксы плана,
   полный прогон тестов и живая проверка ниже.
 

@@ -156,7 +156,7 @@ public class DemoSeederPostgresTests
     var arming = new CameraArmingReconciler(
       db, TestWiring.Arming(db, cameraState), TestWiring.ObjectSettings(db), cameraState, writer,
       map, Microsoft.Extensions.Logging.Abstractions.NullLogger<CameraArmingReconciler>.Instance);
-    var spatial = new SpatialDb(db, map, updates, geo, catalog, new TestNotifier(), arming);
+    var spatial = new SpatialDb(db, map, updates, geo, catalog, TestWiring.DevicesForCameras(), new TestNotifier(), arming);
 
     var seeder = new DemoSeeder(
       db, updates, new DiagramService(db), new DiagramTypeService(db), levels, states,

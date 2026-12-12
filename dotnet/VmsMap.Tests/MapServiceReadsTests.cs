@@ -137,7 +137,7 @@ public class MapServiceReadsTests
     var updates = new MapUpdateService(db, map, tracks, states);
     var rights = new RightsService(db, treeCache);
     var notifier = new TestRightsNotifier();
-    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), new TestNotifier(), TestWiring.CameraArming(db, map));
+    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), TestWiring.DevicesForCameras(), new TestNotifier(), TestWiring.CameraArming(db, map));
     var arming = new TestCameraState();
     var alarms = TestWiring.Alarms(db, map, states, arming);
 

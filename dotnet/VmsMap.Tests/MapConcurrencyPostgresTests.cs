@@ -105,7 +105,7 @@ public class MapConcurrencyPostgresTests
     var updates = new MapUpdateService(db, map, tracks, states);
     var notifier = new RecordingNotifier();
     var spatial = new SpatialDb(
-      db, map, updates, geo, new FakeCatalog(), notifier, TestWiring.CameraArming(db, map));
+      db, map, updates, geo, new FakeCatalog(), TestWiring.DevicesForCameras(), notifier, TestWiring.CameraArming(db, map));
 
     return new Services(dataSource, db, map, updates, spatial, notifier);
   }
@@ -148,10 +148,10 @@ public class MapConcurrencyPostgresTests
     },
   };
 
-  private static CameraPlacement Placement(
+  private static DevicePlacement Placement(
     string cameraId, string spaceId, bool reference, double lat = 0.5, double lon = 0.5) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = lat,
