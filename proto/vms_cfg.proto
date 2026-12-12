@@ -1374,6 +1374,11 @@ message ListDevicesRequest {
   // The instance a device is assigned to. An adapter passes its own app_id and sees only its
   // devices; the map and web_srv pass nothing and see every instance's. Empty means any.
   string instance_app_id = 7;
+  // Case-insensitive substring of the name; empty means any. Backed by a pg_trgm index.
+  string name = 8;
+  // Only devices with no container (a manifest-driven kind has none). Mutually exclusive with
+  // container_id: the palette's "without server" group.
+  bool   unassigned = 9;
 }
 
 message ListDevicesResponse {

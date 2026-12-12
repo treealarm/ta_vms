@@ -76,6 +76,8 @@ public sealed class DeviceLifecycleService(
       request.Integration,
       request.ContainerId,
       request.InstanceAppId,
+      request.Name,
+      request.Unassigned,
       string.IsNullOrEmpty(request.OrderBy) ? "name" : request.OrderBy,
       request.PageSize,
       request.PageToken,

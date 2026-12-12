@@ -384,7 +384,7 @@ Source = Action)` остаётся — проверка обоих прав вн
   `CameraPlacement`, и web_srv не собрался бы между ними.
 - [x] **4. web_srv: тесты размещений.** Сериализация `DevicePlacementDto` без геометрии,
   отображение геометрии камеры и обратный маппинг (`SpatialPlacementMappingTests`).
-- [ ] **5. VmsCfg: поиск по имени и «без сервера».** `ListDevicesRequest.name`/`unassigned`,
+- [x] **5. VmsCfg: поиск по имени и «без сервера».** `ListDevicesRequest.name`/`unassigned`,
   `pg_trgm`-миграция `VmsCfg/0004_device_name_search.sql`, `DeviceRegistryStorage` (filter, keyset,
   unassigned), `DevicesController` (`name`, `containerId`, `unassigned`), Postgres-тесты поиска
   (регистр, подстрока, комбинация с видом и страницами) и «без сервера».

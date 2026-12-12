@@ -21,6 +21,9 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
 
   private const string KindQuery = "kind";
   private const string IntegrationQuery = "integration";
+  private const string NameQuery = "name";
+  private const string ContainerQuery = "containerId";
+  private const string UnassignedQuery = "unassigned";
 
   private static CallOptions Options(CancellationToken ct) =>
     new(deadline: DateTime.UtcNow.Add(Timeout), cancellationToken: ct);
@@ -29,6 +32,9 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
   public async Task<IActionResult> List(
     [FromQuery(Name = KindQuery)] string? kind,
     [FromQuery(Name = IntegrationQuery)] string? integration,
+    [FromQuery(Name = NameQuery)] string? name,
+    [FromQuery(Name = ContainerQuery)] string? containerId,
+    [FromQuery(Name = UnassignedQuery)] bool unassigned,
     [FromQuery] int pageSize,
     [FromQuery] string? pageToken,
     CancellationToken ct)
@@ -37,6 +43,9 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
     {
       Kind = kind ?? string.Empty,
       Integration = integration ?? string.Empty,
+      Name = name ?? string.Empty,
+      ContainerId = containerId ?? string.Empty,
+      Unassigned = unassigned,
       PageSize = pageSize,
       PageToken = pageToken ?? string.Empty,
       OrderBy = "name",

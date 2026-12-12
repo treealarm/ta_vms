@@ -588,6 +588,74 @@ public class DeviceRegistryPostgresTests
   }
 
   [Fact]
+  public async Task ListDevicesSearchesByNameAndWithoutAContainer()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var serverId = await CreateServerAsync(fixture);
+    var prefix = "Find-" + Guid.NewGuid().ToString("N")[..8];
+    var names = new[] { $"{prefix} Lobby North", $"{prefix} lobby south", $"{prefix} Yard" };
+    var cameraIds = new List<string>();
+    foreach (var name in names)
+    {
+      var cameraId = Guid.NewGuid().ToString();
+      await fixture.Devices.CreateAsync(new CreateDeviceRequest
+      {
+        Id = cameraId,
+        Kind = DeviceKinds.Camera,
+        Integration = DeviceKinds.Onvif,
+        Name = name,
+        Camera = Camera(cameraId, name, serverId),
+      }, default);
+      cameraIds.Add(cameraId);
+    }
+
+    var unassignedName = $"{prefix} Lobby Sensor";
+    var sensor = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = SensorKind,
+      Integration = IntegrationId,
+      Name = unassignedName,
+      Generic = Labeled(unassignedName),
+    }, default);
+
+    // The search is case-insensitive and matches a substring, not a prefix.
+    var lobby = await fixture.Devices.ListAsync(new ListDevicesRequest
+    {
+      Name = "lobby",
+      PageSize = 100,
+    }, default);
+    Assert.Contains(lobby.Devices, device => device.Id == cameraIds[0]);
+    Assert.Contains(lobby.Devices, device => device.Id == cameraIds[1]);
+    Assert.DoesNotContain(lobby.Devices, device => device.Id == cameraIds[2]);
+
+    // The kind narrows the same search, which is how the palette narrows cameras.
+    var lobbyCameras = await fixture.Devices.ListAsync(new ListDevicesRequest
+    {
+      Kind = DeviceKinds.Camera,
+      Name = "lobby",
+      PageSize = 100,
+    }, default);
+    Assert.Equal(
+      new[] { cameraIds[0], cameraIds[1] }.OrderBy(id => id, StringComparer.Ordinal),
+      lobbyCameras.Devices.Select(device => device.Id).OrderBy(id => id, StringComparer.Ordinal));
+
+    // "Without a container" is the palette's "no server" group: a sensor has none, a camera does.
+    var withoutContainer = await fixture.Devices.ListAsync(new ListDevicesRequest
+    {
+      Name = "lobby",
+      Unassigned = true,
+      PageSize = 100,
+    }, default);
+    Assert.Contains(withoutContainer.Devices, device => device.Id == sensor.Device.Summary.Id);
+    Assert.DoesNotContain(withoutContainer.Devices, device => device.Id == cameraIds[0]);
+    Assert.All(withoutContainer.Devices, device => Assert.True(string.IsNullOrEmpty(device.ContainerId)));
+  }
+
+  [Fact]
   public async Task ClearingTheAssignmentLeavesTheDeviceWaitingForAnAdapter()
   {
     var f = await OpenAsync();
