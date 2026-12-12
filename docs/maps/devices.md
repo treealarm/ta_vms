@@ -114,7 +114,9 @@ a translator of their own; nothing in the generic one names a kind.
   backstop for a message this replica never received.
 
 [`tests/device-integration/README.md`](../../tests/device-integration/README.md) runs the
-`test_sensor` proof end to end.
+`test_sensor` proof end to end. A new adapter starts from
+[`dotnet/templates/ta-vms-integration/README.md`](../../dotnet/templates/ta-vms-integration/README.md):
+the template generates the service, manifest, Dockerfile, Dapr run file and contract tests.
 
 ## The Devices page
 

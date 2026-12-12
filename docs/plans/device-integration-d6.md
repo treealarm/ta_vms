@@ -553,7 +553,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
   шаг `--docker` в `.github/workflows/tests.yml`. Проверка: сгенерировать `Acme.Integration`,
   `dotnet test` зелёный, плейсхолдеров нет, `docker build` образа сгенерированного адаптера
   успешен, временный образ и проект удалены.
-- [ ] **3. README автора адаптера.** `dotnet/templates/ta-vms-integration/README.md` с двумя
+- [x] **3. README автора адаптера.** `dotnet/templates/ta-vms-integration/README.md` с двумя
   маршрутами — **Local development** и **Production deployment** — по разделам выше; ссылки из
   `docs/README.md` и `docs/maps/devices.md`. Проверка: пройти README на одноразовом адаптере,
   сгенерировать, собрать, запустить с sidecar, зарегистрировать, создать устройство и увидеть его

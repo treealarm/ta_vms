@@ -19,6 +19,7 @@ runbooks for doing something rather than changing something.
 | [maps/locks.md](maps/locks.md) | the map's advisory locks: the one acquisition order and the operation → lock matrix |
 | [maps/demo.md](maps/demo.md) | the optional demo world and how it is installed |
 | [maps/calibration.md](maps/calibration.md) | PTZ landmark calibration, fixed-camera ground calibration, master/slave aiming, the algorithms |
+| [../dotnet/templates/ta-vms-integration/README.md](../dotnet/templates/ta-vms-integration/README.md) | writing a device integration: the adapter template, its contract, local run and deployment |
 | [architecture/distributed.md](architecture/distributed.md) | scaling a service, adding a node, anything that crosses machines |
 | [architecture/ta-deps.md](architecture/ta-deps.md) | changing the C++ base image, its packages or its ffmpeg build |
 | [architecture/roi-encoder-boundary.md](architecture/roi-encoder-boundary.md) | touching `roitrc`, live transcoding, `ta_roienc` or `video_a`'s worker |
