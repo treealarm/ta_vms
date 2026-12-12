@@ -1097,9 +1097,28 @@ Admin → Devices: список, фильтр, создание из меню в
 
 ### D5. Размещение и палитра
 
-`device_placement` + `camera_geometry`, перенос строк из `camera_placement`, обновление
-`RightsService`, `ContextScopeQuery`, `ControlObjectQuery`, `StatesUpdateService`, `MapLocks`;
-палитра из `ListDevices`, `pendingNode`, одно действие размещения, Playwright.
+Детальный план — [`device-integration-d5.md`](device-integration-d5.md): решения, контракты,
+7 шагов с чекбоксами, тесты и живая проверка. Отличия от исходной формулировки:
+
+`device_placement` + `camera_geometry`, перенос строк из `camera_placement` (миграция
+`0004_device_placement.sql`; baseline не меняется), обновление `RightsService`,
+`ContextScopeQuery`, `ControlObjectQuery`, `StatesUpdateService`, `MapLocks` и остальных
+потребителей; палитра из `ListDevices`, `pendingNode`, одно действие размещения, Playwright.
+
+- `is_reference` общий, но семантика потребителей сохраняется: камера — только опорная реплика,
+  не-камерное устройство — любая гео-реплика (права, контекст, зеркалирование).
+- Геометрия — только у камеры, отдельной строкой `camera_geometry`; у панели её нет.
+- `DevicePlacement` несёт `device_id`, `kind`, `node_id` (реплика) и `device_node_id`
+  (канонический узел) — браузер не вычисляет хешированный id сам.
+- `GetReferencePlacement` удаляется: потребителей нет; опорную реплику даёт список.
+- Палитра читает реестр страницами, с серверным поиском по имени (`pg_trgm`), фильтрами вида и
+  сервера/«без сервера», группировкой по `container_id` и состоянием из VmsMap (`deviceStatus`), а
+  не камерным `cameraMapStatus`. Та же строка поиска есть на `Admin → Devices`.
+- `ControlObjectQuery` работает с любым `device_node`: `device_id` вместо `camera_id`, вид целого
+  устройства — `device`, `device_name` вместо `camera_name`, части палитры — любого вида.
+- Не-камерные части из палитры размещаются наравне с камерными; `children_placeable` пока не
+  используется, а столбец размещения в `Admin → Devices` не вводится — это записано в
+  `future_plans/39`.
 
 **Готово, когда:** камера и панель ставятся на карту одним действием без поиска; ссылок на
 `camera_placement` не осталось; права, контекст и зеркалирование проходят прежние тесты;

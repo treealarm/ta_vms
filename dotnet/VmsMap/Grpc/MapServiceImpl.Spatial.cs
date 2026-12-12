@@ -10,7 +10,7 @@ using VmsMap.Db;
 
 namespace VmsMap.Grpc
 {
-  // Maps & plans: spaces, plan images, camera placements, landmarks, PTZ and ground observations.
+  // Maps & plans: spaces, plan images, device placements, landmarks, PTZ and ground observations.
   // A thin layer like the rest of MapService: parse, call SpatialDb, turn a configuration error
   // into the status the administrator sees. SpatialDb publishes map-config-changed itself, after
   // the write commits.
@@ -152,32 +152,18 @@ namespace VmsMap.Grpc
         : Failed("This space has no plan");
     }
 
-    // ── Camera placements ────────────────────────────────────────────────────
+    // ── Device placements ────────────────────────────────────────────────────
 
-    public override async Task<ListCameraPlacementsResponse> ListCameraPlacements(
+    public override async Task<ListDevicePlacementsResponse> ListDevicePlacements(
       Empty request, ServerCallContext context)
     {
-      var response = new ListCameraPlacementsResponse();
+      var response = new ListDevicePlacementsResponse();
       response.Placements.AddRange(await _spatialDb.ListPlacementsAsync(context.CancellationToken));
       return response;
     }
 
-    public override async Task<GetReferencePlacementResponse> GetReferencePlacement(
-      CameraRequest request, ServerCallContext context)
-    {
-      var found = await _spatialDb.GetReferencePlacementAsync(request.CameraId, context.CancellationToken);
-      return found is null
-        ? new GetReferencePlacementResponse { Found = false }
-        : new GetReferencePlacementResponse
-        {
-          Found = true,
-          Placement = found.Value.Placement,
-          Space = found.Value.Space,
-        };
-    }
-
-    public override async Task<OperationStatus> UpsertCameraPlacement(
-      CameraPlacement request, ServerCallContext context)
+    public override async Task<OperationStatus> UpsertDevicePlacement(
+      DevicePlacement request, ServerCallContext context)
     {
       try
       {
@@ -187,15 +173,15 @@ namespace VmsMap.Grpc
       catch (SpatialConfigException ex) { return Failed(ex.Message); }
     }
 
-    public override async Task<OperationStatus> RemoveCameraPlacement(
-      CameraPlacementRequest request, ServerCallContext context)
+    public override async Task<OperationStatus> RemoveDevicePlacement(
+      DevicePlacementRequest request, ServerCallContext context)
     {
       if (!Guid.TryParse(request.SpaceId, out var spaceId))
         return Failed("space_id is not a valid id");
 
-      return await _spatialDb.RemovePlacementAsync(request.CameraId, spaceId, context.CancellationToken)
+      return await _spatialDb.RemovePlacementAsync(request.DeviceId, spaceId, context.CancellationToken)
         ? Ok()
-        : Failed("The camera is not drawn in this space");
+        : Failed("The device is not drawn in this space");
     }
 
     // ── Landmarks ────────────────────────────────────────────────────────────

@@ -87,8 +87,8 @@ public class DemoSeederPostgresTests
     {
       await using var db = new VmsMapDbContext(options);
 
-      var reference = await db.CameraPlacements.AsNoTracking()
-        .Where(p => p.camera_id == cameraId && p.is_reference)
+      var reference = await db.DevicePlacements.AsNoTracking()
+        .Where(p => p.device_id == cameraId && p.is_reference)
         .Select(p => (Guid?)p.object_id)
         .FirstOrDefaultAsync(ct);
       if (reference is null)
@@ -156,7 +156,7 @@ public class DemoSeederPostgresTests
     var arming = new CameraArmingReconciler(
       db, TestWiring.Arming(db, cameraState), TestWiring.ObjectSettings(db), cameraState, writer,
       map, Microsoft.Extensions.Logging.Abstractions.NullLogger<CameraArmingReconciler>.Instance);
-    var spatial = new SpatialDb(db, map, updates, geo, catalog, new TestNotifier(), arming);
+    var spatial = new SpatialDb(db, map, updates, geo, catalog, TestWiring.DevicesForCameras(), new TestNotifier(), arming);
 
     var seeder = new DemoSeeder(
       db, updates, new DiagramService(db), new DiagramTypeService(db), levels, states,

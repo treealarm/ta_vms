@@ -52,7 +52,7 @@ const fmt = (v: number | null | undefined, digits = 3) => (v === null || v === u
 export default function PtzGeoCalibrationDialog({ cameraId, space, landmarks, onClose }: Props) {
   const { t } = useTranslation()
   const camera = useAppSelector((s) => s.live.cameraStatesById[cameraId])
-  const placement = useAppSelector((s) => s.spatial.placements.find((p) => p.cameraId === cameraId && p.isReference))
+  const placement = useAppSelector((s) => s.spatial.placements.find((p) => p.deviceId === cameraId && p.isReference))
   const [calibration, setCalibration] = useState<PtzGeoCalibrationDto | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)

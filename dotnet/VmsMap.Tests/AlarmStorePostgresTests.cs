@@ -349,10 +349,10 @@ public class AlarmStorePostgresTests
         part_kind = DeviceObjectId.DigitalInputPart,
         part_token = InputToken,
       });
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = replica,
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = true,
     });
     await s.Db.SaveChangesAsync();

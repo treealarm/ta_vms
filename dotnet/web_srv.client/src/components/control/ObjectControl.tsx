@@ -125,8 +125,8 @@ export default function ObjectControl({ row, onChanged, heading = false }: Props
         <Box>
           <Typography variant="subtitle1" fontWeight={600}>{row.name}</Typography>
           <Typography variant="caption" color="text.secondary">
-            {t(`control.kindLabel.${row.kind}`)}
-            {row.cameraName && row.kind !== 'camera' ? ` · ${row.cameraName}` : ''}
+            {i18n.exists(`control.kindLabel.${row.kind}`) ? t(`control.kindLabel.${row.kind}`) : row.kind}
+            {row.deviceName && row.kind !== 'device' ? ` · ${row.deviceName}` : ''}
             {row.spaceName ? ` · ${row.spaceName}` : ''}
           </Typography>
         </Box>

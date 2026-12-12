@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Box, Chip, IconButton, InputAdornment, List, ListItemButton, ListItemText, Stack, Tab, Tabs,
-  TextField, Tooltip, Typography,
+  Alert, Box, Chip, IconButton, InputAdornment, List, ListItemButton, ListItemText, MenuItem, Stack,
+  Tab, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
@@ -11,22 +11,38 @@ import SearchIcon from '@mui/icons-material/Search'
 import DashboardCustomizeIcon from '@mui/icons-material/DashboardCustomize'
 import { useTranslation } from 'react-i18next'
 import { listControlObjects } from '../../api/controlApi'
+import { listDeviceKinds, type DeviceListQuery } from '../../api/devicesApi'
 import { mapApi } from '../../api/mapApi'
-import type { ControlObjectDto, SpaceDto } from '../../dto/dtos'
+import type { ControlObjectDto, DeviceDto, IntegrationKindDto, SpaceDto } from '../../dto/dtos'
 import type { MapMarker } from '../../dto/mapDtos'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { childrenOf, loadChildren, revealNodePath } from '../../store/objectsSlice'
 import { useMapChildren } from '../../hooks/useMapChildren'
-import { cameraMapStatus, STATUS_COLOR } from '../../map/cameraStatus'
+import DeviceKindIcon from '../../devices/DeviceKindIcon'
+import { loadAllControlObjects } from '../../devices/deviceParts'
+import { DEVICE_STATUS_COLOR, deviceStatus } from '../../devices/deviceStatus'
+import { useDeviceList } from '../../devices/useDeviceList'
+import { useDeviceStates } from '../../devices/useDeviceStates'
+import { translateKey } from '../../i18n/translateKey'
 import KindIcon from '../../map/KindIcon'
 import { treeRows } from '../../map/nodeTree'
 import { isUnder } from '../../map/tree'
 import { NODE_DRAG_TYPE } from '../../map/dragTypes'
 import SettingsListItem from '../settings/SettingsListItem'
 import MapObjectList, { type MapObjectSection } from './MapObjectList'
+import { paletteSections } from './devicePalette'
 import { useEditorState } from './editorState'
 
 type SpaceTab = 'devices' | 'nodes' | 'landmarks'
+
+/** One page of the registry; the palette loads the next as the last row comes into view. */
+const PageSize = 50
+/** The control list's own cap. A device can have more parts than this, so every page is read. */
+const PartsPageSize = 200
+/** A name is searched after typing stops, not on every key. */
+const DebounceMs = 300
+/** The server filter's "no container" choice; not a server id, which the field also carries. */
+const Unassigned = '__none'
 
 type Props = {
   tree: { space: SpaceDto; depth: number }[]
@@ -52,7 +68,7 @@ export default function MapsSidebar({ tree, loaded, space, onSelectSpace }: Prop
   const { revealed } = useEditorState()
   const cameraCount = useAppSelector((s) => Object.keys(s.live.cameraStatesById).length)
   const placedHere = useAppSelector((s) => new Set(
-    s.spatial.placements.filter((p) => p.spaceId === space?.id).map((p) => p.cameraId)).size)
+    s.spatial.placements.filter((p) => p.spaceId === space?.id).map((p) => p.deviceId)).size)
   const landmarkCount = useAppSelector((s) => s.spatial.landmarksBySpace[space?.id ?? '']?.length ?? 0)
   const { markers } = useMapChildren(space?.id ?? null)
 
@@ -136,14 +152,14 @@ function TabLabel({ label, count }: { label: string; count: string }): ReactNode
 /** Adding to the list is done on the map, so this only arms the tool. */
 function AddLandmarkButton() {
   const { t } = useTranslation()
-  const { mode, setMode, setPendingCameraId } = useEditorState()
+  const { mode, setMode, setPendingNode } = useEditorState()
   return (
     <Tooltip title={t('maps.addLandmark')}>
       <IconButton
         size="small"
         sx={{ mx: 0.5 }}
         color={mode === 'landmark' ? 'primary' : 'default'}
-        onClick={() => { setPendingCameraId(null); setMode(mode === 'landmark' ? 'select' : 'landmark') }}
+        onClick={() => { setPendingNode(null); setMode(mode === 'landmark' ? 'select' : 'landmark') }}
       >
         <PlaceIcon fontSize="small" />
       </IconButton>
@@ -191,26 +207,73 @@ type DeviceParts = {
 }
 
 /**
- * The placement palette: every physical device, by server, each saying where it is with respect to
- * this space, and — once opened — the parts it declares. One placed here is selected; one placed
- * elsewhere, or nowhere, is armed for the next click on the map, which makes another picture (the
- * service makes the first one the camera's reference). A part is placed the same way: the click
- * makes an ordinary replica of the part's node, and the map is where an operator then acts on it.
+ * The placement palette: the device registry, a page at a time, grouped by the server it is
+ * deployed on, each device saying where it is with respect to this space and — once opened — the
+ * parts it declares. The search, kind and server filters run on the server, so a deployment of a
+ * hundred thousand devices is narrowed rather than scrolled.
+ *
+ * One placed here is selected; one placed elsewhere, or nowhere, is armed for the next click on
+ * the map, which makes another picture (the service makes the first one the reference). A part is
+ * placed the same way: the click makes an ordinary replica of the part's node.
  */
 function DevicesList({ space }: { space: SpaceDto }) {
   const { t } = useTranslation()
-  const camerasById = useAppSelector((s) => s.live.cameraStatesById)
   const servers = useAppSelector((s) => s.live.servers)
+  const camerasById = useAppSelector((s) => s.live.cameraStatesById)
   const placements = useAppSelector((s) => s.spatial.placements)
   const spaces = useAppSelector((s) => s.spatial.spaces)
   // What is already drawn on this canvas, to say "placed here" about a part.
   const canvasIds = useAppSelector((s) => (space.id ? s.objects.canvases[space.id]?.ids : undefined))
   const figuresById = useAppSelector((s) => s.objects.figures)
   const {
-    selection, pendingCameraId, setPendingCameraId, pendingPart, setPendingPart, setMode, select,
+    selection, pendingNode, setPendingNode, setMode, select,
   } = useEditorState()
+
+  const [kinds, setKinds] = useState<IntegrationKindDto[]>([])
+  const [needle, setNeedle] = useState('')
+  const [query, setQuery] = useState('')
+  const [kindFilter, setKindFilter] = useState('')
+  const [serverFilter, setServerFilter] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [parts, setParts] = useState<Record<string, DeviceParts>>({})
+  const sentinelRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(needle.trim()), DebounceMs)
+    return () => clearTimeout(timer)
+  }, [needle])
+
+  useEffect(() => {
+    void listDeviceKinds().then(setKinds).catch(() => setKinds([]))
+  }, [])
+
+  const descriptorOf = useCallback(
+    (device: DeviceDto) => kinds.find(
+      (kind) => kind.kind === device.kind && kind.integration === device.integration) ?? null,
+    [kinds])
+
+  const listQuery = useMemo<DeviceListQuery>(() => ({
+    name: query || undefined,
+    kind: kindFilter || undefined,
+    containerId: serverFilter && serverFilter !== Unassigned ? serverFilter : undefined,
+    unassigned: serverFilter === Unassigned,
+    pageSize: PageSize,
+  }), [query, kindFilter, serverFilter])
+
+  const { devices, loading, loadingMore, error, nextToken, loadMore } = useDeviceList(listQuery)
+
+  // The last row coming into view is the request for the next page, as on Admin → Devices.
+  useEffect(() => {
+    const element = sentinelRef.current
+    if (!element || !nextToken) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadMore()
+    }, { rootMargin: '120px' })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [nextToken, loadMore])
+
+  const status = useDeviceStates(devices)
 
   const placedOwners = useMemo(() => {
     const owners = new Set<string>()
@@ -224,17 +287,18 @@ function DevicesList({ space }: { space: SpaceDto }) {
   // One request per device, and only when the reader opens it: at a hundred thousand cameras a
   // part list fetched for the whole palette would be a hundred thousand requests. The parts come
   // from the control list, which already knows their nodes — a replica needs the node to own.
-  const loadParts = useCallback(async (cameraId: string) => {
-    if (parts[cameraId]?.loading || parts[cameraId]?.loaded) return
-    setParts((prev) => ({ ...prev, [cameraId]: { loading: true, loaded: false, rows: [] } }))
+  const loadParts = useCallback(async (deviceId: string) => {
+    if (parts[deviceId]?.loading || parts[deviceId]?.loaded) return
+    setParts((prev) => ({ ...prev, [deviceId]: { loading: true, loaded: false, rows: [] } }))
     try {
-      const page = await listControlObjects({ cameraId, pageSize: 200 })
-      const rows = (page.objects ?? []).filter((row) => row.kind !== 'camera')
-      setParts((prev) => ({ ...prev, [cameraId]: { loading: false, loaded: true, rows } }))
+      const rows = (await loadAllControlObjects((after) =>
+        listControlObjects({ deviceId, pageSize: PartsPageSize, after })))
+        .filter((row) => row.kind !== 'device')
+      setParts((prev) => ({ ...prev, [deviceId]: { loading: false, loaded: true, rows } }))
     } catch (e) {
       setParts((prev) => ({
         ...prev,
-        [cameraId]: {
+        [deviceId]: {
           loading: false, loaded: true, rows: [],
           error: e instanceof Error ? e.message : String(e),
         },
@@ -242,80 +306,93 @@ function DevicesList({ space }: { space: SpaceDto }) {
     }
   }, [parts])
 
-  const toggle = useCallback((cameraId: string) => {
+  const toggle = useCallback((deviceId: string) => {
     const next = new Set(expanded)
-    if (next.has(cameraId)) {
-      next.delete(cameraId)
+    if (next.has(deviceId)) {
+      next.delete(deviceId)
     } else {
-      next.add(cameraId)
-      void loadParts(cameraId)
+      next.add(deviceId)
+      void loadParts(deviceId)
     }
     setExpanded(next)
   }, [expanded, loadParts])
 
+  const inactive = { disabled: true, onClick: () => undefined }
+
   const sections = useMemo<MapObjectSection[]>(() => {
-    const cameras = Object.values(camerasById).sort((a, b) => (a.name || a.cameraId).localeCompare(b.name || b.cameraId))
-    const known = new Set(servers.map((s) => s.serverId))
-    const groups = [
-      ...servers.map((s) => ({ title: s.serverId, cameras: cameras.filter((c) => c.serverId === s.serverId) })),
-      { title: t('maps.noServer'), cameras: cameras.filter((c) => !c.serverId || !known.has(c.serverId)) },
-    ]
-    const where = (cameraId: string) => {
-      const here = placements.find((p) => p.cameraId === cameraId && p.spaceId === space.id)
-      const reference = placements.find((p) => p.cameraId === cameraId && p.isReference)
-      const elsewhere = reference && reference.spaceId !== space.id ? spaces.find((s) => s.id === reference.spaceId) : undefined
-      return { here, elsewhere }
-    }
-    // What is on this space first, then what is still to be placed, and last what stands elsewhere.
-    const rank = (cameraId: string) => {
-      const { here, elsewhere } = where(cameraId)
-      return here ? 0 : elsewhere ? 2 : 1
-    }
+    const placeable = devices.filter((device) => descriptorOf(device)?.placeable !== false)
+    return paletteSections(
+      placeable, placements, spaces, servers.map((server) => server.serverId), space.id ?? '',
+    ).map((section) => ({
+      title: section.title || t('maps.noServer'),
+      items: section.items.flatMap((item) => {
+        const device = item.device
+        const descriptor = descriptorOf(device)
+        const kindLabel = descriptor?.titleKey
+          ? translateKey(t, descriptor.titleKey, device.kind)
+          : device.kind
+        const nodeId = status.nodeIdOf(device.kind, device.id)
+        const state = nodeId ? status.states[nodeId] : undefined
+        const alarm = nodeId ? status.alarms[nodeId] : undefined
+        const statusKind = deviceStatus({
+          enabled: device.enabled,
+          nodeFound: !!nodeId,
+          alarm: !!alarm?.alarm,
+          connectionLossState: descriptor?.connectionLossState ?? '',
+          states: state?.states ?? [],
+          hasStateRow: !!state,
+        })
+        const open = expanded.has(device.id)
+        const name = device.name || device.id
 
-    const inactive = { disabled: true, onClick: () => undefined }
-
-    return groups.filter((g) => g.cameras.length > 0).map((g) => {
-      const items: MapObjectSection['items'] = []
-      for (const c of [...g.cameras].sort((a, b) => rank(a.cameraId) - rank(b.cameraId))) {
-        const { here, elsewhere } = where(c.cameraId)
-        const open = expanded.has(c.cameraId)
-        items.push({
-          key: c.cameraId,
-          primary: c.name || c.cameraId,
-          dot: STATUS_COLOR[cameraMapStatus(c)],
-          secondary: here
-            ? (here.isReference ? t('maps.hereReference') : t('maps.herePicture'))
+        const items: MapObjectSection['items'] = [{
+          key: device.id,
+          primary: name,
+          icon: <DeviceKindIcon icon={descriptor?.icon} />,
+          dot: DEVICE_STATUS_COLOR[statusKind],
+          secondary: item.here
+            ? `${kindLabel} · ${item.here.isReference ? t('maps.hereReference') : t('maps.herePicture')}`
             : (
               <Chip
                 size="small"
                 variant="outlined"
-                label={elsewhere ? t('maps.standsIn', { name: elsewhere.name }) : t('maps.notPlaced')}
+                label={item.elsewhere
+                  ? t('maps.standsIn', { name: item.elsewhere.name })
+                  : t('maps.notPlaced')}
                 sx={{ mt: 0.25 }}
               />
             ),
-          selected: here ? selection?.kind === 'camera' && selection.id === c.cameraId : pendingCameraId === c.cameraId,
+          selected: item.here
+            ? device.kind === 'camera'
+              ? selection?.kind === 'camera' && selection.id === device.id
+              : selection?.kind === 'node' && selection.id === item.here.nodeId
+            : pendingNode?.deviceId === device.id,
           onClick: () => {
-            if (here) {
-              select('camera', c.cameraId, here)
+            if (item.here) {
+              if (device.kind === 'camera') select('camera', device.id, item.here)
+              else select('node', item.here.nodeId, item.here)
             } else {
               setMode('select')
-              setPendingCameraId(c.cameraId)
+              setPendingNode({
+                nodeId: '', name, kind: device.kind, deviceId: device.id,
+              })
             }
           },
           action: {
             title: open ? t('maps.devices.collapse') : t('maps.devices.expand'),
             icon: open ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />,
-            onClick: () => toggle(c.cameraId),
+            onClick: () => toggle(device.id),
           },
-        })
+        }]
 
-        if (!open) continue
+        if (!open) return items
 
-        // Streams come with the camera's own configuration; the I/O parts come from the control
-        // list, which is also what the operator's panel reads.
-        for (const stream of c.streams ?? []) {
+        // A camera's streams come with its live configuration; the parts of any kind come from
+        // the control list, which is also what the operator's panel reads.
+        const camera = camerasById[device.id]
+        for (const stream of camera?.streams ?? []) {
           items.push({
-            key: `stream:${c.cameraId}:${stream.streamName}`,
+            key: `stream:${device.id}:${stream.streamName}`,
             primary: stream.streamName,
             secondary: t('maps.devices.stream'),
             indent: true,
@@ -323,45 +400,114 @@ function DevicesList({ space }: { space: SpaceDto }) {
           })
         }
 
-        const own = parts[c.cameraId]
+        const own = parts[device.id]
         if (!own || own.loading) {
-          items.push({ key: `parts:${c.cameraId}`, primary: t('maps.devices.loading'), indent: true, ...inactive })
+          items.push({ key: `parts:${device.id}`, primary: t('maps.devices.loading'), indent: true, ...inactive })
         } else if (own.error) {
-          items.push({ key: `parts:${c.cameraId}`, primary: own.error, indent: true, ...inactive })
+          items.push({ key: `parts:${device.id}`, primary: own.error, indent: true, ...inactive })
         } else {
           for (const part of own.rows) {
-            const kind = part.kind === 'relay' ? 'relay' : 'digital_input'
-            const kindLabel = t(kind === 'relay' ? 'maps.devices.relay' : 'maps.devices.input')
+            const partKind = part.kind
+            const partLabel = translateKey(t, `control.kindLabel.${partKind}`, partKind)
             items.push({
-              key: `${kind}:${part.objectId}`,
+              key: `${partKind}:${part.objectId}`,
               primary: part.name || part.partToken,
               secondary: placedOwners.has(part.objectId)
-                ? `${kindLabel} · ${part.partToken} · ${t('maps.devices.here')}`
-                : `${kindLabel} · ${part.partToken}`,
+                ? `${partLabel} · ${part.partToken} · ${t('maps.devices.here')}`
+                : `${partLabel} · ${part.partToken}`,
               indent: true,
-              selected: pendingPart?.id === part.objectId,
+              selected: pendingNode?.nodeId === part.objectId,
               onClick: () => {
                 setMode('select')
-                setPendingPart({ id: part.objectId, name: part.name || part.partToken, kind })
+                setPendingNode({ nodeId: part.objectId, name: part.name || part.partToken, kind: partKind })
               },
             })
           }
-          if (own.rows.length === 0 && (c.streams ?? []).length === 0)
-            items.push({ key: `parts:${c.cameraId}`, primary: t('maps.devices.noParts'), indent: true, ...inactive })
+          if (own.rows.length === 0 && (camera?.streams ?? []).length === 0)
+            items.push({ key: `parts:${device.id}`, primary: t('maps.devices.noParts'), indent: true, ...inactive })
         }
-      }
 
-      return { title: g.title, items }
-    })
-  }, [camerasById, servers, placements, spaces, space.id, selection, pendingCameraId, pendingPart,
-    select, setMode, setPendingCameraId, setPendingPart, t, expanded, parts, toggle, placedOwners])
+        return items
+      }),
+    }))
+  }, [devices, descriptorOf, placements, spaces, servers, space.id, t, status,
+    expanded, camerasById, parts, placedOwners, selection, pendingNode, select, setMode,
+    setPendingNode, toggle])
+
+  const kindOptions = useMemo(
+    () => [...new Set(kinds.filter((kind) => kind.placeable !== false).map((kind) => kind.kind))],
+    [kinds])
+  const kindLabel = (kind: string) => {
+    const descriptor = kinds.find((candidate) => candidate.kind === kind)
+    return descriptor ? translateKey(t, descriptor.titleKey, descriptor.kind) : kind
+  }
 
   return (
     <>
-      <Typography variant="caption" color="text.secondary" sx={{ px: 1.5, pt: 1, display: 'block' }}>
-        {t('maps.devicesHint')}
-      </Typography>
-      <MapObjectList sections={sections} />
+      <Stack spacing={1} sx={{ px: 1.5, pt: 1.5 }}>
+        <TextField
+          size="small"
+          fullWidth
+          value={needle}
+          onChange={(event) => setNeedle(event.target.value)}
+          placeholder={t('maps.paletteSearch')}
+          InputProps={{
+            startAdornment: (
+              <InputAdornment position="start">
+                <SearchIcon fontSize="small" />
+              </InputAdornment>
+            ),
+          }}
+        />
+        <Stack direction="row" spacing={1}>
+          <TextField
+            select
+            size="small"
+            fullWidth
+            label={t('maps.paletteKind')}
+            value={kindFilter}
+            onChange={(event) => setKindFilter(event.target.value)}
+          >
+            <MenuItem value="">{t('maps.allKinds')}</MenuItem>
+            {kindOptions.map((kind) => (
+              <MenuItem key={kind} value={kind}>{kindLabel(kind)}</MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            fullWidth
+            label={t('maps.paletteServer')}
+            value={serverFilter}
+            onChange={(event) => setServerFilter(event.target.value)}
+          >
+            <MenuItem value="">{t('maps.allServers')}</MenuItem>
+            {servers.map((server) => (
+              <MenuItem key={server.serverId} value={server.serverId}>{server.serverId}</MenuItem>
+            ))}
+            <MenuItem value={Unassigned}>{t('maps.noServer')}</MenuItem>
+          </TextField>
+        </Stack>
+      </Stack>
+      {error && <Alert severity="error" sx={{ mx: 1.5, mt: 1 }}>{error}</Alert>}
+      {loading && devices.length === 0 ? (
+        <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
+          {t('maps.devices.loading')}
+        </Typography>
+      ) : (
+        <MapObjectList sections={sections} searchable={false} />
+      )}
+      <Box ref={sentinelRef} sx={{ height: 1 }} />
+      {loadingMore && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 1.5, py: 1 }}>
+          {t('maps.devices.loading')}
+        </Typography>
+      )}
+      {!loading && !error && devices.length === 0 && (
+        <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
+          {t('maps.noDevices')}
+        </Typography>
+      )}
     </>
   )
 }

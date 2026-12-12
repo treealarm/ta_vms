@@ -103,7 +103,7 @@ public class OperatorContextTests
     db.SaveChanges();
 
     var spatial = new SpatialDb(
-      db, map, updates, geo, new TestCatalog(), new TestNotifier(),
+      db, map, updates, geo, new TestCatalog(), TestWiring.DevicesForCameras(), new TestNotifier(),
       TestWiring.CameraArming(db, map));
     var scope = new ContextScopeQuery(db);
     var contextStates = new ContextStateQuery(db, rights, scope);
@@ -670,9 +670,9 @@ public class OperatorContextTests
     },
   };
 
-  private static CameraPlacement Placement(string cameraId, string spaceId, bool reference) => new()
+  private static DevicePlacement Placement(string cameraId, string spaceId, bool reference) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = 0.5,

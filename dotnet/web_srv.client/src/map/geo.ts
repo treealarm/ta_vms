@@ -1,4 +1,4 @@
-import type { CameraPlacementDto, GeoBoundsDto, GeoPointDto, PlanCornersDto, SpaceDto } from '../dto/dtos'
+import type { DevicePlacementDto, GeoBoundsDto, GeoPointDto, PlanCornersDto, SpaceDto } from '../dto/dtos'
 import type { MapBox, MapCoordinate, MapFigure } from '../dto/mapDtos'
 
 // The browser's half of the spatial maths: just enough to draw view cones, place a plan image and
@@ -40,14 +40,17 @@ export function distance(from: GeoPointDto, to: GeoPointDto): number {
 }
 
 /** A camera's view cone as a polygon: apex at the camera, arc at its range. */
-export function fovPolygon(p: CameraPlacementDto): [number, number][] {
+export function fovPolygon(p: DevicePlacementDto): [number, number][] {
+  const hfov = p.hfovDeg ?? 0
+  const range = p.rangeM ?? 0
+  if (hfov <= 0 || range <= 0) return []
   const apex = { lat: p.lat, lon: p.lon }
-  const half = Math.min(p.hfovDeg, 359) / 2
-  const steps = Math.max(4, Math.ceil(p.hfovDeg / 10))
+  const half = Math.min(hfov, 359) / 2
+  const steps = Math.max(4, Math.ceil(hfov / 10))
   const points: [number, number][] = [[apex.lat, apex.lon]]
   for (let i = 0; i <= steps; i++) {
-    const b = p.headingDeg - half + (2 * half * i) / steps
-    const q = destination(apex, b, p.rangeM)
+    const b = (p.headingDeg ?? 0) - half + (2 * half * i) / steps
+    const q = destination(apex, b, range)
     points.push([q.lat, q.lon])
   }
   return points
@@ -175,11 +178,13 @@ export function defaultFootprint(parent: SpaceDto): GeoPointDto[] {
  */
 export function figureAtPlacement(
   figures: MapFigure[],
-  placement: CameraPlacementDto,
+  placement: DevicePlacementDto,
 ): MapFigure | undefined {
   return figures.find((figure) => {
+    // A placement read from the service names its replica; a draft one made by a drag does not.
+    if (placement.nodeId) return figure.id === placement.nodeId
     const point = figure.geometry?.coord?.[0]
-    return figure.cameraId === placement.cameraId
+    return figure.deviceId === placement.deviceId
       && !!point
       && Math.abs((point.lat ?? 0) - placement.lat) < 1e-7
       && Math.abs((point.lon ?? 0) - placement.lon) < 1e-7

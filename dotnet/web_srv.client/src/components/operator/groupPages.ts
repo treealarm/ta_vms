@@ -19,7 +19,7 @@ export async function loadGroupPage(
   after: ControlObjectCursorDto | null = null,
 ): Promise<GroupPage> {
   const page = await listControlObjects({
-    ...(parent.scope === 'space' ? { spaceId: parent.spaceId } : { cameraId: parent.cameraId }),
+    ...(parent.scope === 'space' ? { spaceId: parent.spaceId } : { deviceId: parent.deviceId }),
     kinds: [type],
     pageSize: GROUP_PAGE_SIZE,
     after,

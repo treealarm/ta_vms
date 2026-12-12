@@ -5,10 +5,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using NetTopologySuite.Geometries;
+using VmsMap.Adapter;
 using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Domain;
 using VmsMap.Domain.Arming;
+using VmsMap.Domain.Context;
 using VmsMap.Domain.Control;
 
 namespace VmsMap.Tests;
@@ -31,7 +33,7 @@ public class ControlObjectTests
   private const string InheritMode = "inherit";
   private const string EnforcedMode = "enforced";
   private const string ClosedTrigger = "closed";
-  private const string CameraKind = "camera";
+  private const string DeviceKind = "device";
   private const string AdminRole = "admin";
   private const string OperatorRole = "operator";
   private const string PictureName = "door picture";
@@ -41,6 +43,7 @@ public class ControlObjectTests
     VmsMapDbContext Db,
     MapDb Map,
     ControlObjectQuery Query,
+    DeviceNodeService Nodes,
     FakeSettings Settings,
     FakeCameraStates CameraStates,
     string SiteId,
@@ -111,8 +114,9 @@ public class ControlObjectTests
     var cameraStates = new FakeCameraStates();
     var rights = new RightsService(db);
     var query = new ControlObjectQuery(
-      db, map, rights, settings, objectSettings, cameraStates,
-      new EffectiveArmingResolver(db, objectSettings, cameraStates));
+      db, rights, settings, objectSettings, cameraStates,
+      new EffectiveArmingResolver(db, objectSettings, cameraStates),
+      new ContextScopeQuery(db));
 
     var site = await Node(map, "site");
     var floor = await Node(map, "first floor", parentId: site.id);
@@ -154,8 +158,8 @@ public class ControlObjectTests
     cameraStates.Armed[CameraB] = true;
 
     return new Fixture(
-      db, map, query, settings, cameraStates, site.id!, floor.id!, otherSite.id!,
-      partA, partB, partC, relayA);
+      db, map, query, new DeviceNodeService(db, map, updates), settings, cameraStates,
+      site.id!, floor.id!, otherSite.id!, partA, partB, partC, relayA);
   }
 
   private static async Task<BaseMarkerDTO> Node(
@@ -170,16 +174,24 @@ public class ControlObjectTests
   }
 
   /// One placement of a camera: the reference by default, or an ordinary picture when asked.
-  private static async Task PlaceAsync(
-    VmsMapDbContext db, MapDb map, string cameraId, string spaceId, bool reference = true)
-  {
-    var replica = await Node(
-      map, CameraNamePrefix + cameraId, parentId: spaceId, ownerId: CameraObjectId.For(cameraId));
+  private static Task<string> PlaceAsync(
+    VmsMapDbContext db, MapDb map, string cameraId, string spaceId, bool reference = true) =>
+    PlaceReplicaAsync(
+      db, map, CameraNamePrefix + cameraId, CameraObjectId.For(cameraId), cameraId, spaceId, reference);
 
-    db.CameraPlacements.Add(new DBCameraPlacement
+  /// One geographic replica of any device: the node the space draws, its point, and the placement
+  /// row the editor's palette writes. A camera is placed through its reference; another kind is
+  /// present in every space its picture is drawn in.
+  private static async Task<string> PlaceReplicaAsync(
+    VmsMapDbContext db, MapDb map, string name, string ownerId, string deviceId, string spaceId,
+    bool reference)
+  {
+    var replica = await Node(map, name, parentId: spaceId, ownerId: ownerId);
+
+    db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(replica.id!),
-      camera_id = cameraId,
+      device_id = deviceId,
       is_reference = reference,
     });
     db.GeoObjects.Add(new DBGeoObject
@@ -189,6 +201,7 @@ public class ControlObjectTests
       canvas_id = Guid.Parse(spaceId),
     });
     await db.SaveChangesAsync();
+    return replica.id!;
   }
 
   private static async Task StateAsync(VmsMapDbContext db, string nodeId, string state)
@@ -208,10 +221,10 @@ public class ControlObjectTests
   private static CallerContext User(params string[] roles) => new("olga", roles, Unrestricted: false);
 
   private static Task<ControlObjectPage> List(
-    Fixture f, string? spaceId, string? kind = null, string? cameraId = null, int pageSize = 50,
+    Fixture f, string? spaceId, string? kind = null, string? deviceId = null, int pageSize = 50,
     CallerContext? caller = null, string? afterName = null, string? afterId = null) =>
     f.Query.ListAsync(
-      spaceId, kind is null ? [] : [kind], cameraId, pageSize, afterName, afterId,
+      spaceId, kind is null ? [] : [kind], deviceId, pageSize, afterName, afterId,
       caller ?? Admin(), default);
 
   private static Task<ControlObjectRow?> Find(
@@ -252,11 +265,56 @@ public class ControlObjectTests
   {
     var f = await CreateAsync();
     // A second, non-reference picture of C on the floor: a picture is not where the camera stands.
-    await PlaceAsync(f.Db, f.Map, CameraC, f.FloorId, reference: false);
+    var picture = await PlaceAsync(f.Db, f.Map, CameraC, f.FloorId, reference: false);
 
     var page = await List(f, f.FloorId, kind: DigitalInputPart);
 
     Assert.DoesNotContain(page.Rows, r => r.SourceId == CameraC);
+
+    // Reading the picture directly still names the reference: a camera stands where it stands.
+    var found = await Find(f, picture);
+    Assert.Equal(f.OtherSiteId, found!.SpaceId);
+  }
+
+  [Fact]
+  public async Task ANonCameraDeviceIsListedInEverySpaceItIsPicturedIn()
+  {
+    var f = await CreateAsync();
+    const string panelId = "55555555-5555-4555-8555-555555555555";
+    const string zoneToken = "1";
+    const string zoneName = "zone 101";
+    var canonical = Guid.Parse(await f.Nodes.EnsureDeviceAsync(
+      new DeviceNodeSpec(DeviceObjectId.FirePanelSource, panelId, "fire panel", string.Empty),
+      [new DevicePartSpec(DeviceObjectId.ZonePart, zoneToken, zoneName)], null, default)
+      ?? throw new InvalidOperationException("no panel node"));
+
+    // The reference stands on the floor; the second picture is drawn in the other space. A camera
+    // is present only through its reference (the test above); another kind through any picture.
+    await PlaceReplicaAsync(
+      f.Db, f.Map, "panel on the floor", canonical.ToString(), panelId, f.FloorId,
+      reference: true);
+    var picture = await PlaceReplicaAsync(
+      f.Db, f.Map, "panel in the other space", canonical.ToString(), panelId, f.OtherSiteId,
+      reference: false);
+
+    foreach (var (spaceId, spaceName) in new[] { (f.FloorId, "first floor"), (f.OtherSiteId, "other site") })
+    {
+      var page = await List(f, spaceId);
+      var panelRows = page.Rows.Where(r => r.SourceId == panelId).ToList();
+
+      Assert.Equal(2, panelRows.Count);
+      Assert.Contains(panelRows, r => r.Kind == DeviceKind);
+      Assert.Contains(panelRows, r => r.PartKind == DeviceObjectId.ZonePart);
+      // The row names the space it was listed through, not the reference on the other floor.
+      Assert.All(panelRows, r => Assert.Equal(spaceId, r.SpaceId));
+      Assert.All(panelRows, r => Assert.Equal(spaceName, r.SpaceName));
+    }
+
+    // Reading the second picture directly answers its own space; the canonical node is the
+    // reference's, which is the row an operator gets from the registry's page.
+    var found = await Find(f, picture);
+    Assert.Equal(f.OtherSiteId, found!.SpaceId);
+    Assert.Equal("other site", found.SpaceName);
   }
 
   [Fact]
@@ -392,6 +450,33 @@ public class ControlObjectTests
   }
 
   [Fact]
+  public async Task ADeviceOfAnotherKindIsShownByItsViewRight()
+  {
+    var f = await CreateAsync();
+    const string panelId = "44444444-4444-4444-4444-444444444444";
+    var panel = Guid.Parse(await f.Nodes.EnsureDeviceAsync(
+      new DeviceNodeSpec(DeviceObjectId.FirePanelSource, panelId, "Fire panel", ""),
+      null, null, default) ?? throw new InvalidOperationException("no panel node"));
+
+    f.Db.RightsModes.Add(new DBRightsMode { id = true, mode = EnforcedMode });
+    // The operator has the map's view right, not a camera's live view: a panel has no live feed.
+    f.Db.Rights.Add(new DBRight
+    {
+      object_id = panel,
+      subject = OperatorRole,
+      action = RightActions.View,
+    });
+    await f.Db.SaveChangesAsync();
+
+    var page = await f.Query.ListAsync(
+      null, [], panelId, 50, null, null, User(OperatorRole), default);
+
+    var row = Assert.Single(page.Rows);
+    Assert.Equal(DeviceObjectId.FirePanelSource, row.SourceKind);
+    Assert.False(row.CanControl);
+  }
+
+  [Fact]
   public async Task AControlGrantIsReportedPerRow()
   {
     var f = await CreateAsync();
@@ -468,14 +553,14 @@ public class ControlObjectTests
   {
     var f = await CreateAsync();
 
-    var page = await List(f, null, kind: CameraKind);
+    var page = await List(f, null, kind: DeviceKind);
 
     Assert.Equal(CameraCount, page.Rows.Count);
     var a = page.Rows.Single(r => r.SourceId == CameraA);
     var b = page.Rows.Single(r => r.SourceId == CameraB);
     var c = page.Rows.Single(r => r.SourceId == CameraC);
 
-    Assert.Equal(CameraKind, a.Kind);
+    Assert.Equal(DeviceKind, a.Kind);
     Assert.Equal(Armability.DeviceModes, a.Capabilities.ArmingModes);
     Assert.False(a.Capabilities.RelayOutput);
     Assert.False(a.Armed);
@@ -520,16 +605,41 @@ public class ControlObjectTests
   {
     var f = await CreateAsync();
 
-    var page = await List(f, null, cameraId: CameraA);
+    var page = await List(f, null, deviceId: CameraA);
 
     Assert.Equal(CameraCount, page.Rows.Count);
     Assert.All(page.Rows, r => Assert.Equal(CameraA, r.SourceId));
   }
 
   [Fact]
+  public async Task ADeviceOfAnotherKindIsListedWithItsParts()
+  {
+    var f = await CreateAsync();
+    const string panelId = "33333333-3333-3333-3333-333333333333";
+    const string zoneToken = "1";
+    var spec = new DeviceNodeSpec(DeviceObjectId.FirePanelSource, panelId, "Fire panel", "");
+    var parts = await f.Nodes.EnsurePartsAsync(
+      spec, [new DevicePartSpec(DeviceObjectId.ZonePart, zoneToken, "Zone 1")], default);
+    var zone = parts[(DeviceObjectId.ZonePart, zoneToken)];
+    var panel = DeviceObjectId.For(
+      DeviceObjectId.FirePanelSource, panelId, DeviceObjectId.DevicePart, string.Empty);
+
+    var page = await List(f, null, deviceId: panelId);
+
+    Assert.Equal(2, page.Rows.Count);
+    var panelRow = page.Rows.Single(r => r.ObjectId == panel);
+    Assert.Equal(ControlObjectRow.DeviceKind, panelRow.Kind);
+    Assert.Equal(DeviceObjectId.FirePanelSource, panelRow.SourceKind);
+    // A fire panel is not a guarded camera: no arming modes, and no armed flag to carry.
+    Assert.Empty(panelRow.Capabilities.ArmingModes);
+    Assert.False(panelRow.Armed);
+    Assert.Contains(page.Rows, r => r.ObjectId == zone && r.Kind == DeviceObjectId.ZonePart);
+  }
+
+  [Fact]
   public void AnUnknownKindIsRejected()
   {
-    Assert.Throws<ArgumentException>(() => ControlObjectQuery.ParseKinds(["door"]));
+    Assert.Throws<ArgumentException>(() => ControlObjectQuery.ParseKinds(["NotAKind"]));
   }
 
   // No kind named is every kind: an empty chip set is the whole list, not an empty one.

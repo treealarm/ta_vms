@@ -313,14 +313,12 @@ public class RightsServiceTests
     var s = Create();
     var building = await Node(s.Map, BuildingName);
     var camera = await Node(s.Map, CameraNodeName, building.id);
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DeviceNodes.Add(TestCameras.DeviceNode(TestCameras.One, Guid.Parse(camera.id!)));
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(camera.id!),
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = true,
-      height_m = 3,
-      hfov_deg = 60,
-      range_m = 30,
     });
     await s.Db.SaveChangesAsync();
     await Grant(s.Db, building, OperatorsRole, RightActions.View, RightActions.ViewLive);
@@ -390,10 +388,10 @@ public class RightsServiceTests
     var reference = await Node(s.Map, CameraNodeName, floor.id, ownerId: camera.id);
     await s.Db.DeviceNodes.AddAsync(
       TestCameras.DeviceNode(TestCameras.One, Guid.Parse(camera.id!)));
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(reference.id!),
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = true,
     });
     await s.Db.SaveChangesAsync();
@@ -416,10 +414,10 @@ public class RightsServiceTests
     var reference = await Node(s.Map, CameraNodeName, floor.id, ownerId: camera.id);
     await s.Db.DeviceNodes.AddAsync(
       TestCameras.DeviceNode(TestCameras.One, Guid.Parse(camera.id!)));
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(reference.id!),
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = true,
     });
     await s.Db.SaveChangesAsync();

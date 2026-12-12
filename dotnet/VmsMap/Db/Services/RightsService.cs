@@ -124,8 +124,8 @@ namespace VmsMap.Db
       var result = new Dictionary<Guid, List<Guid>>();
 
       var cameras = await (from node in _db.DeviceNodes.AsNoTracking()
-                           join placement in _db.CameraPlacements.AsNoTracking()
-                             on node.source_id equals placement.camera_id
+                           join placement in _db.DevicePlacements.AsNoTracking()
+                             on node.source_id equals placement.device_id
                            where requested.Contains(node.object_id)
                                  && node.source_kind == DeviceObjectId.CameraSource
                                  && placement.is_reference
@@ -346,12 +346,17 @@ namespace VmsMap.Db
       {
         cameras[row.object_id] = row.source_id;
       }
-      foreach (var row in await _db.CameraPlacements.AsNoTracking()
+      // A placement row names a camera unless the registry knows the device as another kind: the
+      // rights UI does not call a panel's place a camera.
+      var placed = await _db.DevicePlacements.AsNoTracking()
         .Where(p => ids.Contains(p.object_id))
-        .Select(p => new { p.object_id, p.camera_id })
-        .ToListAsync(ct))
+        .Select(p => new { p.object_id, p.device_id })
+        .ToListAsync(ct);
+      var nonCamera = await DeviceKindLookup.NonCameraDeviceIdsAsync(
+        _db, placed.Select(row => row.device_id).Distinct().ToList(), ct);
+      foreach (var row in placed.Where(row => !nonCamera.Contains(row.device_id)))
       {
-        cameras.TryAdd(row.object_id, row.camera_id);
+        cameras.TryAdd(row.object_id, row.device_id);
       }
 
       return actions
@@ -607,9 +612,10 @@ namespace VmsMap.Db
       var anchors = new List<(Guid Node, Guid Reference)>();
 
       var cameras = await (from device in _db.DeviceNodes.AsNoTracking()
-                           join placement in _db.CameraPlacements.AsNoTracking()
-                             on device.source_id equals placement.camera_id
+                           join placement in _db.DevicePlacements.AsNoTracking()
+                             on device.source_id equals placement.device_id
                            where placement.is_reference
+                                 && device.source_kind == DeviceObjectId.CameraSource
                            select new { device.object_id, reference_id = placement.object_id })
         .ToListAsync(ct);
       anchors.AddRange(cameras.Select(row => (row.object_id, row.reference_id)));

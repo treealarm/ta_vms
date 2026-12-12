@@ -29,23 +29,20 @@ export function EditorStateProvider({ spaceId, children }: { spaceId: string | n
       ...snapshot,
       setMode: (mode) => patch({ mode }),
       setSelection,
-      // Four placements wait for the same click; asking for one drops the others.
-      setPendingCameraId: (pendingCameraId) => patch({
-        pendingCameraId, pendingDiagramId: null, pendingPart: null, pendingNewDiagram: false,
+      // Two placements wait for the same click; asking for one drops the other.
+      setPendingNode: (pendingNode) => patch({
+        pendingNode, pendingDiagramId: null, pendingNewDiagram: false,
       }),
       setPendingDiagramId: (pendingDiagramId) => patch({
-        pendingDiagramId, pendingCameraId: null, pendingPart: null, pendingNewDiagram: false,
-      }),
-      setPendingPart: (pendingPart) => patch({
-        pendingPart, pendingCameraId: null, pendingDiagramId: null, pendingNewDiagram: false,
+        pendingDiagramId, pendingNode: null, pendingNewDiagram: false,
       }),
       setPendingNewDiagram: (pendingNewDiagram) => patch({
-        pendingNewDiagram, pendingCameraId: null, pendingDiagramId: null, pendingPart: null,
+        pendingNewDiagram, pendingNode: null, pendingDiagramId: null,
       }),
       focusOn,
       select: (kind, id, at) => {
         setSnapshot((s) => ({
-          ...s, mode: 'select', pendingCameraId: null, pendingDiagramId: null, pendingPart: null,
+          ...s, mode: 'select', pendingNode: null, pendingDiagramId: null,
           pendingNewDiagram: false,
           selection: { kind, id }, sideTab: 'selection',
           // A list acts on the space's own map: a diagram open over it hides the object picked.

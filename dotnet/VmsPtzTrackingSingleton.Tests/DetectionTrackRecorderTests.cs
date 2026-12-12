@@ -113,9 +113,9 @@ public class DetectionTrackRecorderTests
     {
       Found = true,
       Space = new Space { Id = "yard", Name = "yard", Kind = SpaceKind.Plan, RealCoordinates = true },
-      Placement = new CameraPlacement
+      Placement = new DevicePlacement
       {
-        CameraId = "cam", SpaceId = "yard", IsReference = true, Lat = 41.3, Lon = 69.24, HeightM = 6,
+        DeviceId = "cam", SpaceId = "yard", IsReference = true, Lat = 41.3, Lon = 69.24, HeightM = 6,
       },
     };
 
@@ -233,9 +233,9 @@ public class DetectionTrackRecorderTests
     {
       Found = true,
       Space = new Space { Id = "yard", Name = "yard", Kind = SpaceKind.Plan, RealCoordinates = true },
-      Placement = new CameraPlacement
+      Placement = new DevicePlacement
       {
-        CameraId = "cam", SpaceId = "yard", IsReference = true, Lat = 41.3, Lon = 69.24, HeightM = 6,
+        DeviceId = "cam", SpaceId = "yard", IsReference = true, Lat = 41.3, Lon = 69.24, HeightM = 6,
       },
     };
 

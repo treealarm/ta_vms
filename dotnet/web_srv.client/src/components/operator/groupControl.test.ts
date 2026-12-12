@@ -23,13 +23,13 @@ const relayOnly = { armingModes: [], relayOutput: true }
 
 const row = (overrides: Partial<ControlObjectDto> = {}): ControlObjectDto => ({
   objectId: 'camera-1',
-  kind: 'camera',
+  kind: 'device',
   sourceKind: 'camera',
   sourceId: 'camera-1',
   partKind: 'device',
   partToken: '',
   name: 'camera-1',
-  cameraName: '',
+  deviceName: '',
   spaceId: 'space-1',
   spaceName: 'site',
   state: '',
@@ -52,7 +52,7 @@ const sensor = (overrides: Partial<ControlObjectDto> = {}) => row({
   partKind: 'digital_input',
   partToken: 'input-1',
   name: 'input-1',
-  cameraName: 'camera-1',
+  deviceName: 'camera-1',
   state: 'closed',
   alarmEnabled: true,
   ...overrides,
@@ -85,11 +85,11 @@ describe('the parent a selection makes', () => {
   const containerFilter: GroupParentFilter = {
     scope: 'space',
     spaceId: 'space-1',
-    types: ['camera', 'digital_input', 'relay'],
+    types: ['device', 'digital_input', 'relay'],
   }
-  const cameraFilter: GroupParentFilter = {
-    scope: 'camera',
-    cameraId: 'camera-1',
+  const deviceFilter: GroupParentFilter = {
+    scope: 'device',
+    deviceId: 'device-1',
     types: ['digital_input', 'relay'],
   }
 
@@ -109,16 +109,16 @@ describe('the parent a selection makes', () => {
 
   it('makes a camera a parent for its own parts only', () => {
     expect(parentFilter({
-      nodeId: 'node-1', row: row({ kind: 'camera', sourceId: 'camera-1' }),
+      nodeId: 'node-1', row: row({ kind: 'device', sourceId: 'device-1' }),
       capabilities: containerCapabilities, marker: undefined,
-    })).toEqual(cameraFilter)
+    })).toEqual(deviceFilter)
   })
 
   it('names the camera from its marker before the row arrives', () => {
     expect(parentFilter({
       nodeId: 'node-1', row: null, capabilities: undefined,
-      marker: marker({ nodeKind: 'camera', cameraId: 'camera-1' }),
-    })).toEqual(cameraFilter)
+      marker: marker({ nodeKind: 'camera', cameraId: 'device-1' }),
+    })).toEqual(deviceFilter)
   })
 
   it('makes a part a leaf: no group stands under a sensor or a relay', () => {

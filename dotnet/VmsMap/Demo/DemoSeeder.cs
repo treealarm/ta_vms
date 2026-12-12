@@ -326,9 +326,9 @@ namespace VmsMap.Demo
         if (registered.TryGetValue(key, out var earlierSpace) && earlierSpace != spaceId)
           await _spatial.RemovePlacementAsync(cameraId, earlierSpace, ct);
 
-        await _spatial.UpsertPlacementAsync(new CameraPlacement
+        await _spatial.UpsertPlacementAsync(new DevicePlacement
         {
-          CameraId = cameraId,
+          DeviceId = cameraId,
           SpaceId = spaceId.ToString(),
           IsReference = placement.IsReference,
           Lat = placement.Lat,

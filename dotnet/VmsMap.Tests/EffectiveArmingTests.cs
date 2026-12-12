@@ -70,10 +70,10 @@ public class EffectiveArmingTests
   {
     var replica = await Node(f.Map, "camera on the map", parentId: spaceId, ownerId: CameraObjectId.For(CameraId));
 
-    f.Db.CameraPlacements.Add(new DBCameraPlacement
+    f.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(replica.id!),
-      camera_id = CameraId,
+      device_id = CameraId,
       is_reference = true,
     });
 
@@ -244,19 +244,19 @@ public class EffectiveArmingTests
     var before = await f.Resolver.ResolveAsync(f.PartId, default);
     Assert.True(before!.Bypassed);
 
-    var placement = await f.Db.CameraPlacements.SingleAsync(
-      p => p.camera_id == CameraId && p.is_reference);
+    var placement = await f.Db.DevicePlacements.SingleAsync(
+      p => p.device_id == CameraId && p.is_reference);
     // `object_id` is the placement's key: the reference moves by replacing the row, not by
     // editing the key in place.
-    f.Db.CameraPlacements.Remove(placement);
+    f.Db.DevicePlacements.Remove(placement);
     await f.Db.SaveChangesAsync();
 
     var moved = await Node(
       f.Map, "camera elsewhere", parentId: off.id, ownerId: CameraObjectId.For(CameraId));
-    f.Db.CameraPlacements.Add(new DBCameraPlacement
+    f.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(moved.id!),
-      camera_id = CameraId,
+      device_id = CameraId,
       is_reference = true,
     });
     await f.Db.SaveChangesAsync();

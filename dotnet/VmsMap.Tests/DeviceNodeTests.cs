@@ -93,7 +93,7 @@ public class DeviceNodeTests
     var tracks = new TracksUpdateService(map, trackService, geo);
     var updates = new MapUpdateService(db, map, tracks, states);
     var rights = new RightsService(db);
-    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), new TestNotifier(), TestWiring.CameraArming(db, map));
+    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), TestWiring.DevicesForCameras(), new TestNotifier(), TestWiring.CameraArming(db, map));
     var nodes = TestWiring.DeviceNodes(db, map, updates);
 
     var events = new EventsService(db, map);
@@ -111,7 +111,7 @@ public class DeviceNodeTests
       TestWiring.Arming(db, new TestCameraState(cameraArmed)),
       TestWiring.NodeArming(db, map, cameraState: new TestCameraState(cameraArmed)),
       null!, // the settings card has its own tests
-      TestWiring.ControlObjects(db, map, rights),
+      TestWiring.ControlObjects(db, rights),
       TestWiring.Alarms(db, map, states),
       // The attach RPC is not exercised here; the diagram service has its own tests.
       null!,
@@ -249,7 +249,7 @@ public class DeviceNodeTests
 
     // No pictures, no geometry: the node is readable without either.
     Assert.Empty(await s.Db.GeoObjects.Where(g => g.id == Guid.Parse(device.DigitalInput)).ToListAsync());
-    Assert.Empty(await s.Db.CameraPlacements.Where(p => p.object_id == Guid.Parse(device.DigitalInput)).ToListAsync());
+    Assert.Empty(await s.Db.DevicePlacements.Where(p => p.object_id == Guid.Parse(device.DigitalInput)).ToListAsync());
   }
 
   [Fact]
@@ -272,9 +272,9 @@ public class DeviceNodeTests
       new BaseMarkerDTO { id = replica.ToString(), parent_id = space.ToString(),
         owner_id = camera.ToString(), name = CameraNodeName },
     ]);
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
-      object_id = replica, camera_id = device.CameraId, is_reference = true,
+      object_id = replica, device_id = device.CameraId, is_reference = true,
     });
     await s.Db.Rights.AddRangeAsync(
       new DBRight { object_id = space, subject = AliceName, action = RightActions.View });
@@ -303,7 +303,7 @@ public class DeviceNodeTests
       noSpaceCamera.ToString(), RightActions.View, alice, CancellationToken.None));
 
     // Without a reference replica the space's right reaches nothing, and admin bypasses it all.
-    await s.Db.CameraPlacements.ForEachAsync(p => p.is_reference = false);
+    await s.Db.DevicePlacements.ForEachAsync(p => p.is_reference = false);
     await s.Db.SaveChangesAsync();
     Assert.False(await rights.IsAllowedAsync(camera.ToString(), RightActions.View, alice, CancellationToken.None));
     Assert.True(await rights.IsAllowedAsync(

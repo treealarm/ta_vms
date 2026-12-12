@@ -100,7 +100,7 @@ public class OperatorContextPostgresTests
       scope, stateQuery, null!, null!);
 
     return new Services(connection.DataSource, db, map, spatial, rights, scope, stateQuery,
-      alarms, TestWiring.ControlObjects(db, map, rights), grpc);
+      alarms, TestWiring.ControlObjects(db, rights), grpc);
   }
 
   [Fact]
@@ -294,7 +294,7 @@ public class OperatorContextPostgresTests
       Placement(TestCameras.Two, site.Id, reference: false), default);
 
     var page = await s.Control.ListAsync(
-      site.Id, kinds: [], cameraId: null, pageSize: 0,
+      site.Id, kinds: [], deviceId: null, pageSize: 0,
       afterName: null, afterId: null, new CallerContext(AliceName, [], false), default);
 
     var cameraIds = page.Rows.Select(row => row.SourceId).ToList();
@@ -390,9 +390,9 @@ public class OperatorContextPostgresTests
     },
   };
 
-  private static CameraPlacement Placement(string cameraId, string spaceId, bool reference) => new()
+  private static DevicePlacement Placement(string cameraId, string spaceId, bool reference) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = 0.5,

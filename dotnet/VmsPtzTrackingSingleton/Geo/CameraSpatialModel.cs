@@ -58,7 +58,7 @@ public sealed record CameraSpatialModel(
       GroundHomography.TryFit(ground, out groundFit, out groundError);
 
     return new CameraSpatialModel(
-      response.Placement.CameraId, response.Space, frame, position, height, observations, fit, error, zoom,
+      response.Placement.DeviceId, response.Space, frame, position, height, observations, fit, error, zoom,
       ground, groundFit, groundError);
   }
 

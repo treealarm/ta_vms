@@ -2,6 +2,7 @@ using Grpc.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Vms.Map;
+using VmsCfg;
 using web_srv.Authentication;
 using web_srv.Authorization;
 using web_srv.Types.Dto;
@@ -65,15 +66,15 @@ public class SpatialController(MapService.MapServiceClient _map) : ControllerBas
     status.Success ? new OkResult() : new BadRequestObjectResult(new { error = status.Message });
 }
 
-/// <summary>Where cameras are drawn, in every space.</summary>
+/// <summary>Where devices are drawn, in every space.</summary>
 /// <remarks>
-/// The list is filtered by the caller's live-view grants, the same way the camera list is: a
-/// camera the operator may not watch does not appear on the operator's map either. Placing a camera
-/// is configuration and belongs to administrators.
+/// The list is filtered by the caller's rights: a camera by its live-view grant, the way the camera
+/// list is; another kind by the view grant on its canonical node. Placing a device is configuration
+/// and belongs to administrators.
 /// </remarks>
 [ApiController]
 [Route("api/spatial/placements")]
-public class CameraPlacementController(
+public class DevicePlacementController(
   MapService.MapServiceClient _map,
   IRightsService _access) : ControllerBase
 {
@@ -84,21 +85,26 @@ public class CameraPlacementController(
 
   [HttpGet]
   [RequiresRight(RightActions.ViewLive, Source = RightSource.Action)]
-  public async Task<ActionResult<IReadOnlyList<CameraPlacementDto>>> List(CancellationToken ct)
+  public async Task<ActionResult<IReadOnlyList<DevicePlacementDto>>> List(CancellationToken ct)
   {
-    var response = await _map.ListCameraPlacementsAsync(new Google.Protobuf.WellKnownTypes.Empty(), Options(ct));
-    var scope = await _access.ScopeAsync(User, RightActions.ViewLive, ct);
-    return scope.Filter(response.Placements, p => p.CameraId).Select(SpatialMapper.ToDto).ToList();
+    var response = await _map.ListDevicePlacementsAsync(new Google.Protobuf.WellKnownTypes.Empty(), Options(ct));
+    var live = await _access.ScopeAsync(User, RightActions.ViewLive, ct);
+    var view = await _access.ScopeAsync(User, RightActions.View, ct);
+    var visible = response.Placements.Where(placement =>
+      string.Equals(placement.Kind, DeviceKinds.Camera, StringComparison.Ordinal)
+        ? live.Contains(placement.DeviceId)
+        : view.Contains(placement.DeviceNodeId));
+    return visible.Select(SpatialMapper.ToDto).ToList();
   }
 
-  [HttpPut("{cameraId}/{spaceId}")]
+  [HttpPut("{deviceId}/{spaceId}")]
   [Authorize(Policy = AuthPolicies.AdminOnly)]
-  public async Task<IActionResult> Upsert(string cameraId, string spaceId, [FromBody] CameraPlacementDto dto, CancellationToken ct) =>
-    SpatialController.Result(await _map.UpsertCameraPlacementAsync(SpatialMapper.ToProto(cameraId, spaceId, dto), Options(ct)));
+  public async Task<IActionResult> Upsert(string deviceId, string spaceId, [FromBody] DevicePlacementDto dto, CancellationToken ct) =>
+    SpatialController.Result(await _map.UpsertDevicePlacementAsync(SpatialMapper.ToProto(deviceId, spaceId, dto), Options(ct)));
 
-  [HttpDelete("{cameraId}/{spaceId}")]
+  [HttpDelete("{deviceId}/{spaceId}")]
   [Authorize(Policy = AuthPolicies.AdminOnly)]
-  public async Task<IActionResult> Remove(string cameraId, string spaceId, CancellationToken ct) =>
-    SpatialController.Result(await _map.RemoveCameraPlacementAsync(
-      new CameraPlacementRequest { CameraId = cameraId, SpaceId = spaceId }, Options(ct)));
+  public async Task<IActionResult> Remove(string deviceId, string spaceId, CancellationToken ct) =>
+    SpatialController.Result(await _map.RemoveDevicePlacementAsync(
+      new DevicePlacementRequest { DeviceId = deviceId, SpaceId = spaceId }, Options(ct)));
 }

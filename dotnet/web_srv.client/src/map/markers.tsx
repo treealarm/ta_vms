@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react'
 import { Marker, Polygon, Polyline, Tooltip } from 'react-leaflet'
 import L from 'leaflet'
-import type { CameraPlacementDto, LandmarkDto } from '../dto/dtos'
+import type { DevicePlacementDto, LandmarkDto } from '../dto/dtos'
 import type { MapLevel, MapVisual } from '../dto/mapDtos'
 import { bearing, destination, distance, fovPolygon } from './geo'
 import { ALARM_COLOR, FAULT_COLOR } from './cameraStatus'
@@ -105,7 +105,7 @@ const landmarkIcon = (selected: boolean) => L.divIcon({
 })
 
 type CameraProps = {
-  placement: CameraPlacementDto
+  placement: DevicePlacementDto
   label: string
   color: string
   /** The placement's own picture, when the administrator gave it one: drawn instead of the dot. */
@@ -124,7 +124,7 @@ type CameraProps = {
   zoomLevel?: string
   onSelect?: () => void
   /** commit is false while dragging and true when the handle is let go. */
-  onChange?: (placement: CameraPlacementDto, commit: boolean) => void
+  onChange?: (placement: DevicePlacementDto, commit: boolean) => void
 }
 
 /** A camera and its view cone. heading 0 points the cone north, clockwise from there. */
@@ -136,14 +136,17 @@ export function CameraMarker({
   const ranges = useMemo(() => levelRanges(levels ?? []), [levels])
 
   const p = placement
-  const tip = destination({ lat: p.lat, lon: p.lon }, p.headingDeg, p.rangeM)
+  const heading = p.headingDeg ?? 0
+  const range = p.rangeM ?? 0
+  const cone = fovPolygon(p)
+  const tip = destination({ lat: p.lat, lon: p.lon }, heading, range)
   // North-east of the camera, the same few metres the service puts a diagram drawn by hand at.
   const linkAt = destination({ lat: p.lat, lon: p.lon }, 45, 5)
   const startRef = useRef(p)
   // One icon object per look: a marker handed a new one rebuilds its element, which ends a drag.
   const icon = useMemo(
-    () => cameraIcon(color, p.headingDeg, !!selected, alarm, visual),
-    [color, p.headingDeg, selected, alarm, visual],
+    () => cameraIcon(color, heading, !!selected, alarm, visual),
+    [color, heading, selected, alarm, visual],
   )
 
   // A camera is drawn on its own scale layer like any other node; without one it is always drawn.
@@ -169,13 +172,14 @@ export function CameraMarker({
     <>
       {/* The cone is a picture of the view, not a target: a click goes through it to whatever
           stands in the coverage — a node's point, another camera. The camera itself is picked by
-          its marker. */}
-      <Polygon
-        positions={fovPolygon(p)}
-        interactive={false}
-        pathOptions={{ color, weight: 1, fillColor: color, fillOpacity: dimmed ? 0.05 : selected ? 0.25 : 0.12, opacity: dimmed ? 0.3 : 0.8 }}
-      />
-      <Marker
+          its marker. A placement without geometry has nothing to draw. */}
+      {cone.length > 0 && (
+        <Polygon
+          positions={cone}
+          interactive={false}
+          pathOptions={{ color, weight: 1, fillColor: color, fillOpacity: dimmed ? 0.05 : selected ? 0.25 : 0.12, opacity: dimmed ? 0.3 : 0.8 }}
+        />
+      )}      <Marker
         // A new key remounts the marker when a tool starts taking the click: Leaflet makes an
         // element a mouse target once, when it is created, and a later option change does not.
         key={interactive ? 'interactive' : 'passive'}

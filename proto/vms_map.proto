@@ -13,8 +13,8 @@ package vms.map;
 // rights rule must decide what leaves the service and what web_srv is allowed to show.
 //
 // One tree: `objects` holds every node. What a node is, is said by its side rows — a diagram
-// (`Diagram`), a drawn figure (`Figure`), a space (`Space`), a camera placement
-// (`CameraPlacement`) — never by a type column. Ids are UUID strings; an empty one on input means
+// (`Diagram`), a drawn figure (`Figure`), a space (`Space`), a device placement
+// (`DevicePlacement`) — never by a type column. Ids are UUID strings; an empty one on input means
 // "assign one", and the response carries it back.
 //
 // Changes to spaces, plans, landmarks, placements and calibrations are announced on the
@@ -57,11 +57,10 @@ service MapService {
   // Re-aligns a plan without sending the image again.
   rpc SetSpacePlanCorners(SetSpacePlanCornersRequest) returns (Space);
   rpc RemoveSpacePlan(SpaceRequest) returns (OperationStatus);
-  rpc ListCameraPlacements(google.protobuf.Empty) returns (ListCameraPlacementsResponse);
-  // Where the camera really stands, with the space that is in. Aiming goes by it.
-  rpc GetReferencePlacement(CameraRequest) returns (GetReferencePlacementResponse);
-  rpc UpsertCameraPlacement(CameraPlacement) returns (OperationStatus);
-  rpc RemoveCameraPlacement(CameraPlacementRequest) returns (OperationStatus);
+  rpc ListDevicePlacements(google.protobuf.Empty) returns (ListDevicePlacementsResponse);
+  // Stores one placement of any device kind; the first one becomes the device's reference.
+  rpc UpsertDevicePlacement(DevicePlacement) returns (OperationStatus);
+  rpc RemoveDevicePlacement(DevicePlacementRequest) returns (OperationStatus);
   rpc ListLandmarks(SpaceRequest) returns (ListLandmarksResponse);
   rpc UpsertLandmark(Landmark) returns (Landmark);
   rpc RemoveLandmark(LandmarkRequest) returns (OperationStatus);
@@ -679,37 +678,41 @@ message CameraRequest {
   string camera_id = 1;
 }
 
-// A camera drawn in one space. A camera may be drawn in several; the reference placement is where
-// it really stands -- aiming, calibration and master/slave go by it -- and the rest are pictures
-// of it, replicas of the same node. A camera's first placement becomes its reference.
-message CameraPlacement {
-  string camera_id    = 1;
+// One device drawn in one space. A device may be drawn in several; the reference placement is
+// where it really stands, and for a camera aiming, calibration and master/slave go by it, while
+// the rest are pictures of it, replicas of the same node. The first placement becomes the
+// reference. `device_id` names the device in VmsCfg's registry; `kind` says what it is; the
+// geometry is a camera's alone.
+message DevicePlacement {
+  string device_id    = 1;
   string space_id     = 2;
   bool   is_reference = 3;
   double lat          = 4;
   double lon          = 5;
-  double height_m     = 6;
+  // Present only for a camera: height above the space's floor, and the view cone the marker
+  // draws. Another kind has a place and no cone.
+  optional double height_m    = 6;
   // Compass bearing of the optical axis: 0 = north, clockwise. It is the same number the map
   // draws a camera icon rotated by.
-  double heading_deg  = 7;
+  optional double heading_deg = 7;
   // Only draw the view cone; nothing is aimed through them.
-  double hfov_deg     = 8;
-  double range_m      = 9;
+  optional double hfov_deg    = 8;
+  optional double range_m     = 9;
+  // The replica carrying this row: the node the editor selects and removes.
+  string node_id = 10;
+  // The device's canonical node. A non-camera kind's rights are checked against it.
+  string device_node_id = 11;
+  // The kind the registry gives the device (camera, fire_panel, ...). Read-only.
+  string kind = 12;
 }
 
-message CameraPlacementRequest {
-  string camera_id = 1;
+message DevicePlacementRequest {
+  string device_id = 1;
   string space_id  = 2;
 }
 
-message ListCameraPlacementsResponse {
-  repeated CameraPlacement placements = 1;
-}
-
-message GetReferencePlacementResponse {
-  bool            found     = 1;
-  CameraPlacement placement = 2;
-  Space           space     = 3;
+message ListDevicePlacementsResponse {
+  repeated DevicePlacement placements = 1;
 }
 
 // A named point with a known position, used to calibrate cameras. Operators never see these.
@@ -791,7 +794,7 @@ message GeoGroundObservation {
 message CameraSpatialModelResponse {
   // False when the camera has no reference placement. Without one nothing can be aimed through it.
   bool            found     = 1;
-  CameraPlacement placement = 2;
+  DevicePlacement placement = 2;
   // The space the camera really stands in.
   Space           space     = 3;
   // Only observations of landmarks in a space that shares geometry with the camera's: one taken
@@ -1060,14 +1063,15 @@ message SetDeviceArmingRequest {
 
 message ListControlObjectsRequest {
   // Empty asks for everything the caller may see. Otherwise this space and every space under it,
-  // which is the set the space's own armed property would reach. A camera with no reference
-  // placement stands nowhere and is left out by a space filter, not by the unfiltered list.
+  // which is the set the space's own armed property would reach. A camera is brought in by its
+  // reference placement; another kind by any of its geographic replicas. A device with neither is
+  // left out by a space filter, not by the unfiltered list.
   string space_id  = 1;
-  // Empty asks for every controllable kind: "camera", "digital_input" and "relay". Otherwise the
-  // union of the kinds named, so a list can show cameras and relays together.
+  // Empty asks for every controllable kind: the whole device and its parts. Otherwise the union of
+  // the kinds named — "device" for the device itself, a part kind for one of its parts.
   repeated string kinds = 2;
   // One device's parts, whatever their space: the administrator's palette places them.
-  string camera_id = 3;
+  string device_id = 3;
   // 0 takes the server's default (50); capped at 200.
   int32  page_size = 4;
   // Keyset position, not an offset: an operator arming a sensor must not shift every page after it.
@@ -1082,17 +1086,20 @@ message ControlObjectCursor {
 
 message ControlObject {
   string object_id = 1;
-  // "camera" for the device itself, otherwise its part kind: "digital_input" or "relay".
+  // "device" for the device itself, otherwise its part kind: "digital_input", "relay", "zone".
   string kind = 2;
-  // The address a device card uses: the object belongs to a source device, not necessarily a
-  // camera. `source_kind` is "camera" today; another hub joins the same registry and this list.
+  // The address a device card uses: the object belongs to a source device. `source_kind` names
+  // the registry kind — "camera", "fire_panel" — and another hub joins the same list.
   string source_kind = 3;
   string source_id   = 4;
   string part_kind   = 5;
   string part_token  = 6;
   string name        = 7;
-  string camera_name = 8;
-  // The canvas the camera's reference replica stands on; the space the object belongs to.
+  string device_name = 8;
+  // The space the object is listed in. A camera is named by its reference replica. Another device
+  // is named by the picture that brought it into the queried space (the reference when that one is
+  // inside), by the selected picture in a direct read, and by the reference when no space was
+  // asked for — empty when it has no reference at all.
   string space_id    = 9;
   string space_name  = 10;
   // What the part reports right now: "open"/"closed" for an input, "active"/"inactive" for a

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CircleMarker, Tooltip } from 'react-leaflet'
-import type { CameraPlacementDto, GroundMatrix, GroundProjectionDto } from '../dto/dtos'
+import type { DevicePlacementDto, GroundMatrix, GroundProjectionDto } from '../dto/dtos'
 import { useAppSelector } from '../store'
 import { spatialRequest } from '../store/spatialSlice'
 import { useLiveBoxes } from '../hooks/useLiveBoxes'
@@ -40,7 +40,7 @@ export default function DetectionsLayer({ spaceId }: { spaceId: string }) {
       key={p.cameraId}
       cameraId={p.cameraId}
       matrix={p.matrix}
-      reference={placements.find((r) => r.cameraId === p.cameraId && r.isReference)}
+      reference={placements.find((r) => r.deviceId === p.cameraId && r.isReference)}
       label={camerasById[p.cameraId]?.name || p.cameraId}
     />
   ))
@@ -50,7 +50,7 @@ type CameraProps = {
   cameraId: string
   matrix: GroundMatrix
   /** Where the camera really stands. Points beyond its range are not drawn. */
-  reference?: CameraPlacementDto
+  reference?: DevicePlacementDto
   label: string
 }
 
@@ -67,7 +67,7 @@ export function CameraDetections({ cameraId, matrix, reference, label }: CameraP
     const at = foot && project(matrix, foot.x, foot.y)
     // Near the horizon a pixel spans kilometres; past the range the camera is set to see, a point
     // says more about the fit than about the object.
-    if (!at || (reference && distance(reference, at) > reference.rangeM)) return null
+    if (!at || (reference && distance(reference, at) > (reference.rangeM ?? Infinity))) return null
     const color = trackColor(box.trackId)
     return (
       <CircleMarker

@@ -16,7 +16,7 @@ public class CameraSpatialModelTests
     {
       Found = true,
       Space = space,
-      Placement = new CameraPlacement { CameraId = "cam", SpaceId = space.Id, IsReference = true, Lat = lat, Lon = lon, HeightM = heightM },
+      Placement = new DevicePlacement { DeviceId = "cam", SpaceId = space.Id, IsReference = true, Lat = lat, Lon = lon, HeightM = heightM },
     });
 
   [Fact]
@@ -58,7 +58,7 @@ public class CameraSpatialModelTests
     {
       Found = true,
       Space = space,
-      Placement = new CameraPlacement { CameraId = "cam", SpaceId = space.Id, IsReference = true, Lat = 41.3, Lon = 69.24, HeightM = 6 },
+      Placement = new DevicePlacement { DeviceId = "cam", SpaceId = space.Id, IsReference = true, Lat = 41.3, Lon = 69.24, HeightM = 6 },
     };
     Assert.Null(CameraSpatialModel.Build(response).GroundFit);
     Assert.Null(CameraSpatialModel.Build(response).GroundFitError);

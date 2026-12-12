@@ -129,11 +129,11 @@ public class MapLockTransactionTests
     cancelled.Cancel();
 
     await Assert.ThrowsAnyAsync<OperationCanceledException>(
-      () => MapLocks.AcquireCameraPlacementAsync(race.First, "camera-1", cancelled.Token));
+      () => MapLocks.AcquireDevicePlacementAsync(race.First, "camera-1", cancelled.Token));
 
     Assert.Equal(
       0,
       await race.AdvisoryLocksAsync(
-        $"ta_map_camera_placement:camera-1", granted: true));
+        $"ta_map_device_placement:camera-1", granted: true));
   }
 }

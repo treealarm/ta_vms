@@ -208,9 +208,15 @@ namespace VmsMap.Adapter
         .Select(g => g!.Value)
         .ToList();
 
-      var cameraIds = await _db.CameraPlacements.AsNoTracking()
-        .Where(p => p.is_reference && guids.Contains(p.object_id))
-        .Select(p => p.camera_id)
+      // Only a camera's placement is a camera reference: a fire panel's row on the same plan says
+      // where the panel is, not which camera's sensors to re-check.
+      var cameraIds = await (from p in _db.DevicePlacements.AsNoTracking()
+                             join n in _db.DeviceNodes.AsNoTracking() on p.device_id equals n.source_id
+                             where p.is_reference
+                                   && guids.Contains(p.object_id)
+                                   && n.source_kind == DeviceObjectId.CameraSource
+                                   && n.part_kind == DeviceObjectId.DevicePart
+                             select p.device_id)
         .Distinct()
         .ToListAsync(ct);
 

@@ -163,17 +163,17 @@ public class RightsVisibilityParityTests
     var picture = await Node(s.Map, CameraName, otherPlan.id, ownerId: camera.id);
     await s.Db.DeviceNodes.AddRangeAsync(
       TestCameras.DeviceNode(TestCameras.One, Guid.Parse(camera.id!)));
-    s.Db.CameraPlacements.AddRange(
-      new DBCameraPlacement
+    s.Db.DevicePlacements.AddRange(
+      new DBDevicePlacement
       {
         object_id = Guid.Parse(reference.id!),
-        camera_id = TestCameras.One,
+        device_id = TestCameras.One,
         is_reference = true,
       },
-      new DBCameraPlacement
+      new DBDevicePlacement
       {
         object_id = Guid.Parse(picture.id!),
-        camera_id = TestCameras.One,
+        device_id = TestCameras.One,
         is_reference = false,
       });
     await s.Db.SaveChangesAsync();
@@ -207,10 +207,10 @@ public class RightsVisibilityParityTests
         part_kind = DeviceObjectId.DigitalInputPart,
         part_token = "1",
       });
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(reference.id!),
-      camera_id = TestCameras.One,
+      device_id = TestCameras.One,
       is_reference = true,
     });
     await s.Db.SaveChangesAsync();

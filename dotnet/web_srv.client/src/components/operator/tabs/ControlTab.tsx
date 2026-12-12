@@ -70,7 +70,7 @@ export default function ControlTab() {
         {parent ? (
           // The heading, the open cards and their reports belong to one parent.
           <GroupControlSection
-            key={parent.scope === 'space' ? parent.spaceId : parent.cameraId}
+            key={parent.scope === 'space' ? parent.spaceId : parent.deviceId}
             parent={parent}
           />
         ) : null}

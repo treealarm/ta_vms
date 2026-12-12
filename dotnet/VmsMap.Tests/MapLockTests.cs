@@ -54,7 +54,7 @@ public class MapLockTests
   [
     ("AcquireDeviceNodeAsync", [0]),
     ("AcquireCameraStateAsync", [1]),
-    ("AcquireCameraPlacementAsync", [2]),
+    ("AcquireDevicePlacementAsync", [2]),
     ("AcquireAlarmAsync", [3]),
     ("AcquireDeviceDiagramAsync", [4]),
     ("AcquireHierarchyAsync", [5]),

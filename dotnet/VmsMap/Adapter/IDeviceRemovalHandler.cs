@@ -42,8 +42,8 @@ namespace VmsMap.Adapter
     public async Task PrepareAsync(
       VmsMapDbContext db, string kind, string id, CancellationToken ct)
     {
-      db.CameraPlacements.RemoveRange(
-        await db.CameraPlacements.Where(p => p.camera_id == id).ToListAsync(ct));
+      db.DevicePlacements.RemoveRange(
+        await db.DevicePlacements.Where(p => p.device_id == id).ToListAsync(ct));
       db.PtzGeoObservations.RemoveRange(
         await db.PtzGeoObservations.Where(o => o.camera_id == id).ToListAsync(ct));
       db.GroundObservations.RemoveRange(

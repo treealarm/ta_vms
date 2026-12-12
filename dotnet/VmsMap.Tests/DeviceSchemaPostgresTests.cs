@@ -10,7 +10,9 @@ namespace VmsMap.Tests;
 
 // The map's half of the device platform: the generation the catalog stamps, the features a device
 // reports, and the states every device understands. The migration is the contract; the model is
-// only a view of it.
+// only a view of it. Every test starts from the shared scratch database, so it joins the collection
+// that keeps those truncations off each other.
+[Collection("postgis")]
 public class DeviceSchemaPostgresTests
 {
   private const string ObjectName = "generic device";

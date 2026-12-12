@@ -1731,7 +1731,14 @@
         "vehicle": "车辆",
         "animal": "动物"
       }
-    }
+    },
+    "devicePlacementHint": "设备的图像：拖动即可移动，属性在“对象”选项卡中。",
+    "paletteSearch": "按名称搜索设备",
+    "paletteKind": "类型",
+    "allKinds": "全部类型",
+    "paletteServer": "服务器",
+    "allServers": "全部服务器",
+    "noDevices": "没有匹配的设备。"
   },
   "ptzGeo": {
     "open": "按标志点标定…",
@@ -1906,6 +1913,7 @@
     "space": "空间",
     "allSpaces": "全部空间",
     "kindLabel": {
+      "device": "Device",
       "camera": "摄像机",
       "digital_input": "传感器",
       "relay": "继电器"
@@ -2108,7 +2116,8 @@
       "repeatChanged": "上一次尝试的结果未知，且参数已更改。再次执行将是一条新命令，可能会重复该操作。",
       "repeatExpired": "上一次尝试的结果未知，适配器的去重窗口已过期。再次执行将是一条新命令，可能会重复该操作。",
       "result": "结果"
-    }
+    },
+    "search": "按名称搜索"
   },
   "deviceKind": {
     "camera": "摄像机",

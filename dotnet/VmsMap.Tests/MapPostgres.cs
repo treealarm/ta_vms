@@ -91,11 +91,14 @@ internal static class MapPostgres
   }
 
   /// <summary>The map's own service: spaces, placements, and the general removal with its lock order.</summary>
-  public static SpatialDb Spatial(VmsMapDbContext db)
+  public static SpatialDb Spatial(VmsMapDbContext db) => Spatial(db, TestWiring.DevicesForCameras());
+
+  /// <summary>The same service with a registry that knows the devices a scenario places.</summary>
+  public static SpatialDb Spatial(VmsMapDbContext db, IDeviceCatalog devices)
   {
     var (map, updates, geo) = Wire(db);
     return new SpatialDb(
-      db, map, updates, geo, new KnownCatalog(), new SilentNotifier(),
+      db, map, updates, geo, new KnownCatalog(), devices, new SilentNotifier(),
       TestWiring.CameraArming(db, map));
   }
 

@@ -1738,7 +1738,14 @@
         "vehicle": "vehículo",
         "animal": "animal"
       }
-    }
+    },
+    "devicePlacementHint": "Una imagen del dispositivo: arrástrela para moverla; sus propiedades están en la pestaña Objeto.",
+    "paletteSearch": "Buscar dispositivos por nombre",
+    "paletteKind": "Tipo",
+    "allKinds": "Todos los tipos",
+    "paletteServer": "Servidor",
+    "allServers": "Todos los servidores",
+    "noDevices": "Ningún dispositivo coincide."
   },
   "ptzGeo": {
     "open": "Calibrar con puntos de referencia…",
@@ -1913,6 +1920,7 @@
     "space": "Espacio",
     "allSpaces": "Todos los espacios",
     "kindLabel": {
+      "device": "Device",
       "camera": "Cámara",
       "digital_input": "Sensor",
       "relay": "Relé"
@@ -2115,7 +2123,8 @@
       "repeatChanged": "Se desconoce el resultado del intento anterior y los parámetros han cambiado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
       "repeatExpired": "Se desconoce el resultado del intento anterior y la ventana de deduplicación del adaptador ha expirado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
       "result": "Resultado"
-    }
+    },
+    "search": "Buscar por nombre"
   },
   "deviceKind": {
     "camera": "Cámara",

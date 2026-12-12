@@ -98,16 +98,16 @@ export const moveNode = createAsyncThunk(
  */
 export const movePlacedCamera = createAsyncThunk(
   'mapEdits/movePlacedCamera',
-  async ({ cameraId, canvasId, containerId }: {
-    cameraId: string
+  async ({ deviceId, canvasId, containerId }: {
+    deviceId: string
     canvasId: string
     containerId: string
   }, api) => {
     const loaded = await api.dispatch(loadCanvas(canvasId)).unwrap()
     const figures = loaded.figures
     // A placement's node is always a replica, reference or not.
-    const node = figures.find((f) => f.cameraId === cameraId && !!f.ownerId)
-      ?? figures.find((f) => f.cameraId === cameraId)
+    const node = figures.find((f) => f.deviceId === deviceId && !!f.ownerId)
+      ?? figures.find((f) => f.deviceId === deviceId)
     if (!node?.id || node.parentId === containerId) return null
 
     await mapApi.updateObjects([{ id: node.id, parentId: containerId, ownerId: node.ownerId, name: node.name }])

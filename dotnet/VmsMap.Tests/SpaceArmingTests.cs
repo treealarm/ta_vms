@@ -124,10 +124,10 @@ public class SpaceArmingTests
     var replica = await NodeAsync(
       f.Map, "camera picture", parentId: spaceId, ownerId: CameraObjectId.For(CameraId));
 
-    f.Db.CameraPlacements.Add(new DBCameraPlacement
+    f.Db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = Guid.Parse(replica.id!),
-      camera_id = CameraId,
+      device_id = CameraId,
       is_reference = true,
     });
     await f.Db.SaveChangesAsync();

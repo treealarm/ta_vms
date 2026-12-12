@@ -45,10 +45,10 @@ public class PlacementRacePostgresTests
     },
   };
 
-  private static CameraPlacement Placement(
+  private static DevicePlacement Placement(
     string cameraId, string spaceId, bool reference, double lat, double lon) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = lat,
@@ -75,7 +75,7 @@ public class PlacementRacePostgresTests
       Placement(TestCameras.One, map.Id, reference: true, 0.5, 0.5), CancellationToken.None);
 
     race.StopAfter("reference-read", sql =>
-      sql.Contains("FROM camera_placement", StringComparison.OrdinalIgnoreCase));
+      sql.Contains("FROM device_placement", StringComparison.OrdinalIgnoreCase));
 
     var move = Task.Run(() => first.MoveReferencePointAsync(
       TestCameras.One, 0.61, 0.71, null, CancellationToken.None));
@@ -86,7 +86,7 @@ public class PlacementRacePostgresTests
       Placement(TestCameras.One, plan.Id, reference: true, 0.2, 0.3), CancellationToken.None));
 
     Assert.True(
-      await race.WaitForAdvisoryWaiterAsync($"ta_map_camera_placement:{TestCameras.One}", Timeout),
+      await race.WaitForAdvisoryWaiterAsync($"ta_map_device_placement:{TestCameras.One}", Timeout),
       "the placement write did not wait on the camera's placement lock");
 
     race.Release("reference-read");
@@ -94,8 +94,8 @@ public class PlacementRacePostgresTests
     await promotion.WaitAsync(Timeout);
 
     // One reference regardless of the order, and the move reported the point of the camera it saw.
-    var references = await race.First.CameraPlacements.AsNoTracking()
-      .CountAsync(p => p.camera_id == TestCameras.One && p.is_reference);
+    var references = await race.First.DevicePlacements.AsNoTracking()
+      .CountAsync(p => p.device_id == TestCameras.One && p.is_reference);
     Assert.Equal(1, references);
   }
 
@@ -120,8 +120,8 @@ public class PlacementRacePostgresTests
     await first.UpsertPlacementAsync(
       Placement(TestCameras.One, map.Id, reference: true, 0.5, 0.5), CancellationToken.None);
 
-    var ownerPicture = await race.First.CameraPlacements.AsNoTracking()
-      .SingleAsync(p => p.camera_id == TestCameras.One);
+    var ownerPicture = await race.First.DevicePlacements.AsNoTracking()
+      .SingleAsync(p => p.device_id == TestCameras.One);
     var canonicalId = CameraObjectId.For(TestCameras.One);
     var canonicalGuid = Guid.Parse(canonicalId);
     var secondPid = await race.BackendPidAsync(race.Second);
@@ -150,8 +150,8 @@ public class PlacementRacePostgresTests
     // owner and no other, and the placement put the canonical node back before naming it.
     Assert.False(await race.First.Markers.AsNoTracking()
       .AnyAsync(m => m.id == ownerPicture.object_id));
-    var created = await race.First.CameraPlacements.AsNoTracking()
-      .SingleAsync(p => p.camera_id == TestCameras.One && p.object_id != ownerPicture.object_id);
+    var created = await race.First.DevicePlacements.AsNoTracking()
+      .SingleAsync(p => p.device_id == TestCameras.One && p.object_id != ownerPicture.object_id);
     var pictureMarker = await race.First.Markers.AsNoTracking()
       .SingleAsync(m => m.id == created.object_id);
     Assert.Equal(canonicalGuid, pictureMarker.owner_id);

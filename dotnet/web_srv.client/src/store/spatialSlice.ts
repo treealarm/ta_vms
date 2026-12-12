@@ -1,6 +1,6 @@
 import { type AnyAction, createAsyncThunk, createSlice } from '@reduxjs/toolkit'
 import type {
-  CameraPlacementDto,
+  DevicePlacementDto,
   LandmarkDto,
   PlanCornersDto,
   SpaceDto,
@@ -15,7 +15,7 @@ export { errorText }
 
 type SpatialState = {
   spaces: SpaceDto[]
-  placements: CameraPlacementDto[]
+  placements: DevicePlacementDto[]
   /** Landmarks are loaded per space, and only by administrators. */
   landmarksBySpace: Record<string, LandmarkDto[]>
   loaded: boolean
@@ -107,20 +107,21 @@ export const removeSpacePlan = createAsyncThunk('spatial/removeSpacePlan', async
 })
 
 export const loadPlacements = createAsyncThunk('spatial/loadPlacements', () =>
-  spatialRequest<CameraPlacementDto[]>('/api/spatial/placements'))
+  spatialRequest<DevicePlacementDto[]>('/api/spatial/placements'))
 
 export const upsertPlacement = createAsyncThunk(
   'spatial/upsertPlacement',
-  async (dto: CameraPlacementDto, { dispatch }) => {
-    await spatialRequest(`/api/spatial/placements/${enc(dto.cameraId)}/${enc(dto.spaceId)}`, json('PUT', dto))
-    await dispatch(loadPlacements())
+  async (dto: DevicePlacementDto, { dispatch }) => {
+    await spatialRequest(`/api/spatial/placements/${enc(dto.deviceId)}/${enc(dto.spaceId)}`, json('PUT', dto))
+    // The answer carries the replica the write made, which the editor selects next.
+    return await dispatch(loadPlacements()).unwrap()
   },
 )
 
 export const removePlacement = createAsyncThunk(
   'spatial/removePlacement',
-  async ({ cameraId, spaceId }: { cameraId: string; spaceId: string }, { dispatch }) => {
-    await spatialRequest(`/api/spatial/placements/${enc(cameraId)}/${enc(spaceId)}`, { method: 'DELETE' })
+  async ({ deviceId, spaceId }: { deviceId: string; spaceId: string }, { dispatch }) => {
+    await spatialRequest(`/api/spatial/placements/${enc(deviceId)}/${enc(spaceId)}`, { method: 'DELETE' })
     await dispatch(loadPlacements())
   },
 )

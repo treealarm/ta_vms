@@ -83,6 +83,8 @@ public sealed class DeviceRegistryStorage(
     string integration,
     string containerId,
     string instanceAppId,
+    string name,
+    bool unassigned,
     string orderBy,
     int pageSize,
     string pageToken,
@@ -127,6 +129,23 @@ public sealed class DeviceRegistryStorage(
     {
       sql.Append(" AND instance_app_id = @instance");
       command.Parameters.AddWithValue("instance", instanceAppId);
+    }
+
+    if (!string.IsNullOrWhiteSpace(name))
+    {
+      // The pg_trgm index on the name serves the leading wildcard; a plain B-tree could not.
+      sql.Append(" AND name ILIKE '%' || @name || '%'");
+      command.Parameters.AddWithValue("name", name.Trim());
+    }
+
+    if (unassigned)
+    {
+      // The palette's "without server" group: no camera_setup row means no deployment container.
+      sql.Append("""
+         AND NOT EXISTS (
+           SELECT 1 FROM camera_setup c
+           WHERE c.camera_id = device.id)
+        """);
     }
 
     if (token is not null)

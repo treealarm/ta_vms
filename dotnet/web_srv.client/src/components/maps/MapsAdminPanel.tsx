@@ -35,7 +35,7 @@ export default function MapsAdminPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyHa
   const loaded = useAppSelector((s) => s.spatial.loaded)
   const { cameraId: wantedCameraId } = useCameraDeepLink()
   const wantedSpaceId = useMemo(
-    () => placements.find((p) => p.cameraId === wantedCameraId && p.isReference)?.spaceId ?? null,
+    () => placements.find((p) => p.deviceId === wantedCameraId && p.isReference)?.spaceId ?? null,
     [placements, wantedCameraId],
   )
   const [addMenu, setAddMenu] = useState<HTMLElement | null>(null)

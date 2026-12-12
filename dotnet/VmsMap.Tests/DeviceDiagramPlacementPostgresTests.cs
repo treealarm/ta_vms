@@ -114,10 +114,10 @@ public class DeviceDiagramPlacementPostgresTests
     await map.UpdateHierarchyAsync([
       new BaseMarkerDTO { id = picture.ToString(), parent_id = space.ToString(), name = CameraLabel }
     ]);
-    db.CameraPlacements.Add(new DBCameraPlacement
+    db.DevicePlacements.Add(new DBDevicePlacement
     {
       object_id = picture,
-      camera_id = CameraId,
+      device_id = CameraId,
       is_reference = true,
     });
 

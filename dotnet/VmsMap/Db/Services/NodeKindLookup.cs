@@ -78,11 +78,16 @@ namespace VmsMap.Db
         .ToListAsync(ct))
         kinds[id] = NodeKind.Part;
 
-      foreach (var id in await db.CameraPlacements.AsNoTracking()
+      // A placement row is a camera unless the registry knows the device as another kind; a
+      // panel's place is a device replica and inherits its owner's kind below.
+      var placed = await db.DevicePlacements.AsNoTracking()
         .Where(p => allGuids.Contains(p.object_id))
-        .Select(p => p.object_id)
-        .ToListAsync(ct))
-        kinds[id] = NodeKind.Camera;
+        .Select(p => new { p.object_id, p.device_id })
+        .ToListAsync(ct);
+      var nonCamera = await DeviceKindLookup.NonCameraDeviceIdsAsync(
+        db, placed.Select(row => row.device_id).Distinct().ToList(), ct);
+      foreach (var row in placed.Where(row => !nonCamera.Contains(row.device_id)))
+        kinds[row.object_id] = NodeKind.Camera;
 
       foreach (var id in await db.Landmarks.AsNoTracking()
         .Where(l => allGuids.Contains(l.object_id))

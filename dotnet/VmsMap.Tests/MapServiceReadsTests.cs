@@ -137,7 +137,7 @@ public class MapServiceReadsTests
     var updates = new MapUpdateService(db, map, tracks, states);
     var rights = new RightsService(db, treeCache);
     var notifier = new TestRightsNotifier();
-    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), new TestNotifier(), TestWiring.CameraArming(db, map));
+    var spatial = new SpatialDb(db, map, updates, geo, new TestCatalog(), TestWiring.DevicesForCameras(), new TestNotifier(), TestWiring.CameraArming(db, map));
     var arming = new TestCameraState();
     var alarms = TestWiring.Alarms(db, map, states, arming);
 
@@ -160,7 +160,7 @@ public class MapServiceReadsTests
         deviceDiagrams),
       TestWiring.Arming(db, arming), TestWiring.NodeArming(db, map, cameraState: arming),
       null!, // the settings RPCs have their own tests
-      TestWiring.ControlObjects(db, map, rights), alarms,
+      TestWiring.ControlObjects(db, rights), alarms,
       deviceDiagrams,
       new VmsMap.Domain.Context.ContextScopeQuery(db),
       null!, // the context table has its own tests
@@ -2072,9 +2072,9 @@ public class MapServiceReadsTests
       id = replica.ToString(), parent_id = space.ToString(),
       owner_id = cameraNode.ToString(), name = "camera on the plan",
     }]);
-    s.Db.CameraPlacements.Add(new DBCameraPlacement
+    s.Db.DevicePlacements.Add(new DBDevicePlacement
     {
-      object_id = replica, camera_id = cameraId, is_reference = true,
+      object_id = replica, device_id = cameraId, is_reference = true,
     });
     await s.Db.SaveChangesAsync();
 

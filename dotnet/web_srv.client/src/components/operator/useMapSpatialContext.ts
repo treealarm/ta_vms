@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { CameraPlacementDto, SpaceDto } from '../../dto/dtos'
+import type { DevicePlacementDto, SpaceDto } from '../../dto/dtos'
 import { useAppSelector } from '../../store'
 import { rootsOf, sharesGeometry } from '../maps/spatialUtils'
 import { useMapView } from './mapViewState'
@@ -11,10 +11,10 @@ export type MapSpatialContext = {
   space: SpaceDto | null
   cameraId: string | null
   /** The camera's reference placement, which the aim rule is about. */
-  reference: CameraPlacementDto | undefined
+  reference: DevicePlacementDto | undefined
   referenceSpace: SpaceDto | undefined
   /** The camera's placement in the open space — the line the aim click draws from. */
-  selectedPlacement: CameraPlacementDto | undefined
+  selectedPlacement: DevicePlacementDto | undefined
   hasTelemetry: boolean
   /** Why aiming is impossible here, or null when it is possible. */
   aimUnavailable: string | null
@@ -38,10 +38,10 @@ export function useMapSpatialContext(): MapSpatialContext {
       ?? rootsOf(spaces)[0]
       ?? null
     const cameraId = marker?.cameraId ?? null
-    const reference = placements.find((p) => p.cameraId === cameraId && p.isReference)
+    const reference = placements.find((p) => p.deviceId === cameraId && p.isReference)
     const referenceSpace = spaces.find((candidate) => candidate.id === reference?.spaceId)
     const selectedPlacement = cameraId
-      ? placements.find((p) => p.cameraId === cameraId && p.spaceId === space?.id)
+      ? placements.find((p) => p.deviceId === cameraId && p.spaceId === space?.id)
       : undefined
     const hasTelemetry = !!(cameraId && camerasById[cameraId]?.hasTelemetry)
 

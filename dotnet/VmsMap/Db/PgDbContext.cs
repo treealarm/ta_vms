@@ -36,7 +36,8 @@ namespace VmsMap.Db
 
     public DbSet<DBSpace> Spaces { get; set; } = null!;
     public DbSet<DBSpacePlan> SpacePlans { get; set; } = null!;
-    public DbSet<DBCameraPlacement> CameraPlacements { get; set; } = null!;
+    public DbSet<DBDevicePlacement> DevicePlacements { get; set; } = null!;
+    public DbSet<DBCameraGeometry> CameraGeometries { get; set; } = null!;
     public DbSet<DBDeviceNode> DeviceNodes { get; set; } = null!;
     public DbSet<DBDeviceInfo> DeviceInfos { get; set; } = null!;
     public DbSet<DBDeviceFeature> DeviceFeatures { get; set; } = null!;
@@ -88,7 +89,7 @@ namespace VmsMap.Db
       ConfigureFiles(modelBuilder);
       ConfigureSpaces(modelBuilder);
       ConfigureSpacePlans(modelBuilder);
-      ConfigureCameraPlacements(modelBuilder);
+      ConfigureDevicePlacements(modelBuilder);
       ConfigureDeviceNodes(modelBuilder);
       ConfigureDeviceInfos(modelBuilder);
       ConfigureDeviceFeatures(modelBuilder);
@@ -179,20 +180,35 @@ namespace VmsMap.Db
       });
     }
 
-    private void ConfigureCameraPlacements(ModelBuilder modelBuilder)
+    private void ConfigureDevicePlacements(ModelBuilder modelBuilder)
     {
-      modelBuilder.Entity<DBCameraPlacement>(entity =>
+      modelBuilder.Entity<DBDevicePlacement>(entity =>
       {
-        entity.ToTable("camera_placement");
+        entity.ToTable("device_placement");
         entity.HasKey(e => e.object_id);
 
         entity.Property(e => e.object_id).HasColumnName("object_id");
-        entity.Property(e => e.camera_id).HasColumnName("camera_id").HasConversion(UuidText).IsRequired();
+        entity.Property(e => e.device_id).HasColumnName("device_id").HasConversion(UuidText).IsRequired();
         entity.Property(e => e.is_reference).HasColumnName("is_reference");
+      });
+
+      modelBuilder.Entity<DBCameraGeometry>(entity =>
+      {
+        entity.ToTable("camera_geometry");
+        entity.HasKey(e => e.object_id);
+
+        entity.Property(e => e.object_id).HasColumnName("object_id");
         entity.Property(e => e.height_m).HasColumnName("height_m");
         entity.Property(e => e.heading_deg).HasColumnName("heading_deg");
         entity.Property(e => e.hfov_deg).HasColumnName("hfov_deg");
         entity.Property(e => e.range_m).HasColumnName("range_m");
+
+        // One row per placement; the relationship is what orders the two inserts in one
+        // SaveChanges, since the geometry names the placement that does not exist yet.
+        entity.HasOne<DBDevicePlacement>()
+          .WithOne()
+          .HasForeignKey<DBCameraGeometry>(e => e.object_id)
+          .OnDelete(DeleteBehavior.Cascade);
       });
     }
 

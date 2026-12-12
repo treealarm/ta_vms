@@ -14,7 +14,9 @@ namespace VmsMap.Tests;
 
 // The browser knows a device by (kind, id); the map node id is a one-way hash, so this read is the
 // only join between a device card and its node. Rights filter it like any other multi-node read: a
-// node the caller may not see is reported exactly as a missing one.
+// node the caller may not see is reported exactly as a missing one. Its Postgres test shares the
+// scratch database, so it joins the collection that keeps those tests off each other.
+[Collection("postgis")]
 public class DeviceNodesReadTests
 {
   private const string PanelKind = "fire_panel";

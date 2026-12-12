@@ -54,12 +54,17 @@ namespace VmsMap.Db
         cameras[row.object_id] = row.source_id;
       }
 
-      foreach (var row in await db.CameraPlacements.AsNoTracking()
+      // A placement row names a camera unless the registry knows the device as another kind; a
+      // row for an unregistered device keeps the reading the table had before it was shared.
+      var placed = await db.DevicePlacements.AsNoTracking()
         .Where(p => allGuids.Contains(p.object_id))
-        .Select(p => new { p.object_id, p.camera_id })
-        .ToListAsync(ct))
+        .Select(p => new { p.object_id, p.device_id })
+        .ToListAsync(ct);
+      var nonCamera = await DeviceKindLookup.NonCameraDeviceIdsAsync(
+        db, placed.Select(row => row.device_id).Distinct().ToList(), ct);
+      foreach (var row in placed.Where(row => !nonCamera.Contains(row.device_id)))
       {
-        cameras.TryAdd(row.object_id, row.camera_id);
+        cameras.TryAdd(row.object_id, row.device_id);
       }
 
       foreach (var id in requested)

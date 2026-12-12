@@ -265,7 +265,7 @@ export function OperatorStateProvider({
           return
         }
 
-        const placement = placements.find((p) => p.cameraId === cameraId && p.isReference)
+        const placement = placements.find((p) => p.deviceId === cameraId && p.isReference)
         const resolved = await dispatch(
           resolveCameraNode({ cameraId, spaceId: placement?.spaceId })).unwrap()
         if (resolved) applyNode(resolved.id)

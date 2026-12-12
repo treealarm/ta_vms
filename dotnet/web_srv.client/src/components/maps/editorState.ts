@@ -20,12 +20,19 @@ export type Selection =
  */
 export const DRAW_MODES: Mode[] = ['point', 'line', 'polygon', 'footprint']
 
-/** A camera part picked from the palette: the next click on the map makes a replica of it. */
-export type PendingPart = {
-  /** The part's canonical node; the replica's owner. */
-  id: string
+/**
+ * A device or one of its parts picked from the palette: the next click on the map places it.
+ * A whole device carries `deviceId` and gets a placement row; a part has none, and the click
+ * makes an ordinary replica of its node.
+ */
+export type PendingNode = {
+  /** The node the click places: a device's canonical node, or a part's. */
+  nodeId: string
   name: string
-  kind: 'digital_input' | 'relay'
+  /** The registry kind of a device, or the part kind of a part. */
+  kind: string
+  /** The device the placement belongs to; absent for a part. */
+  deviceId?: string
 }
 
 /**
@@ -41,25 +48,21 @@ export type EditorState = {
   selection: Selection
   /** Selecting something opens the Selection tab; clearing leaves the tabs where they are. */
   setSelection: (selection: Selection) => void
-  /** A camera picked from the list; the next click on the map places it. */
-  pendingCameraId: string | null
-  setPendingCameraId: (cameraId: string | null) => void
   /**
-   * A camera whose diagram was asked for on the canvas: the next click puts the diagram there,
-   * the way a click puts the camera itself. One at a time with `pendingCameraId`.
+   * A device or a part picked from the list; the next click on the map places it. One at a time
+   * with the diagram tools below.
+   */
+  pendingNode: PendingNode | null
+  setPendingNode: (node: PendingNode | null) => void
+  /**
+   * A device whose diagram was asked for on the canvas: the next click puts the diagram there,
+   * the way a click puts the device itself. One at a time with `pendingNode`.
    */
   pendingDiagramId: string | null
   setPendingDiagramId: (cameraId: string | null) => void
   /**
-   * A part of a device picked from the palette — a sensor or a relay. The next click on the map
-   * makes a replica of it there, the way a click places a camera; a part has no placement row, so
-   * the replica is an ordinary picture of the part's node.
-   */
-  pendingPart: PendingPart | null
-  setPendingPart: (part: PendingPart | null) => void
-  /**
    * A new diagram asked for from the node list: the next click on the map puts it there, the way a
-   * click places a camera. One at a time with the three placements above.
+   * click places a device. One at a time with the placements above.
    */
   pendingNewDiagram: boolean
   setPendingNewDiagram: (pending: boolean) => void
@@ -88,9 +91,8 @@ export type EditorState = {
 export type Snapshot = {
   mode: Mode
   selection: Selection
-  pendingCameraId: string | null
+  pendingNode: PendingNode | null
   pendingDiagramId: string | null
-  pendingPart: PendingPart | null
   pendingNewDiagram: boolean
   focus: MapFocus | null
   sideTab: SideTab
@@ -99,8 +101,8 @@ export type Snapshot = {
 }
 
 export const FRESH: Snapshot = {
-  mode: 'select', selection: null, pendingCameraId: null, pendingDiagramId: null,
-  pendingPart: null, pendingNewDiagram: false, focus: null,
+  mode: 'select', selection: null, pendingNode: null, pendingDiagramId: null,
+  pendingNewDiagram: false, focus: null,
   sideTab: 'space', openDiagramId: null, revealed: null,
 }
 

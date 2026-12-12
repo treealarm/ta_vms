@@ -107,7 +107,7 @@ public class SpatialPostgresTests
 
     return new Services(
       dataSource, db, map, updates,
-      new SpatialDb(db, map, updates, geo, new FakeCatalog(geoFromDevice), notifier, TestWiring.CameraArming(db, map)), notifier);
+      new SpatialDb(db, map, updates, geo, new FakeCatalog(geoFromDevice), TestWiring.DevicesForCameras(), notifier, TestWiring.CameraArming(db, map)), notifier);
   }
 
   private static Space MapSpace(string name = "main map") => new()
@@ -135,10 +135,10 @@ public class SpatialPostgresTests
     },
   };
 
-  private static CameraPlacement Placement(
+  private static DevicePlacement Placement(
     string cameraId, string spaceId, bool reference, double lat = 0.5, double lon = 0.5) => new()
   {
-    CameraId = cameraId,
+    DeviceId = cameraId,
     SpaceId = spaceId,
     IsReference = reference,
     Lat = lat,
@@ -185,8 +185,8 @@ public class SpatialPostgresTests
     Assert.Equal(
       Guid.Parse(ServerNodeId.For(ServerId)),
       (await test.Db.Markers.SingleAsync(m => m.id == canonical)).parent_id!.Value);
-    Assert.False(await test.Db.CameraPlacements.AnyAsync(p => p.is_reference));
-    var picture = await test.Db.CameraPlacements.SingleAsync(p => p.camera_id == TestCameras.One);
+    Assert.False(await test.Db.DevicePlacements.AnyAsync(p => p.is_reference));
+    var picture = await test.Db.DevicePlacements.SingleAsync(p => p.device_id == TestCameras.One);
     Assert.Equal(Guid.Parse(map.Id), (await test.Db.Markers.SingleAsync(m => m.id == picture.object_id)).parent_id);
     Assert.Contains(TestCameras.One, test.Notifier.Events.Last().Cameras);
   }
@@ -204,18 +204,18 @@ public class SpatialPostgresTests
     var first = Guid.NewGuid();
     test.Db.Markers.Add(new DBMarker { id = first, parent_id = spaceId, name = CameraLabel });
     await test.Db.SaveChangesAsync();
-    test.Db.CameraPlacements.Add(new DBCameraPlacement
+    test.Db.DevicePlacements.Add(new DBDevicePlacement
     {
-      object_id = first, camera_id = TestCameras.One, is_reference = true,
+      object_id = first, device_id = TestCameras.One, is_reference = true,
     });
     await test.Db.SaveChangesAsync();
 
     var second = Guid.NewGuid();
     test.Db.Markers.Add(new DBMarker { id = second, parent_id = spaceId, name = CameraLabel });
     await test.Db.SaveChangesAsync();
-    test.Db.CameraPlacements.Add(new DBCameraPlacement
+    test.Db.DevicePlacements.Add(new DBDevicePlacement
     {
-      object_id = second, camera_id = TestCameras.One, is_reference = true,
+      object_id = second, device_id = TestCameras.One, is_reference = true,
     });
     await Assert.ThrowsAsync<DbUpdateException>(() => test.Db.SaveChangesAsync());
   }
@@ -239,8 +239,8 @@ public class SpatialPostgresTests
 
     var planId = Guid.Parse(saved.Id);
     // The point belongs to the replica the placement created, not to the canonical node.
-    var replica = await test.Db.CameraPlacements.AsNoTracking()
-      .SingleAsync(p => p.camera_id == TestCameras.One);
+    var replica = await test.Db.DevicePlacements.AsNoTracking()
+      .SingleAsync(p => p.device_id == TestCameras.One);
     var replicaId = replica.object_id;
 
     var types = await test.Db.Database
@@ -376,7 +376,7 @@ public class SpatialPostgresTests
     // The unique index admits one reference at a time; the write must demote the old one first.
     await test.Spatial.UpsertPlacementAsync(Placement(TestCameras.One, plan.Id, reference: true), CancellationToken.None);
 
-    var rows = await test.Db.CameraPlacements.Where(p => p.camera_id == TestCameras.One).ToListAsync();
+    var rows = await test.Db.DevicePlacements.Where(p => p.device_id == TestCameras.One).ToListAsync();
     Assert.Equal(2, rows.Count);
     var reference = rows.Single(r => r.is_reference);
     Assert.Equal(Guid.Parse(plan.Id),
@@ -397,9 +397,9 @@ public class SpatialPostgresTests
     var map = await test.Spatial.UpsertSpaceAsync(MapSpace(), CancellationToken.None);
     await test.Spatial.UpsertPlacementAsync(Placement(TestCameras.One, map.Id, reference: true, 0.5, 0.5), CancellationToken.None);
 
-    var replica = await test.Db.CameraPlacements.AsNoTracking().SingleAsync(p => p.camera_id == TestCameras.One);
+    var replica = await test.Db.DevicePlacements.AsNoTracking().SingleAsync(p => p.device_id == TestCameras.One);
     var replicaId = replica.object_id;
-    var before = await test.Db.CameraPlacements.AsNoTracking().SingleAsync(p => p.object_id == replicaId);
+    var before = await test.Db.CameraGeometries.AsNoTracking().SingleAsync(g => g.object_id == replicaId);
     var parentBefore = (await test.Db.Markers.AsNoTracking().SingleAsync(m => m.id == replicaId)).parent_id;
 
     var moved = await test.Spatial.MoveReferencePointAsync(TestCameras.One, 0.61, 0.71, null, CancellationToken.None);
@@ -412,7 +412,7 @@ public class SpatialPostgresTests
 
     // A camera that says nothing about its bearing keeps the one it was mounted at: every other
     // value an administrator set stays too.
-    var after = await test.Db.CameraPlacements.AsNoTracking().SingleAsync(p => p.object_id == replicaId);
+    var after = await test.Db.CameraGeometries.AsNoTracking().SingleAsync(g => g.object_id == replicaId);
     Assert.Equal(before.height_m, after.height_m);
     Assert.Equal(before.heading_deg, after.heading_deg);
     Assert.Equal(before.hfov_deg, after.hfov_deg);
@@ -441,10 +441,12 @@ public class SpatialPostgresTests
     var map = await test.Spatial.UpsertSpaceAsync(MapSpace(), CancellationToken.None);
     await test.Spatial.UpsertPlacementAsync(Placement(TestCameras.One, map.Id, reference: true, 0.5, 0.5), CancellationToken.None);
 
-    var before = await test.Db.CameraPlacements.AsNoTracking().SingleAsync(p => p.camera_id == TestCameras.One);
+    var referenceId = (await test.Db.DevicePlacements.AsNoTracking()
+      .SingleAsync(p => p.device_id == TestCameras.One)).object_id;
+    var before = await test.Db.CameraGeometries.AsNoTracking().SingleAsync(g => g.object_id == referenceId);
     Assert.True(await test.Spatial.MoveReferencePointAsync(TestCameras.One, 0.61, 0.71, 392.5, CancellationToken.None));
 
-    var after = await test.Db.CameraPlacements.AsNoTracking().SingleAsync(p => p.camera_id == TestCameras.One);
+    var after = await test.Db.CameraGeometries.AsNoTracking().SingleAsync(g => g.object_id == referenceId);
     Assert.Equal(32.5, after.heading_deg, 6); // 392.5° the short way round
     Assert.Equal(before.height_m, after.height_m);
     Assert.Equal(before.hfov_deg, after.hfov_deg);
@@ -618,8 +620,8 @@ public class SpatialPostgresTests
     await test.Spatial.UpsertPlacementAsync(
       Placement(cameraId, map.Id, reference: true), CancellationToken.None);
 
-    var picture = await test.Db.CameraPlacements.AsNoTracking()
-      .SingleAsync(p => p.camera_id == cameraId);
+    var picture = await test.Db.DevicePlacements.AsNoTracking()
+      .SingleAsync(p => p.device_id == cameraId);
     var diagram = Guid.Parse(DeviceObjectId.ForDeviceDiagram(
       DeviceObjectId.CameraSource, cameraId, IDeviceDiagramService.DefaultSlot));
     var part = Guid.Parse(DeviceObjectId.For(
@@ -757,10 +759,10 @@ public class SpatialPostgresTests
     Assert.False(await test.Db.Spaces.AnyAsync(s => s.object_id == Guid.Parse(plan.Id)));
     Assert.False(await test.Db.Landmarks.AnyAsync());
     Assert.False(await test.Db.Markers.AnyAsync(m => m.id == Guid.Parse(landmark.Id)));
-    Assert.False(await test.Db.CameraPlacements.AnyAsync(p => p.object_id == Guid.Parse(landmark.Id)));
+    Assert.False(await test.Db.DevicePlacements.AnyAsync(p => p.object_id == Guid.Parse(landmark.Id)));
 
     // The placement inside the plan went with it, and the camera that stood there is named.
-    Assert.False(await test.Db.CameraPlacements.AnyAsync());
+    Assert.False(await test.Db.DevicePlacements.AnyAsync());
     Assert.Contains(TestCameras.One, test.Notifier.Events.Last().Cameras);
   }
 
@@ -775,8 +777,8 @@ public class SpatialPostgresTests
     await test.Spatial.UpsertPlacementAsync(
       Placement(TestCameras.One, map.Id, reference: true), CancellationToken.None);
 
-    var picture = await test.Db.CameraPlacements.AsNoTracking()
-      .SingleAsync(p => p.camera_id == TestCameras.One);
+    var picture = await test.Db.DevicePlacements.AsNoTracking()
+      .SingleAsync(p => p.device_id == TestCameras.One);
     var diagram = Guid.Parse(DeviceObjectId.ForDeviceDiagram(
       DeviceObjectId.CameraSource, TestCameras.One, IDeviceDiagramService.DefaultSlot));
 
@@ -802,6 +804,6 @@ public class SpatialPostgresTests
     Assert.True(removed > 0);
     Assert.False(await test.Db.DeviceDiagrams.AnyAsync());
     Assert.False(await test.Db.Markers.AnyAsync(m => m.id == diagram || m.id == picture.object_id));
-    Assert.False(await test.Db.CameraPlacements.AnyAsync());
+    Assert.False(await test.Db.DevicePlacements.AnyAsync());
   }
 }

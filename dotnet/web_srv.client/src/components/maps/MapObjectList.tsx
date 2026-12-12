@@ -6,6 +6,8 @@ export type MapObjectItem = {
   key: string
   primary: string
   secondary?: React.ReactNode
+  /** The kind's icon, drawn before the name; a dot alone says only how it is doing. */
+  icon?: React.ReactNode
   /** Status colour, drawn as a dot before the name. */
   dot?: string
   selected?: boolean
@@ -40,7 +42,11 @@ export type MapObjectSection = {
  * What is on a map, as a list beside it: finding a camera by name beats panning around for it.
  * One filter over every section, since the reader is looking for a name, not a kind.
  */
-export default function MapObjectList({ sections }: { sections: MapObjectSection[] }) {
+export default function MapObjectList({ sections, searchable = true }: {
+  sections: MapObjectSection[]
+  /** A list with its own server-side search (the placement palette) does not need a second one. */
+  searchable?: boolean
+}) {
   const { t } = useTranslation()
   const [filter, setFilter] = useState('')
   const needle = filter.trim().toLocaleLowerCase()
@@ -48,7 +54,7 @@ export default function MapObjectList({ sections }: { sections: MapObjectSection
 
   return (
     <Box>
-      {total > 5 && (
+      {searchable && total > 5 && (
         <TextField
           size="small"
           fullWidth
@@ -88,6 +94,7 @@ export default function MapObjectList({ sections }: { sections: MapObjectSection
                     onClick={item.onClick}
                     sx={item.indent ? { pl: 4 } : undefined}
                   >
+                    {item.icon && <Box sx={{ mr: 1, display: 'flex', flexShrink: 0 }}>{item.icon}</Box>}
                     {item.dot && (
                       <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: item.dot, mr: 1, flexShrink: 0 }} />
                     )}
