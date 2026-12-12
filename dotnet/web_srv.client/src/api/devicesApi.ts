@@ -11,14 +11,23 @@ import { enc, jsonRequest, requestJson } from './requestJson'
 
 export type DeviceListQuery = {
   kind?: string
+  /** Case-insensitive substring of the name; the palette's search. */
+  name?: string
+  /** Devices deployed on one server. */
+  containerId?: string
+  /** Devices with no container at all; mutually exclusive with `containerId`. */
+  unassigned?: boolean
   pageSize?: number
   pageToken?: string
 }
 
-/** One page of the registry, filtered by kind; the token is the server's, echoed back as-is. */
+/** One page of the registry, narrowed by the server; the token is the server's, echoed back. */
 export async function listDevices(query: DeviceListQuery = {}): Promise<DeviceListDto> {
   const params = new URLSearchParams()
   if (query.kind) params.set('kind', query.kind)
+  if (query.name) params.set('name', query.name)
+  if (query.containerId) params.set('containerId', query.containerId)
+  if (query.unassigned) params.set('unassigned', 'true')
   if (query.pageSize) params.set('pageSize', String(query.pageSize))
   if (query.pageToken) params.set('pageToken', query.pageToken)
   const suffix = params.toString()

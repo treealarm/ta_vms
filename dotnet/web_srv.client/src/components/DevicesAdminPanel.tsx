@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
-  Alert, Box, CircularProgress, IconButton, List, ListItemButton, ListItemText, Menu,
-  MenuItem, Stack, Tooltip, Typography,
+  Alert, Box, CircularProgress, IconButton, InputAdornment, List, ListItemButton, ListItemText,
+  Menu, MenuItem, Stack, TextField, Tooltip, Typography,
 } from '@mui/material'
 import FilterListIcon from '@mui/icons-material/FilterList'
 import RefreshIcon from '@mui/icons-material/Refresh'
+import SearchIcon from '@mui/icons-material/Search'
 import { useTranslation } from 'react-i18next'
 import { getDevice, listDeviceKinds, listDevices } from '../api/devicesApi'
 import { errorText } from '../api/requestJson'
@@ -21,6 +22,8 @@ import type { ApplyIfDirtyHandle } from './settings/useDirtyGuard'
 import OnvifDiscoveryDialog from './OnvifDiscoveryDialog'
 
 const PageSize = 50
+/** A name is searched after typing stops, not on every key. */
+const SearchDebounceMs = 300
 
 type Selection =
   | { kind: 'none' }
@@ -45,6 +48,8 @@ export default function DevicesAdminPanel(
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [kindFilter, setKindFilter] = useState('')
+  const [needle, setNeedle] = useState('')
+  const [nameFilter, setNameFilter] = useState('')
   const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null)
   const [addAnchor, setAddAnchor] = useState<HTMLElement | null>(null)
   const [discoveryOpen, setDiscoveryOpen] = useState(false)
@@ -77,6 +82,7 @@ export default function DevicesAdminPanel(
     try {
       const page = await listDevices({
         kind: kindFilter || undefined,
+        name: nameFilter || undefined,
         pageSize: PageSize,
       })
       setDevices(page.devices)
@@ -86,7 +92,12 @@ export default function DevicesAdminPanel(
     } finally {
       setLoading(false)
     }
-  }, [kindFilter])
+  }, [kindFilter, nameFilter])
+
+  useEffect(() => {
+    const timer = setTimeout(() => setNameFilter(needle.trim()), SearchDebounceMs)
+    return () => clearTimeout(timer)
+  }, [needle])
 
   useEffect(() => {
     void load()
@@ -98,6 +109,7 @@ export default function DevicesAdminPanel(
     try {
       const page = await listDevices({
         kind: kindFilter || undefined,
+        name: nameFilter || undefined,
         pageSize: PageSize,
         pageToken: nextToken,
       })
@@ -108,7 +120,7 @@ export default function DevicesAdminPanel(
     } finally {
       setLoadingMore(false)
     }
-  }, [nextToken, loadingMore, kindFilter])
+  }, [nextToken, loadingMore, kindFilter, nameFilter])
 
   // The last row coming into view is the request for the next page; there is no "load more" button
   // to explain. The observer is re-armed whenever the token changes.
@@ -183,7 +195,23 @@ export default function DevicesAdminPanel(
   const selectedAlarm = selectedNodeId ? status.alarms[selectedNodeId] : undefined
 
   const list = (
-    <List dense disablePadding>
+    <>
+      <TextField
+        size="small"
+        fullWidth
+        value={needle}
+        onChange={(event) => setNeedle(event.target.value)}
+        placeholder={t('devices.search')}
+        sx={{ px: 1.5, py: 1 }}
+        InputProps={{
+          startAdornment: (
+            <InputAdornment position="start">
+              <SearchIcon fontSize="small" />
+            </InputAdornment>
+          ),
+        }}
+      />
+      <List dense disablePadding>
       {devices.map((device) => {
         const descriptor = descriptorOf(device)
         const nodeId = status.nodeIdOf(device.kind, device.id)
@@ -232,7 +260,8 @@ export default function DevicesAdminPanel(
         </Stack>
       )}
       <Box ref={sentinelRef} sx={{ height: 1 }} />
-    </List>
+      </List>
+    </>
   )
 
   const detail = selection.kind === 'new'

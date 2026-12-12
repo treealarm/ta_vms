@@ -396,7 +396,7 @@ Source = Action)` остаётся — проверка обоих прав вн
 - [x] **7. Frontend: контракт и одно действие.** `DevicePlacementDto`, API/store, `pendingNode`,
   `SpaceEditor` (камера — панель с геометрией, прочее — `DevicePlacementPanel`), `CameraMarker` с
   необязательной геометрией, операторские вызовы; `tsc` и `vitest` зелёные.
-- [ ] **8. Frontend: палитра и навигация.** `MapsSidebar.DevicesList` из
+- [x] **8. Frontend: палитра и навигация.** `MapsSidebar.DevicesList` из
   `listDevices`/`listDeviceKinds`: страницы, строка поиска с debounce, фильтр вида, выбор
   сервера/«без сервера», группы по контейнеру, `useDeviceStates`/`deviceStatus`, раскрытие частей
   любого вида; `DevicesAdminPanel` — строка поиска; `devicePalette.ts` + vitest.

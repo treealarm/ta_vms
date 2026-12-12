@@ -1739,7 +1739,13 @@
         "animal": "animal"
       }
     },
-    "devicePlacementHint": "A picture of the device: drag it to move, its properties are on the Object tab."
+    "devicePlacementHint": "A picture of the device: drag it to move, its properties are on the Object tab.",
+    "paletteSearch": "Search devices by name",
+    "paletteKind": "Kind",
+    "allKinds": "All kinds",
+    "paletteServer": "Server",
+    "allServers": "All servers",
+    "noDevices": "No devices match."
   },
   "ptzGeo": {
     "open": "Calibrate by landmarks…",
@@ -2117,7 +2123,8 @@
       "repeatChanged": "The previous attempt's result is unknown and the parameters have changed. Running it again is a new command and may perform the action again.",
       "repeatExpired": "The previous attempt's result is unknown and the adapter's deduplication window has expired. Running it again is a new command and may perform the action twice.",
       "result": "Result"
-    }
+    },
+    "search": "Search by name"
   },
   "deviceKind": {
     "camera": "Camera",

@@ -1739,7 +1739,13 @@
         "animal": "Tier"
       }
     },
-    "devicePlacementHint": "Ein Bild des Geräts: zum Verschieben ziehen; die Eigenschaften stehen im Objekt-Tab."
+    "devicePlacementHint": "Ein Bild des Geräts: zum Verschieben ziehen; die Eigenschaften stehen im Objekt-Tab.",
+    "paletteSearch": "Geräte nach Namen suchen",
+    "paletteKind": "Art",
+    "allKinds": "Alle Arten",
+    "paletteServer": "Server",
+    "allServers": "Alle Server",
+    "noDevices": "Keine Geräte gefunden."
   },
   "ptzGeo": {
     "open": "Anhand von Orientierungspunkten kalibrieren…",
@@ -2117,7 +2123,8 @@
       "repeatChanged": "Das Ergebnis des vorherigen Versuchs ist unbekannt und die Parameter haben sich geändert. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
       "repeatExpired": "Das Ergebnis des vorherigen Versuchs ist unbekannt und das Deduplizierungsfenster des Adapters ist abgelaufen. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
       "result": "Ergebnis"
-    }
+    },
+    "search": "Nach Namen suchen"
   },
   "deviceKind": {
     "camera": "Kamera",
