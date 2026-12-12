@@ -194,6 +194,10 @@ Rules the map relies on:
   gate is held; `SamplePoller` only queues it and publishes the queue in order. Reading the
   device's state again at publication time would let the next command rewrite the transition and
   lose an alarm. Keep publishers out of the `StateChanged` handler.
+- **A failed event stays queued.** The poller removes a transition only after its `device-event`
+  was published. A failure leaves it at the head of the queue, retries after a short pause, and
+  later transitions wait behind it, so ordering is preserved. Cancellation during that pause stops
+  the poller without publishing or dropping the transition.
 
 ### 9. The sample flow
 

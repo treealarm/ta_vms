@@ -13,6 +13,10 @@ public sealed class SamplePoller : BackgroundService
   // A sample interval. A real adapter reads its own setting and waits for an answer, not for a tick.
   private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
 
+  // A delivery failure keeps the transition at the head of the queue; the pause stops the loop
+  // from spinning while Dapr or the broker is unavailable.
+  private static readonly TimeSpan PublishRetryDelay = TimeSpan.FromSeconds(1);
+
   private readonly IntegrationDeviceSource _source;
   private readonly SampleDeviceRegistry _devices;
   private readonly IntegrationService _service;
@@ -59,19 +63,26 @@ public sealed class SamplePoller : BackgroundService
 
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
   {
-    while (!stoppingToken.IsCancellationRequested)
+    try
     {
-      await PublishPendingChangesAsync(stoppingToken);
-      await PublishAllSnapshotsAsync(stoppingToken);
+      while (!stoppingToken.IsCancellationRequested)
+      {
+        await PublishPendingChangesAsync(stoppingToken);
+        await PublishAllSnapshotsAsync(stoppingToken);
 
-      try
-      {
-        await _wake.WaitAsync(PollInterval, stoppingToken);
+        try
+        {
+          await _wake.WaitAsync(PollInterval, stoppingToken);
+        }
+        catch (OperationCanceledException)
+        {
+          break;
+        }
       }
-      catch (OperationCanceledException)
-      {
-        break;
-      }
+    }
+    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+    {
+      // Normal shutdown, including a retry pause interrupted by it.
     }
   }
 
@@ -111,12 +122,17 @@ public sealed class SamplePoller : BackgroundService
 
   private async Task PublishPendingChangesAsync(CancellationToken ct)
   {
-    while (_pending.TryDequeue(out var transition))
+    // Peek, publish, then dequeue only on success. A failure leaves the transition at the head, so
+    // it is retried and a later transition cannot overtake it.
+    while (!ct.IsCancellationRequested && _pending.TryPeek(out var transition))
     {
       // A removed device has no node to carry the transition; the snapshot that follows the
       // configuration change already tells the map what it needs.
       if (!_devices.TryGet(transition.DeviceId, out _))
+      {
+        _pending.TryDequeue(out _);
         continue;
+      }
 
       try
       {
@@ -135,10 +151,13 @@ public sealed class SamplePoller : BackgroundService
       }
       catch (Exception ex)
       {
-        // A lost event is repaired by the snapshot; the next cycle publishes both again.
         _logger.LogWarning(
-          ex, "Publishing the change of {DeviceId} failed", transition.DeviceId);
+          ex, "Publishing the change of {DeviceId} failed; retrying", transition.DeviceId);
+        await Task.Delay(PublishRetryDelay, ct);
+        continue;
       }
+
+      _pending.TryDequeue(out _);
     }
   }
 

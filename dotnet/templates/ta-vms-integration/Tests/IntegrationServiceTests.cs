@@ -120,56 +120,62 @@ public class IntegrationServiceTests
   [Fact]
   public async Task ThePollerPublishesTransitionsInExecutionOrder()
   {
-    using var cfg = FakeCfgHost.Start();
-    cfg.Service.Devices[DeviceId] = TestDevices.RegistryDevice(DeviceId);
-    cfg.Service.Assignments[DeviceId] = TestDevices.AppId;
+    await using var harness = await PollerHarness.StartAsync();
 
-    var options = new VmsIntegrationOptions
-    {
-      IntegrationId = IntegrationHost.IntegrationId,
-      AppId = TestDevices.AppId,
-      CfgAppId = "vmscfg",
-      Version = "test",
-      ManifestPath = TestDevices.ManifestPath,
-      PubSubName = string.Empty,
-      DevicePollInterval = TimeSpan.FromMilliseconds(DevicePollIntervalMs),
-    };
+    Assert.True(
+      (await harness.Service.ExecuteCommand(Command(FirstRequestId, SecondValue), null!)).Accepted);
+    Assert.True(
+      (await harness.Service.ExecuteCommand(Command(SecondRequestId, FirstValue), null!)).Accepted);
 
-    using var provider = new ServiceCollection().BuildServiceProvider();
-    var source = new IntegrationDeviceSource(
-      provider, cfg.Client, options, NullLogger<IntegrationDeviceSource>.Instance);
-    var registry = new SampleDeviceRegistry();
-    var service = new IntegrationService(registry, TimeProvider.System, options);
-    var publisher = new RecordingPublisher();
-    var poller = new SamplePoller(
-      source, registry, service, publisher, NullLogger<SamplePoller>.Instance);
+    await Until.Async(() => harness.Publisher.Events.Count == 2);
 
-    try
-    {
-      await source.StartAsync(CancellationToken.None);
-      await Until.Async(() => source.Current.Count == 1);
+    Assert.Collection(
+      harness.Publisher.Events.ToArray(),
+      alarm => Assert.Equal(SampleDeviceRegistry.AlarmState, alarm.State),
+      normal => Assert.Equal(SampleDeviceRegistry.OkState, normal.State));
+  }
 
-      await poller.StartAsync(CancellationToken.None);
+  [Fact]
+  public async Task AFailedTransitionIsRetriedBeforeTheNextOne()
+  {
+    await using var harness = await PollerHarness.StartAsync();
+    harness.Publisher.FailNextEvent();
 
-      Assert.True(
-        (await service.ExecuteCommand(Command(FirstRequestId, SecondValue), null!)).Accepted);
-      Assert.True(
-        (await service.ExecuteCommand(Command(SecondRequestId, FirstValue), null!)).Accepted);
+    Assert.True(
+      (await harness.Service.ExecuteCommand(Command(FirstRequestId, SecondValue), null!)).Accepted);
 
-      await Until.Async(() => publisher.Events.Count == 2);
+    // The first delivery failed: the transition is still queued, not lost and not published.
+    await Until.Async(() => harness.Publisher.EventAttempts == 1);
+    Assert.Empty(harness.Publisher.Events);
 
-      Assert.Collection(
-        publisher.Events.ToArray(),
-        alarm => Assert.Equal(SampleDeviceRegistry.AlarmState, alarm.State),
-        normal => Assert.Equal(SampleDeviceRegistry.OkState, normal.State));
-    }
-    finally
-    {
-      await poller.StopAsync(CancellationToken.None);
-      poller.Dispose();
-      await source.StopAsync(CancellationToken.None);
-      source.Dispose();
-    }
+    // A later transition queues behind the unsent one; it must not overtake it.
+    Assert.True(
+      (await harness.Service.ExecuteCommand(Command(SecondRequestId, FirstValue), null!)).Accepted);
+
+    await Until.Async(() => harness.Publisher.Events.Count == 2);
+
+    Assert.Collection(
+      harness.Publisher.Events.ToArray(),
+      alarm => Assert.Equal(SampleDeviceRegistry.AlarmState, alarm.State),
+      normal => Assert.Equal(SampleDeviceRegistry.OkState, normal.State));
+    Assert.Equal(3, harness.Publisher.EventAttempts);
+  }
+
+  [Fact]
+  public async Task ThePollerStopsWhileWaitingToRetry()
+  {
+    await using var harness = await PollerHarness.StartAsync();
+    harness.Publisher.FailNextEvent();
+
+    Assert.True(
+      (await harness.Service.ExecuteCommand(Command(FirstRequestId, SecondValue), null!)).Accepted);
+    await Until.Async(() => harness.Publisher.EventAttempts == 1);
+
+    // The retry pause is cancellable: stopping must not wait it out or publish the transition.
+    await harness.Poller.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+    Assert.Equal(1, harness.Publisher.EventAttempts);
+    Assert.Empty(harness.Publisher.Events);
   }
 
   [Fact]
@@ -289,6 +295,64 @@ public class IntegrationServiceTests
 
     public void Advance(TimeSpan by) => _now += by;
   }
+
+  // Starts the registry, the source and the poller the way the service wires them, and tears the
+  // three down in the reverse order.
+  private sealed class PollerHarness(
+    FakeCfgHost cfg,
+    ServiceProvider provider,
+    IntegrationDeviceSource source,
+    IntegrationService service,
+    RecordingPublisher publisher,
+    SamplePoller poller) : IAsyncDisposable
+  {
+    public IntegrationService Service { get; } = service;
+    public RecordingPublisher Publisher { get; } = publisher;
+    public SamplePoller Poller { get; } = poller;
+
+    public static async Task<PollerHarness> StartAsync()
+    {
+      var cfg = FakeCfgHost.Start();
+      cfg.Service.Devices[DeviceId] = TestDevices.RegistryDevice(DeviceId);
+      cfg.Service.Assignments[DeviceId] = TestDevices.AppId;
+
+      var options = new VmsIntegrationOptions
+      {
+        IntegrationId = IntegrationHost.IntegrationId,
+        AppId = TestDevices.AppId,
+        CfgAppId = "vmscfg",
+        Version = "test",
+        ManifestPath = TestDevices.ManifestPath,
+        PubSubName = string.Empty,
+        DevicePollInterval = TimeSpan.FromMilliseconds(DevicePollIntervalMs),
+      };
+
+      var provider = new ServiceCollection().BuildServiceProvider();
+      var source = new IntegrationDeviceSource(
+        provider, cfg.Client, options, NullLogger<IntegrationDeviceSource>.Instance);
+      var registry = new SampleDeviceRegistry();
+      var service = new IntegrationService(registry, TimeProvider.System, options);
+      var publisher = new RecordingPublisher();
+      var poller = new SamplePoller(
+        source, registry, service, publisher, NullLogger<SamplePoller>.Instance);
+
+      await source.StartAsync(CancellationToken.None);
+      await Until.Async(() => source.Current.Count == 1);
+      await poller.StartAsync(CancellationToken.None);
+
+      return new PollerHarness(cfg, provider, source, service, publisher, poller);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+      await Poller.StopAsync(CancellationToken.None);
+      Poller.Dispose();
+      await source.StopAsync(CancellationToken.None);
+      source.Dispose();
+      provider.Dispose();
+      cfg.Dispose();
+    }
+  }
 }
 
 // A registry outage must not look like an empty registry: the last successful set stays and the
@@ -368,11 +432,19 @@ internal static class Until
   }
 }
 
-// Captures what the poller actually publishes, in the order it does so.
+// Captures what the poller actually publishes, in the order it does so, and can fail the next
+// event delivery to prove that the poller retries instead of dropping it.
 internal sealed class RecordingPublisher : IDeviceStatePublisher
 {
+  private int _failNextEvent;
+  private int _eventAttempts;
+
   public ConcurrentQueue<DeviceEventReport> Events { get; } = new();
   public ConcurrentQueue<DeviceSnapshotReport> Snapshots { get; } = new();
+
+  public int EventAttempts => Volatile.Read(ref _eventAttempts);
+
+  public void FailNextEvent() => Interlocked.Exchange(ref _failNextEvent, 1);
 
   public Task PublishSnapshotAsync(DeviceSnapshotReport snapshot, CancellationToken ct)
   {
@@ -382,6 +454,11 @@ internal sealed class RecordingPublisher : IDeviceStatePublisher
 
   public Task PublishEventAsync(DeviceEventReport evt, CancellationToken ct)
   {
+    Interlocked.Increment(ref _eventAttempts);
+
+    if (Interlocked.Exchange(ref _failNextEvent, 0) == 1)
+      throw new InvalidOperationException("the event publication failed");
+
     Events.Enqueue(evt);
     return Task.CompletedTask;
   }
