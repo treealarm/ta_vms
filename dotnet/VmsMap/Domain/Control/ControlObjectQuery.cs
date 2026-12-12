@@ -27,7 +27,7 @@ namespace VmsMap.Domain.Control
     string PartKind,
     string PartToken,
     string Name,
-    string CameraName,
+    string DeviceName,
     string SpaceId,
     string SpaceName,
     string State,
@@ -42,12 +42,12 @@ namespace VmsMap.Domain.Control
     bool Bypassed = false,
     DateTime? BypassUntil = null)
   {
-    public const string CameraPart = "device";
-    public const string CameraKind = "camera";
+    public const string DevicePart = "device";
+    public const string DeviceKind = "device";
 
-    /// <summary>The wire kind: a device node is a camera, anything else is its own part kind.</summary>
-    public string Kind => string.Equals(PartKind, CameraPart, StringComparison.Ordinal)
-      ? CameraKind
+    /// <summary>The wire kind: a device node is "device", anything else is its own part kind.</summary>
+    public string Kind => string.Equals(PartKind, DevicePart, StringComparison.Ordinal)
+      ? DeviceKind
       : PartKind;
   }
 
@@ -76,8 +76,8 @@ namespace VmsMap.Domain.Control
     // A caller whose rights hide most rows must not make one request walk the whole deployment.
     private const int MaxScanRows = 2000;
 
-    private const string CameraSource = "camera";
-    private const string DevicePart = ControlObjectRow.CameraPart;
+    private const string CameraSource = DeviceObjectId.CameraSource;
+    private const string DevicePart = ControlObjectRow.DevicePart;
     private const string DigitalInputPart = "digital_input";
     private const string RelayPart = "relay";
     private const string Inherit = "inherit";
@@ -87,8 +87,6 @@ namespace VmsMap.Domain.Control
     private const string SensorClosed = "SENSOR_CLOSED";
     private const string RelayActive = "RELAY_ACTIVE";
     private const string RelayInactive = "RELAY_INACTIVE";
-
-    private static readonly string[] AllParts = [DevicePart, DigitalInputPart, RelayPart];
 
     private readonly VmsMapDbContext _db;
     private readonly IMapService _map;
@@ -117,42 +115,37 @@ namespace VmsMap.Domain.Control
     }
 
     /// <summary>
-    /// Translates the wire kinds to the part kinds they select. An empty list means everything;
-    /// an unknown kind is the caller's mistake and raises <see cref="ArgumentException"/>.
+    /// Translates the wire kinds to the part kinds they select. An empty list means everything; an
+    /// unknown kind is the caller's mistake and raises <see cref="ArgumentException"/>. A kind is
+    /// the whole device ("device") or any part kind the registry may declare — a new kind of part
+    /// needs no change here.
     /// </summary>
     public static string[]? ParseKinds(IEnumerable<string> kinds)
     {
-      var parts = new HashSet<string>();
-      foreach (var kind in kinds)
+      var parts = new HashSet<string>(StringComparer.Ordinal);
+      foreach (var raw in kinds)
       {
-        if (string.IsNullOrWhiteSpace(kind))
+        var kind = raw?.Trim();
+        if (string.IsNullOrEmpty(kind))
           continue;
-
-        switch (kind)
-        {
-          case ControlObjectRow.CameraKind or DevicePart:
-            parts.Add(DevicePart);
-            break;
-          case DigitalInputPart:
-            parts.Add(DigitalInputPart);
-            break;
-          case RelayPart:
-            parts.Add(RelayPart);
-            break;
-          default:
-            throw new ArgumentException(
-              $"kind must be '{ControlObjectRow.CameraKind}', '{DigitalInputPart}' or '{RelayPart}'",
-              nameof(kinds));
-        }
+        if (!IsKind(kind))
+          throw new ArgumentException(
+            $"'{kind}' is not a kind: a lower-case identifier is expected", nameof(kinds));
+        parts.Add(kind);
       }
 
       return parts.Count == 0 ? null : parts.ToArray();
     }
 
+    private static bool IsKind(string kind) =>
+      kind.Length > 0
+      && kind[0] is >= 'a' and <= 'z'
+      && kind.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_');
+
     public async Task<ControlObjectPage> ListAsync(
       string? spaceId,
       IReadOnlyList<string> kinds,
-      string? cameraId,
+      string? deviceId,
       int pageSize,
       string? afterName,
       string? afterId,
@@ -161,8 +154,8 @@ namespace VmsMap.Domain.Control
     {
       var limit = pageSize <= 0 ? DefaultPageSize : Math.Min(pageSize, MaxPageSize);
       var space = string.IsNullOrWhiteSpace(spaceId) ? null : spaceId;
-      var camera = string.IsNullOrWhiteSpace(cameraId) ? null : cameraId;
-      var parts = ParseKinds(kinds) ?? AllParts;
+      var device = string.IsNullOrWhiteSpace(deviceId) ? null : deviceId;
+      var parts = ParseKinds(kinds);
 
       var rows = new List<ControlObjectRow>(limit);
       string? cursorName = string.IsNullOrWhiteSpace(afterName) ? null : afterName;
@@ -172,7 +165,7 @@ namespace VmsMap.Domain.Control
       var scanned = 0;
       while (rows.Count < limit && !exhausted && scanned < MaxScanRows)
       {
-        var chunk = await FetchAsync(space, parts, camera, limit + 1, cursorName, cursorId, ct);
+        var chunk = await FetchAsync(space, parts, device, limit + 1, cursorName, cursorId, ct);
         exhausted = chunk.Count <= limit;
         var page = exhausted ? chunk : chunk.Take(limit).ToList();
         if (page.Count == 0)
@@ -249,7 +242,7 @@ namespace VmsMap.Domain.Control
       var canonicalGuid = marker.owner_id ?? marker.id;
       var device = await _db.DeviceNodes.AsNoTracking()
         .FirstOrDefaultAsync(n => n.object_id == canonicalGuid, ct);
-      if (device is null || !string.Equals(device.source_kind, CameraSource, StringComparison.Ordinal))
+      if (device is null)
         return null;
 
       var canonicalId = Utils.ConvertGuidToObjectId(canonicalGuid);
@@ -259,14 +252,14 @@ namespace VmsMap.Domain.Control
 
       var name = (await _db.Markers.AsNoTracking()
         .FirstOrDefaultAsync(m => m.id == canonicalGuid, ct))?.name ?? device.part_token;
-      var cameraNode = await _db.DeviceNodes.AsNoTracking()
+      var deviceNode = await _db.DeviceNodes.AsNoTracking()
         .FirstOrDefaultAsync(n => n.source_kind == device.source_kind
                                   && n.source_id == device.source_id
                                   && n.part_kind == DevicePart, ct);
-      var cameraName = cameraNode is null
+      var deviceName = deviceNode is null
         ? string.Empty
         : (await _db.Markers.AsNoTracking()
-            .FirstOrDefaultAsync(m => m.id == cameraNode.object_id, ct))?.name ?? string.Empty;
+            .FirstOrDefaultAsync(m => m.id == deviceNode.object_id, ct))?.name ?? string.Empty;
 
       var reference = await _db.DevicePlacements.AsNoTracking()
         .FirstOrDefaultAsync(p => p.device_id == device.source_id && p.is_reference, ct);
@@ -287,7 +280,7 @@ namespace VmsMap.Domain.Control
         device.part_kind,
         device.part_token,
         name,
-        cameraName,
+        deviceName,
         spaceId,
         spaceName,
         state,
@@ -312,21 +305,22 @@ namespace VmsMap.Domain.Control
     private async Task<List<ControlObjectRow>> CompleteAsync(
       List<ControlObjectRow> rows, CallerContext caller, CancellationToken ct)
     {
-      var cameraIds = rows
+      var deviceIds = rows
         .Select(r => r.SourceId)
         .Distinct(StringComparer.Ordinal)
         .ToList();
-      var settings = await _settings.ListManyAsync(cameraIds, ct);
+      var settings = await _settings.ListManyAsync(deviceIds, ct);
       // The row's own mode and alarm rule come from the map, where a device object's behaviour
       // lives; the settings above only say whether an administrator configured the part at all.
       var objectSettings = await _objectSettings.GetManyAsync(
         rows.Select(r => r.ObjectId).ToList(), ct);
 
-      // Cameras and sensors resolve through one scheme: a camera's own mode, else the zone it
-      // stands in. One pass for the page.
+      // A camera and its sensors resolve through one scheme: the camera's own mode, else the zone
+      // it stands in. Another device is not guarded this way — only the camera has an armed flag.
       var armables = rows
         .Where(r => string.Equals(r.PartKind, DigitalInputPart, StringComparison.Ordinal)
-                    || string.Equals(r.PartKind, DevicePart, StringComparison.Ordinal))
+                    || (string.Equals(r.PartKind, DevicePart, StringComparison.Ordinal)
+                        && string.Equals(r.SourceKind, CameraSource, StringComparison.Ordinal)))
         .Select(r => new ArmingSubject(r.ObjectId, r.SourceId, r.PartKind, r.PartToken))
         .ToList();
       var arming = armables.Count == 0
@@ -339,7 +333,9 @@ namespace VmsMap.Domain.Control
       var result = new List<ControlObjectRow>(rows.Count);
       foreach (var row in rows)
       {
-        var isCamera = string.Equals(row.PartKind, DevicePart, StringComparison.Ordinal);
+        var isDeviceRow = string.Equals(row.PartKind, DevicePart, StringComparison.Ordinal);
+        var isCamera = isDeviceRow
+          && string.Equals(row.SourceKind, CameraSource, StringComparison.Ordinal);
         var isSensor = string.Equals(row.PartKind, DigitalInputPart, StringComparison.Ordinal);
 
         var configured = settings.GetValueOrDefault(row.SourceId)?.FirstOrDefault(s =>
@@ -349,27 +345,29 @@ namespace VmsMap.Domain.Control
           ?? DeviceObjectSettings.Default(row.ObjectId);
 
         // The policy that validates every write also describes what may be written: same modes,
-        // same kinds. The row only adds the availability around them.
-        var armability = ArmingPolicy.ForPart(row.PartKind, configured is not null)
-          ?? Armability.NotArmable;
+        // same kinds. The row only adds the availability around them. Only a camera's whole-device
+        // row is guarded; another device's row has no armed flag to write.
+        var armability = isDeviceRow && !isCamera
+          ? Armability.NotArmable
+          : ArmingPolicy.ForPart(row.PartKind, configured is not null) ?? Armability.NotArmable;
         var capabilities = new ControlCapabilities(
           armability.Modes,
           string.Equals(row.PartKind, RelayPart, StringComparison.Ordinal));
 
-        if (isCamera)
+        if (isDeviceRow)
         {
-          var camera = arming.GetValueOrDefault(row.ObjectId);
+          var device = isCamera ? arming.GetValueOrDefault(row.ObjectId) : null;
           result.Add(row with
           {
             Configured = true,
             Capabilities = capabilities,
-            ArmMode = camera?.Mode ?? Inherit,
-            Armed = camera?.Armed ?? false,
-            ArmingSource = camera?.Source ?? EffectiveArmingResolver.None,
-            ArmingSourceObjectId = camera?.SourceObjectId ?? string.Empty,
+            ArmMode = isCamera ? device?.Mode ?? Inherit : string.Empty,
+            Armed = device?.Armed ?? false,
+            ArmingSource = device?.Source ?? EffectiveArmingResolver.None,
+            ArmingSourceObjectId = device?.SourceObjectId ?? string.Empty,
             CanControl = control.Contains(row.ObjectId),
-            Bypassed = camera?.Bypassed ?? false,
-            BypassUntil = camera?.BypassUntil,
+            Bypassed = device?.Bypassed ?? false,
+            BypassUntil = device?.BypassUntil,
           });
           continue;
         }
@@ -400,22 +398,22 @@ namespace VmsMap.Domain.Control
     /// </summary>
     private async Task<List<ControlObjectRow>> FetchAsync(
       string? spaceId,
-      IReadOnlyList<string> parts,
-      string? cameraId,
+      IReadOnlyList<string>? parts,
+      string? deviceId,
       int limit,
       string? afterName,
       string? afterId,
       CancellationToken ct)
     {
       return _db.Database.IsRelational()
-        ? await FetchRelationalAsync(spaceId, parts, cameraId, limit, afterName, afterId, ct)
-        : await FetchInMemoryAsync(spaceId, parts, cameraId, limit, afterName, afterId, ct);
+        ? await FetchRelationalAsync(spaceId, parts, deviceId, limit, afterName, afterId, ct)
+        : await FetchInMemoryAsync(spaceId, parts, deviceId, limit, afterName, afterId, ct);
     }
 
     private async Task<List<ControlObjectRow>> FetchRelationalAsync(
       string? spaceId,
-      IReadOnlyList<string> parts,
-      string? cameraId,
+      IReadOnlyList<string>? parts,
+      string? deviceId,
       int limit,
       string? afterName,
       string? afterId,
@@ -435,11 +433,11 @@ namespace VmsMap.Domain.Control
       var spaceClause = spaceId is null
         ? string.Empty
         : "AND p.object_id IN (SELECT id FROM sub)";
-      var cameraClause = cameraId is null ? string.Empty : "AND dn.source_id = @camera";
+      var deviceClause = deviceId is null ? string.Empty : "AND dn.source_id = @device";
       var cursorClause = afterName is null
         ? string.Empty
         : "AND (part.name, dn.object_id) > (@after_name, @after_id)";
-      var partClause = string.Join(", ", parts.Select(p => $"'{p}'"));
+      var partClause = parts is null ? string.Empty : "AND dn.part_kind = ANY(@parts)";
 
       var sql = $"""
         {spaceCte}
@@ -449,7 +447,7 @@ namespace VmsMap.Domain.Control
                dn.part_kind,
                dn.part_token,
                part.name,
-               COALESCE(cam.name, ''),
+               COALESCE(device.name, ''),
                COALESCE(g.canvas_id::text, ''),
                COALESCE(space.name, ''),
                COALESCE(sv.state, '')
@@ -458,18 +456,18 @@ namespace VmsMap.Domain.Control
         LEFT JOIN device_placement p ON p.device_id = dn.source_id AND p.is_reference
         LEFT JOIN geo_objects g ON g.id = p.object_id
         LEFT JOIN objects space ON space.id = g.canvas_id
-        LEFT JOIN device_node cam_dn
-               ON cam_dn.source_kind = dn.source_kind
-              AND cam_dn.source_id = dn.source_id
-              AND cam_dn.part_kind = '{DevicePart}'
-        LEFT JOIN objects cam ON cam.id = cam_dn.object_id
+        LEFT JOIN device_node device_dn
+               ON device_dn.source_kind = dn.source_kind
+              AND device_dn.source_id = dn.source_id
+              AND device_dn.part_kind = '{DevicePart}'
+        LEFT JOIN objects device ON device.id = device_dn.object_id
         LEFT JOIN object_state_values sv
                ON sv.object_id = dn.object_id
               AND sv.state IN ('{SensorOpen}', '{SensorClosed}', '{RelayActive}', '{RelayInactive}')
-        WHERE dn.source_kind = '{CameraSource}'
-          AND dn.part_kind IN ({partClause})
+        WHERE true
+          {partClause}
           {spaceClause}
-          {cameraClause}
+          {deviceClause}
           {cursorClause}
         ORDER BY part.name, dn.object_id
         LIMIT @limit;
@@ -489,8 +487,10 @@ namespace VmsMap.Domain.Control
 
         if (spaceId is not null)
           cmd.Parameters.Add(new NpgsqlParameter("space", Guid.Parse(spaceId)));
-        if (cameraId is not null)
-          cmd.Parameters.Add(new NpgsqlParameter("camera", Guid.Parse(cameraId)));
+        if (deviceId is not null)
+          cmd.Parameters.Add(new NpgsqlParameter("device", Guid.Parse(deviceId)));
+        if (parts is not null)
+          cmd.Parameters.Add(new NpgsqlParameter("parts", parts.ToArray()));
         if (afterName is not null)
         {
           cmd.Parameters.Add(new NpgsqlParameter("after_name", afterName));
@@ -533,8 +533,8 @@ namespace VmsMap.Domain.Control
 
     private async Task<List<ControlObjectRow>> FetchInMemoryAsync(
       string? spaceId,
-      IReadOnlyList<string> parts,
-      string? cameraId,
+      IReadOnlyList<string>? parts,
+      string? deviceId,
       int limit,
       string? afterName,
       string? afterId,
@@ -545,9 +545,11 @@ namespace VmsMap.Domain.Control
         : await _map.GetSubtreeIdsAsync([spaceId]);
 
       var nodes = await _db.DeviceNodes.AsNoTracking()
-        .Where(n => n.source_kind == CameraSource && parts.Contains(n.part_kind))
-        .Where(n => cameraId == null || n.source_id == cameraId)
         .ToListAsync(ct);
+      if (parts is not null)
+        nodes = nodes.Where(n => parts.Contains(n.part_kind, StringComparer.Ordinal)).ToList();
+      if (deviceId is not null)
+        nodes = nodes.Where(n => string.Equals(n.source_id, deviceId, StringComparison.Ordinal)).ToList();
       var placements = await _db.DevicePlacements.AsNoTracking()
         .Where(p => p.is_reference)
         .ToDictionaryAsync(p => p.device_id, StringComparer.Ordinal, ct);
@@ -556,9 +558,11 @@ namespace VmsMap.Domain.Control
         .ToDictionaryAsync(g => g.id, g => g.canvas_id!.Value, ct);
       var markers = await _db.Markers.AsNoTracking()
         .ToDictionaryAsync(m => m.id, ct);
-      var cameraNodes = await _db.DeviceNodes.AsNoTracking()
-        .Where(n => n.source_kind == CameraSource && n.part_kind == DevicePart)
-        .ToDictionaryAsync(n => n.source_id, n => n.object_id, StringComparer.Ordinal);
+      var deviceNodes = (await _db.DeviceNodes.AsNoTracking()
+          .Where(n => n.part_kind == DevicePart)
+          .Select(n => new { n.source_kind, n.source_id, n.object_id })
+          .ToListAsync(ct))
+        .ToDictionary(n => (n.source_kind, n.source_id), n => n.object_id);
       var states = await LiveStatesAsync(
         nodes.Select(n => n.object_id).ToList(), ct);
 
@@ -581,8 +585,8 @@ namespace VmsMap.Domain.Control
         var spaceIdOfRow = placement is null
           ? (Guid?)null
           : canvases.GetValueOrDefault(placement.object_id);
-        var cameraName = cameraNodes.TryGetValue(node.source_id, out var cameraNode)
-          ? markers.GetValueOrDefault(cameraNode)?.name ?? string.Empty
+        var deviceName = deviceNodes.TryGetValue((node.source_kind, node.source_id), out var deviceNode)
+          ? markers.GetValueOrDefault(deviceNode)?.name ?? string.Empty
           : string.Empty;
         var spaceName = spaceIdOfRow is null
           ? string.Empty
@@ -595,7 +599,7 @@ namespace VmsMap.Domain.Control
           node.part_kind,
           node.part_token,
           name,
-          cameraName,
+          deviceName,
           spaceIdOfRow?.ToString() ?? string.Empty,
           spaceName,
           LogicalState(states.GetValueOrDefault(node.object_id) ?? string.Empty),

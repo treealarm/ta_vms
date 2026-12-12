@@ -294,7 +294,7 @@ public class OperatorContextPostgresTests
       Placement(TestCameras.Two, site.Id, reference: false), default);
 
     var page = await s.Control.ListAsync(
-      site.Id, kinds: [], cameraId: null, pageSize: 0,
+      site.Id, kinds: [], deviceId: null, pageSize: 0,
       afterName: null, afterId: null, new CallerContext(AliceName, [], false), default);
 
     var cameraIds = page.Rows.Select(row => row.SourceId).ToList();

@@ -26,11 +26,11 @@ namespace VmsMap.Grpc
           StatusCode.InvalidArgument, "space_id must be a UUID"));
       }
 
-      if (!string.IsNullOrWhiteSpace(request.CameraId)
-          && Utils.ConvertObjectIdToGuid(request.CameraId) is null)
+      if (!string.IsNullOrWhiteSpace(request.DeviceId)
+          && Utils.ConvertObjectIdToGuid(request.DeviceId) is null)
       {
         throw new RpcException(new Status(
-          StatusCode.InvalidArgument, "camera_id must be a UUID"));
+          StatusCode.InvalidArgument, "device_id must be a UUID"));
       }
 
       try
@@ -53,7 +53,7 @@ namespace VmsMap.Grpc
       var page = await _controlObjects.ListAsync(
         request.SpaceId,
         request.Kinds,
-        request.CameraId,
+        request.DeviceId,
         request.PageSize,
         after?.AfterName,
         after?.AfterId,
@@ -158,7 +158,7 @@ namespace VmsMap.Grpc
         PartKind = row.PartKind,
         PartToken = row.PartToken,
         Name = row.Name,
-        CameraName = row.CameraName,
+        DeviceName = row.DeviceName,
         SpaceId = row.SpaceId,
         SpaceName = row.SpaceName,
         State = row.State,

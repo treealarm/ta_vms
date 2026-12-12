@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using NetTopologySuite.Geometries;
+using VmsMap.Adapter;
 using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Domain;
@@ -31,7 +32,7 @@ public class ControlObjectTests
   private const string InheritMode = "inherit";
   private const string EnforcedMode = "enforced";
   private const string ClosedTrigger = "closed";
-  private const string CameraKind = "camera";
+  private const string DeviceKind = "device";
   private const string AdminRole = "admin";
   private const string OperatorRole = "operator";
   private const string PictureName = "door picture";
@@ -41,6 +42,7 @@ public class ControlObjectTests
     VmsMapDbContext Db,
     MapDb Map,
     ControlObjectQuery Query,
+    DeviceNodeService Nodes,
     FakeSettings Settings,
     FakeCameraStates CameraStates,
     string SiteId,
@@ -154,8 +156,8 @@ public class ControlObjectTests
     cameraStates.Armed[CameraB] = true;
 
     return new Fixture(
-      db, map, query, settings, cameraStates, site.id!, floor.id!, otherSite.id!,
-      partA, partB, partC, relayA);
+      db, map, query, new DeviceNodeService(db, map, updates), settings, cameraStates,
+      site.id!, floor.id!, otherSite.id!, partA, partB, partC, relayA);
   }
 
   private static async Task<BaseMarkerDTO> Node(
@@ -208,10 +210,10 @@ public class ControlObjectTests
   private static CallerContext User(params string[] roles) => new("olga", roles, Unrestricted: false);
 
   private static Task<ControlObjectPage> List(
-    Fixture f, string? spaceId, string? kind = null, string? cameraId = null, int pageSize = 50,
+    Fixture f, string? spaceId, string? kind = null, string? deviceId = null, int pageSize = 50,
     CallerContext? caller = null, string? afterName = null, string? afterId = null) =>
     f.Query.ListAsync(
-      spaceId, kind is null ? [] : [kind], cameraId, pageSize, afterName, afterId,
+      spaceId, kind is null ? [] : [kind], deviceId, pageSize, afterName, afterId,
       caller ?? Admin(), default);
 
   private static Task<ControlObjectRow?> Find(
@@ -468,14 +470,14 @@ public class ControlObjectTests
   {
     var f = await CreateAsync();
 
-    var page = await List(f, null, kind: CameraKind);
+    var page = await List(f, null, kind: DeviceKind);
 
     Assert.Equal(CameraCount, page.Rows.Count);
     var a = page.Rows.Single(r => r.SourceId == CameraA);
     var b = page.Rows.Single(r => r.SourceId == CameraB);
     var c = page.Rows.Single(r => r.SourceId == CameraC);
 
-    Assert.Equal(CameraKind, a.Kind);
+    Assert.Equal(DeviceKind, a.Kind);
     Assert.Equal(Armability.DeviceModes, a.Capabilities.ArmingModes);
     Assert.False(a.Capabilities.RelayOutput);
     Assert.False(a.Armed);
@@ -520,16 +522,41 @@ public class ControlObjectTests
   {
     var f = await CreateAsync();
 
-    var page = await List(f, null, cameraId: CameraA);
+    var page = await List(f, null, deviceId: CameraA);
 
     Assert.Equal(CameraCount, page.Rows.Count);
     Assert.All(page.Rows, r => Assert.Equal(CameraA, r.SourceId));
   }
 
   [Fact]
+  public async Task ADeviceOfAnotherKindIsListedWithItsParts()
+  {
+    var f = await CreateAsync();
+    const string panelId = "33333333-3333-3333-3333-333333333333";
+    const string zoneToken = "1";
+    var spec = new DeviceNodeSpec(DeviceObjectId.FirePanelSource, panelId, "Fire panel", "");
+    var parts = await f.Nodes.EnsurePartsAsync(
+      spec, [new DevicePartSpec(DeviceObjectId.ZonePart, zoneToken, "Zone 1")], default);
+    var zone = parts[(DeviceObjectId.ZonePart, zoneToken)];
+    var panel = DeviceObjectId.For(
+      DeviceObjectId.FirePanelSource, panelId, DeviceObjectId.DevicePart, string.Empty);
+
+    var page = await List(f, null, deviceId: panelId);
+
+    Assert.Equal(2, page.Rows.Count);
+    var panelRow = page.Rows.Single(r => r.ObjectId == panel);
+    Assert.Equal(ControlObjectRow.DeviceKind, panelRow.Kind);
+    Assert.Equal(DeviceObjectId.FirePanelSource, panelRow.SourceKind);
+    // A fire panel is not a guarded camera: no arming modes, and no armed flag to carry.
+    Assert.Empty(panelRow.Capabilities.ArmingModes);
+    Assert.False(panelRow.Armed);
+    Assert.Contains(page.Rows, r => r.ObjectId == zone && r.Kind == DeviceObjectId.ZonePart);
+  }
+
+  [Fact]
   public void AnUnknownKindIsRejected()
   {
-    Assert.Throws<ArgumentException>(() => ControlObjectQuery.ParseKinds(["door"]));
+    Assert.Throws<ArgumentException>(() => ControlObjectQuery.ParseKinds(["NotAKind"]));
   }
 
   // No kind named is every kind: an empty chip set is the whole list, not an empty one.

@@ -1913,6 +1913,7 @@
     "space": "Bereich",
     "allSpaces": "Alle Bereiche",
     "kindLabel": {
+      "device": "Device",
       "camera": "Kamera",
       "digital_input": "Sensor",
       "relay": "Relais"

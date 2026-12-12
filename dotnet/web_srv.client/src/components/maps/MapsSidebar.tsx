@@ -228,7 +228,7 @@ function DevicesList({ space }: { space: SpaceDto }) {
     if (parts[cameraId]?.loading || parts[cameraId]?.loaded) return
     setParts((prev) => ({ ...prev, [cameraId]: { loading: true, loaded: false, rows: [] } }))
     try {
-      const page = await listControlObjects({ cameraId, pageSize: 200 })
+      const page = await listControlObjects({ deviceId: cameraId, pageSize: 200 })
       const rows = (page.objects ?? []).filter((row) => row.kind !== 'camera')
       setParts((prev) => ({ ...prev, [cameraId]: { loading: false, loaded: true, rows } }))
     } catch (e) {

@@ -11,21 +11,21 @@ import { setRelayOutputState } from '../../hooks/useRelayToggle'
  */
 
 /** The kinds a card holds. One type per card, so a card never mixes two ways of being driven. */
-export type GroupCardType = 'camera' | 'digital_input' | 'relay'
+export type GroupCardType = 'device' | 'digital_input' | 'relay'
 
-/** The cards a parent offers: a container holds all three, a camera only its own parts. */
+/** The cards a parent offers: a container holds all three, a device only its own parts. */
 export const GROUP_CARD_TYPES = {
-  space: ['camera', 'digital_input', 'relay'],
-  camera: ['digital_input', 'relay'],
-} as const satisfies Record<'space' | 'camera', readonly GroupCardType[]>
+  space: ['device', 'digital_input', 'relay'],
+  device: ['digital_input', 'relay'],
+} as const satisfies Record<'space' | 'device', readonly GroupCardType[]>
 
 /**
- * Where a card's rows come from. The space filter walks the whole subtree; the camera filter names
- * one device's parts wherever they stand, because a part's node is not under the camera's.
+ * Where a card's rows come from. The space filter walks the whole subtree; the device filter names
+ * one device's parts wherever they stand, because a part's node is not under the device's.
  */
 export type GroupParentFilter =
   | { scope: 'space'; spaceId: string; types: readonly GroupCardType[] }
-  | { scope: 'camera'; cameraId: string; types: readonly GroupCardType[] }
+  | { scope: 'device'; deviceId: string; types: readonly GroupCardType[] }
 
 type ParentInput = {
   nodeId: string | null
@@ -36,26 +36,26 @@ type ParentInput = {
   marker: MapMarker | undefined
 }
 
-const cameraFilter = (cameraId: string): GroupParentFilter => ({
-  scope: 'camera',
-  cameraId,
-  types: GROUP_CARD_TYPES.camera,
+const deviceFilter = (deviceId: string): GroupParentFilter => ({
+  scope: 'device',
+  deviceId,
+  types: GROUP_CARD_TYPES.device,
 })
 
 /**
- * The parent a selection makes: a container is a group parent for everything under it, a camera
+ * The parent a selection makes: a container is a group parent for everything under it, a device
  * for its own parts, and a sensor or relay for nothing — it is a leaf. A diagram of a device is
- * not a parent either: its parts do not stand under its node, and the camera's reference replica
+ * not a parent either: its parts do not stand under its node, and the device's reference replica
  * stands in a space.
  */
 export function parentFilter({
   nodeId, row, capabilities, marker,
 }: ParentInput): GroupParentFilter | null {
-  if (row?.kind === 'camera') return cameraFilter(row.sourceId)
+  if (row?.kind === 'device') return deviceFilter(row.sourceId)
   if (row) return null
   if (!nodeId) return null
   // A deep link to a camera whose row has not answered yet: the marker still names the device.
-  if (marker?.nodeKind === 'camera' && marker.cameraId) return cameraFilter(marker.cameraId)
+  if (marker?.nodeKind === 'camera' && marker.cameraId) return deviceFilter(marker.cameraId)
   if ((marker?.nodeKind === 'space' || marker?.nodeKind === 'figure')
       && capabilities?.armable === true) {
     return { scope: 'space', spaceId: nodeId, types: GROUP_CARD_TYPES.space }

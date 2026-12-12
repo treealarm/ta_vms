@@ -1927,6 +1927,7 @@
     "space": "Пространство",
     "allSpaces": "Все пространства",
     "kindLabel": {
+      "device": "Device",
       "camera": "Камера",
       "digital_input": "Датчик",
       "relay": "Реле"

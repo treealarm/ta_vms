@@ -1162,7 +1162,7 @@ export type DigitalInputDto = {
 }
 
 /** What kind of object the control list holds: the camera itself, or one of its parts. */
-export type ControlObjectKind = 'camera' | 'digital_input' | 'relay'
+export type ControlObjectKind = 'device' | 'digital_input' | 'relay' | (string & {})
 
 /** What a part reports right now; '' means the device has not reported one (or it is a camera). */
 export type ControlObjectState = '' | 'open' | 'closed' | 'active' | 'inactive'
@@ -1190,7 +1190,7 @@ export type ControlObjectDto = {
   partKind: string
   partToken: string
   name: string
-  cameraName: string
+  deviceName: string
   spaceId: string
   spaceName: string
   state: ControlObjectState

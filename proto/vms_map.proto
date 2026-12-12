@@ -1063,14 +1063,14 @@ message SetDeviceArmingRequest {
 
 message ListControlObjectsRequest {
   // Empty asks for everything the caller may see. Otherwise this space and every space under it,
-  // which is the set the space's own armed property would reach. A camera with no reference
+  // which is the set the space's own armed property would reach. A device with no reference
   // placement stands nowhere and is left out by a space filter, not by the unfiltered list.
   string space_id  = 1;
-  // Empty asks for every controllable kind: "camera", "digital_input" and "relay". Otherwise the
-  // union of the kinds named, so a list can show cameras and relays together.
+  // Empty asks for every controllable kind: the whole device and its parts. Otherwise the union of
+  // the kinds named — "device" for the device itself, a part kind for one of its parts.
   repeated string kinds = 2;
   // One device's parts, whatever their space: the administrator's palette places them.
-  string camera_id = 3;
+  string device_id = 3;
   // 0 takes the server's default (50); capped at 200.
   int32  page_size = 4;
   // Keyset position, not an offset: an operator arming a sensor must not shift every page after it.
@@ -1085,17 +1085,17 @@ message ControlObjectCursor {
 
 message ControlObject {
   string object_id = 1;
-  // "camera" for the device itself, otherwise its part kind: "digital_input" or "relay".
+  // "device" for the device itself, otherwise its part kind: "digital_input", "relay", "zone".
   string kind = 2;
-  // The address a device card uses: the object belongs to a source device, not necessarily a
-  // camera. `source_kind` is "camera" today; another hub joins the same registry and this list.
+  // The address a device card uses: the object belongs to a source device. `source_kind` names
+  // the registry kind — "camera", "fire_panel" — and another hub joins the same list.
   string source_kind = 3;
   string source_id   = 4;
   string part_kind   = 5;
   string part_token  = 6;
   string name        = 7;
-  string camera_name = 8;
-  // The canvas the camera's reference replica stands on; the space the object belongs to.
+  string device_name = 8;
+  // The canvas the device's reference replica stands on; the space the object belongs to.
   string space_id    = 9;
   string space_name  = 10;
   // What the part reports right now: "open"/"closed" for an input, "active"/"inactive" for a

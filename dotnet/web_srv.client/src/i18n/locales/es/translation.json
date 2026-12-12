@@ -1913,6 +1913,7 @@
     "space": "Espacio",
     "allSpaces": "Todos los espacios",
     "kindLabel": {
+      "device": "Device",
       "camera": "Cámara",
       "digital_input": "Sensor",
       "relay": "Relé"

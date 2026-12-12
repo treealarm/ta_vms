@@ -25,7 +25,7 @@ public class ControlController(MapProto.MapService.MapServiceClient map) : Contr
   public async Task<IActionResult> ListObjects(
     [FromQuery] string? spaceId,
     [FromQuery] string[]? kind,
-    [FromQuery] string? cameraId,
+    [FromQuery] string? deviceId,
     [FromQuery] int pageSize,
     [FromQuery] string? afterName,
     [FromQuery] string? afterId,
@@ -34,7 +34,7 @@ public class ControlController(MapProto.MapService.MapServiceClient map) : Contr
     var request = new MapProto.ListControlObjectsRequest
     {
       SpaceId = spaceId ?? string.Empty,
-      CameraId = cameraId ?? string.Empty,
+      DeviceId = deviceId ?? string.Empty,
       PageSize = pageSize,
       Caller = User.ToMapCaller(),
     };
@@ -234,7 +234,7 @@ public class ControlController(MapProto.MapService.MapServiceClient map) : Contr
     row.PartKind,
     row.PartToken,
     row.Name,
-    row.CameraName,
+    row.DeviceName,
     row.SpaceId,
     row.SpaceName,
     row.State,
@@ -264,7 +264,7 @@ public record ControlObjectDto(
   string PartKind,
   string PartToken,
   string Name,
-  string CameraName,
+  string DeviceName,
   string SpaceId,
   string SpaceName,
   string State,

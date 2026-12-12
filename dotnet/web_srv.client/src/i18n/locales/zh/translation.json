@@ -1906,6 +1906,7 @@
     "space": "空间",
     "allSpaces": "全部空间",
     "kindLabel": {
+      "device": "Device",
       "camera": "摄像机",
       "digital_input": "传感器",
       "relay": "继电器"

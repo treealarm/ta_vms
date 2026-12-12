@@ -43,7 +43,7 @@ const STATE_ORDER: readonly RowStateCategory[] = [
 export default function GroupControlSection({ parent }: { parent: GroupParentFilter }) {
   const { t } = useTranslation()
   // A card's page, cursor and report belong to one parent: a new selection starts them fresh.
-  const parentKey = parent.scope === 'space' ? parent.spaceId : parent.cameraId
+  const parentKey = parent.scope === 'space' ? parent.spaceId : parent.deviceId
   // A parent with nothing under it has no section at all, not an empty heading.
   const [visible, setVisible] = useState(false)
   const show = useCallback(() => setVisible(true), [])
@@ -54,7 +54,7 @@ export default function GroupControlSection({ parent }: { parent: GroupParentFil
         <Box>
           <Typography variant="subtitle2" fontWeight={600}>{t('operator.group.heading')}</Typography>
           <Typography variant="caption" color="text.secondary">
-            {t(parent.scope === 'camera'
+            {t(parent.scope === 'device'
               ? 'operator.group.subtitleParts'
               : 'operator.group.subtitle')}
           </Typography>
@@ -276,7 +276,7 @@ function GroupRow({ row }: { row: ControlObjectDto }) {
     <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
       <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0 }}>
         {row.name}
-        {row.cameraName && row.kind !== 'camera' ? ` · ${row.cameraName}` : ''}
+        {row.deviceName && row.kind !== 'device' ? ` · ${row.deviceName}` : ''}
       </Typography>
       <Typography variant="caption" color="text.secondary" noWrap>
         {t(`operator.group.state.${rowStateCategory(row)}`)}

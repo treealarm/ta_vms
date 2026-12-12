@@ -388,7 +388,7 @@ Source = Action)` остаётся — проверка обоих прав вн
   `pg_trgm`-миграция `VmsCfg/0004_device_name_search.sql`, `DeviceRegistryStorage` (filter, keyset,
   unassigned), `DevicesController` (`name`, `containerId`, `unassigned`), Postgres-тесты поиска
   (регистр, подстрока, комбинация с видом и страницами) и «без сервера».
-- [ ] **6. ControlObjects без камеры.** Proto (`device_id`, `device_name`, `kind = device`),
+- [x] **6. ControlObjects без камеры.** Proto (`device_id`, `device_name`, `kind = device`),
   `ControlObjectQuery`: любой `device_node`, параметризованный `part_kind = ANY`, `device_id`,
   `Find` без камерной проверки; `ControlController` и `controlApi`/UI (`cameraId` → `deviceId`,
   `cameraName` → `deviceName`, `camera` → `device` в видах и `groupControl`); тесты списка частей
