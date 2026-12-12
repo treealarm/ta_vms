@@ -565,7 +565,7 @@ await map.RemoveSpaceAsync(new SpaceRequest { SpaceId = space.Id });
   узел), `enable`, `reconfigure`, `--skip`, порядок `all`; `vmsapi.py` —
   `adapter_stop`/`adapter_start`/`integrations`/`integration_health`;
   `tests/fire-panel/README.md`. Проверка: `all` на compose-стеке с `bacnetsim` и `VmsBacnet`.
-- [ ] **5. `devicebench`: палитра и размещение.** Шаги `ListDevices`/`ListDeviceKinds`/
+- [x] **5. `devicebench`: палитра и размещение.** Шаги `ListDevices`/`ListDeviceKinds`/
   `GetDeviceNodes`, `UpsertSpace`/`UpsertDevicePlacement`/`ListDevicePlacements`/
   `RemoveDevicePlacement`/`RemoveSpace`; проверки записи, устройства/пространства, `device_node_id`,
   отсутствия камерной геометрии и каскада; `tests/device-integration/README.md`. Проверка:
