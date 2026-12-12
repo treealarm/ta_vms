@@ -1,0 +1,420 @@
+# D5. Размещение и палитра — план реализации
+
+## Контекст
+
+D4 закрыт и слит в master (HEAD `b6518776`). Устройство уже живёт общим путём: реестр в VmsCfg,
+узлы и состояния в VmsMap, универсальная админка в web_srv. Размещение на карте осталось камерным:
+
+- таблица `camera_placement` (`dotnet/VmsMap/Grpc/migrations/0000_init.sql`) хранит `camera_id` и
+  геометрию камеры в одной строке; `device_placement` и `camera_geometry` есть только в плане.
+- `SpatialDb.UpsertPlacementAsync` проверяет устройство через `ICameraCatalog`, а канонический узел
+  создаёт под сервером камеры (`dotnet/VmsMap/Db/Services/SpatialDb.cs`).
+- `RightsService`, `ContextScopeQuery`, `ControlObjectQuery`, `StatesUpdateService`, `MapLocks`,
+  `CameraIdLookup`, `NodeKindLookup`, `NodeArmingService`, `CameraArmingReconciler`,
+  `EffectiveArmingResolver`, `SensorAlarmService`, `DeviceDiagramService` читают `camera_placement`
+  напрямую.
+- Палитра `Admin → Maps → Devices` (`dotnet/web_srv.client/src/components/maps/MapsSidebar.tsx`)
+  строит список из `live.cameraStatesById`: панель на карту можно поставить только через поиск в
+  вкладке **Nodes** (`searchDeviceNodes`) и перетаскивание. Состояние устройства в палитре — по
+  камерному `cameraMapStatus` (recording/live/quiet), а не по состояниям VmsMap, поэтому
+  `OFFLINE`/`DISCONNECTED` в ней не видны.
+- Размещение устройства пишет только камерную ветку: `pendingCameraId` ставит камеру, `pendingPart`
+  — реплику части; панель как устройство не размещается.
+
+Цель — выполнить критерий готовности D5: камера и панель ставятся на карту одним действием из общей
+палитры без поиска; ссылок на `camera_placement` не остаётся; права, контекст и зеркалирование
+проходят прежние тесты; состояние видно в палитре, в том числе при остановленном адаптере
+(`OFFLINE`/`DISCONNECTED` по виду).
+
+Ветка: `device-integration/d5` от `master` (`b6518776`). Изменения в `../ta_install` не нужны — нет
+нового сервиса, портов и env.
+
+## Решения D5
+
+| Вопрос | Решение |
+|---|---|
+| Схема | `device_placement (object_id, device_id, is_reference)` + `camera_geometry (object_id, height_m, heading_deg, hfov_deg, range_m)`; миграция `0004_device_placement.sql` переносит строки `camera_placement` и удаляет её. Baseline `0000_init.sql` не меняется |
+| Опорная реплика | `is_reference` — общий для всех устройств; первая строка размещения становится опорной. Семантика потребителей сохраняется: **камера** — только опорная реплика (права, контекст, зеркалирование, наведение); **не-камерное устройство** — любая гео-реплика, как сейчас |
+| Геометрия | Только у камеры, отдельной строкой `camera_geometry`. Запись не-камеры с геометрией и камеры без геометрии отклоняется: `INVALID_ARGUMENT`/400 |
+| Проверка существования | `IDeviceCatalog.GetAsync` — единственный источник `kind`, `name`, `container_id`. `ICameraCatalog` остаётся только для камерной калибровки (`GeoFromDevice`) |
+| Канонический узел | `EnsureCanonicalNodeAsync` общий: `container_id` непустой (камера — сервер) — узел под сервером, пустой (manifest-driven виды) — в корне |
+| Зеркалирование после записи | Камера — `RefreshPlacementMirrorsAsync([deviceId])`, как сейчас. Не-камера — `RefreshGeoReplicaMirrorsAsync([replicaId])` после коммита: тревога, поднятая до размещения, видна на новой реплике сразу |
+| gRPC | `ListDevicePlacements` / `UpsertDevicePlacement` / `RemoveDevicePlacement` и сообщение `DevicePlacement` с `device_id`, `kind`, `node_id`, `device_node_id` и `optional`-геометрией. `GetReferencePlacement` удаляется: потребителей нет |
+| REST | `GET /api/spatial/placements`, `PUT`/`DELETE /api/spatial/placements/{deviceId}/{spaceId}`; DTO `DevicePlacementDto`. Права: камера — `view_live` по camera id (как было), остальные виды — `view` по каноническому узлу |
+| Палитра | Источник — `ListDevices` (страницы по 50, догрузка при появлении последней строки), `ListDeviceKinds` и `useDeviceStates`. Фильтр по виду на сервере, группировка по `container_id` («сервер») и группе «без сервера», точка статуса — `deviceStatus` |
+| Одно действие | `pendingCameraId` и `pendingPart` обобщаются до `pendingNode`: клик по строке взводит, клик по карте ставит. Устройство — `upsertPlacement` (реплика + строка размещения), часть — `createReplicaAt` (реплика без размещения, как сейчас) |
+| Отображение на карте | Камера — `CameraMarker` и `CameraPlacementPanel` (высота, курс, сектор, эталон, калибровка). Не-камерное устройство — обычная реплика, рисуется `FiguresLayer`; выбранная реплика показывает `DevicePlacementPanel` с «убрать с пространства» |
+| Части не-камерных видов | В D5 из палитры не размещаются: `children_placeable` не используется, `ControlObjectQuery` остаётся камерным. Записано в `future_plans/39` |
+| Столбец размещения в Admin → Devices | Не вводится; палитра карты — единственное место размещения в D5 |
+
+Сознательные отклонения, которые фиксируются в плане и docs:
+
+- **`camera_placement` не сохраняется как view.** Миграция переносит строки и удаляет таблицу;
+  параллельной формы нет, тестовые данные пересоздаются.
+- **`GetReferencePlacement` удаляется, а не обобщается.** RPC обслуживал только тест; ссылку на
+  опорную реплику даёт `ListDevicePlacements` (`is_reference`) и `GetCameraSpatialModel` для
+  наведения. Меньше поверхности — меньше расхождений.
+- **`DevicePlacement` несёт три идентификатора.** `device_id` — устройство в реестре; `node_id` —
+  реплика, несущая строку размещения (её выбирают и с неё удаляют); `device_node_id` — канонический
+  узел (по нему проверяются права не-камерного вида и он же — адрес для `view`). Браузер не может
+  вычислить хешированный id узла, поэтому сервер отдаёт его готовым.
+- **Пустой `camera_ids` в `map-config-changed` при размещении не-камеры.** Событие остаётся
+  адресным, формат не меняется; пустой список камер заставит VmsPtzTrackingSingleton один раз
+  сбросить кэши моделей. Это редкая админская операция, отдельное поле ради неё не вводится.
+- **Legacy-картинки панелей не усыновляются.** Гео-реплики, созданные до D5, остаются обычными
+  репликами без строки размещения; их права и зеркалирование работают как раньше. Тестовое
+  окружение пересоздаётся — переходного слоя нет.
+- **Права на список размещений остаются в web_srv.** VmsMap не фильтрует список по вызывающему,
+  как и сегодня; web_srv применяет камерный `view_live` и видовой `view` раздельно.
+
+## Поведенческие правила
+
+### Хранение и миграция
+
+```sql
+CREATE TABLE device_placement (
+  object_id    uuid PRIMARY KEY REFERENCES objects (id) ON DELETE CASCADE,
+  device_id    uuid NOT NULL,
+  is_reference boolean NOT NULL DEFAULT true
+);
+CREATE INDEX idx_device_placement_device ON device_placement (device_id);
+CREATE UNIQUE INDEX idx_device_placement_reference
+  ON device_placement (device_id) WHERE is_reference;
+
+CREATE TABLE camera_geometry (
+  object_id   uuid PRIMARY KEY REFERENCES device_placement (object_id) ON DELETE CASCADE,
+  height_m    double precision NOT NULL DEFAULT 3,
+  heading_deg double precision NOT NULL DEFAULT 0,
+  hfov_deg    double precision NOT NULL DEFAULT 60,
+  range_m     double precision NOT NULL DEFAULT 30
+);
+```
+
+`0004_device_placement.sql` создаёт обе таблицы, переносит
+`SELECT object_id, camera_id, is_reference FROM camera_placement` в `device_placement` и все пять
+колонок — в `camera_geometry`, затем `DROP TABLE camera_placement`. Порядок создания и вставки
+гарантирует, что FK `camera_geometry → device_placement` уже выполним. Старые индексы уходят вместе
+с таблицей.
+
+`device_placement` не имеет FK на устройство: VmsCfg живёт в другой базе, существование проверяет
+каталог. Геометрия — типоспецифична: `camera_geometry` сейчас, будущая геометрия радара — своей
+таблицей, а не колонками «на всякий случай».
+
+### Запись размещения
+
+`SpatialDb.UpsertPlacementAsync(DevicePlacement)`:
+
+| Проверка | Ответ |
+|---|---|
+| Пустой `device_id` | `INVALID_ARGUMENT`/400 |
+| Устройство не известно каталогу | `INVALID_ARGUMENT`/400 `device '<id>' does not exist` |
+| `space_id` не существует | `INVALID_ARGUMENT`/400 |
+| Камера без всех четырёх полей геометрии | `INVALID_ARGUMENT`/400 |
+| Не-камера с любым полем геометрии | `INVALID_ARGUMENT`/400: у вида нет камерной геометрии |
+| `height`/`heading` не число, `hfov` вне (0, 360], `range` ≤ 0 | `INVALID_ARGUMENT`/400 |
+| Широта/долгота вне диапазона | `INVALID_ARGUMENT`/400 |
+| Второе размещение устройства на том же холсте | Обновляет найденную строку: одна реплика на устройство и холст |
+| Второй `is_reference` для устройства | Старая опорная строка сначала теряет флаг, затем новая получает |
+| Устройства нет в VmsMap | Канонический узел создаётся: под сервером при непустом `container_id`, иначе в корне |
+
+Порядок (как в нынешнем камерном пути):
+
+1. Проверить `device_id`, геометрию по виду, широту/долготу и `space_id`; прочитать устройство из
+   `IDeviceCatalog`.
+2. Открыть транзакцию; взять `MapLocks.AcquireCameraStateAsync` (объектные состояния) и
+   `MapLocks.AcquireDevicePlacementAsync(deviceId)` — порядок блокировок карты не меняется, ключ
+   размещения переименован из `ta_map_camera_placement` в `ta_map_device_placement`.
+3. Убедиться, что пространство существует; вычислить `canonicalId =
+   DeviceObjectId.For(kind, deviceId, "device", "")` и вызвать общий `EnsureCanonicalNodeAsync`.
+4. Найти старую опорную строку и строку на этом холсте (`geo_objects.canvas_id`); первая строка
+   устройства становится опорной, `is_reference` запроса — как просил администратор.
+5. Новой реплике сервер даёт имя `ReplicaNames.Next(name, существующие)` и `owner_id = canonicalId`;
+   точка — в `geo_objects`, строка — в `device_placement`, геометрия (только камера) — в
+   `camera_geometry`.
+6. Закоммитить; для камеры вызвать `RefreshPlacementMirrorsAsync([deviceId])` и (вне чужой
+   транзакции) `CameraArmingReconciler.ReconcileAsync`; для не-камеры —
+   `RefreshGeoReplicaMirrorsAsync([replicaId])`.
+7. Опубликовать `map-config-changed`: `object_ids` — изменённые реплики, `camera_ids` — только для
+   камеры.
+
+`MoveReferencePointAsync` остаётся камерным (его вызывает `CameraGeoFollower`), читает строку по
+`device_id` и пишет курс в `camera_geometry`. `RemovePlacementAsync(deviceId, spaceId)` удаляет
+реплику вместе со строкой размещения; канонический узел остаётся.
+
+### Права, контекст и зеркалирование
+
+Семантика не меняется — это условие прохождения прежних тестов:
+
+- **Камера.** `RightsService.ReferenceAnchorsAsync`, `ContextScopeQuery`, `ControlObjectQuery`,
+  `StatesUpdateService.WriteMirrorsAsync`, `NodeCapabilitiesQuery`, `NodeArmingService`,
+  `CameraArmingReconciler`, `EffectiveArmingResolver`, `SensorAlarmService`, `DeviceDiagramService`,
+  `CameraIdLookup`: читают `p.device_id` и по-прежнему только `p.is_reference`. Запросы, которые
+  получают id и затем кормят камерную охрану или PTZ, дополнительно фильтруют по
+  `device_node.source_kind = 'camera'`, чтобы строка панели не попала в камерный набор.
+- **Не-камерное устройство.** `RightsService` (ветка панелей), `ContextScopeQuery` (ветка
+  `owner_id` + `geo_objects`) и `StatesUpdateService.WriteGeoMirrorsAsync` продолжают считать
+  местом **каждую** гео-реплику, а не только опорную. Строка `device_placement` панели на это не
+  влияет: она говорит, что реплика — размещение, а не «опорная точка вида».
+- `NodeKindLookup` и `CameraIdLookup` перестают называть любую строку размещения камерой: только
+  реплика камерного устройства отвечает `camera`/camera id; реплика панели наследует `device` у
+  владельца.
+- `MapLocks.AcquireCameraPlacementAsync` переименовывается в `AcquireDevicePlacementAsync`, ключ —
+  `ta_map_device_placement:{deviceId}`. `camera-state` сохраняет имя: он защищает чтение-запись
+  набора состояний объекта, а не размещение.
+
+### Палитра
+
+`MapsSidebar.DevicesList` читает реестр, а не живой камерный список:
+
+- страницы `GET /api/devices?pageSize=50` (sentinel у последней строки, как в `DevicesAdminPanel`);
+  фильтр по виду — серверный (`kind`), меню видов из `GET /api/devices/kinds`; виды с
+  `placeable = false` не предлагаются;
+- строки группируются по `containerId`: серверы — в их порядке из `live.servers`, устройства без
+  контейнера — в группе «без сервера»; внутри группы «здесь», затем «ещё не размещено», затем
+  «стоит в другом пространстве»;
+- точка статуса — `deviceStatus` (`disabled > alarm > offline > ok > unknown`), состояние связи —
+  `connectionLossState` вида из дескриптора, узлы — `MapService.GetDeviceNodes` через
+  `useDeviceStates`; палитра показывает `OFFLINE`/`DISCONNECTED` и при остановленном адаптере;
+- раскрытие строки (камера) по-прежнему показывает потоки из `live.cameraStatesById` и I/O-части из
+  `listControlObjects({ cameraId })`; не-камерные виды не раскрываются;
+- у строки, размещённой здесь, клик выбирает её; у неразмещённой — взводит `pendingNode`, и
+  подсказка над картой называет устройство. Повторный клик по карте ставит реплику.
+
+Палитра не делает полного обхода: 100 000 устройств читаются страницами по мере прокрутки.
+Серверного поиска по имени в `ListDevices` нет; фильтр по виду — единственное сужение на сервере
+(ограничение записано в `future_plans/39`).
+
+### Отображение и выбор
+
+- `CameraMarker` рисует камеру и сектор; поля геометрии необязательны и берутся с умолчаниями
+  (`headingDeg ?? 0`, `rangeM ?? 0`, `hfovDeg ?? 0`); сектор не рисуется при нулевой геометрии.
+- Не-камерная реплика рисуется `FiguresLayer` как обычная точка с состоянием; в `skipIds`
+  попадают только реплики камер.
+- Выбор реплики размещения даёт `DevicePlacementPanel`: имя устройства/вида, «убрать с
+  пространства» (тот же `removePlacement`), «закрыть». Опорность и геометрия у не-камеры не
+  показываются — их нет.
+- `nodeForPlacement` берёт `nodeId` из DTO, а не ищет реплику по совпадению координат/камеры.
+
+## Контракты
+
+### `proto/vms_map.proto`
+
+```proto
+rpc ListDevicePlacements(google.protobuf.Empty) returns (ListDevicePlacementsResponse);
+rpc UpsertDevicePlacement(DevicePlacement) returns (OperationStatus);
+rpc RemoveDevicePlacement(DevicePlacementRequest) returns (OperationStatus);
+
+// A device drawn on one space. The position is the replica's point in geo_objects; at most one
+// placement per device is its reference. Geometry is a camera's alone: another kind carries none.
+message DevicePlacement {
+  string device_id = 1;
+  string space_id  = 2;
+  bool   is_reference = 3;
+  double lat       = 4;
+  double lon       = 5;
+  // Present only for a camera: height above the space's floor, compass bearing, view cone.
+  optional double height_m    = 6;
+  optional double heading_deg = 7;
+  optional double hfov_deg    = 8;
+  optional double range_m     = 9;
+  // The replica carrying this row: the node the editor selects and removes.
+  string node_id = 10;
+  // The device's canonical node: what a non-camera kind's rights are checked against.
+  string device_node_id = 11;
+  // The kind the registry gives the device, e.g. camera or fire_panel. Read-only.
+  string kind = 12;
+}
+
+message DevicePlacementRequest { string device_id = 1; string space_id = 2; }
+message ListDevicePlacementsResponse { repeated DevicePlacement placements = 1; }
+```
+
+`CameraSpatialModelResponse.placement` меняет тип на `DevicePlacement`; `CameraSpatialModel.Build`
+читает `DeviceId` и `HeightM ?? 0`. `GetReferencePlacement` и `GetReferencePlacementResponse`
+удаляются.
+
+### VmsMap
+
+- `DBCameraPlacement` → `DBDevicePlacement` (`DBDevicePlacement.cs`) + `DBCameraGeometry`; DbSet'ы
+  `DevicePlacements`, `CameraGeometries`; связь one-to-one по `object_id` с каскадом, чтобы EF
+  упорядочил вставки.
+- `SpatialDb` получает `IDeviceCatalog`; `ICameraCatalog` остаётся для
+  `EnsureCameraMayBeCalibratedAsync`. `ListPlacementsAsync` отдаёт `kind`, `node_id`,
+  `device_node_id` и геометрию (LEFT JOIN `camera_geometry`).
+- `MapServiceImpl.Spatial.cs`: три RPC размещения, без `GetReferencePlacement`.
+- `IMapUpdateService` получает `RefreshGeoReplicaMirrorsAsync(nodeIds)` — обёртку над
+  `IStatesUpdateService`, чтобы `SpatialDb` мог перезеркалить панель после размещения.
+- `Program.cs` уже регистрирует `IDeviceCatalog`; новых env и сервисов нет.
+
+### web_srv
+
+| Маршрут | Назначение |
+|---|---|
+| `GET /api/spatial/placements` | `DevicePlacementDto[]`; фильтр: камера — `view_live` по `deviceId`, прочие — `view` по `deviceNodeId` |
+| `PUT /api/spatial/placements/{deviceId}/{spaceId}` | Upsert; тело `DevicePlacementDto` |
+| `DELETE /api/spatial/placements/{deviceId}/{spaceId}` | Снять с пространства |
+
+`DevicePlacementDto`:
+
+```csharp
+public sealed record DevicePlacementDto
+{
+  public string DeviceId { get; init; } = "";
+  public string Kind { get; init; } = "";
+  public string NodeId { get; init; } = "";
+  public string DeviceNodeId { get; init; } = "";
+  public string SpaceId { get; init; } = "";
+  public bool IsReference { get; init; }
+  public double Lat { get; init; }
+  public double Lon { get; init; }
+  public double? HeightM { get; init; }
+  public double? HeadingDeg { get; init; }
+  public double? HfovDeg { get; init; }
+  public double? RangeM { get; init; }
+}
+```
+
+Контроллер переименовывается в `DevicePlacementController`; `RequiresRight(ViewLive,
+Source = Action)` остаётся — проверка обоих прав внутри действия.
+
+### Frontend
+
+| Файл | Что |
+|---|---|
+| `dto/dtos.tsx` | `CameraPlacementDto` → `DevicePlacementDto` (`deviceId`, `kind`, `nodeId`, `deviceNodeId`, `spaceId`, `isReference`, `lat`, `lon`, `heightM?`, `headingDeg?`, `hfovDeg?`, `rangeM?`) |
+| `store/spatialSlice.ts` | `upsertPlacement`/`removePlacement` по `deviceId`; после записи — `loadPlacements` |
+| `components/maps/editorState.ts` | `PendingNode { nodeId, name, kind, deviceId? }`; `pendingNode`/`setPendingNode` вместо `pendingCameraId`+`pendingPart` |
+| `components/maps/MapsSidebar.tsx` | палитра из `listDevices`/`listDeviceKinds`, страницы, фильтр по виду, группы, `useDeviceStates` |
+| `components/maps/SpaceEditor.tsx` | одно действие размещения, `nodeForPlacement` по `nodeId`, `DevicePlacementPanel` для не-камерной реплики |
+| `components/maps/PlacementPanels.tsx` | камерная панель читает `?? 0`; новый `DevicePlacementPanel` |
+| `map/markers.tsx`, `map/geo.ts` | необязательная геометрия, сектор только при ней |
+| `components/operator/*`, `map/DetectionsLayer.tsx`, `map/geo.ts`, `maps/spatialUtils.ts` | `cameraId` → `deviceId` в размещениях; оператор по-прежнему берёт только камеры (`camerasById[p.deviceId]`) |
+| `components/maps/devicePalette.ts` | чистая функция группировки/ранжирования строк палитры + vitest |
+
+## Шаги (каждый — отдельный коммит)
+
+Чекбокс отмечается в этом файле сразу после проверки шага, в том же коммите. Пуш и мерж — только по
+просьбе пользователя.
+
+- [x] **1. План в репозитории.** Этот файл, ссылка из раздела D5 `docs/plans/device-integration.md`,
+  строка в `docs/README.md`; `docs/future_plans/39-map-palette-scale-and-part-placement.md` и строка
+  в его README. Кода нет.
+- [ ] **2. VmsMap: схема и общий тип размещения.** Миграция `0004_device_placement.sql`,
+  `DBDevicePlacement`/`DBCameraGeometry`, DbContext, миграция всех запросов с `camera_placement` на
+  `device_placement`/`camera_geometry` (RightsService, ContextScopeQuery, ControlObjectQuery,
+  StatesUpdateService, MapLocks, CameraIdLookup, NodeKindLookup, NodeArmingService,
+  CameraArmingReconciler, EffectiveArmingResolver, SensorAlarmService, DeviceDiagramService,
+  IDeviceRemovalHandler, SpatialDb), камерные фильтры там, где id кормят охрану/PTZ; обновление
+  тестов и raw-SQL вставок. Поведение камеры не меняется.
+- [ ] **3. VmsMap: размещение любого вида.** Proto `DevicePlacement`/RPC, `UpsertPlacementAsync`
+  через `IDeviceCatalog`, общий `EnsureCanonicalNodeAsync`, `kind`/`node_id`/`device_node_id` в
+  списке, геометрия только у камеры, перезеркаливание не-камеры после коммита, удаление
+  `GetReferencePlacement`, обновление `CameraSpatialModel` в VmsPtzTrackingSingleton;
+  Postgres-тесты: панель размещается и показывает тревогу, камера сохраняет геометрию, отказы.
+- [ ] **4. web_srv: API размещений.** `DevicePlacementDto`, `DevicePlacementController`, маппер,
+  раздельная проверка прав в списке; тесты сериализации/фильтра прав.
+- [ ] **5. Frontend: контракт и одно действие.** `DevicePlacementDto`, API/store, `pendingNode`,
+  `SpaceEditor` (камера — панель с геометрией, прочее — `DevicePlacementPanel`), `CameraMarker` с
+  необязательной геометрией, операторские вызовы; `tsc` и `vitest` зелёные.
+- [ ] **6. Frontend: палитра.** `MapsSidebar.DevicesList` из `listDevices`/`listDeviceKinds`,
+  фильтр по виду, страницы, группы по контейнеру, `useDeviceStates`/`deviceStatus`, раскрытие
+  камерных потоков и частей; `devicePalette.ts` + vitest.
+- [ ] **7. Финализация.** Документы (`docs/maps-and-plans.md`, `docs/maps/devices.md`,
+  `docs/maps/locks.md`, `docs/maps/states-and-alarms.md` при необходимости), чекбоксы плана,
+  полный прогон тестов и живая проверка ниже.
+
+## Тесты
+
+- `dotnet build dotnet/ta_vms.sln`.
+- `VmsMap.Tests` (InMemory + с `VMS_MAP_TEST_DSN`):
+  - миграция и модель: реплика камеры и панели несут `device_placement.object_id`; удаление
+    реплики каскадит строку; `camera_geometry` есть только у камеры;
+  - `FirstPlacementBecomesTheReferenceOnAReplica` (камера) — без изменения поведения;
+  - панель: первая реплика — опорная, канонический узел в корне, `geo_objects` есть,
+    `camera_geometry` нет; вторая реплика — картинка (`is_reference = false`);
+  - тревога панели, поднятая до размещения, появляется на реплике сразу после `upsert`;
+  - отказы: неизвестное устройство, камера без геометрии, панель с геометрией, второе пространство
+    не существует;
+  - `ListPlacementsAsync` отдаёт `kind`, `node_id`, `device_node_id`, геометрию камеры;
+  - `RemovePlacementAsync` снимает панель и камеру, канонический узел остаётся;
+  - права/контекст/зеркалирование: прежние `RightsServiceTests`, `RightsVisibilityParityTests`,
+    `OperatorContext*`, `FirePanelMirrorPostgresTests` проходят с новыми именами; камерная
+    reference-семантика не расширилась на панели;
+  - блокировки: `PlacementRacePostgresTests` ждёт `ta_map_device_placement:{id}` и SQL
+    `FROM device_placement`; `MapLockTransactionTests` — новый ключ.
+- `VmsPtzTrackingSingleton.Tests` — компиляция и `CameraSpatialModel` с `DevicePlacement`.
+- `web_srv.Tests`: сериализация `DevicePlacementDto` (геометрия `null` у панели), фильтр списка
+  прав (панель — `view` по `deviceNodeId`, камера — `view_live` по `deviceId`); существующие
+  `DeviceApiTests` не регрессируют.
+- Frontend: `npm test` — `devicePalette` (группы, ранжирование, фильтр вида), `deviceStatus`
+  (существующий), `geo.test` (сектор при необязательной геометрии); `npm run build` (`tsc -b`).
+
+## Проверка вживую
+
+Инфраструктура: `docker compose up -d postgres rabbitmq mediamtx db-init`, Keycloak :8080,
+`scripts/dev-up.sh --build`; для панели — `docker compose --profile bacnet up -d bacnetsim` или
+остановленный адаптер для проверки `OFFLINE`.
+
+1. `Admin → Maps` → пространство: вкладка **Devices** показывает камеры и панель в общей палитре;
+   фильтр по виду `fire_panel` оставляет панель; точка статуса — зелёная/серая по состояниям карты.
+2. Панель ставится кликом по строке и кликом по карте без поиска в **Nodes**; реплика появляется на
+   холсте, палитра говорит «здесь»; вкладка **Nodes** показывает реплику.
+3. Камера по-прежнему ставится так же; панель выделения показывает высоту/курс/сектор, эталон,
+   калибровку; перетаскивание и правка сохраняются.
+4. Панель с тревогой: поднять тревогу (стенд или `curl` снимка), поставить панель — реплика и
+   пространство сразу считают тревогу.
+5. Остановить `VmsBacnet`: через ~90 с палитра показывает `OFFLINE` у панели (`DISCONNECTED` у
+   камеры), страница не зависает; состояния видны в детали и в дереве.
+6. «Убрать с пространства» на панели удаляет реплику и строку размещения; канонический узел и
+   история остаются; повторная постановка создаёт новую реплику.
+7. `psql`: в `ta_map` нет таблицы `camera_placement`; строки камер перенесены в
+   `device_placement`/`camera_geometry`.
+8. `python3 tests/fire-panel/fire_panel_bench.py all` (если стенд поднят) и
+   `node tests/demo/gui/check_gui.cjs` не регрессируют.
+9. Точечная Playwright-проверка (ad-hoc, не коммитится): палитра, постановка панели, состояние при
+   остановленном адаптере.
+
+## Документация и future_plans
+
+- `docs/plans/device-integration.md` — раздел D5: ссылка на этот план, решения/чекбоксы.
+- `docs/README.md` — D5 как открытый план (D4 — merged).
+- `docs/maps-and-plans.md` — таблица сущностей: `device_placement` + `camera_geometry`; правило
+  «устройство — канонический узел, реплики и опорная» распространяется на все виды; палитра.
+- `docs/maps/devices.md` — панель размещается как устройство, `device_placement`, палитра из
+  реестра, состояние в палитре, ограничения частей.
+- `docs/maps/locks.md` — ключ `ta_map_device_placement`, таблица операций размещения.
+- `docs/maps/states-and-alarms.md` — при необходимости уточнить, что камерное зеркалирование идёт
+  по опорной реплике, а не-камерное — по всем гео-репликам.
+- `docs/future_plans/39-map-palette-scale-and-part-placement.md` — серверный поиск по имени в
+  палитре, полный обход при 100k, `children_placeable` и части не-камерных видов, столбец
+  размещения на `Admin → Devices`, усыновление legacy-картинок.
+- `../ta_install` — изменений нет.
+
+## Вне D5
+
+- Универсальный `Discover` и маршрутизация поиска при нескольких экземплярах — `future_plans/36`.
+- Геометрия радара и других видов — отдельной таблицей, когда появится вид.
+- Размещение частей не-камерных видов и `children_placeable` — `future_plans/39`.
+- Столбец/фильтр размещения на `Admin → Devices` — `future_plans/39`.
+- Серверный поиск по имени в `ListDevices` — отдельное требование к контракту VmsCfg.
+- Автоматическое усыновление реплик, созданных до D5, — нет: данные пересоздаются.
+
+## Риски
+
+- **Семантика `is_reference` у не-камерных видов.** Схема требует одну опорную строку на устройство,
+  но потребители панели её не читают. Если позже понадобится «опорная точка панели», она уже есть;
+  сейчас менять права/зеркалирование панелей на reference-only нельзя — это сломает прежние тесты и
+  поведение «любая гео-реплика — место».
+- **Камерные фильтры в общих запросах.** Замена таблицы делает любую строку размещения видимой
+  камерным запросам; пропущенный фильтр по `source_kind = 'camera'` в охране/PTZ/`CameraIdLookup`
+  тихо включит панель в камерный набор. Фильтры перечислены в шаге 2 и проверяются тестами.
+- **Пустой `camera_ids` при размещении панели** сбрасывает кэши моделей PTZ. Операция редкая, формат
+  события не меняется; при появлении частых не-камерных правок это станет заметно.
+- **Палитра и масштаб.** Страницы по 50 без серверного поиска: найти устройство с необычным именем
+  среди 100 000 можно только фильтром по виду и прокруткой. Ограничение записано в `39`.
+- **Геометрия `optional`.** `CameraSpatialModel.Build` обязан переживать отсутствующую геометрию
+  (`?? 0`); камерная запись её требует, поэтому это страховка от старого/битого клиента, а не штатный
+  путь.
+- **Миграция.** `0004` копирует данные и удаляет таблицу в одном прогоне; на установке с большим
+  числом размещений это обычная DDL-операция под мигратором, но отката нет — как и у прежних
+  номерных миграций. Тестовые данные пересоздаются.
