@@ -144,21 +144,59 @@ async function leafletClick(page, fx, fy) {
   await page.waitForTimeout(1200)
 }
 
-async function deleteCamera(page, name) {
-  const row = page.locator('[role="button"]').filter({ hasText: new RegExp(`^${name}`) }).first()
-  if (await row.count() === 0) return false
+async function openDevices(page) {
+  await page.goto(`${BASE}/admin/devices`, { waitUntil: 'domcontentloaded' })
+  await page.getByText('All devices', { exact: true }).waitFor({ timeout: 30000 })
+}
+
+/** Opens a camera from the global "All devices" search: the row is the device, whichever
+ *  instance owns it. */
+async function openCamera(page, cameraName) {
+  await openDevices(page)
+  const row = page.locator('[role="button"]')
+    .filter({ has: page.getByText(cameraName, { exact: true }) })
+    .first()
+  await row.waitFor({ timeout: 30000 })
   await row.click()
-  await page.waitForTimeout(800)
-  await page.getByRole('button', { name: /^delete camera$/i }).click()
+  await page.waitForTimeout(1500)
+}
+
+/** The tree's second level: open the Cameras group, then the builtin instance of the `vms` node. */
+async function openCameraInstance(page, instanceName = 'vms') {
+  await openDevices(page)
+  const group = page.locator('[role="button"]')
+    .filter({ has: page.getByText('Cameras', { exact: true }) })
+    .first()
+  await group.waitFor({ timeout: 30000 })
+  await group.click()
+  await page.waitForTimeout(1000)
+  const instance = page.locator('[role="button"]')
+    .filter({ has: page.getByText(instanceName, { exact: true }) })
+    .first()
+  await instance.waitFor({ timeout: 30000 })
+  await instance.click()
+  await page.waitForTimeout(1000)
+  return instance
+}
+
+async function deleteCamera(page, name) {
+  try {
+    await openCamera(page, name)
+  } catch {
+    return false
+  }
+  const button = page.getByRole('button', { name: /^delete camera$/i })
+  if (await button.count() === 0) return false
+  await button.click()
   await confirmOnce(page)
   await page.waitForTimeout(1500)
   return true
 }
 
 async function createCamera(page, { name, port, telemetry, geoFromDevice }) {
-  await page.goto(`${BASE}/admin/cameras`, { waitUntil: 'domcontentloaded' })
-  await page.getByText('vms', { exact: true }).first().waitFor({ timeout: 30000 })
-  await addMenuItem(page, /^New camera on vms$/)
+  const instance = await openCameraInstance(page)
+  await instance.getByRole('button', { name: 'Add device', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Camera', exact: true }).click()
   await page.getByLabel(/Camera name/).fill(name)
   await page.getByLabel('IP', { exact: true }).fill(ONVIF_HOST)
   await page.getByLabel('Port', { exact: true }).fill(String(port))
@@ -172,19 +210,49 @@ async function createCamera(page, { name, port, telemetry, geoFromDevice }) {
 }
 
 async function addStream(page, cameraName, streamName = 'main', token = 'Profile_2') {
-  await page.getByText(cameraName, { exact: false }).first().click()
-  await page.waitForTimeout(800)
-  await addMenuItem(page, new RegExp(`^New stream on ${cameraName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`))
-  await page.getByLabel(/Stream name/).fill(streamName)
-  await page.getByLabel(/ONVIF profile token/).fill(token)
-  await page.getByLabel(/WebRTC live stream/).check()
-  await page.getByRole('button', { name: /^add stream$/i }).click()
+  // Streams live in the camera's own card now; the camera is opened from the registry.
+  await openCamera(page, cameraName)
+  await page.getByRole('tab', { name: 'Streams', exact: true }).click()
+  await page.waitForTimeout(1000)
+  await page.getByRole('button', { name: 'Add stream', exact: true }).first().click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel(/Stream name/).fill(streamName)
+  await dialog.getByLabel(/ONVIF profile token/).fill(token)
+  await dialog.getByLabel(/WebRTC live stream/).check()
+  await dialog.getByRole('button', { name: 'Add stream', exact: true }).click()
   await page.waitForTimeout(2000)
 }
 
+/** With an adapter registered, its integration is a group and its instances hang under it. */
+async function checkBacnetGroup(page) {
+  const integrations = await api(page, 'GET', '/api/integrations')
+  const bacnet = Array.isArray(integrations)
+    ? integrations.find((integration) => integration.id === 'bacnet')
+    : null
+  if (!bacnet) return
+
+  await openDevices(page)
+  const group = page.locator('[role="button"]')
+    .filter({ has: page.getByText('BACnet', { exact: true }) })
+    .first()
+  // The integration list is fetched after the tree's first paint; wait for the group rather than
+  // deciding from a count taken while it is still loading.
+  await group.waitFor({ timeout: 30000 }).catch(() => {})
+  check(await group.count() > 0, 'the BACnet integration is a group in the device tree')
+  await group.click()
+  await page.waitForTimeout(1200)
+
+  const instances = await api(page, 'GET', '/api/integrations/bacnet/instances')
+  if (!Array.isArray(instances) || instances.length === 0) return
+  const name = instances[0].displayName || instances[0].appId
+  const row = page.locator('[role="button"]')
+    .filter({ has: page.getByText(name, { exact: true }) })
+    .first()
+  check(await row.count() > 0, 'the BACnet instance is under its group', name)
+}
+
 async function nameParts(page, cameraName, inputName, relayPrefix) {
-  await page.getByText(cameraName, { exact: false }).first().click()
-  await page.waitForTimeout(800)
+  await openCamera(page, cameraName)
   await page.getByRole('tab', { name: 'Devices', exact: true }).click()
   await page.waitForTimeout(2500)
   const names = page.getByLabel('Name', { exact: true })
@@ -222,8 +290,7 @@ async function quietContact(page) {
 }
 
 async function setInputBehaviour(page, cameraName, { alarm = true, trigger = 'closed' }) {
-  await page.getByText(cameraName, { exact: false }).first().click()
-  await page.waitForTimeout(800)
+  await openCamera(page, cameraName)
   await page.getByRole('tab', { name: 'Devices', exact: true }).click()
   await page.waitForTimeout(2000)
   const alarmSwitch = page.getByLabel(/Alarm on contact/)
@@ -821,10 +888,7 @@ async function createRouting(page) {
 }
 
 async function setBindingAndTracking(page) {
-  await page.goto(`${BASE}/admin/cameras`, { waitUntil: 'domcontentloaded' })
-  await page.waitForTimeout(1500)
-  await page.getByText(PTZ, { exact: false }).first().click()
-  await page.waitForTimeout(800)
+  await openCamera(page, PTZ)
   await page.getByRole('tab', { name: 'Master', exact: true }).click()
   await page.waitForTimeout(1200)
   await page.getByRole('combobox').first().click()
@@ -986,18 +1050,21 @@ async function demo(page, install) {
 }
 
 async function deleteAllCameras(page) {
-  await page.goto(`${BASE}/admin/cameras`, { waitUntil: 'domcontentloaded' })
+  await openDevices(page)
   await page.waitForTimeout(1500)
   for (let guard = 0; guard < 20; guard += 1) {
     const list = await cameras(page)
     if (!Array.isArray(list) || list.length === 0) return
     const camera = list[0]
-    const row = page.locator('[role="button"]').filter({ hasText: new RegExp(`^${camera.name}`) }).first()
+    const row = page.locator('[role="button"]')
+      .filter({ has: page.getByText(camera.name, { exact: true }) })
+      .first()
+    await row.waitFor({ timeout: 30000 })
     await row.click()
-    await page.waitForTimeout(600)
+    await page.waitForTimeout(800)
     await page.getByRole('button', { name: /^delete camera$/i }).click()
     await confirmOnce(page)
-    await page.waitForTimeout(1200)
+    await page.waitForTimeout(1500)
   }
 }
 
@@ -1030,6 +1097,7 @@ async function build(page) {
   check(!!vehicle, 'the vehicle camera is created with position from the device')
   await addStream(page, VEHICLE)
   await shot(page, '01-cameras.png')
+  await checkBacnetGroup(page)
 
   await page.waitForTimeout(8000)
   await nameParts(page, MASTER, 'sensor1', 'relay')
@@ -1198,7 +1266,7 @@ async function cleanup(page) {  // Things that are not part of the map tree go f
     await confirmOnce(page)
     await page.waitForTimeout(2500)
   }
-  await page.goto(`${BASE}/admin/cameras`, { waitUntil: 'domcontentloaded' })
+  await page.goto(`${BASE}/admin/devices`, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1000)
   for (const name of [MASTER, PTZ, VEHICLE]) await deleteCamera(page, name)
 

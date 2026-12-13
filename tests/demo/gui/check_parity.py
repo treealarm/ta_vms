@@ -87,10 +87,10 @@ def main() -> None:
     ground = 0
     ptz = 0
     for placement in placement_space.get(plan["id"], []):
-        camera_id = placement["cameraId"]
+        camera_id = placement["deviceId"]
         ground += len((vms.get_ground_geo(camera_id) or {}).get("observations") or [])
     for placement in placement_space.get(root["id"], []):
-        camera_id = placement["cameraId"]
+        camera_id = placement["deviceId"]
         ptz += len((vms.get_ptz_geo(camera_id) or {}).get("observations") or [])
     check(ground > 0, "the fixed camera has ground observations", f"{ground}")
     check(ptz > 0, "the PTZ camera has landmark observations", f"{ptz}")

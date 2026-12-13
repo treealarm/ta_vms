@@ -161,6 +161,20 @@ public class DeploymentController(
     return File(enrolled.Package.ToByteArray(), "application/gzip", $"node-{enrolled.Node.Name}.tar.gz");
   }
 
+  /// <summary>
+  /// A Sentry token for an app id deployment is about to run (an instance definition's sidecar).
+  /// Asked by the deployment tools on this machine, with an administrator's token; VmsCfg on the
+  /// core signs it, and a machine that is not the core refuses in its words.
+  /// </summary>
+  [HttpPost("app-token")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> IssueAppToken(AppTokenDto body, CancellationToken ct)
+  {
+    var response = await cfg.IssueAppTokenAsync(
+      new IssueAppTokenRequest { AppId = body.AppId ?? "" }, Options(ct));
+    return Ok(new AppTokenResponseDto(response.Token));
+  }
+
   private async Task<EnrollNodeResponse> EnrollAsync(JoinNodeDto body, bool administrator, CancellationToken ct) =>
     await cfg.EnrollNodeAsync(new EnrollNodeRequest
     {
@@ -211,6 +225,8 @@ public class DeploymentController(
 public record DeploymentDto(
   string Product, bool Distributed, string CoreAddress, bool EnrollmentOpen, string Machine, string? CaFingerprint);
 public record JoinNodeDto(string? Name, string? Address, bool MediaMtx, string? Username, string? Password);
+public record AppTokenDto(string? AppId);
+public record AppTokenResponseDto(string Token);
 public record EnrollmentDto(bool Open);
 public record DeploymentNodeDto(
   string ServerId, string Name, string Address, bool MediaMtx, bool Configured, DateTime EnrolledAt, string Status);

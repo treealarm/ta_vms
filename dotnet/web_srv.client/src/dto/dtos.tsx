@@ -306,6 +306,8 @@ export type DeploymentNodeDto = {
 export type MediaServerNodeDto = {
   serverId: string
   status: string
+  /** The VmsOnvif instance on this node; a builtin ONVIF instance's app id matches it. */
+  onvifId: string
 }
 
 export type MediaMtxServerDto = {
@@ -1758,7 +1760,7 @@ export type PtzGeoAimResultDto = {
   zoom: number
 }
 
-/** An integration as Administration -> Integrations shows it. app_id is not part of the DTO. */
+/** An integration as the device tree groups it. */
 export type IntegrationDto = {
   id: string
   apiVersion: number
@@ -1771,6 +1773,10 @@ export type IntegrationDto = {
   availableInstances: number
   versions: string[]
   kinds: IntegrationKindDto[]
+  /** The group's title; empty falls back to the integration id. */
+  titleKey: string
+  /** The schema of an instance's configuration. */
+  instanceFields: IntegrationFieldDto[]
 }
 
 export type IntegrationKindDto = {
@@ -1833,6 +1839,8 @@ export type DeviceDto = {
   configRevision: number
   createdAt?: string | null
   containerId: string
+  /** The integration instance that owns this device; empty when it has none. */
+  instanceAppId: string
 }
 
 /** The summary plus the manifest-driven configuration; a camera's detail carries none. */
@@ -1861,12 +1869,32 @@ export type DeviceUpdateRequest = {
   expectedRevision: number
 }
 
-/** The create form's assignment choice; this is the only place app_id reaches the browser. */
+/** One instance: a definition or a fact. displayName and appId are the tree's two lines. */
 export type IntegrationInstanceDto = {
   appId: string
+  displayName: string
   version: string
   lastSeenAt?: string | null
+  /** A fresh heartbeat, or for a builtin instance the node's online status (merged by web_srv). */
   available: boolean
+  /** The deployment machine that applies this definition; empty when unplaced. */
+  placementNode: string
+  desiredState: 'running' | 'stopped' | string
+  managedBy: 'registered' | 'defined' | 'builtin' | string
+  config?: Record<string, unknown> | null
+}
+
+export type IntegrationInstanceCreateRequest = {
+  appId: string
+  displayName?: string
+  placementNode?: string
+  config?: Record<string, unknown> | null
+}
+
+export type IntegrationInstanceUpdateRequest = {
+  displayName?: string
+  placementNode?: string
+  config?: Record<string, unknown> | null
 }
 
 export type IntegrationHealthDto = {

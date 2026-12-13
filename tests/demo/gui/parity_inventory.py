@@ -68,7 +68,7 @@ JOIN objects o ON o.id = g.id
 LEFT JOIN spaces cs ON cs.object_id = g.canvas_id
 LEFT JOIN diagrams cd ON cd.id = g.canvas_id
 LEFT JOIN spaces s ON s.object_id = g.id
-LEFT JOIN camera_placement cp ON cp.object_id = g.id
+LEFT JOIN device_placement cp ON cp.object_id = g.id
 LEFT JOIN diagrams dg ON dg.id = g.id
 LEFT JOIN device_diagram dd ON dd.object_id = g.id
 LEFT JOIN device_node dn ON dn.object_id = g.id
@@ -120,9 +120,10 @@ UNION ALL
 SELECT 'placement', json_build_object(
   'reference', cp.is_reference,
   'space_kind', s.kind,
-  'view', cp.hfov_deg > 0 AND cp.range_m > 0
+  'view', cg.hfov_deg > 0 AND cg.range_m > 0
 )::text
-FROM camera_placement cp
+FROM device_placement cp
+LEFT JOIN camera_geometry cg ON cg.object_id = cp.object_id
 JOIN objects o ON o.id = cp.object_id
 JOIN spaces s ON s.object_id = o.parent_id
 
@@ -233,7 +234,7 @@ SELECT 'free_text_figure', to_json(count(*) > 0)::text
 FROM geo_objects g
 JOIN spaces cs ON cs.object_id = g.canvas_id
 JOIN visual v ON v.object_id = g.id
-LEFT JOIN camera_placement cp ON cp.object_id = g.id
+LEFT JOIN device_placement cp ON cp.object_id = g.id
 LEFT JOIN diagrams d ON d.id = g.id
 LEFT JOIN device_node dn ON dn.object_id = g.id
 LEFT JOIN objects o ON o.id = g.id
@@ -245,7 +246,7 @@ SELECT 'free_picture_figure', to_json(count(*) > 0)::text
 FROM geo_objects g
 JOIN spaces cs ON cs.object_id = g.canvas_id
 JOIN visual v ON v.object_id = g.id
-LEFT JOIN camera_placement cp ON cp.object_id = g.id
+LEFT JOIN device_placement cp ON cp.object_id = g.id
 LEFT JOIN diagrams d ON d.id = g.id
 LEFT JOIN device_node dn ON dn.object_id = g.id
 LEFT JOIN objects o ON o.id = g.id

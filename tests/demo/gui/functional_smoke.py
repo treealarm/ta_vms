@@ -132,7 +132,7 @@ def main() -> None:
     try:
         def vehicle_at():
             placements = vms.call("GET", "/api/spatial/placements") or []
-            return next((p for p in placements if p.get("cameraId") == vehicle["cameraId"]), None)
+            return next((p for p in placements if p.get("deviceId") == vehicle["cameraId"]), None)
 
         first = vehicle_at()
         moved = wait_for(

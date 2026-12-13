@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -26,6 +28,11 @@ public sealed class NodeRegistry(
 
   private static readonly string? CoreAddress =
     Environment.GetEnvironmentVariable("CORE_ADDRESS") is { Length: > 0 } a ? a : null;
+
+  // The same rule VmsCfg's registry enforces when it stores an instance definition: an app id that
+  // can hold a Sentry token is one this deployment may run.
+  private static readonly Regex AppIdPattern =
+    new(@"\A[a-z][a-z0-9._-]*\z", RegexOptions.CultureInvariant);
 
   /// <summary>
   /// The nodes this machine's MEDIA_SERVER_PAIRS names: the media server, the VmsFs that owns its
@@ -161,6 +168,28 @@ public sealed class NodeRegistry(
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
         "this core has no TLS certificate authority yet: run 'distributed.sh up' on it, or install it again (Role=core)"));
     return new NodePackage.TlsAuthority(await File.ReadAllTextAsync(cert, ct), await File.ReadAllTextAsync(key, ct));
+  }
+
+  /// <summary>
+  /// A Sentry token for one app id, signed with the key the core signs node packages with: what a
+  /// sidecar of an administrator-defined instance needs, since no node package was ever made for it.
+  /// </summary>
+  /// <remarks>
+  /// Tokens do not expire; the key in Sentry's JWKS is what revokes them. Only the core holds the
+  /// key, so a node or a machine on its own refuses — the deployment tool asks its local web, which
+  /// reaches this core through Dapr.
+  /// </remarks>
+  public async Task<string> IssueAppTokenAsync(string appId, CancellationToken ct)
+  {
+    if (DistributedDir is null)
+      throw new RpcException(new Status(StatusCode.FailedPrecondition,
+        "this is not the core of a deployment over several machines: there is no sidecar certificate authority"));
+    if (!AppIdPattern.IsMatch(appId))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "app_id must match [a-z][a-z0-9._-]*"));
+
+    using var key = ECDsa.Create();
+    key.ImportFromPem(await File.ReadAllTextAsync(Path.Combine(DistributedDir, "core", "jwt.key"), ct));
+    return NodePackage.Token(key, $"spiffe://public/ns/default/{appId}", DateTimeOffset.UtcNow);
   }
 
   /// <summary>

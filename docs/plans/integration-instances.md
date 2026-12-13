@@ -1,8 +1,10 @@
 # План: Интеграции → экземпляры → устройства
 
-> **Статус (2026-12-13):** этап 1 реализован в ветке `integration/instance-registry`; этапы 2 и 3
-> не начаты. Этапы идут последовательно, каждый на своей ветке; этап 3 можно выполнить сразу после
-> этапа 1, не дожидаясь этапа 2.
+> **Статус (2026-12-13):** этап 1 реализован в ветке `integration/instance-registry` и слит в
+> `master`; этап 2 — в ветке `ui/devices-instance-tree`; этап 3 — в ветке
+> `integration/instance-deployment` (`ta_install` и небольшие правки `ta_vms`). Этапы 2 и 3 сведены
+> в ветке `integration/instances-stage2-3` (от `master`), проверка целиком пройдена — результаты в
+> разделе [«Проверка целиком»](#проверка-целиком).
 > Принятые решения: `integration_instance` и `integration_instance_placement` разделены;
 > размещение не входит в `config`; `bacnet` — один экземпляр на машину как правило `apply`;
 > `camera_setup.server_id` остаётся видеоспецифичным; модель — одна локальная установка.
@@ -341,6 +343,13 @@ integration:
 
 Ветка `ui/devices-instance-tree`, `ta_vms` frontend (+ web-фильтры из этапа 1).
 
+- [x] 2.1. Данные дерева.
+- [x] 2.2. `DevicesAdminPanel.tsx`.
+- [x] 2.3. Выбор, фильтры, DirtyGuard.
+- [x] 2.4. Карточка камеры и потоки.
+- [x] 2.5. Навигация, deep links, i18n.
+- [x] 2.6. Тесты этапа 2.
+
 ### 2.1. Данные дерева
 
 - `useDeviceInstances()`: `listIntegrations()` (группы, `titleKey`, `instanceFields`, `builtin`,
@@ -438,6 +447,29 @@ integration:
 Ветка `integration/instance-deployment`; меняются `ta_install` и небольшие места `ta_vms`
 (документация, dev-скрипт).
 
+- [x] 3.1. Чтение определений и правила допуска.
+- [x] 3.2. Linux: `scripts/instances.sh`, `distributed.sh instances`.
+- [x] 3.3. Windows: `TaVmsHost instances apply`, реестр адаптеров, токены.
+- [x] 3.4. Dev: `scripts/dev-instances.py`, `dev-up.sh --instances`.
+- [x] 3.5a. Тесты рендера, слияния compose и `TaVmsHost`.
+- [x] 3.5b. Живой E2E на поднятом стеке (два экземпляра, heartbeat, stop/delete) — выполнен
+  2026-12-13 на `scripts/dev-up.sh`: два определения `test` на `vms`, до `apply` — «ожидает
+  запуска», после — heartbeat, `version 0.1.0`, `available=true`; устройство под каждым
+  экземпляром видно только в своём экземпляре; `stopped` + `apply` останавливает процесс, через
+  TTL heartbeat экземпляр становится недоступным; удаление отказано при `running` и при
+  устройствах, после остановки и TTL — успешно. Найден и исправлен дефект dev-скрипта: он брал
+  `KEYCLOAK_URL` только из `.env` (пуст в dev), тогда как запущенный `dev_stack.py` включает
+  Keycloak из `.vscode/launch.json`; теперь скрипт пробует анонимный вызов и при 401 берёт
+  настройки из launch-конфигурации web, затем из окружения.
+
+Реализовано так: реестр адаптеров — `ta_install/init_files/instances/adapters.json` (образ, exe,
+протокол, переменная порта); токен для sidecar экземпляра выпускает VmsCfg по новому RPC
+`IssueAppToken`, который deployment просит через локальный web (admin-эндпоинт
+`POST /api/deployment/app-token`) — это заменяет «включить app id в пакет узла». На Windows v1
+перезапускает службу после `apply` (флаг `--no-restart` только пишет файл). Правило `bacnet`
+считает определения `desired_state=running`; фиксированный сервис `vmsbacnet` установки —
+отдельная тема, см. `docs/future_plans/36-fire-panel-discovery-reset-nesting.md`.
+
 ### 3.1. Чтение определений
 
 - Источник — существующий admin API web_srv (`/api/integrations`, `/api/integrations/{id}/instances`)
@@ -526,6 +558,52 @@ integration:
 5. Вкладка «Потоки»: добавить/изменить/удалить поток, превью, профили, последний поток.
 6. GUI parity по `tests/demo/gui/README.md` с обновлённым `build_world.cjs`.
 7. В навигации нет «Камер»; «ONVIF» и «MediaMTX» на месте.
+
+### Результат проверки (2026-12-13, `integration/instances-stage2-3`)
+
+1. ✅ `web_srv.Tests` — 68/68; `VmsCfg.Tests` с `VMS_CFG_TEST_DSN` (`ta_cfg_test`) — 187/187.
+2. ✅ `npm test` — 402/402 (48 файлов); `npm run build` — чисто. Повторено после правки
+   `NodeSettingsCard` ниже.
+3. ✅ Живой прогон `scripts/dev-up.sh` + `scripts/dev-up.sh --instances` (VmsBacnet, dev-стенд
+   `vms`):
+   - «Камеры» → `vms`/`vms-2`, под `vms` — камеры; «BACnet» → `vmsbacnet` (`External`);
+   - камера, созданная под `vms`, получила `device.instance_app_id = vmsonvif` и
+     `camera_setup.server_id = vms`;
+   - `bacnet1` создан в UI → «Waiting for apply» → после `apply` — Running, heartbeat, `0.1.0`;
+   - `ta_install/scripts/instances.sh render` с двумя `bacnet` на одном узле отказал и назвал оба
+     `app_id`; на разных узлах — принял (запуск на второй машине здесь не проверялся);
+   - `panel-1` под `bacnet1`; под `vmsbacnet` не виден;
+   - `stop` → `apply` → Stopped; `bacnet2` без устройств удалён после TTL; `bacnet1` с `panel-1`
+     отклонён (`409 still owns devices`);
+   - `poll_interval_seconds` 10 → 20 применился после `apply`: интервал опроса в логе сменился
+     с ~15 s на ~25 s;
+   - при убитом адаптере экземпляр остался в дереве («Waiting for apply»), устройства видны,
+     `panel-2` создан, пока адаптер не отвечал.
+4. ✅ `/admin/cameras?camera=<id>` редиректит в `/admin/devices` и выбирает камеру в её экземпляре.
+5. ✅ «Потоки»: добавление, изменение (токен профиля), удаление последнего потока (`path` очищен),
+   превью, список ONVIF-профилей камеры.
+6. ✅ GUI parity: `parity_inventory.py compare` — parity покрывает все 44 дескриптора демо;
+   `check_parity.py` — 25/25; `functional_smoke.py` — 7/7.
+7. ✅ В навигации нет «Камер»; «ONVIF configuration» и «Media Routers» на месте.
+
+Дополнительно прогнаны тесты сведённого этапа 3: `scripts/tests/instances-render-test.sh` — 20/20,
+`windows/TaVmsHost.Tests` — 77/77.
+
+Найдено и исправлено при проверке:
+
+- `NodeSettingsCard` показывал карточку охраны по старому `kind === 'camera'`, тогда как объект
+  управления теперь отдаёт `kind: 'device'` и `sourceKind: 'camera'`; карточка не появлялась ни в
+  Admin → Nodes, ни на карте. Теперь решение принимается по `capabilities.armingModes`.
+- `tests/demo/gui/parity_inventory.py`, `check_parity.py` и `functional_smoke.py` ссылались на
+  удалённые `camera_placement`/`cameraId`; заменены на `device_placement`/`camera_geometry` и
+  `deviceId`.
+- `build_world.cjs` проверял группу BACnet по счётчику до загрузки списка интеграций — гонка;
+  теперь ждёт строку.
+
+Не исправлено, записано в [43-external-instance-config.md](../future_plans/43-external-instance-config.md):
+внешний (`registered`) экземпляр читает пустую строку определения вместо env после первой
+регистрации, из-за чего фиксированный `vmsbacnet` на машине с несколькими интерфейсами не
+переживает перезапуск. Для проверки устаревшая строка регистрации была удалена.
 
 ## Риски и ограничения
 
