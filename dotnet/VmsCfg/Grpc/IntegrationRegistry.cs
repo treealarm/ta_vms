@@ -515,7 +515,15 @@ public sealed class IntegrationRegistry(
     return new OperationStatus { Success = true };
   }
 
-  /// <summary>The adapter's configuration, with the manifest defaults applied.</summary>
+  /// <summary>
+  /// A definition's configuration, with the manifest defaults applied.
+  /// </summary>
+  /// <remarks>
+  /// Only a definition has a configuration to serve. A registered row is a fact reported by a
+  /// process that runs outside the registry, and a builtin row is a projected media server node:
+  /// neither carries the administrator's settings, so both answer NOT_FOUND and the adapter keeps
+  /// its environment as its explicit configuration.
+  /// </remarks>
   public async Task<GetIntegrationInstanceConfigResponse> GetInstanceConfigAsync(
     string appId,
     string callerAppId,
@@ -533,6 +541,12 @@ public sealed class IntegrationRegistry(
       .FirstOrDefaultAsync(i => i.AppId == appId, ct)
       ?? throw new RpcException(new Status(
         StatusCode.NotFound, $"integration instance '{appId}' is not defined"));
+
+    if (!string.Equals(row.ManagedBy, DbIntegrationInstance.ManagedDefined, StringComparison.Ordinal))
+    {
+      throw new RpcException(new Status(
+        StatusCode.NotFound, $"integration instance '{appId}' has no definition"));
+    }
 
     var manifest = await ReadManifestAsync(row.IntegrationId, ct);
     return new GetIntegrationInstanceConfigResponse
