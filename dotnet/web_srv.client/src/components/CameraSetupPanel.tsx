@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { Box, Divider, FormControlLabel, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../store'
@@ -15,6 +15,7 @@ import CameraSlaveBindingSection from './CameraSlaveBindingSection'
 import DeviceIoSection from './DeviceIoSection'
 import PasswordField from './PasswordField'
 import CameraStream from './CameraStream'
+import CameraStreamsSection from './cameras/CameraStreamsSection'
 import DetailToolbar from './settings/DetailToolbar'
 import FieldHint from './settings/FieldHint'
 import { useConfirm } from './settings/confirmContext'
@@ -43,6 +44,14 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
   const existing = camerasMap[initialCameraId]
   const isNew = initialCameraId === ''
 
+  // The registry can open a camera whose live state has not loaded yet (a deep link, or a row
+  // created on this page); the panel reads that state for its streams and previews.
+  useEffect(() => {
+    if (!isNew && !existing) {
+      void dispatch(fetchCameraState(initialCameraId)).unwrap().catch(() => undefined)
+    }
+  }, [dispatch, initialCameraId, isNew, existing])
+
   const [cameraId] = useState(() => isNew ? crypto.randomUUID() : initialCameraId)
   const [name, setName] = useState(existing?.name ?? '')
   const [serverId, setServerId] = useState(initialServerId)
@@ -67,7 +76,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
   const [roiDelayHours, setRoiDelayHours] = useState(String(existing?.roiDelayHours ?? 0))
   const [roiMinCoverage, setRoiMinCoverage] = useState(pctOf(existing?.roiMinCoverage, 0))
   const [roiMaxCoverage, setRoiMaxCoverage] = useState(pctOf(existing?.roiMaxCoverage, 1))
-  type Tab = 'main' | 'advanced' | 'devices' | 'detections' | 'tracking' | 'calibration' | 'binding'
+  type Tab = 'main' | 'advanced' | 'devices' | 'detections' | 'tracking' | 'calibration' | 'binding' | 'streams'
   const [tab, setTab] = useState<Tab>('main')
   // The settings column always fills whatever the camera list and the preview leave; what varies
   // is how each tab uses that space. The survey takes all of it — it lays two live pictures side
@@ -174,7 +183,8 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
 
   const applyInternal = async (): Promise<boolean> => {
     if (isNew) {
-      if (!name.trim()) return true  // nothing worth saving — allow discard
+      // A camera without a node has nowhere to run; the tree's create path always supplies one.
+      if (!name.trim() || !serverId) return true
       return run(async () => {
         const payload = buildPayload()
         await dispatch(addCamera(payload)).unwrap()
@@ -255,15 +265,16 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
 
   // applyIfDirty for the parent (selection/tab switch) + beforeunload warning.
   // For a new form "dirty" means "complete enough to save" — navigation then
-  // auto-creates it instead of silently discarding the entered data.
-  useDirtyGuard(ref, isNew ? Boolean(name.trim()) : dirty, applyInternal)
+  // auto-creates it instead of silently discarding the entered data. A camera needs
+  // both a name and a node: without the node there is nowhere to put it.
+  useDirtyGuard(ref, isNew ? Boolean(name.trim() && serverId) : dirty, applyInternal)
 
   return (
     <Box component="form" onSubmit={(e) => void handleApply(e)} sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       <DetailToolbar
         title={isNew ? t('cameras.newCamera') : (existing?.name || initialCameraId)}
         subtitle={isNew ? undefined : initialCameraId}
-        dirty={isNew ? true : dirty}
+        dirty={isNew ? Boolean(name.trim() && serverId) : dirty}
         applyLabel={isNew ? t('cameras.addCamera') : undefined}
         onCancel={isNew ? undefined : handleCancel}
         onDelete={isNew ? undefined : () => void handleRemove()}
@@ -299,6 +310,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
               {!isNew && hasTelemetry && <Tab value="calibration" label={t('cameras.calibration')} />}
               {!isNew && hasTelemetry && <Tab value="binding" label={t('cameras.tabMaster')} />}
               <Tab value="advanced" label={t('cameras.tabAdvanced')} />
+              {!isNew && <Tab value="streams" label={t('cameras.tabStreams')} />}
             </Tabs>
 
             {shownTab === 'main' && (
@@ -322,7 +334,18 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
               size="small"
             />
 
-            <TextField select label={t('cameras.server')} value={serverId} onChange={(e) => setServerId(e.target.value)} size="small">
+            <TextField
+              select
+              label={t('cameras.server')}
+              value={serverId}
+              onChange={(e) => setServerId(e.target.value)}
+              size="small"
+              required
+              error={isNew && Boolean(name.trim()) && !serverId}
+              helperText={isNew && Boolean(name.trim()) && !serverId
+                ? t('cameras.serverRequired')
+                : undefined}
+            >
               {servers.map((s) => (
                 <MenuItem key={s.serverId} value={s.serverId}>{s.serverId}</MenuItem>
               ))}
@@ -527,6 +550,14 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
                 </FieldHint>
               )}
             </Box>
+            )}
+
+            {shownTab === 'streams' && !isNew && existing && (
+              <CameraStreamsSection
+                cameraId={initialCameraId}
+                camera={existing}
+                onSaved={onSaved}
+              />
             )}
           </Stack>
 

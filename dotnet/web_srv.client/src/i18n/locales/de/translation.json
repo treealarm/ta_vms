@@ -73,7 +73,6 @@
   "nav": {
     "monitors": "Monitore",
     "videoWalls": "Videowände",
-    "cameras": "Kameras",
     "events": "Ereignisse",
     "storages": "Speicher",
     "recordingProfiles": "Aufnahmeprofile",
@@ -183,7 +182,9 @@
     "calibration": "Kalibrierung",
     "tabMaster": "Master",
     "storeTracks": "Tracks aufzeichnen",
-    "storeTracksHelper": "Festhalten, wo diese Kamera Personen, Fahrzeuge und Tiere gesehen hat, und im Kartenverlauf anzeigen. Standardmäßig an; ohne Bodenkalibrierung zeichnet die Kamera nichts auf."
+    "storeTracksHelper": "Festhalten, wo diese Kamera Personen, Fahrzeuge und Tiere gesehen hat, und im Kartenverlauf anzeigen. Standardmäßig an; ohne Bodenkalibrierung zeichnet die Kamera nichts auf.",
+    "tabStreams": "Streams",
+    "serverRequired": "Wählen Sie einen Medienserver für die Kamera."
   },
   "objectSettings": {
     "armingElsewhere": "Die Scharfschaltung ist eine Einstellung des Objekts, nicht der Kamera: Bearbeiten Sie sie unter Admin → Knoten oder auf der Karte.",
@@ -606,7 +607,13 @@
     "livePreview": "Live-Vorschau",
     "browsePath": "Aufnahmeknoten nach einem Clip oder Ordner durchsuchen",
     "browseTitle": "Clip oder Ordner zum Abspielen auswählen",
-    "notRecordableHint": "Nicht für die Aufnahme verfügbar; das Profil bleibt erhalten"
+    "notRecordableHint": "Nicht für die Aufnahme verfügbar; das Profil bleibt erhalten",
+    "none": "Noch keine Streams.",
+    "discardTitle": "Änderungen verwerfen?",
+    "discardBody": "Der Stream hat nicht gespeicherte Änderungen.",
+    "deleteConfirmTitle": "Stream „{{name}}“ löschen?",
+    "deleteConfirmBody": "Der Stream wird beim Speichern von der Kamera entfernt.",
+    "saveFailed": "Der Stream konnte nicht gespeichert werden."
   },
   "streamOverride": {
     "override": "Überschreiben",
@@ -2096,7 +2103,42 @@
       "required": "Wählen Sie eine Instanz",
       "stale": "antwortet nicht",
       "staleWarning": "Diese Instanz wurde seit {{at}} nicht gesehen. Das Gerät wird ihr trotzdem zugewiesen.",
-      "confirmStale": "Nicht verfügbare Instanz zuweisen"
+      "confirmStale": "Nicht verfügbare Instanz zuweisen",
+      "status": {
+        "online": "Online",
+        "offline": "Offline",
+        "running": "Läuft",
+        "pending": "Wartet auf apply",
+        "stopped": "Gestoppt",
+        "external": "Extern"
+      },
+      "managedBy": {
+        "registered": "Registriert",
+        "defined": "Definiert",
+        "builtin": "Integriert"
+      },
+      "create": {
+        "title": "Neue Instanz von {{integration}}",
+        "submit": "Instanz anlegen"
+      },
+      "appId": "App-ID",
+      "appIdHint": "Global eindeutige Dapr-App-ID; sie ändert sich nie.",
+      "displayName": "Anzeigename",
+      "displayNameHint": "Wird im Baum angezeigt; die App-ID bleibt die Kennung.",
+      "placement": "Platzierungsknoten",
+      "placementHint": "Die Deployment-Maschine, die diese Instanz anwendet.",
+      "noPlacement": "Nicht platziert",
+      "noNodes": "Es ist kein Deployment-Knoten registriert.",
+      "config": "Konfiguration",
+      "noFields": "Diese Instanz hat keine Konfiguration.",
+      "delete": "Instanz löschen",
+      "deleteTitle": "Instanz „{{name}}“ löschen?",
+      "deleteBody": "Die Definition und ihre Platzierung werden entfernt. Nur eine Instanz ohne Geräte kann gelöscht werden.",
+      "start": "Starten",
+      "stop": "Stoppen",
+      "applyHint": "Führen Sie `instances apply` auf {{node}} aus, um diese Definition anzuwenden.",
+      "stopBeforeDelete": "Stoppen Sie die Instanz vor dem Löschen.",
+      "missing": "Diese Instanz existiert nicht mehr."
     },
     "restore": {
       "title": "Gelöschtes Gerät wiederherstellen",
@@ -2124,7 +2166,19 @@
       "repeatExpired": "Das Ergebnis des vorherigen Versuchs ist unbekannt und das Deduplizierungsfenster des Adapters ist abgelaufen. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
       "result": "Ergebnis"
     },
-    "search": "Nach Namen suchen"
+    "search": "Nach Namen suchen",
+    "tree": {
+      "all": "Alle Geräte",
+      "unassigned": "Nicht zugewiesen",
+      "other": "Andere Geräte",
+      "noInstances": "Keine Instanzen",
+      "instanceCount": "Instanzen: {{count}}",
+      "addInstance": "Instanz hinzufügen",
+      "addNode": "Knoten im Deployment hinzufügen",
+      "addDevice": "Gerät hinzufügen",
+      "groupHint": "Wählen Sie eine Instanz oder fügen Sie mit + eine hinzu.",
+      "noCameraServer": "Diese Instanz hat keinen Videoknoten; eine Kamera kann darunter nicht angelegt werden."
+    }
   },
   "deviceKind": {
     "camera": "Kamera",
@@ -2141,5 +2195,9 @@
     "ping": "Ping",
     "setThreshold": "Schwelle setzen",
     "setValue": "Wert setzen"
+  },
+  "integration": {
+    "onvif": "Kameras",
+    "bacnet": "BACnet"
   }
 }

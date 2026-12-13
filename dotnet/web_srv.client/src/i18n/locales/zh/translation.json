@@ -73,7 +73,6 @@
   "nav": {
     "monitors": "监视器",
     "videoWalls": "电视墙",
-    "cameras": "摄像机",
     "events": "事件",
     "storages": "存储",
     "recordingProfiles": "录像配置",
@@ -183,7 +182,9 @@
     "calibration": "标定",
     "tabMaster": "主",
     "storeTracks": "记录轨迹",
-    "storeTracksHelper": "保存该摄像头看到人员、车辆和动物的位置，并在地图历史中显示。默认开启；未做地面标定的摄像头不会记录任何内容。"
+    "storeTracksHelper": "保存该摄像头看到人员、车辆和动物的位置，并在地图历史中显示。默认开启；未做地面标定的摄像头不会记录任何内容。",
+    "tabStreams": "视频流",
+    "serverRequired": "请为摄像机选择媒体服务器。"
   },
   "objectSettings": {
     "armingElsewhere": "布防是对象的设置，而非摄像机的设置：请在 管理 → 节点 或地图上编辑。",
@@ -601,7 +602,13 @@
     "livePreview": "实时预览",
     "browsePath": "在录像节点上浏览片段或文件夹",
     "browseTitle": "选择要播放的片段或文件夹",
-    "notRecordableHint": "不可用于录像，录像配置会保留"
+    "notRecordableHint": "不可用于录像，录像配置会保留",
+    "none": "还没有视频流。",
+    "discardTitle": "放弃更改？",
+    "discardBody": "该视频流有未保存的更改。",
+    "deleteConfirmTitle": "删除视频流“{{name}}”？",
+    "deleteConfirmBody": "保存后该视频流将从摄像机中移除。",
+    "saveFailed": "无法保存视频流。"
   },
   "streamOverride": {
     "override": "覆盖",
@@ -2089,7 +2096,42 @@
       "required": "请选择实例",
       "stale": "无响应",
       "staleWarning": "自 {{at}} 起未收到此实例的消息。设备仍将分配给它。",
-      "confirmStale": "分配不可用的实例"
+      "confirmStale": "分配不可用的实例",
+      "status": {
+        "online": "在线",
+        "offline": "离线",
+        "running": "运行中",
+        "pending": "等待 apply",
+        "stopped": "已停止",
+        "external": "外部"
+      },
+      "managedBy": {
+        "registered": "已注册",
+        "defined": "已定义",
+        "builtin": "内置"
+      },
+      "create": {
+        "title": "{{integration}} 的新实例",
+        "submit": "创建实例"
+      },
+      "appId": "应用 ID",
+      "appIdHint": "全局唯一的 Dapr 应用 ID；它永不改变。",
+      "displayName": "显示名称",
+      "displayNameHint": "显示在树中；应用 ID 仍是标识符。",
+      "placement": "部署节点",
+      "placementHint": "应用此实例的 deployment 机器。",
+      "noPlacement": "未部署",
+      "noNodes": "没有已注册的 deployment 节点。",
+      "config": "配置",
+      "noFields": "此实例没有配置。",
+      "delete": "删除实例",
+      "deleteTitle": "删除实例“{{name}}”？",
+      "deleteBody": "定义及其部署将被删除。只能删除没有设备的实例。",
+      "start": "启动",
+      "stop": "停止",
+      "applyHint": "在 {{node}} 上运行 `instances apply` 以应用此定义。",
+      "stopBeforeDelete": "删除前请先停止实例。",
+      "missing": "该实例已不存在。"
     },
     "restore": {
       "title": "恢复已删除的设备",
@@ -2117,7 +2159,19 @@
       "repeatExpired": "上一次尝试的结果未知，适配器的去重窗口已过期。再次执行将是一条新命令，可能会重复该操作。",
       "result": "结果"
     },
-    "search": "按名称搜索"
+    "search": "按名称搜索",
+    "tree": {
+      "all": "所有设备",
+      "unassigned": "未分配",
+      "other": "其他设备",
+      "noInstances": "没有实例",
+      "instanceCount": "实例数：{{count}}",
+      "addInstance": "添加实例",
+      "addNode": "在 Deployment 中添加节点",
+      "addDevice": "添加设备",
+      "groupHint": "选择一个实例，或用 + 添加一个。",
+      "noCameraServer": "该实例没有视频节点，无法在其下创建摄像机。"
+    }
   },
   "deviceKind": {
     "camera": "摄像机",
@@ -2134,5 +2188,9 @@
     "ping": "Ping",
     "setThreshold": "设置阈值",
     "setValue": "设置值"
+  },
+  "integration": {
+    "onvif": "摄像机",
+    "bacnet": "BACnet"
   }
 }

@@ -31,7 +31,9 @@ python3 ../../onvifsim/onvifsim_lab.py up --world maryland
 
 The demo is the baseline: its seeder writes the world through the ordinary services, so the GUI has
 to be able to write everything the seeder can. One instance of each primitive is enough — the run
-does not reproduce four racks and 192 ports.
+does not reproduce four racks and 192 ports. Cameras are created in the device tree (Admin →
+Devices → Cameras → the `vms` instance → + → Camera), their streams are added on the camera card's
+**Streams** tab, and the same page deletes them.
 
 ```sh
 cd /mnt/wdblue/tests/ta_vms
@@ -106,6 +108,8 @@ arrive.
 | Diagram type, background, regions, styles | Types / DiagramTypeRegionEditor | build + DB |
 | Region bound to a part by token | DiagramTypeRegionEditor | DB: binding resolves to the part |
 | Diagram: own canvas, parent, region, type | "+" in Nodes / DiagramElementEditor | build + DB + API |
+| Camera created under its instance | Admin → Devices → Cameras → vms → + → Camera | build + DB (`device.instance_app_id`) |
+| Camera streams, profiles and preview | camera card → Streams → Add stream | build + API |
 | Device diagram attached by model | camera row → Device diagram | build + DB + API |
 | Device diagram shown on a shared canvas | camera row → Device diagram, click on the paper | build + DB + API |
 | A copy edited as the diagram | representation row → its paper: tools, hint | build + API |

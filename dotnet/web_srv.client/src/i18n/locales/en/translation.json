@@ -73,7 +73,6 @@
   "nav": {
     "monitors": "Monitors",
     "videoWalls": "Video walls",
-    "cameras": "Cameras",
     "events": "Events",
     "storages": "Storages",
     "recordingProfiles": "Recording profiles",
@@ -183,7 +182,9 @@
     "calibration": "Calibration",
     "tabMaster": "Master",
     "storeTracks": "Record tracks",
-    "storeTracksHelper": "Keep where this camera saw people, vehicles and animals, and show it in the map's history. On by default; a camera without a ground calibration records nothing."
+    "storeTracksHelper": "Keep where this camera saw people, vehicles and animals, and show it in the map's history. On by default; a camera without a ground calibration records nothing.",
+    "tabStreams": "Streams",
+    "serverRequired": "Choose a media server for this camera."
   },
   "objectSettings": {
     "armingElsewhere": "Arming is the object's setting, not the camera's: edit it in Admin → Nodes or on the map.",
@@ -606,7 +607,13 @@
     "livePreview": "Live preview",
     "browsePath": "Browse the recording node for a clip or folder",
     "browseTitle": "Pick a clip or folder to play",
-    "notRecordableHint": "Not available for recording; the profile is kept"
+    "notRecordableHint": "Not available for recording; the profile is kept",
+    "none": "No streams yet.",
+    "discardTitle": "Discard changes?",
+    "discardBody": "The stream has changes that were not saved.",
+    "deleteConfirmTitle": "Delete stream «{{name}}»?",
+    "deleteConfirmBody": "The stream is removed from the camera on save.",
+    "saveFailed": "The stream could not be saved."
   },
   "streamOverride": {
     "override": "override",
@@ -2096,7 +2103,42 @@
       "required": "Choose an instance",
       "stale": "not answering",
       "staleWarning": "This instance has not been seen since {{at}}. The device will be assigned to it anyway.",
-      "confirmStale": "Assign the unavailable instance"
+      "confirmStale": "Assign the unavailable instance",
+      "status": {
+        "online": "Online",
+        "offline": "Offline",
+        "running": "Running",
+        "pending": "Waiting for apply",
+        "stopped": "Stopped",
+        "external": "External"
+      },
+      "managedBy": {
+        "registered": "Registered",
+        "defined": "Defined",
+        "builtin": "Built-in"
+      },
+      "create": {
+        "title": "New instance of {{integration}}",
+        "submit": "Create instance"
+      },
+      "appId": "App id",
+      "appIdHint": "Globally unique Dapr app id; it never changes.",
+      "displayName": "Display name",
+      "displayNameHint": "Shown in the tree; the app id stays the identifier.",
+      "placement": "Placement node",
+      "placementHint": "The deployment machine that applies this instance.",
+      "noPlacement": "Not placed",
+      "noNodes": "No deployment node is registered.",
+      "config": "Configuration",
+      "noFields": "This instance takes no configuration.",
+      "delete": "Delete instance",
+      "deleteTitle": "Delete instance «{{name}}»?",
+      "deleteBody": "The definition and its placement go. Only an instance with no devices can be deleted.",
+      "start": "Start",
+      "stop": "Stop",
+      "applyHint": "Run `instances apply` on {{node}} to apply this definition.",
+      "stopBeforeDelete": "Stop the instance before deleting it.",
+      "missing": "This instance no longer exists."
     },
     "restore": {
       "title": "Restore a deleted device",
@@ -2124,7 +2166,19 @@
       "repeatExpired": "The previous attempt's result is unknown and the adapter's deduplication window has expired. Running it again is a new command and may perform the action twice.",
       "result": "Result"
     },
-    "search": "Search by name"
+    "search": "Search by name",
+    "tree": {
+      "all": "All devices",
+      "unassigned": "Unassigned",
+      "other": "Other devices",
+      "noInstances": "No instances",
+      "instanceCount": "Instances: {{count}}",
+      "addInstance": "Add instance",
+      "addNode": "Add node in Deployment",
+      "addDevice": "Add device",
+      "groupHint": "Select an instance, or add one with +.",
+      "noCameraServer": "This instance has no video node, so a camera cannot be created under it."
+    }
   },
   "deviceKind": {
     "camera": "Camera",
@@ -2141,5 +2195,9 @@
     "ping": "Ping",
     "setThreshold": "Set threshold",
     "setValue": "Set value"
+  },
+  "integration": {
+    "onvif": "Cameras",
+    "bacnet": "BACnet"
   }
 }

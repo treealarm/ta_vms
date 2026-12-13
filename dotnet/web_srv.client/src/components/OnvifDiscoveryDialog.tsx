@@ -24,6 +24,8 @@ type Props = {
   open: boolean
   onClose: () => void
   onAdded: () => Promise<void>
+  /** The node to scan; the device tree passes the node of the selected camera instance. */
+  defaultServerId?: string
 }
 
 type OnvifProfile = { token: string; name: string; width: number; height: number; encoding: string }
@@ -39,7 +41,7 @@ type DraftState = {
   streamsError: string | null
 }
 
-export default function OnvifDiscoveryDialog({ open, onClose, onAdded }: Props) {
+export default function OnvifDiscoveryDialog({ open, onClose, onAdded, defaultServerId }: Props) {
   const dispatch = useAppDispatch()
   const { t } = useTranslation()
   const servers = useAppSelector((state) => state.live.servers)
@@ -68,8 +70,8 @@ export default function OnvifDiscoveryDialog({ open, onClose, onAdded }: Props) 
   // without wiping an in-progress scan every time the servers list re-fetches.
   useEffect(() => {
     if (!open) return
-    setServerId((prev) => prev || servers[0]?.serverId || '')
-  }, [open, servers])
+    setServerId((prev) => defaultServerId || prev || servers[0]?.serverId || '')
+  }, [open, servers, defaultServerId])
 
   const existingAddrs = new Set(
     Object.values(camerasMap)

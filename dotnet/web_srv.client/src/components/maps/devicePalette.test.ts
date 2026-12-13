@@ -16,6 +16,7 @@ const device = (id: string, name: string, containerId: string): DeviceDto => ({
   generation: 'g',
   configRevision: 1,
   containerId,
+  instanceAppId: '',
 })
 
 const placement = (

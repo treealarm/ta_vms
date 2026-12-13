@@ -322,6 +322,7 @@ public class CameraManager : ICameraManager
     ServerId = server.ServerId,
     Status   = server.Status,
     FsId     = server.FsId,
+    OnvifId  = server.OnvifId,
   };
 
   private static CameraSetup ToSetupProto(CameraSetupDto dto)

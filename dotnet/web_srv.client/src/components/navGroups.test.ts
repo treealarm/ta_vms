@@ -60,7 +60,7 @@ describe('navigation groups', () => {
   it('gives every admin tab a group and lists it once', () => {
     const slugs = slugsOf(ADMIN_NAV_GROUPS)
     expect(slugs).toEqual([
-      'devices', 'cameras', 'onvif-settings', 'mediamtx',
+      'devices', 'onvif-settings', 'mediamtx',
       'maps', 'nodes',
       'monitors',
       'storages', 'recording', 'schedules', 'edge-archive',
@@ -210,7 +210,6 @@ describe('selection helpers', () => {
   it('opens only the branches on the way to the selection', () => {
     const groups = operatorGroups()
 
-    expect(ancestorsOf(ADMIN_NAV_GROUPS, slugKey('cameras'))).toEqual(new Set(['devices']))
     expect(ancestorsOf(groups, monitorKey('w1'))).toEqual(new Set(['video']))
     expect(ancestorsOf(groups, monitorKey('b1'))).toEqual(new Set(['video', 'investigations']))
     expect(ancestorsOf(groups, 'investigations')).toEqual(new Set(['video', 'investigations']))

@@ -73,7 +73,6 @@
   "nav": {
     "monitors": "Monitores",
     "videoWalls": "Muros de video",
-    "cameras": "Cámaras",
     "events": "Eventos",
     "storages": "Almacenes",
     "recordingProfiles": "Perfiles de grabación",
@@ -183,7 +182,9 @@
     "calibration": "Calibración",
     "tabMaster": "Maestra",
     "storeTracks": "Registrar recorridos",
-    "storeTracksHelper": "Guardar dónde esta cámara vio personas, vehículos y animales y mostrarlo en el historial del mapa. Activado por defecto; una cámara sin calibración del suelo no registra nada."
+    "storeTracksHelper": "Guardar dónde esta cámara vio personas, vehículos y animales y mostrarlo en el historial del mapa. Activado por defecto; una cámara sin calibración del suelo no registra nada.",
+    "tabStreams": "Flujos",
+    "serverRequired": "Elija un servidor de medios para la cámara."
   },
   "objectSettings": {
     "armingElsewhere": "La guardia es un ajuste del objeto, no de la cámara: se edita en Admin → Nodos o en el mapa.",
@@ -606,7 +607,13 @@
     "livePreview": "Vista en vivo",
     "browsePath": "Explorar el nodo de grabación en busca de un clip o carpeta",
     "browseTitle": "Elegir un clip o carpeta para reproducir",
-    "notRecordableHint": "No disponible para grabación; el perfil se conserva"
+    "notRecordableHint": "No disponible para grabación; el perfil se conserva",
+    "none": "Aún no hay flujos.",
+    "discardTitle": "¿Descartar los cambios?",
+    "discardBody": "El flujo tiene cambios sin guardar.",
+    "deleteConfirmTitle": "¿Eliminar el flujo «{{name}}»?",
+    "deleteConfirmBody": "El flujo se quitará de la cámara al guardar.",
+    "saveFailed": "No se pudo guardar el flujo."
   },
   "streamOverride": {
     "override": "anulación",
@@ -2096,7 +2103,42 @@
       "required": "Elija una instancia",
       "stale": "no responde",
       "staleWarning": "No se ha visto esta instancia desde {{at}}. El dispositivo se le asignará igualmente.",
-      "confirmStale": "Asignar la instancia no disponible"
+      "confirmStale": "Asignar la instancia no disponible",
+      "status": {
+        "online": "En línea",
+        "offline": "Sin conexión",
+        "running": "En ejecución",
+        "pending": "Esperando apply",
+        "stopped": "Detenida",
+        "external": "Externa"
+      },
+      "managedBy": {
+        "registered": "Registrada",
+        "defined": "Definida",
+        "builtin": "Integrada"
+      },
+      "create": {
+        "title": "Nueva instancia de {{integration}}",
+        "submit": "Crear instancia"
+      },
+      "appId": "ID de aplicación",
+      "appIdHint": "ID de aplicación de Dapr único global; nunca cambia.",
+      "displayName": "Nombre visible",
+      "displayNameHint": "Se muestra en el árbol; el ID de aplicación sigue siendo el identificador.",
+      "placement": "Nodo de ubicación",
+      "placementHint": "La máquina de deployment que aplica esta instancia.",
+      "noPlacement": "Sin ubicación",
+      "noNodes": "No hay ningún nodo de deployment registrado.",
+      "config": "Configuración",
+      "noFields": "Esta instancia no tiene configuración.",
+      "delete": "Eliminar instancia",
+      "deleteTitle": "¿Eliminar la instancia «{{name}}»?",
+      "deleteBody": "Se eliminan la definición y su ubicación. Solo se puede eliminar una instancia sin dispositivos.",
+      "start": "Iniciar",
+      "stop": "Detener",
+      "applyHint": "Ejecute `instances apply` en {{node}} para aplicar esta definición.",
+      "stopBeforeDelete": "Detenga la instancia antes de eliminarla.",
+      "missing": "Esta instancia ya no existe."
     },
     "restore": {
       "title": "Restaurar un dispositivo eliminado",
@@ -2124,7 +2166,19 @@
       "repeatExpired": "Se desconoce el resultado del intento anterior y la ventana de deduplicación del adaptador ha expirado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
       "result": "Resultado"
     },
-    "search": "Buscar por nombre"
+    "search": "Buscar por nombre",
+    "tree": {
+      "all": "Todos los dispositivos",
+      "unassigned": "Sin asignar",
+      "other": "Otros dispositivos",
+      "noInstances": "Sin instancias",
+      "instanceCount": "Instancias: {{count}}",
+      "addInstance": "Añadir instancia",
+      "addNode": "Añadir nodo en Deployment",
+      "addDevice": "Añadir dispositivo",
+      "groupHint": "Seleccione una instancia o añada una con +.",
+      "noCameraServer": "Esta instancia no tiene nodo de vídeo; no se puede crear una cámara debajo."
+    }
   },
   "deviceKind": {
     "camera": "Cámara",
@@ -2141,5 +2195,9 @@
     "ping": "Ping",
     "setThreshold": "Fijar umbral",
     "setValue": "Fijar valor"
+  },
+  "integration": {
+    "onvif": "Cámaras",
+    "bacnet": "BACnet"
   }
 }
