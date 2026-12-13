@@ -1,7 +1,9 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dapr.Client;
 using Grpc.Core;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
@@ -9,6 +11,7 @@ using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
 using Vms.Cfg;
 using web_srv;
+using web_srv.Authentication;
 using web_srv.Controllers;
 using web_srv.Types.Dto;
 
@@ -149,6 +152,25 @@ public class DeviceApiTests
     }, default);
 
     Assert.IsType<BadRequestObjectResult>(result);
+  }
+
+  [Fact]
+  public void TheInstanceCrudIsAdministratorsOnly()
+  {
+    var controller = typeof(IntegrationsController);
+
+    Assert.Equal(
+      AuthPolicies.AdminOnly,
+      controller.GetCustomAttribute<AuthorizeAttribute>()?.Policy);
+    Assert.Null(controller.GetCustomAttribute<AllowAnonymousAttribute>());
+
+    var actions = controller
+      .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+      .Where(method => method.Name.Contains("Instance", StringComparison.Ordinal));
+
+    Assert.NotEmpty(actions);
+    Assert.All(actions, action => Assert.Null(
+      action.GetCustomAttribute<AllowAnonymousAttribute>()));
   }
 
   [Fact]
