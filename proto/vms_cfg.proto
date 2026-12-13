@@ -21,6 +21,11 @@ service CfgService {
   // FAILED_PRECONDITION when this is not the core of a deployment over several machines.
   rpc EnrollNode(EnrollNodeRequest) returns (EnrollNodeResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (OperationStatus);
+  // A Sentry token for an app id the deployment is about to run. Deployment tools (instances.sh,
+  // TaVmsHost instances apply) ask for the sidecar of an instance definition, which no node package
+  // was made for. The core signs it with the key a node's tokens are signed with; this service
+  // answers FAILED_PRECONDITION on a machine that is not the core.
+  rpc IssueAppToken(IssueAppTokenRequest) returns (IssueAppTokenResponse);
   rpc ListRecordingProfiles(ListRecordingProfilesRequest) returns (ListRecordingProfilesResponse);
   rpc UpsertRecordingProfile(RecordingProfile) returns (OperationStatus);
   rpc RemoveRecordingProfile(RecordingProfileRequest) returns (OperationStatus);
@@ -529,6 +534,16 @@ message EnrollNodeResponse {
 
 message RemoveNodeRequest {
   string server_id = 1;
+}
+
+message IssueAppTokenRequest {
+  // The Dapr app id of the sidecar about to run: [a-z][a-z0-9._-]*.
+  string app_id = 1;
+}
+
+message IssueAppTokenResponse {
+  // The JWT Sentry signs this app id's certificate against, the format of a node package's token.
+  string token = 1;
 }
 
 message OperationStatus {

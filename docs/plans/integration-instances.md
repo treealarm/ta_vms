@@ -1,9 +1,9 @@
 # План: Интеграции → экземпляры → устройства
 
 > **Статус (2026-12-13):** этап 1 реализован в ветке `integration/instance-registry` и слит в
-> `master`; этап 2 реализован в ветке `ui/devices-instance-tree`; этап 3 не начат. Этапы идут
-> последовательно, каждый на своей ветке; этап 3 можно выполнить сразу после этапа 1, не дожидаясь
-> этапа 2.
+> `master`; этап 2 — в ветке `ui/devices-instance-tree`; этап 3 — в ветке
+> `integration/instance-deployment` (`ta_install` и небольшие правки `ta_vms`). Этапы 2 и 3 сведены
+> в ветке `integration/instances-stage2-3` (от `master`), где прогоняется проверка целиком.
 > Принятые решения: `integration_instance` и `integration_instance_placement` разделены;
 > размещение не входит в `config`; `bacnet` — один экземпляр на машину как правило `apply`;
 > `camera_setup.server_id` остаётся видеоспецифичным; модель — одна локальная установка.
@@ -445,6 +445,29 @@ integration:
 
 Ветка `integration/instance-deployment`; меняются `ta_install` и небольшие места `ta_vms`
 (документация, dev-скрипт).
+
+- [x] 3.1. Чтение определений и правила допуска.
+- [x] 3.2. Linux: `scripts/instances.sh`, `distributed.sh instances`.
+- [x] 3.3. Windows: `TaVmsHost instances apply`, реестр адаптеров, токены.
+- [x] 3.4. Dev: `scripts/dev-instances.py`, `dev-up.sh --instances`.
+- [x] 3.5a. Тесты рендера, слияния compose и `TaVmsHost`.
+- [x] 3.5b. Живой E2E на поднятом стеке (два экземпляра, heartbeat, stop/delete) — выполнен
+  2026-12-13 на `scripts/dev-up.sh`: два определения `test` на `vms`, до `apply` — «ожидает
+  запуска», после — heartbeat, `version 0.1.0`, `available=true`; устройство под каждым
+  экземпляром видно только в своём экземпляре; `stopped` + `apply` останавливает процесс, через
+  TTL heartbeat экземпляр становится недоступным; удаление отказано при `running` и при
+  устройствах, после остановки и TTL — успешно. Найден и исправлен дефект dev-скрипта: он брал
+  `KEYCLOAK_URL` только из `.env` (пуст в dev), тогда как запущенный `dev_stack.py` включает
+  Keycloak из `.vscode/launch.json`; теперь скрипт пробует анонимный вызов и при 401 берёт
+  настройки из launch-конфигурации web, затем из окружения.
+
+Реализовано так: реестр адаптеров — `ta_install/init_files/instances/adapters.json` (образ, exe,
+протокол, переменная порта); токен для sidecar экземпляра выпускает VmsCfg по новому RPC
+`IssueAppToken`, который deployment просит через локальный web (admin-эндпоинт
+`POST /api/deployment/app-token`) — это заменяет «включить app id в пакет узла». На Windows v1
+перезапускает службу после `apply` (флаг `--no-restart` только пишет файл). Правило `bacnet`
+считает определения `desired_state=running`; фиксированный сервис `vmsbacnet` установки —
+отдельная тема, см. `docs/future_plans/36-fire-panel-discovery-reset-nesting.md`.
 
 ### 3.1. Чтение определений
 

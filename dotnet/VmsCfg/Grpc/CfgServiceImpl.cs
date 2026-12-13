@@ -323,6 +323,13 @@ namespace VmsCfg
       return new OperationStatus { Success = true };
     }
 
+    public override async Task<IssueAppTokenResponse> IssueAppToken(
+      IssueAppTokenRequest request, ServerCallContext context)
+    {
+      var token = await nodes.IssueAppTokenAsync(request.AppId, context.CancellationToken);
+      return new IssueAppTokenResponse { Token = token };
+    }
+
     private static DeploymentNode ToProto(DbMediaServerNode n) => new()
     {
       ServerId = n.ServerId, Name = n.Name, Address = n.Address, MediaMtx = n.MediaMtx, Configured = n.Configured,

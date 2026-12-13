@@ -145,6 +145,42 @@ separate machines.
 app-id. A reader must be able to tell the scaling class from the name alone, without reading
 `Program.cs` to discover a background job hiding inside.
 
+## Integration instances on a machine
+
+An administrator defines an integration instance in **Administration → Integrations**: identity
+(`app_id`), display name, configuration and `desired_state`, plus a **placement** naming one
+deployment node (`vms` for a standalone installation or a core, `vms-<name>` for a node). The web
+writes the definition to VmsCfg and nothing else happens: `web_srv` is replicable and unprivileged,
+and it never starts a process. Deployment applies the definitions on the machine they name.
+
+- **Linux**: `../ta_install/scripts/instances.sh apply`, or `scripts/distributed.sh instances apply`
+  on a core or node. It reads `managed_by = defined` definitions placed on this node from the local
+  web (an administrator's token, `TAVMS_INSTANCES_USER`/`TAVMS_INSTANCES_PASSWORD` or asked for),
+  renders `data/instances/docker-compose.instances.yml`, and runs it merged with the installation's
+  own compose file in the same project, with `--remove-orphans` so a stopped or re-placed definition
+  goes away. One adapter service and one daprd per running instance.
+- **Windows**: `TaVmsHost instances apply`. It writes `data/instances/services.instances.json`
+  (app id, exe, ports, env), which `TaVmsHost run` merges with `config/services.json` at every
+  start, plus the sidecar configurations and tokens; in v1 it then restarts the service.
+- **Ports** are deterministic and persisted (`data/instances/ports.json`): a block of five from 5200
+  up per app id, below the Linux ephemeral and Windows dynamic ranges. A later apply keeps an
+  instance's block; a removed one leaves its block reserved.
+- **The adapter is named by `../ta_install/init_files/instances/adapters.json`**: image, exe,
+  protocol and the environment variable that carries the app port (adapters read their own
+  environment; the SDK never does). An integration without an entry cannot be applied anywhere.
+- **One `bacnet` instance per machine.** The adapter holds one local BACnet/IP context and a fixed
+  UDP port; `apply` refuses a second running definition on one deployment node and names both app
+  ids, before changing any process. The rule is the deployment's, not the registry's: the model
+  accepts any number of instances, on different machines in particular.
+- **Every check runs before any process changes**: the adapter registry, the bacnet rule, and in a
+  deployment over several machines the Sentry tokens. VmsCfg signs a token for an instance's app id
+  on request (`IssueAppToken`, asked through the local web by deployment) — no node package was
+  made for an app id that did not exist when the machine joined.
+- **No live reload.** A configuration change takes effect at the next `apply`; the UI says so.
+- **In dev**, `scripts/dev-up.sh --instances` (`scripts/dev-instances.py`) applies the same
+  definitions by starting `dotnet <Adapter>.dll` and a `daprd` beside it, through the same port
+  allocation; it exists for the "create an instance, apply, it works" check without Docker.
+
 ## Infrastructure of its own
 
 ta_vms joins no other project's docker network and keeps no data in another project's container.
