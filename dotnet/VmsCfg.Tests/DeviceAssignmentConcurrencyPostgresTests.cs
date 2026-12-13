@@ -24,8 +24,10 @@ public class DeviceAssignmentConcurrencyPostgresTests
   private const string InstanceB = "d1conc-b";
   private const string DeletionPrefix = "d1conc-del-";
 
-  // Long enough for the deletion to reach the assignment lock, short enough not to slow the suite.
-  private static readonly TimeSpan DeletionWindow = TimeSpan.FromMilliseconds(200);
+  // A bound on the deletion reaching the lock, not a bet on how fast it is: the poll below reads
+  // the waiting lock out of PostgreSQL, so a slow machine only makes the wait longer.
+  private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(10);
+  private static readonly TimeSpan LockPollInterval = TimeSpan.FromMilliseconds(20);
 
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
 
@@ -233,12 +235,11 @@ public class DeviceAssignmentConcurrencyPostgresTests
         AppId = appId,
       }, default);
 
-      await Task.Delay(DeletionWindow);
-      Assert.False(
-        deletion.IsCompleted,
-        "the deletion passed the device check while a device was being created");
+      var blocked = await WaitUntilBlockedOnAssignmentAsync(fixture, IntegrationId);
 
       await transaction.CommitAsync();
+
+      Assert.True(blocked, "the deletion never waited on the assignment lock");
 
       // The committed device now owns the instance, so the deletion has to refuse.
       await Assert.ThrowsAsync<RpcException>(() => deletion);
@@ -259,6 +260,36 @@ public class DeviceAssignmentConcurrencyPostgresTests
     foreach (var parameter in parameters)
       command.Parameters.AddWithValue(parameter);
     await command.ExecuteNonQueryAsync();
+  }
+
+  // A deletion that is merely slow has not been proven to synchronise. Wait for PostgreSQL to
+  // report an ungranted advisory lock on this integration's key: the two-argument form stores its
+  // arguments as classid/objid with objsubid 2. Only a lock a backend is waiting for is listed.
+  private static async Task<bool> WaitUntilBlockedOnAssignmentAsync(
+    Fixture fixture, string integrationId)
+  {
+    var deadline = DateTime.UtcNow + LockWaitTimeout;
+    while (DateTime.UtcNow < deadline)
+    {
+      await using var command = fixture.Source.CreateCommand("""
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_locks l
+          WHERE l.locktype = 'advisory'
+            AND NOT l.granted
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND l.classid = hashtext('device_assignment')::oid
+            AND l.objid = hashtext($1)::oid
+            AND l.objsubid = 2);
+        """);
+      command.Parameters.AddWithValue(integrationId);
+      if (await command.ExecuteScalarAsync() is true)
+        return true;
+
+      await Task.Delay(LockPollInterval);
+    }
+
+    return false;
   }
 
   private static async Task<string?> AssignedAsync(Fixture fixture, string deviceId)
