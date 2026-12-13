@@ -30,8 +30,11 @@ export type DeviceListState = {
  * stale request finishes. The stale answer is then dropped by the generation check.
  *
  * The caller must pass a memoised query: its identity is what says "the filters changed".
+ *
+ * `enabled` lets the page hold a query it is not showing yet — the tree's group level asks for no
+ * devices at all — without paying for a request whose answer would only be thrown away.
  */
-export function useDeviceList(query: DeviceListQuery): DeviceListState {
+export function useDeviceList(query: DeviceListQuery, enabled = true): DeviceListState {
   const [devices, setDevices] = useState<DeviceDto[]>([])
   const [nextToken, setNextToken] = useState('')
   const [loading, setLoading] = useState(true)
@@ -42,6 +45,13 @@ export function useDeviceList(query: DeviceListQuery): DeviceListState {
 
   const reload = useCallback(async () => {
     const id = ++generation.current
+    if (!enabled) {
+      setDevices([])
+      setNextToken('')
+      setLoading(false)
+      setError(null)
+      return
+    }
     setLoading(true)
     setError(null)
     setNextToken('')
@@ -55,7 +65,7 @@ export function useDeviceList(query: DeviceListQuery): DeviceListState {
     } finally {
       if (generation.current === id) setLoading(false)
     }
-  }, [query])
+  }, [query, enabled])
 
   useEffect(() => {
     void reload()
