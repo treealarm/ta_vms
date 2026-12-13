@@ -3,7 +3,8 @@
 > **Статус (2026-12-13):** этап 1 реализован в ветке `integration/instance-registry` и слит в
 > `master`; этап 2 — в ветке `ui/devices-instance-tree`; этап 3 — в ветке
 > `integration/instance-deployment` (`ta_install` и небольшие правки `ta_vms`). Этапы 2 и 3 сведены
-> в ветке `integration/instances-stage2-3` (от `master`), где прогоняется проверка целиком.
+> в ветке `integration/instances-stage2-3` (от `master`), проверка целиком пройдена — результаты в
+> разделе [«Проверка целиком»](#проверка-целиком).
 > Принятые решения: `integration_instance` и `integration_instance_placement` разделены;
 > размещение не входит в `config`; `bacnet` — один экземпляр на машину как правило `apply`;
 > `camera_setup.server_id` остаётся видеоспецифичным; модель — одна локальная установка.
@@ -557,6 +558,52 @@ integration:
 5. Вкладка «Потоки»: добавить/изменить/удалить поток, превью, профили, последний поток.
 6. GUI parity по `tests/demo/gui/README.md` с обновлённым `build_world.cjs`.
 7. В навигации нет «Камер»; «ONVIF» и «MediaMTX» на месте.
+
+### Результат проверки (2026-12-13, `integration/instances-stage2-3`)
+
+1. ✅ `web_srv.Tests` — 68/68; `VmsCfg.Tests` с `VMS_CFG_TEST_DSN` (`ta_cfg_test`) — 187/187.
+2. ✅ `npm test` — 402/402 (48 файлов); `npm run build` — чисто. Повторено после правки
+   `NodeSettingsCard` ниже.
+3. ✅ Живой прогон `scripts/dev-up.sh` + `scripts/dev-up.sh --instances` (VmsBacnet, dev-стенд
+   `vms`):
+   - «Камеры» → `vms`/`vms-2`, под `vms` — камеры; «BACnet» → `vmsbacnet` (`External`);
+   - камера, созданная под `vms`, получила `device.instance_app_id = vmsonvif` и
+     `camera_setup.server_id = vms`;
+   - `bacnet1` создан в UI → «Waiting for apply» → после `apply` — Running, heartbeat, `0.1.0`;
+   - `ta_install/scripts/instances.sh render` с двумя `bacnet` на одном узле отказал и назвал оба
+     `app_id`; на разных узлах — принял (запуск на второй машине здесь не проверялся);
+   - `panel-1` под `bacnet1`; под `vmsbacnet` не виден;
+   - `stop` → `apply` → Stopped; `bacnet2` без устройств удалён после TTL; `bacnet1` с `panel-1`
+     отклонён (`409 still owns devices`);
+   - `poll_interval_seconds` 10 → 20 применился после `apply`: интервал опроса в логе сменился
+     с ~15 s на ~25 s;
+   - при убитом адаптере экземпляр остался в дереве («Waiting for apply»), устройства видны,
+     `panel-2` создан, пока адаптер не отвечал.
+4. ✅ `/admin/cameras?camera=<id>` редиректит в `/admin/devices` и выбирает камеру в её экземпляре.
+5. ✅ «Потоки»: добавление, изменение (токен профиля), удаление последнего потока (`path` очищен),
+   превью, список ONVIF-профилей камеры.
+6. ✅ GUI parity: `parity_inventory.py compare` — parity покрывает все 44 дескриптора демо;
+   `check_parity.py` — 25/25; `functional_smoke.py` — 7/7.
+7. ✅ В навигации нет «Камер»; «ONVIF configuration» и «Media Routers» на месте.
+
+Дополнительно прогнаны тесты сведённого этапа 3: `scripts/tests/instances-render-test.sh` — 20/20,
+`windows/TaVmsHost.Tests` — 77/77.
+
+Найдено и исправлено при проверке:
+
+- `NodeSettingsCard` показывал карточку охраны по старому `kind === 'camera'`, тогда как объект
+  управления теперь отдаёт `kind: 'device'` и `sourceKind: 'camera'`; карточка не появлялась ни в
+  Admin → Nodes, ни на карте. Теперь решение принимается по `capabilities.armingModes`.
+- `tests/demo/gui/parity_inventory.py`, `check_parity.py` и `functional_smoke.py` ссылались на
+  удалённые `camera_placement`/`cameraId`; заменены на `device_placement`/`camera_geometry` и
+  `deviceId`.
+- `build_world.cjs` проверял группу BACnet по счётчику до загрузки списка интеграций — гонка;
+  теперь ждёт строку.
+
+Не исправлено, записано в [43-external-instance-config.md](../future_plans/43-external-instance-config.md):
+внешний (`registered`) экземпляр читает пустую строку определения вместо env после первой
+регистрации, из-за чего фиксированный `vmsbacnet` на машине с несколькими интерфейсами не
+переживает перезапуск. Для проверки устаревшая строка регистрации была удалена.
 
 ## Риски и ограничения
 
