@@ -235,6 +235,9 @@ async function checkBacnetGroup(page) {
   const group = page.locator('[role="button"]')
     .filter({ has: page.getByText('BACnet', { exact: true }) })
     .first()
+  // The integration list is fetched after the tree's first paint; wait for the group rather than
+  // deciding from a count taken while it is still loading.
+  await group.waitFor({ timeout: 30000 }).catch(() => {})
   check(await group.count() > 0, 'the BACnet integration is a group in the device tree')
   await group.click()
   await page.waitForTimeout(1200)
