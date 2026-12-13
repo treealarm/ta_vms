@@ -18,6 +18,10 @@ The infrastructure (PostgreSQL, RabbitMQ, the registration services) is expected
 ports and pid files under /tmp/web_vms-instances and data/instances, the same port allocation the
 product deployment uses (5200 up, a block of five per instance).
 
+When the web requires a Keycloak login, its settings are taken from the web's launch configuration
+(the same file dev_stack.py starts it with), then the process environment, then `.env`; an
+administrator comes from TAVMS_INSTANCES_USER/PASSWORD (or TAVMS_JOIN_USER/PASSWORD).
+
 --definitions-file replaces the web call with a JSON array of the instance list (the web's shape:
 managedBy, placementNode, desiredState); useful for a dry run.
 """
@@ -26,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -88,6 +93,41 @@ def env_file() -> dict[str, str]:
     return values
 
 
+def launch_env() -> dict[str, str]:
+    """The environment dev_stack.py gives the dev web: its configuration in .vscode/launch.json.
+
+    The web verifies tokens against the Keycloak named in its own process environment, which
+    dev_stack takes from the launch configuration rather than from the docker-compose `.env`.
+    Reading the same file here keeps the token request aimed at the same Keycloak.
+    """
+    try:
+        text = (ROOT / ".vscode" / "launch.json").read_text()
+    except OSError:
+        return {}
+    text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
+    try:
+        configurations = json.loads(text)["configurations"]
+    except (ValueError, KeyError, TypeError):
+        return {}
+    for configuration in configurations:
+        environment = configuration.get("env") or {}
+        if environment.get("APP_ID") == "web-vms":
+            return {
+                key: value.replace("${workspaceFolder}", str(ROOT))
+                for key, value in environment.items()
+                if isinstance(value, str)
+            }
+    return {}
+
+
+def web_env() -> dict[str, str]:
+    """The web's settings: .env, then the launch configuration, then the shell on top."""
+    values = env_file()
+    values.update(launch_env())
+    values.update({key: value for key, value in os.environ.items() if key.startswith("KEYCLOAK_")})
+    return values
+
+
 def daprd_bin() -> str:
     found = shutil.which("daprd")
     if found:
@@ -96,6 +136,21 @@ def daprd_bin() -> str:
     if fallback.exists():
         return str(fallback)
     die("daprd not found in PATH or ~/.dapr/bin")
+
+
+def needs_auth(web: str) -> bool:
+    """Whether the web refuses an anonymous admin call, i.e. it was started with KEYCLOAK_URL."""
+    request = urllib.request.Request(web + "/api/integrations")
+    try:
+        with urllib.request.urlopen(request, timeout=15):
+            return False
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            return True
+        detail = error.read().decode(errors="replace")
+        die(f"GET /api/integrations: HTTP {error.code}: {detail or error.reason}")
+    except urllib.error.URLError as error:
+        die(f"no TreeAlarm VMS web answers at {web}: {error.reason}")
 
 
 def api(web: str, path: str, token: str | None, method: str = "GET", body: dict | None = None):
@@ -282,9 +337,11 @@ def build(apps: list[str]) -> None:
 
 
 def up(definitions_file: str | None, do_build: bool) -> None:
-    env = env_file()
+    env = web_env()
     web = f"http://127.0.0.1:{env.get('WEB_VMS_PORT', '5134')}"
-    auth = token(env)
+    auth = None
+    if definitions_file is None:
+        auth = token(env) if needs_auth(web) else None
     placed = definitions(web, auth, definitions_file)
     running = [item for item in placed if item.get("desiredState", "running") == "running"]
     unknown = [item["integrationId"] for item in running if item["integrationId"] not in ADAPTERS]
