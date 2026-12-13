@@ -2166,9 +2166,8 @@
       "repeatExpired": "Se desconoce el resultado del intento anterior y la ventana de deduplicación del adaptador ha expirado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
       "result": "Resultado"
     },
-    "search": "Buscar por nombre",
     "tree": {
-      "all": "Todos los dispositivos",
+      "startHint": "Seleccione un grupo o una instancia en el árbol.",
       "unassigned": "Sin asignar",
       "other": "Otros dispositivos",
       "noInstances": "Sin instancias",

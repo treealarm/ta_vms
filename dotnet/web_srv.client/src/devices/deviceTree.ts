@@ -6,13 +6,13 @@ import type {
 /**
  * The device tree's state and the rules that turn it into a registry query.
  *
- * The tree is three levels deep: a group (an integration, "All devices" or "Unassigned"), an
- * instance of that integration, and the devices of that instance. Nothing is loaded for a level
- * that is not open — a group shows its few instances, an instance shows its devices a page at a
- * time — so the structure stays the same size at a hundred thousand devices.
+ * The tree is three levels deep: a group (an integration, or "Unassigned"), an instance of that
+ * integration, and the devices of that instance. Nothing is loaded for a level that is not open —
+ * a group shows its few instances, an instance shows its devices a page at a time — so the
+ * structure stays the same size at a hundred thousand devices.
  */
 export type GroupSelection =
-  | { kind: 'all' }
+  | { kind: 'none' }
   | { kind: 'unassigned' }
   | { kind: 'integration'; integration: string }
 
@@ -30,7 +30,7 @@ export type TreeAction =
   | { type: 'selectDevice'; deviceId: string | null }
 
 export const initialTreeState: TreeState = {
-  group: { kind: 'all' },
+  group: { kind: 'none' },
   instance: null,
   deviceId: null,
 }
@@ -68,13 +68,15 @@ export function treeReducer(state: TreeState, action: TreeAction): TreeState {
   }
 }
 
-/** The registry query for the open part of the tree. */
+/**
+ * The registry query for the open part of the tree. Nothing selected asks for nothing: the page
+ * holds the query while it shows only the groups.
+ */
 export function treeQuery(
   state: Pick<TreeState, 'group' | 'instance'>,
-  name: string,
   pageSize: number,
 ): DeviceListQuery {
-  const base: DeviceListQuery = { pageSize, name: name || undefined }
+  const base: DeviceListQuery = { pageSize }
   if (state.instance) return { ...base, instanceAppId: state.instance.appId }
   if (state.group.kind === 'integration') return { ...base, integration: state.group.integration }
   if (state.group.kind === 'unassigned') return { ...base, unassignedInstance: true }

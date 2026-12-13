@@ -2166,9 +2166,8 @@
       "repeatExpired": "Das Ergebnis des vorherigen Versuchs ist unbekannt und das Deduplizierungsfenster des Adapters ist abgelaufen. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
       "result": "Ergebnis"
     },
-    "search": "Nach Namen suchen",
     "tree": {
-      "all": "Alle Geräte",
+      "startHint": "Wählen Sie im Baum eine Gruppe oder Instanz.",
       "unassigned": "Nicht zugewiesen",
       "other": "Andere Geräte",
       "noInstances": "Keine Instanzen",

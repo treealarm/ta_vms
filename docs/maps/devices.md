@@ -147,9 +147,10 @@ Admin → Devices is the registry's own page, the administration's default one a
 It has three levels — integration → instance → device — and the camera keeps its specialized editor
 at the bottom of them.
 
-- **The tree.** "All devices" is the global, paged search. Each registered integration is a group;
-  opening one lists its instances, and opening an instance lists its devices a page at a time.
-  "Unassigned" is the separate root for devices with `instance_app_id IS NULL`. The groups are the
+- **The tree.** Each registered integration is a group; opening one lists its instances, and
+  opening an instance lists its devices a page at a time. Nothing is selected on arrival, so the
+  page shows only the groups. "Unassigned" is the separate root for devices with
+  `instance_app_id IS NULL`. The groups are the
   integrations from `ListIntegrations`, titled by the manifest's `title_key` with the id as fallback;
   a device naming an integration with no manifest appears under "Other devices", discovered from
   the rows already in view. Instances are ordered by `display_name`, with the app id and the state

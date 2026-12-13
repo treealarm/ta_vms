@@ -146,13 +146,13 @@ async function leafletClick(page, fx, fy) {
 
 async function openDevices(page) {
   await page.goto(`${BASE}/admin/devices`, { waitUntil: 'domcontentloaded' })
-  await page.getByText('All devices', { exact: true }).waitFor({ timeout: 30000 })
+  await page.getByText('Cameras', { exact: true }).waitFor({ timeout: 30000 })
 }
 
-/** Opens a camera from the global "All devices" search: the row is the device, whichever
- *  instance owns it. */
+/** Opens a camera by walking the tree: the Cameras group, its instance, then the row. The parity
+ *  world creates every camera under the `vms` instance. */
 async function openCamera(page, cameraName) {
-  await openDevices(page)
+  await openCameraInstance(page)
   const row = page.locator('[role="button"]')
     .filter({ has: page.getByText(cameraName, { exact: true }) })
     .first()

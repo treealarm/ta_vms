@@ -2,13 +2,11 @@ import {
   useCallback, useEffect, useImperativeHandle, useMemo, useReducer, useRef, useState,
 } from 'react'
 import {
-  Alert, Box, CircularProgress, IconButton, InputAdornment, List, Menu, MenuItem, Stack,
-  TextField, Tooltip, Typography,
+  Alert, Box, CircularProgress, IconButton, List, Menu, MenuItem, Stack, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import RadarIcon from '@mui/icons-material/Radar'
 import RefreshIcon from '@mui/icons-material/Refresh'
-import SearchIcon from '@mui/icons-material/Search'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { getDevice, type DeviceListQuery } from '../api/devicesApi'
@@ -43,8 +41,6 @@ import type { ApplyIfDirtyHandle } from './settings/useDirtyGuard'
 import OnvifDiscoveryDialog from './OnvifDiscoveryDialog'
 
 const PageSize = 50
-/** A name is searched after typing stops, not on every key. */
-const SearchDebounceMs = 300
 
 type Editor =
   | { kind: 'camera'; instance: InstanceKey }
@@ -63,7 +59,7 @@ type DeviceMenu = { anchor: HTMLElement; integration: IntegrationDto; instance: 
  *
  * The tree opens one level at a time — a group lists its instances, an instance lists its devices
  * a page at a time — so the page does not size itself by the number of devices in the installation.
- * "All devices" is the global search; "Unassigned" is the one root whose rows have no instance.
+ * "Unassigned" is the one root whose rows have no instance.
  */
 export default function DevicesAdminPanel(
   { ref }: { ref?: React.Ref<ApplyIfDirtyHandle> },
@@ -77,8 +73,6 @@ export default function DevicesAdminPanel(
   const deepLinkApplied = useRef(false)
 
   const [tree, dispatchTree] = useReducer(treeReducer, initialTreeState)
-  const [needle, setNeedle] = useState('')
-  const [nameFilter, setNameFilter] = useState('')
   const [editor, setEditor] = useState<Editor | null>(null)
   const [pinned, setPinned] = useState<DeviceDto | null>(null)
   const [createFor, setCreateFor] = useState<IntegrationDto | null>(null)
@@ -100,16 +94,14 @@ export default function DevicesAdminPanel(
   )
   const unknownGroup = tree.group.kind === 'integration' && !knownIds.has(tree.group.integration)
   const devicesVisible =
-    tree.group.kind === 'all'
-    || tree.group.kind === 'unassigned'
+    tree.group.kind === 'unassigned'
     || unknownGroup
     || tree.instance !== null
 
   const listQuery = useMemo<DeviceListQuery>(() => treeQuery(
     { group: tree.group, instance: tree.instance },
-    tree.group.kind === 'all' ? nameFilter : '',
     PageSize,
-  ), [tree.group, tree.instance, nameFilter])
+  ), [tree.group, tree.instance])
 
   const {
     devices, putDevice: mergeDevice, dropDevice, loading, loadingMore, error: listError,
@@ -152,21 +144,6 @@ export default function DevicesAdminPanel(
     target.after?.()
   }, [versions])
 
-  // A search changes which rows the page shows, so the selected one is no longer there. It is
-  // dropped only after the open detail's guard has had its say, and the filter is applied in the
-  // same continuation so a refused save leaves the query as it was.
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = needle.trim()
-      if (next === nameFilter) return
-      void switchTo({
-        tree: [{ type: 'selectDevice', deviceId: null }],
-        after: () => setNameFilter(next),
-      })
-    }, SearchDebounceMs)
-    return () => clearTimeout(timer)
-  }, [needle, nameFilter, switchTo])
-
   // The last row coming into view is the request for the next page; there is no "load more" button
   // to explain. The observer is re-armed whenever the token changes.
   useEffect(() => {
@@ -180,7 +157,7 @@ export default function DevicesAdminPanel(
   }, [nextToken, loadMore])
 
   // Integrations named by the rows in view but absent from the registry: the tree groups them as
-  // unsupported. They follow the page: "All devices" is where they are discovered.
+  // unsupported. "Unassigned" is where their rows are met, and a deep link opens one directly.
   const unknownIds = useMemo(
     () => unknownIntegrations(integrations, rows),
     [integrations, rows],
@@ -217,9 +194,6 @@ export default function DevicesAdminPanel(
     applyTarget({ editor: null, tree: treeActionsForDevice(device) })
     setPinned(device)
     mergeDevice(device)
-    // A created or deep-linked row must be visible even if the page's search no longer matches it.
-    setNeedle('')
-    setNameFilter('')
   }, [applyTarget, mergeDevice])
 
   // A camera opened from elsewhere arrives as a device id: find its instance, open that part of
@@ -465,36 +439,6 @@ export default function DevicesAdminPanel(
 
   const list = (
     <List dense disablePadding>
-      <SettingsListItem
-        selected={tree.group.kind === 'all'}
-        onClick={() => void switchTo({
-          editor: null,
-          tree: [{ type: 'selectGroup', group: { kind: 'all' } }],
-        })}
-        primary={t('devices.tree.all')}
-      />
-
-      {tree.group.kind === 'all' && (
-        <Box sx={{ px: 1.5, py: 1 }}>
-          <TextField
-            size="small"
-            fullWidth
-            value={needle}
-            onChange={(event) => setNeedle(event.target.value)}
-            placeholder={t('devices.search')}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <SearchIcon fontSize="small" />
-                </InputAdornment>
-              ),
-            }}
-          />
-        </Box>
-      )}
-
-      {tree.group.kind === 'all' && deviceRows(1)}
-
       {integrations.map(groupRow)}
       {unknownIds.map(unknownGroupRow)}
 
@@ -607,20 +551,22 @@ export default function DevicesAdminPanel(
             : (
               <Hint text={t('devices.instance.missing')} />
             )
-          : tree.group.kind === 'integration'
-            ? <Hint text={t('devices.tree.groupHint')} />
-            : (
-              <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 2 }}>
-                <Stack spacing={1.5}>
-                  {(loading || treeLoading) && <CircularProgress size={24} />}
-                  {treeError && <Alert severity="error">{treeError}</Alert>}
-                  {listError && <Alert severity="error" onClose={() => setListError(null)}>{listError}</Alert>}
-                  {!loading && !treeLoading && !treeError && !listError && !tree.deviceId && (
-                    <Typography variant="body2" color="text.secondary">{t('devices.empty')}</Typography>
-                  )}
-                </Stack>
-              </Box>
-            )
+          : tree.group.kind === 'none'
+            ? <Hint text={t('devices.tree.startHint')} />
+            : tree.group.kind === 'integration'
+              ? <Hint text={t('devices.tree.groupHint')} />
+              : (
+                <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 2 }}>
+                  <Stack spacing={1.5}>
+                    {(loading || treeLoading) && <CircularProgress size={24} />}
+                    {treeError && <Alert severity="error">{treeError}</Alert>}
+                    {listError && <Alert severity="error" onClose={() => setListError(null)}>{listError}</Alert>}
+                    {!loading && !treeLoading && !treeError && !listError && !tree.deviceId && (
+                      <Typography variant="body2" color="text.secondary">{t('devices.empty')}</Typography>
+                    )}
+                  </Stack>
+                </Box>
+              )
 
   return (
     <MasterDetailLayout

@@ -59,16 +59,16 @@ const server = (serverId: string, onvifId: string): MediaServerNodeDto => ({
 const pageSize = 25
 
 describe('the tree query', () => {
-  it('asks for the whole registry at All devices, search included', () => {
-    expect(treeQuery({ group: { kind: 'all' }, instance: null }, 'camera', pageSize))
-      .toEqual({ pageSize, name: 'camera' })
+  it('starts with nothing selected, so nothing is asked for', () => {
+    expect(initialTreeState.group).toEqual({ kind: 'none' })
+    expect(treeQuery(initialTreeState, pageSize)).toEqual({ pageSize })
   })
 
   it('filters a group by integration', () => {
     expect(treeQuery(
       { group: { kind: 'integration', integration: 'bacnet' }, instance: null },
-      '', pageSize,
-    )).toEqual({ pageSize, name: undefined, integration: 'bacnet' })
+      pageSize,
+    )).toEqual({ pageSize, integration: 'bacnet' })
   })
 
   it('narrows an instance to its app id, not its group', () => {
@@ -77,13 +77,13 @@ describe('the tree query', () => {
         group: { kind: 'integration', integration: 'bacnet' },
         instance: { integration: 'bacnet', appId: 'bacnet1' },
       },
-      '', pageSize,
-    )).toEqual({ pageSize, name: undefined, instanceAppId: 'bacnet1' })
+      pageSize,
+    )).toEqual({ pageSize, instanceAppId: 'bacnet1' })
   })
 
   it('asks for unassigned devices without an integration filter', () => {
-    expect(treeQuery({ group: { kind: 'unassigned' }, instance: null }, '', pageSize))
-      .toEqual({ pageSize, name: undefined, unassignedInstance: true })
+    expect(treeQuery({ group: { kind: 'unassigned' }, instance: null }, pageSize))
+      .toEqual({ pageSize, unassignedInstance: true })
   })
 })
 

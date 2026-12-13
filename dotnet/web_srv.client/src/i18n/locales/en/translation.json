@@ -2166,9 +2166,8 @@
       "repeatExpired": "The previous attempt's result is unknown and the adapter's deduplication window has expired. Running it again is a new command and may perform the action twice.",
       "result": "Result"
     },
-    "search": "Search by name",
     "tree": {
-      "all": "All devices",
+      "startHint": "Select a group or an instance in the tree.",
       "unassigned": "Unassigned",
       "other": "Other devices",
       "noInstances": "No instances",
