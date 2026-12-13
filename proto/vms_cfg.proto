@@ -146,6 +146,17 @@ service CfgService {
   // This is the only endpoint that exposes app_id, and only to choose an assignment.
   rpc ListIntegrationInstances(ListIntegrationInstancesRequest)
       returns (ListIntegrationInstancesResponse);
+  // Administrator-defined instances. An instance is identity and configuration; the machine that
+  // applies it is a separate placement row. Deployment (not this Core) starts and stops processes.
+  rpc CreateIntegrationInstance(CreateIntegrationInstanceRequest) returns (IntegrationInstance);
+  rpc UpdateIntegrationInstance(UpdateIntegrationInstanceRequest) returns (IntegrationInstance);
+  rpc SetIntegrationInstanceDesiredState(SetIntegrationInstanceDesiredStateRequest)
+      returns (IntegrationInstance);
+  rpc DeleteIntegrationInstance(DeleteIntegrationInstanceRequest) returns (OperationStatus);
+  // The adapter's own configuration, read before its workers start. The request's app_id is only
+  // an assertion: it must equal the calling sidecar's dapr-caller-app-id.
+  rpc GetIntegrationInstanceConfig(GetIntegrationInstanceConfigRequest)
+      returns (GetIntegrationInstanceConfigResponse);
 
   // Device registry: identity, lifecycle and typed/manifest-driven configuration. The list carries
   // summaries only; the full configuration comes from GetDevice.
@@ -1245,6 +1256,11 @@ message IntegrationSummary {
   // The distinct build versions, in a stable order.
   repeated string versions = 8;
   repeated DeviceKindDescriptor kinds = 9;
+  // The group's title in the device tree; empty falls back to integration_id. The group is the
+  // integration, so the key belongs to the manifest, not to a kind.
+  string title_key = 10;
+  // The configuration schema of an instance of this integration, from the manifest.
+  repeated DeviceFieldDescriptor instance_fields = 11;
 }
 
 message ListIntegrationInstancesRequest {
@@ -1255,14 +1271,70 @@ message ListIntegrationInstancesResponse {
   repeated IntegrationInstance instances = 1;
 }
 
-// One registered Dapr address of an integration. This is the deployment fact the create form
-// chooses from when an integration has more than one instance; it is not shown on a device.
+// One instance of an integration. It is either a definition written by an administrator or a fact
+// reported by a running process / projected from a node; version and last_seen_at are set only by
+// the latter.
 message IntegrationInstance {
   string app_id = 1;
+  // The build that last registered; empty for a definition that has not run.
   string version = 2;
   google.protobuf.Timestamp last_seen_at = 3;
-  // Fresh by the same threshold as ListIntegrations.
+  // Fresh heartbeat by the same threshold as ListIntegrations. A builtin instance is judged by its
+  // media server node in web_srv, not here.
   bool available = 4;
+  // The tree's label; the app id is the second line. Renaming never changes app_id.
+  string display_name = 5;
+  // The deployment node that applies this instance; empty when no machine does.
+  string placement_node = 6;
+  // running | stopped: what the administrator wants, not what is running.
+  string desired_state = 7;
+  // registered | defined | builtin: how the row came to exist.
+  string managed_by = 8;
+  // The normalised configuration as stored; empty means the manifest's defaults.
+  string config_json = 9;
+}
+
+message CreateIntegrationInstanceRequest {
+  string integration_id = 1;
+  string app_id = 2;
+  // Empty falls back to app_id.
+  string display_name = 3;
+  // Empty leaves the instance unplaced.
+  string placement_node = 4;
+  // Normalised against the manifest's instance schema; empty takes the defaults.
+  string config_json = 5;
+}
+
+message UpdateIntegrationInstanceRequest {
+  string integration_id = 1;
+  string app_id = 2;
+  optional string display_name = 3;
+  // Absent leaves the placement unchanged; an empty value removes the placement row.
+  optional string placement_node = 4;
+  // Absent leaves the configuration unchanged; an empty value reverts to the manifest defaults.
+  optional string config_json = 5;
+}
+
+message SetIntegrationInstanceDesiredStateRequest {
+  string integration_id = 1;
+  string app_id = 2;
+  // running | stopped
+  string desired_state = 3;
+}
+
+message DeleteIntegrationInstanceRequest {
+  string integration_id = 1;
+  string app_id = 2;
+}
+
+message GetIntegrationInstanceConfigRequest {
+  // Assertion only; must equal the calling sidecar's app id.
+  string app_id = 1;
+}
+
+message GetIntegrationInstanceConfigResponse {
+  // The stored configuration with the manifest's defaults applied, canonical JSON.
+  string config_json = 1;
 }
 
 message DeviceFieldDescriptor {
@@ -1350,6 +1422,8 @@ message DeviceSummary {
   uint64 config_revision = 7;
   google.protobuf.Timestamp created_at = 8;
   string container_id = 9;
+  // The integration instance that owns this device; empty when unassigned.
+  string instance_app_id = 10;
 }
 
 message Device {
@@ -1379,6 +1453,9 @@ message ListDevicesRequest {
   // Only devices with no container (a manifest-driven kind has none). Mutually exclusive with
   // container_id: the palette's "without server" group.
   bool   unassigned = 9;
+  // Only devices with no instance assignment (instance_app_id IS NULL): the tree's "unassigned"
+  // root. Distinct from unassigned, which is about the deployment container.
+  bool   unassigned_instance = 10;
 }
 
 message ListDevicesResponse {

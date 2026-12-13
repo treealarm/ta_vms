@@ -65,7 +65,11 @@ NodeRegistry.ConfiguredPairs();
 await app.Services.GetRequiredService<DbMigrator>().MigrateAsync();
 // The camera's built-in manifest must exist before the first ListDeviceKinds. A malformed
 // embedded resource stops startup here rather than serving a kind the Core cannot describe.
-await app.Services.GetRequiredService<IntegrationRegistry>().EnsureBuiltinAsync(CancellationToken.None);
+var integrations = app.Services.GetRequiredService<IntegrationRegistry>();
+await integrations.EnsureBuiltinAsync(CancellationToken.None);
+// A projection of the nodes seeded by the migration step and the seed hook, before the first
+// request: a camera's assignment and the tree's instance list both read it.
+await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
 await app.Services.GetRequiredService<NodeRegistry>().WarnIfEnrollmentOpenAsync(CancellationToken.None);
 // Loaded before the first request: GetDevice resolves schedule_active from this cache, and an
 // empty cache would report "not recording" for a camera whose window is currently open.

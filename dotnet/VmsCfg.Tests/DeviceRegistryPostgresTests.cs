@@ -13,6 +13,7 @@ namespace VmsCfg.Tests;
 /// write, the revision rules and the instance assignment. Needs PostgreSQL; runs only when
 /// VMS_CFG_TEST_DSN points at a scratch database.
 /// </summary>
+[Collection("VmsCfgPostgres")]
 public class DeviceRegistryPostgresTests
 {
   private const string ServerId = "d1-srv1";

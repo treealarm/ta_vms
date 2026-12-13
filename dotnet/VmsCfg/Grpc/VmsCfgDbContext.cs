@@ -39,6 +39,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbSubscriptionAction> SubscriptionActions { get; set; }
   public DbSet<DbIntegrationManifest> IntegrationManifests { get; set; }
   public DbSet<DbIntegrationInstance> IntegrationInstances { get; set; }
+  public DbSet<DbIntegrationInstancePlacement> IntegrationInstancePlacements { get; set; }
   public DbSet<DbDevice> Devices { get; set; }
   public DbSet<DbDeviceConfig> DeviceConfigs { get; set; }
 
@@ -308,8 +309,20 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.HasKey(x => new { x.IntegrationId, x.AppId });
       e.Property(x => x.IntegrationId).HasColumnName("integration_id");
       e.Property(x => x.AppId).HasColumnName("app_id");
+      e.Property(x => x.DisplayName).HasColumnName("display_name");
+      e.Property(x => x.Config).HasColumnName("config").HasColumnType("jsonb");
+      e.Property(x => x.DesiredState).HasColumnName("desired_state");
+      e.Property(x => x.ManagedBy).HasColumnName("managed_by");
       e.Property(x => x.Version).HasColumnName("version");
       e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
+    });
+
+    modelBuilder.Entity<DbIntegrationInstancePlacement>(e =>
+    {
+      e.ToTable("integration_instance_placement");
+      e.HasKey(x => x.AppId);
+      e.Property(x => x.AppId).HasColumnName("app_id");
+      e.Property(x => x.DeploymentNode).HasColumnName("deployment_node");
     });
 
     modelBuilder.Entity<DbDevice>(e =>
@@ -592,11 +605,35 @@ public sealed class DbIntegrationManifest
   public string Manifest { get; set; } = "{}";
 }
 
-/// <summary>One running instance, identified by its Dapr address; replicas share the row.</summary>
+/// <summary>One instance, identified by its Dapr address; replicas share the row.</summary>
+/// <remarks>
+/// A row is either a definition (managed_by = defined, written by an administrator) or a fact
+/// (registered, written by the adapter's registration; builtin, projected from a media server
+/// node). Version and last_seen_at are facts only: a definition has neither until it runs.
+/// </remarks>
 public sealed class DbIntegrationInstance
 {
+  public const string ManagedRegistered = "registered";
+  public const string ManagedDefined = "defined";
+  public const string ManagedBuiltin = "builtin";
+
+  public const string DesiredRunning = "running";
+  public const string DesiredStopped = "stopped";
+
   public string IntegrationId { get; set; } = string.Empty;
   public string AppId { get; set; } = string.Empty;
-  public string Version { get; set; } = string.Empty;
-  public DateTime LastSeenAt { get; set; }
+  public string DisplayName { get; set; } = string.Empty;
+  /// Normalised adapter configuration; NULL means the manifest's defaults.
+  public string? Config { get; set; }
+  public string DesiredState { get; set; } = DesiredRunning;
+  public string ManagedBy { get; set; } = ManagedRegistered;
+  public string? Version { get; set; }
+  public DateTime? LastSeenAt { get; set; }
+}
+
+/// <summary>The machine that applies an instance; no row means no machine does.</summary>
+public sealed class DbIntegrationInstancePlacement
+{
+  public string AppId { get; set; } = string.Empty;
+  public string DeploymentNode { get; set; } = string.Empty;
 }

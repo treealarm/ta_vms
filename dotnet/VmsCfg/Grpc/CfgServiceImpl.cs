@@ -299,6 +299,9 @@ namespace VmsCfg
     {
       var (node, package) = await nodes.EnrollAsync(
         request.Name.Trim(), request.Address.Trim(), request.MediaMtx, request.Administrator, context.CancellationToken);
+      // The node's onvif instance is a projection of the node: the tree shows it, and its cameras
+      // are assigned to it, from the moment the node exists.
+      await integrations.SyncOnvifInstancesAsync(context.CancellationToken);
       // Every node's services learn the new one through ListMediaServers: web_srv polls it, and the
       // node's own services read it when they start, which is after this.
       await deviceConfigNotifier.NotifyAsync(
@@ -311,6 +314,8 @@ namespace VmsCfg
     public override async Task<OperationStatus> RemoveNode(RemoveNodeRequest request, ServerCallContext context)
     {
       await nodes.RemoveAsync(request.ServerId, context.CancellationToken);
+      // The node is gone (and had no cameras); its builtin instance goes with it.
+      await integrations.SyncOnvifInstancesAsync(context.CancellationToken);
       await deviceConfigNotifier.NotifyAsync(
         string.Empty, string.Empty, [], [], context.CancellationToken);
       // Its MediaMTX went with it, and a camera elsewhere may have been assigned that one.
@@ -1382,6 +1387,27 @@ namespace VmsCfg
       ListIntegrationInstancesRequest request, ServerCallContext context) =>
       integrations.ListIntegrationInstancesAsync(
         request.IntegrationId, context.CancellationToken);
+
+    public override Task<IntegrationInstance> CreateIntegrationInstance(
+      CreateIntegrationInstanceRequest request, ServerCallContext context) =>
+      integrations.CreateInstanceAsync(request, context.CancellationToken);
+
+    public override Task<IntegrationInstance> UpdateIntegrationInstance(
+      UpdateIntegrationInstanceRequest request, ServerCallContext context) =>
+      integrations.UpdateInstanceAsync(request, context.CancellationToken);
+
+    public override Task<IntegrationInstance> SetIntegrationInstanceDesiredState(
+      SetIntegrationInstanceDesiredStateRequest request, ServerCallContext context) =>
+      integrations.SetDesiredStateAsync(request, context.CancellationToken);
+
+    public override Task<OperationStatus> DeleteIntegrationInstance(
+      DeleteIntegrationInstanceRequest request, ServerCallContext context) =>
+      integrations.DeleteInstanceAsync(request, context.CancellationToken);
+
+    public override Task<GetIntegrationInstanceConfigResponse> GetIntegrationInstanceConfig(
+      GetIntegrationInstanceConfigRequest request, ServerCallContext context) =>
+      integrations.GetInstanceConfigAsync(
+        request.AppId, IntegrationCaller.FromContext(context), context.CancellationToken);
 
     public override Task<ListDevicesResponse> ListDevices(
       ListDevicesRequest request, ServerCallContext context) =>

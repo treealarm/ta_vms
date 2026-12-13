@@ -13,6 +13,7 @@ namespace VmsCfg.Tests;
 /// the first instance registering. The per-integration advisory lock must leave exactly one
 /// assignment, never a device that both committed as unassigned. Needs PostgreSQL.
 /// </summary>
+[Collection("VmsCfgPostgres")]
 public class DeviceAssignmentConcurrencyPostgresTests
 {
   private const string IntegrationId = "d1conc";

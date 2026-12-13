@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -29,6 +31,10 @@ public sealed class IntegrationRegistry(
 
   // Three missed heartbeats at the SDK's 30-second interval.
   private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(90);
+
+  // A label for the device tree, not a contract: bounded so that a broken client cannot write an
+  // unbounded string into a row every list returns.
+  private const int MaxDisplayNameLength = 128;
 
   private static readonly Regex IntegrationIdPattern =
     new(@"\A[a-z][a-z0-9_]*\z", RegexOptions.CultureInvariant);
@@ -241,15 +247,24 @@ public sealed class IntegrationRegistry(
         // Declared by the manifest, not inferred from the instance count: a regular integration
         // that has not registered an instance yet is unavailable, not built-in.
         Builtin = parsed && manifest!.Integration.Builtin,
+        TitleKey = parsed ? manifest!.Integration.TitleKey ?? string.Empty : string.Empty,
       };
 
-      if (own.Count > 0)
+      if (parsed)
       {
-        summary.LastSeenAt = ToTimestamp(own.Max(i => i.LastSeenAt));
+        summary.InstanceFields.AddRange(
+          manifest!.Integration.Instance.Config.Select(ToFieldDescriptor));
+      }
+
+      var lastSeen = own.Max(i => i.LastSeenAt);
+      if (lastSeen is { } seen)
+      {
+        summary.LastSeenAt = ToTimestamp(seen);
       }
 
       summary.Versions.AddRange(
         own.Select(i => i.Version)
+          .OfType<string>()
           .Distinct(StringComparer.Ordinal)
           .Order(StringComparer.Ordinal));
 
@@ -288,17 +303,242 @@ public sealed class IntegrationRegistry(
     }
 
     var rows = await ListInstancesAsync(integrationId, ct);
+    var placements = await ListPlacementsAsync(rows.Select(r => r.AppId).ToList(), ct);
     var now = DateTime.UtcNow;
     var response = new ListIntegrationInstancesResponse();
-    response.Instances.AddRange(rows.Select(row => new IntegrationInstance
-    {
-      AppId = row.AppId,
-      Version = row.Version,
-      LastSeenAt = ToTimestamp(row.LastSeenAt),
-      Available = IsFresh(row.LastSeenAt, now),
-    }));
+    response.Instances.AddRange(rows.Select(row =>
+      ToInstanceProto(row, placements.GetValueOrDefault(row.AppId), now)));
 
     return response;
+  }
+
+  /// <summary>
+  /// Defines an instance by hand. A row already registered under this app id is adopted rather than
+  /// duplicated: the process keeps running, and the administrator gains the right to edit it.
+  /// </summary>
+  public async Task<IntegrationInstance> CreateInstanceAsync(
+    CreateIntegrationInstanceRequest request,
+    CancellationToken ct)
+  {
+    if (string.IsNullOrEmpty(request.IntegrationId)
+        || !IntegrationIdPattern.IsMatch(request.IntegrationId))
+      throw InvalidArgument("integration_id must match [a-z][a-z0-9_]*");
+
+    if (string.IsNullOrEmpty(request.AppId) || !AppIdPattern.IsMatch(request.AppId))
+      throw InvalidArgument("app_id must match [a-z][a-z0-9._-]*");
+
+    var manifest = await ReadManifestAsync(request.IntegrationId, ct);
+    // The camera declares itself builtin: its instances are the deployment's nodes, and creating
+    // one here would be a second truth about the same machine.
+    if (manifest.Integration.Builtin)
+      throw FailedPrecondition(
+        $"integration '{request.IntegrationId}' is built-in; its instances are projected from nodes");
+
+    var displayName = NormalizeDisplayName(
+      string.IsNullOrEmpty(request.DisplayName) ? request.AppId : request.DisplayName);
+    var config = NormalizeInstanceConfig(manifest, request.ConfigJson);
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+    await AcquireRegistrationLockAsync(db, ct);
+
+    if (!string.IsNullOrEmpty(request.PlacementNode))
+      await RequireKnownNodeAsync(db, request.PlacementNode, ct);
+
+    var existing = await db.IntegrationInstances
+      .FirstOrDefaultAsync(i => i.AppId == request.AppId, ct);
+
+    if (existing is null)
+    {
+      existing = new DbIntegrationInstance
+      {
+        IntegrationId = request.IntegrationId,
+        AppId = request.AppId,
+        DisplayName = displayName,
+        Config = config,
+        DesiredState = DbIntegrationInstance.DesiredRunning,
+        ManagedBy = DbIntegrationInstance.ManagedDefined,
+      };
+      db.IntegrationInstances.Add(existing);
+    }
+    else if (!string.Equals(existing.IntegrationId, request.IntegrationId, StringComparison.Ordinal))
+    {
+      throw new RpcException(new Status(
+        StatusCode.AlreadyExists,
+        $"app_id '{request.AppId}' already belongs to integration '{existing.IntegrationId}'"));
+    }
+    else if (string.Equals(existing.ManagedBy, DbIntegrationInstance.ManagedRegistered, StringComparison.Ordinal))
+    {
+      // Adoption: the registration facts stay, the administrator's fields replace the defaults.
+      existing.ManagedBy = DbIntegrationInstance.ManagedDefined;
+      existing.DisplayName = displayName;
+      existing.Config = config;
+    }
+    else
+    {
+      throw new RpcException(new Status(
+        StatusCode.AlreadyExists,
+        existing.ManagedBy == DbIntegrationInstance.ManagedBuiltin
+          ? $"integration instance '{request.IntegrationId}/{request.AppId}' is projected from a node"
+          : $"integration instance '{request.IntegrationId}/{request.AppId}' is already defined"));
+    }
+
+    // The instance row first: the placement's foreign key makes the order a fact the database
+    // enforces, and EF has no navigation between two entities keyed differently.
+    await db.SaveChangesAsync(ct);
+
+    if (!string.IsNullOrEmpty(request.PlacementNode))
+    {
+      await UpsertPlacementAsync(db, request.AppId, request.PlacementNode, ct);
+      await db.SaveChangesAsync(ct);
+    }
+
+    await transaction.CommitAsync(ct);
+
+    logger.LogInformation(
+      "Integration instance {IntegrationId}/{AppId} defined for node {Node}",
+      request.IntegrationId, request.AppId,
+      string.IsNullOrEmpty(request.PlacementNode) ? "(none)" : request.PlacementNode);
+
+    return await ReadInstanceAsync(request.IntegrationId, request.AppId, ct);
+  }
+
+  /// <summary>Changes the administrator's fields of a defined instance.</summary>
+  public async Task<IntegrationInstance> UpdateInstanceAsync(
+    UpdateIntegrationInstanceRequest request,
+    CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+    await AcquireRegistrationLockAsync(db, ct);
+
+    var row = await FindDefinedAsync(db, request.IntegrationId, request.AppId, ct);
+
+    if (request.HasDisplayName)
+      row.DisplayName = NormalizeDisplayName(request.DisplayName);
+
+    if (request.HasConfigJson)
+    {
+      var manifest = await ReadManifestAsync(request.IntegrationId, ct);
+      row.Config = NormalizeInstanceConfig(manifest, request.ConfigJson);
+    }
+
+    if (request.HasPlacementNode)
+    {
+      if (string.IsNullOrEmpty(request.PlacementNode))
+      {
+        await db.IntegrationInstancePlacements
+          .Where(p => p.AppId == request.AppId)
+          .ExecuteDeleteAsync(ct);
+      }
+      else
+      {
+        await RequireKnownNodeAsync(db, request.PlacementNode, ct);
+        await UpsertPlacementAsync(db, request.AppId, request.PlacementNode, ct);
+      }
+    }
+
+    await db.SaveChangesAsync(ct);
+    await transaction.CommitAsync(ct);
+
+    return await ReadInstanceAsync(request.IntegrationId, request.AppId, ct);
+  }
+
+  public async Task<IntegrationInstance> SetDesiredStateAsync(
+    SetIntegrationInstanceDesiredStateRequest request,
+    CancellationToken ct)
+  {
+    if (request.DesiredState is not (DbIntegrationInstance.DesiredRunning
+        or DbIntegrationInstance.DesiredStopped))
+    {
+      throw InvalidArgument("desired_state must be 'running' or 'stopped'");
+    }
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+    await AcquireRegistrationLockAsync(db, ct);
+
+    var row = await FindDefinedAsync(db, request.IntegrationId, request.AppId, ct);
+    row.DesiredState = request.DesiredState;
+    await db.SaveChangesAsync(ct);
+    await transaction.CommitAsync(ct);
+
+    logger.LogInformation(
+      "Integration instance {IntegrationId}/{AppId} desired state {State}",
+      request.IntegrationId, request.AppId, request.DesiredState);
+
+    return await ReadInstanceAsync(request.IntegrationId, request.AppId, ct);
+  }
+
+  /// <summary>
+  /// Removes a definition. This is not a promise that the process stops: deployment applies the
+  /// definitions, so a process that is still alive registers again as an external instance.
+  /// </summary>
+  public async Task<OperationStatus> DeleteInstanceAsync(
+    DeleteIntegrationInstanceRequest request,
+    CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+    await AcquireRegistrationLockAsync(db, ct);
+
+    var row = await FindDefinedAsync(db, request.IntegrationId, request.AppId, ct);
+
+    if (row.DesiredState != DbIntegrationInstance.DesiredStopped)
+      throw FailedPrecondition(
+        $"integration instance '{request.IntegrationId}/{request.AppId}' is desired " +
+        $"'{row.DesiredState}'; stop it and apply before deleting it");
+
+    if (await db.Devices.AnyAsync(
+        d => d.Integration == request.IntegrationId && d.InstanceAppId == request.AppId, ct))
+    {
+      throw FailedPrecondition(
+        $"integration instance '{request.IntegrationId}/{request.AppId}' still owns devices; " +
+        "delete or reassign them first");
+    }
+
+    // A fresh heartbeat is proof the process is alive; an old one proves nothing (apply may not
+    // have run for a long time), so only the fresh case refuses.
+    if (IsFresh(row.LastSeenAt, DateTime.UtcNow))
+      throw FailedPrecondition(
+        $"integration instance '{request.IntegrationId}/{request.AppId}' is running; " +
+        "stop it and apply the change first");
+
+    db.IntegrationInstances.Remove(row);
+    await db.SaveChangesAsync(ct);
+    await transaction.CommitAsync(ct);
+
+    logger.LogInformation(
+      "Integration instance {IntegrationId}/{AppId} definition removed",
+      request.IntegrationId, request.AppId);
+
+    return new OperationStatus { Success = true };
+  }
+
+  /// <summary>The adapter's configuration, with the manifest defaults applied.</summary>
+  public async Task<GetIntegrationInstanceConfigResponse> GetInstanceConfigAsync(
+    string appId,
+    string callerAppId,
+    CancellationToken ct)
+  {
+    if (!string.Equals(appId, callerAppId, StringComparison.Ordinal))
+    {
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied,
+        $"app_id '{appId}' does not match the calling sidecar '{callerAppId}'"));
+    }
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var row = await db.IntegrationInstances.AsNoTracking()
+      .FirstOrDefaultAsync(i => i.AppId == appId, ct)
+      ?? throw new RpcException(new Status(
+        StatusCode.NotFound, $"integration instance '{appId}' is not defined"));
+
+    var manifest = await ReadManifestAsync(row.IntegrationId, ct);
+    return new GetIntegrationInstanceConfigResponse
+    {
+      ConfigJson = ConfigWithDefaults(manifest, row.Config),
+    };
   }
 
   public async Task<IntegrationRoute> ResolveRouteAsync(
@@ -485,6 +725,318 @@ public sealed class IntegrationRegistry(
     await transaction.CommitAsync(ct);
   }
 
+  /// <summary>
+  /// Projects the media server nodes onto onvif instances: one builtin row per node, its placement
+  /// on the node's machine, and the node's app id on every camera it serves. Since the node's
+  /// app id is what VmsOnvif will eventually register, this is the same identity — the projection
+  /// writes facts deployment already knows.
+  /// </summary>
+  /// <remarks>
+  /// A row that is <c>registered</c> or <c>defined</c> is left alone: an adapter has reported it, or
+  /// an administrator adopted it. A builtin row with no node and no devices goes away; one with
+  /// devices stays so that its assignment is not silently cleared by the foreign key.
+  /// </remarks>
+  public async Task SyncOnvifInstancesAsync(CancellationToken ct)
+  {
+    await using var connection = await dataSource.OpenConnectionAsync(ct);
+    await using var transaction = await connection.BeginTransactionAsync(ct);
+    await AcquireRegistrationLockAsync(connection, transaction, ct);
+
+    // Insert the nodes' rows, and refresh the label and placement of a row this method owns.
+    await using (var upsert = new NpgsqlCommand("""
+      INSERT INTO integration_instance
+        (integration_id, app_id, display_name, managed_by, desired_state, version, last_seen_at)
+      SELECT 'onvif', n.onvif_id, n.server_id, 'builtin', 'running', NULL, NULL
+      FROM media_server_node n
+      ON CONFLICT (integration_id, app_id) DO UPDATE
+      SET display_name = EXCLUDED.display_name
+      WHERE integration_instance.managed_by = 'builtin';
+      """, connection, transaction))
+    {
+      await upsert.ExecuteNonQueryAsync(ct);
+    }
+
+    // Placement follows the node for a projection row only. A defined instance keeps the machine
+    // the administrator chose, even if a node happens to carry the same app id.
+    await using (var place = new NpgsqlCommand("""
+      INSERT INTO integration_instance_placement (app_id, deployment_node)
+      SELECT n.onvif_id, n.server_id
+      FROM media_server_node n
+      JOIN integration_instance i
+        ON i.integration_id = 'onvif' AND i.app_id = n.onvif_id
+      WHERE i.managed_by = 'builtin'
+      ON CONFLICT (app_id) DO UPDATE
+      SET deployment_node = EXCLUDED.deployment_node;
+      """, connection, transaction))
+    {
+      await place.ExecuteNonQueryAsync(ct);
+    }
+
+    var removed = 0;
+    await using (var delete = new NpgsqlCommand("""
+      DELETE FROM integration_instance i
+      WHERE i.integration_id = 'onvif'
+        AND i.managed_by = 'builtin'
+        AND NOT EXISTS (SELECT 1 FROM media_server_node n WHERE n.onvif_id = i.app_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM device d
+          WHERE d.integration = 'onvif' AND d.instance_app_id = i.app_id);
+      """, connection, transaction))
+    {
+      removed = await delete.ExecuteNonQueryAsync(ct);
+    }
+
+    // The backfill device_assignment relies on: a camera on a node belongs to that node's instance,
+    // and registration alone cannot infer it for a node that was already there.
+    await using (var backfill = new NpgsqlCommand("""
+      UPDATE device d
+      SET instance_app_id = n.onvif_id
+      FROM camera_setup c
+      JOIN media_server_node n ON n.server_id = c.server_id
+      WHERE d.id = c.camera_id
+        AND d.kind = 'camera'
+        AND d.integration = 'onvif'
+        AND d.instance_app_id IS NULL;
+      """, connection, transaction))
+    {
+      await backfill.ExecuteNonQueryAsync(ct);
+    }
+
+    await transaction.CommitAsync(ct);
+
+    if (removed > 0)
+      logger.LogInformation("Removed {Count} builtin onvif instance(s) with no node", removed);
+  }
+
+  private async Task<ManifestDocument> ReadManifestAsync(
+    string integrationId, CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var row = await db.IntegrationManifests.AsNoTracking()
+      .FirstOrDefaultAsync(m => m.IntegrationId == integrationId, ct)
+      ?? throw new RpcException(new Status(
+        StatusCode.NotFound, $"no integration '{integrationId}' is registered"));
+
+    if (!ManifestParser.TryParse(row.Manifest, out var manifest, out var errors))
+    {
+      logger.LogError(
+        "Stored manifest of integration '{IntegrationId}' is invalid: {Errors}",
+        integrationId, Describe(errors));
+      throw FailedPrecondition(
+        $"the stored manifest of integration '{integrationId}' cannot be read");
+    }
+
+    return manifest!;
+  }
+
+  private static async Task<DbIntegrationInstance> FindDefinedAsync(
+    VmsCfgDbContext db,
+    string integrationId,
+    string appId,
+    CancellationToken ct)
+  {
+    var row = await db.IntegrationInstances
+      .FirstOrDefaultAsync(i => i.IntegrationId == integrationId && i.AppId == appId, ct)
+      ?? throw new RpcException(new Status(
+        StatusCode.NotFound,
+        $"integration instance '{integrationId}/{appId}' is not defined"));
+
+    if (row.ManagedBy == DbIntegrationInstance.ManagedRegistered)
+    {
+      throw FailedPrecondition(
+        $"integration instance '{integrationId}/{appId}' is external; adopt it by creating " +
+        "an instance with the same app id");
+    }
+
+    if (row.ManagedBy == DbIntegrationInstance.ManagedBuiltin)
+    {
+      throw FailedPrecondition(
+        $"integration instance '{integrationId}/{appId}' is projected from a deployment node");
+    }
+
+    return row;
+  }
+
+  private static string NormalizeDisplayName(string value)
+  {
+    var trimmed = value.Trim();
+    if (trimmed.Length == 0)
+      throw InvalidArgument("display_name must not be empty");
+
+    if (trimmed.Length > MaxDisplayNameLength)
+    {
+      throw InvalidArgument(
+        $"display_name must be at most {MaxDisplayNameLength} characters");
+    }
+
+    return trimmed;
+  }
+
+  // The stored configuration is the normalised object, as for a device; a configuration that only
+  // restates the manifest's defaults is stored as NULL, so "unset" and "set to the default" read
+  // back alike.
+  private static string? NormalizeInstanceConfig(ManifestDocument manifest, string? json)
+  {
+    if (!TryReadConfigJson(json, out var input, out var error))
+      throw InvalidArgument(error);
+
+    var fields = manifest.Integration.Instance.Config;
+    var owner = $"integration '{manifest.Integration.Id}'";
+    if (!DeviceConfigValidator.TryNormalize(
+        fields, owner, input, out var normalized, out var errors))
+    {
+      throw InvalidArgument($"instance config is invalid: {Describe(errors)}");
+    }
+
+    if (normalized.Count == 0)
+      return null;
+
+    if (DeviceConfigValidator.TryNormalize(fields, owner, null, out var defaults, out _)
+        && JsonNode.DeepEquals(normalized, defaults))
+    {
+      return null;
+    }
+
+    return JsonCanonicalizer.Canonicalize(normalized);
+  }
+
+  private static string ConfigWithDefaults(ManifestDocument manifest, string? stored)
+  {
+    JsonObject? input = null;
+    if (!string.IsNullOrEmpty(stored))
+    {
+      try
+      {
+        input = JsonNode.Parse(stored) as JsonObject;
+      }
+      catch (JsonException ex)
+      {
+        throw FailedPrecondition(
+          $"the stored config of instance '{manifest.Integration.Id}' is not valid JSON: " +
+          ex.Message);
+      }
+    }
+
+    if (!DeviceConfigValidator.TryNormalize(
+        manifest.Integration.Instance.Config,
+        $"integration '{manifest.Integration.Id}'",
+        input, out var normalized, out var errors))
+    {
+      throw FailedPrecondition(
+        $"the stored config of instance '{manifest.Integration.Id}' is invalid: " +
+        Describe(errors));
+    }
+
+    return JsonCanonicalizer.Canonicalize(normalized);
+  }
+
+  private static bool TryReadConfigJson(string? json, out JsonObject? input, out string error)
+  {
+    input = null;
+    error = string.Empty;
+    if (string.IsNullOrWhiteSpace(json))
+      return true;
+
+    try
+    {
+      input = JsonNode.Parse(json) as JsonObject;
+    }
+    catch (JsonException ex)
+    {
+      error = $"config_json is not valid JSON: {ex.Message}";
+      return false;
+    }
+
+    if (input is null)
+    {
+      error = "config_json must be a JSON object";
+      return false;
+    }
+
+    return true;
+  }
+
+  private static async Task RequireKnownNodeAsync(
+    VmsCfgDbContext db, string deploymentNode, CancellationToken ct)
+  {
+    // Only the id: the universal registry has no business reading the node's video columns or
+    // status. ListNodes is the list this id must come from.
+    if (!await db.MediaServerNodes.AsNoTracking()
+        .AnyAsync(n => n.ServerId == deploymentNode, ct))
+    {
+      throw InvalidArgument(
+        $"placement_node '{deploymentNode}' is not a known deployment node");
+    }
+  }
+
+  private static async Task UpsertPlacementAsync(
+    VmsCfgDbContext db, string appId, string deploymentNode, CancellationToken ct)
+  {
+    var placement = await db.IntegrationInstancePlacements
+      .FirstOrDefaultAsync(p => p.AppId == appId, ct);
+    if (placement is null)
+    {
+      db.IntegrationInstancePlacements.Add(new DbIntegrationInstancePlacement
+      {
+        AppId = appId,
+        DeploymentNode = deploymentNode,
+      });
+    }
+    else
+    {
+      placement.DeploymentNode = deploymentNode;
+    }
+  }
+
+  private async Task<Dictionary<string, string>> ListPlacementsAsync(
+    IReadOnlyList<string> appIds, CancellationToken ct)
+  {
+    if (appIds.Count == 0)
+      return new Dictionary<string, string>(StringComparer.Ordinal);
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var rows = await db.IntegrationInstancePlacements.AsNoTracking()
+      .Where(p => appIds.Contains(p.AppId))
+      .ToListAsync(ct);
+
+    return rows.ToDictionary(p => p.AppId, p => p.DeploymentNode, StringComparer.Ordinal);
+  }
+
+  private async Task<IntegrationInstance> ReadInstanceAsync(
+    string integrationId, string appId, CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var row = await db.IntegrationInstances.AsNoTracking()
+      .FirstOrDefaultAsync(i => i.IntegrationId == integrationId && i.AppId == appId, ct)
+      ?? throw new RpcException(new Status(
+        StatusCode.NotFound, $"integration instance '{integrationId}/{appId}' is not defined"));
+    var placement = await db.IntegrationInstancePlacements.AsNoTracking()
+      .FirstOrDefaultAsync(p => p.AppId == appId, ct);
+
+    return ToInstanceProto(row, placement?.DeploymentNode, DateTime.UtcNow);
+  }
+
+  private static IntegrationInstance ToInstanceProto(
+    DbIntegrationInstance row, string? placementNode, DateTime now) => new()
+    {
+      AppId = row.AppId,
+      Version = row.Version ?? string.Empty,
+      LastSeenAt = row.LastSeenAt is { } seen ? ToTimestamp(seen) : null,
+      Available = IsFresh(row.LastSeenAt, now),
+      DisplayName = row.DisplayName,
+      PlacementNode = placementNode ?? string.Empty,
+      DesiredState = row.DesiredState,
+      ManagedBy = row.ManagedBy,
+      ConfigJson = row.Config ?? string.Empty,
+    };
+
+  private static async Task AcquireRegistrationLockAsync(
+    VmsCfgDbContext db, CancellationToken ct)
+  {
+    await db.Database.ExecuteSqlRawAsync(
+      $"SELECT pg_advisory_xact_lock({RegistrationLockExpression});", ct);
+  }
+
   private static void ValidateRegistrationFields(RegisterIntegrationRequest request)
   {
     if (string.IsNullOrEmpty(request.IntegrationId) ||
@@ -669,12 +1221,22 @@ public sealed class IntegrationRegistry(
     string version,
     CancellationToken ct)
   {
-    // Heartbeat keeps the row alive; registration is what may change the build version.
+    // Heartbeat keeps the row alive; registration is what may change the build version. The
+    // administrator's fields (display_name, config, desired_state, managed_by) are not registration
+    // facts and are never overwritten here: a defined instance keeps its name when it starts, and
+    // an adopted external one stops being `registered` once Create made it `defined`.
     await using var command = new NpgsqlCommand("""
-      INSERT INTO integration_instance (integration_id, app_id, version, last_seen_at)
-      VALUES (@integration_id, @app_id, @version, now())
+      INSERT INTO integration_instance
+        (integration_id, app_id, display_name, managed_by, version, last_seen_at)
+      VALUES (@integration_id, @app_id, @app_id, 'registered', @version, now())
       ON CONFLICT (integration_id, app_id) DO UPDATE
-      SET version = EXCLUDED.version, last_seen_at = now();
+      SET version = EXCLUDED.version,
+          last_seen_at = now(),
+          -- A projection yields to the fact it stood in for; a definition keeps its own class.
+          managed_by = CASE
+            WHEN integration_instance.managed_by = 'builtin' THEN 'registered'
+            ELSE integration_instance.managed_by
+          END;
       """, connection, transaction);
     command.Parameters.AddWithValue("integration_id", integrationId);
     command.Parameters.AddWithValue("app_id", appId);
@@ -770,8 +1332,8 @@ public sealed class IntegrationRegistry(
     return await reader.ReadToEndAsync(ct);
   }
 
-  private static bool IsFresh(DateTime lastSeenAt, DateTime now) =>
-    now - lastSeenAt <= StaleAfter;
+  private static bool IsFresh(DateTime? lastSeenAt, DateTime now) =>
+    lastSeenAt is { } seen && now - seen <= StaleAfter;
 
   private static Timestamp ToTimestamp(DateTime value) =>
     Timestamp.FromDateTime(

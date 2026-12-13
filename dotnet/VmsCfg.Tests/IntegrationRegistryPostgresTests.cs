@@ -13,6 +13,7 @@ namespace VmsCfg.Tests;
 // address). These tests run against a migrated scratch database and state the situations the
 // contract has to survive: a repeated registration, a second instance, a stale instance, and the
 // built-in camera being replaced by the first live adapter.
+[Collection("VmsCfgPostgres")]
 public class IntegrationRegistryPostgresTests
 {
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
@@ -115,10 +116,10 @@ public class IntegrationRegistryPostgresTests
     var secondId = NewIntegrationId();
 
     await RegisterAsync(fixture, Request(
-      firstId, SensorApp, SensorManifest(firstId, stateCode: stateCode, stateClass: "warning")));
+      firstId, NewAppId(), SensorManifest(firstId, stateCode: stateCode, stateClass: "warning")));
 
     await Rejects(StatusCode.FailedPrecondition, () => RegisterAsync(fixture, Request(
-      secondId, SensorApp, SensorManifest(secondId, stateCode: stateCode, stateClass: "alarm"))));
+      secondId, NewAppId(), SensorManifest(secondId, stateCode: stateCode, stateClass: "alarm"))));
   }
 
   [Fact]
@@ -368,6 +369,8 @@ public class IntegrationRegistryPostgresTests
         "hashtext('ta_vms_schema_migrations')").MigrateAsync();
     }
 
+    await CleanupAsync();
+
     var source = new NpgsqlDataSourceBuilder(Dsn).Build();
     var options = new DbContextOptionsBuilder<VmsCfgDbContext>().UseNpgsql(source).Options;
     var factory = new PooledDbContextFactory<VmsCfgDbContext>(options);
@@ -383,6 +386,19 @@ public class IntegrationRegistryPostgresTests
     IntegrationRegistry Registry);
 
   private static string NewIntegrationId() => "itest_" + Guid.NewGuid().ToString("N");
+
+  private static string NewAppId() => "app_" + Guid.NewGuid().ToString("N");
+
+  // The app id is one address in the deployment now, so a fixed id would meet the previous run's
+  // row on a scratch database that is not recreated between runs. Each test starts with its own
+  // integrations gone; the class's tests run one at a time.
+  private static async Task CleanupAsync()
+  {
+    await using var source = new NpgsqlDataSourceBuilder(Dsn).Build();
+    await using var command = source.CreateCommand(
+      "DELETE FROM integration_manifest WHERE integration_id LIKE 'itest\\_%';");
+    await command.ExecuteNonQueryAsync();
+  }
 
   private static RegisterIntegrationRequest Request(
     string integrationId,
