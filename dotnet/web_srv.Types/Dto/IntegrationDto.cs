@@ -1,7 +1,9 @@
+using System.Text.Json.Nodes;
+
 namespace web_srv.Types.Dto
 {
-  // What Administration -> Integrations shows. app_id is deliberately absent: it is a deployment
-  // fact, and the browser has no business knowing an instance's Dapr address.
+  // What Administration -> Integrations shows. The aggregate has no app id; the instance list does,
+  // because the device tree is built from it and an administrator chooses an instance by it.
   public record IntegrationDto
   {
     required public string Id { get; init; }
@@ -13,17 +15,48 @@ namespace web_srv.Types.Dto
     public int AvailableInstances { get; init; }
     public string[] Versions { get; init; } = [];
     public IntegrationKindDto[] Kinds { get; init; } = [];
+    // The device tree's group title; empty falls back to id.
+    public string TitleKey { get; init; } = string.Empty;
+    // The configuration schema of an instance of this integration.
+    public IntegrationFieldDto[] InstanceFields { get; init; } = [];
   }
 
-  // The create form's assignment choice. This is the only DTO that carries app_id: an
-  // administrator choosing an instance has to see it, and VmsCfg re-validates the choice. A device
-  // and the integrations list still do not expose it.
+  // One instance: a definition or a fact. version/lastSeenAt are facts about the process (or the
+  // node, for a builtin projection); displayName and appId are the tree's two lines.
   public record IntegrationInstanceDto
   {
     public string AppId { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
     public string Version { get; init; } = string.Empty;
     public DateTime? LastSeenAt { get; init; }
+    // Fresh heartbeat, or for a builtin instance the node's online status (merged in this web).
     public bool Available { get; init; }
+    public string PlacementNode { get; init; } = string.Empty;
+    public string DesiredState { get; init; } = string.Empty;
+    public string ManagedBy { get; init; } = string.Empty;
+    public JsonObject? Config { get; init; }
+  }
+
+  public record IntegrationInstanceCreateRequest
+  {
+    public string AppId { get; init; } = string.Empty;
+    public string? DisplayName { get; init; }
+    public string? PlacementNode { get; init; }
+    public JsonObject? Config { get; init; }
+  }
+
+  // A partial update: absent fields stay as they are, an empty placementNode removes the placement,
+  // an empty config reverts to the manifest defaults.
+  public record IntegrationInstanceUpdateRequest
+  {
+    public string? DisplayName { get; init; }
+    public string? PlacementNode { get; init; }
+    public JsonObject? Config { get; init; }
+  }
+
+  public record IntegrationInstanceDesiredStateRequest
+  {
+    public string DesiredState { get; init; } = string.Empty;
   }
 
   // The integration's aggregate health, one row per live instance. builtin comes from the

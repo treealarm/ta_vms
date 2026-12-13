@@ -51,8 +51,10 @@ public class DeviceApiTests
   }
 
   [Fact]
-  public void TheDeviceDtoCarriesNoInstanceAssignment()
+  public void TheDeviceDtoCarriesItsInstanceAssignment()
   {
+    // D4 kept the instance internal; the device tree made it the row's second level, so the
+    // summary now states it.
     var json = JsonSerializer.SerializeToElement(new DeviceDetailDto
     {
       Id = DeviceId,
@@ -62,14 +64,16 @@ public class DeviceApiTests
       Enabled = true,
       Generation = Guid.NewGuid().ToString(),
       ConfigRevision = 3,
+      InstanceAppId = InstanceAppId,
       Config = Config(),
     }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
     var keys = json.EnumerateObject().Select(property => property.Name).ToArray();
     Assert.Contains("configRevision", keys);
     Assert.Contains("config", keys);
+    Assert.Contains("instanceAppId", keys);
+    Assert.Equal(InstanceAppId, json.GetProperty("instanceAppId").GetString());
     Assert.DoesNotContain(AppIdProperty, keys);
-    Assert.DoesNotContain("instanceAppId", keys);
   }
 
   [Fact]

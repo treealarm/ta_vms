@@ -24,6 +24,8 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
   private const string NameQuery = "name";
   private const string ContainerQuery = "containerId";
   private const string UnassignedQuery = "unassigned";
+  private const string InstanceQuery = "instanceAppId";
+  private const string UnassignedInstanceQuery = "unassignedInstance";
 
   private static CallOptions Options(CancellationToken ct) =>
     new(deadline: DateTime.UtcNow.Add(Timeout), cancellationToken: ct);
@@ -35,6 +37,8 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
     [FromQuery(Name = NameQuery)] string? name,
     [FromQuery(Name = ContainerQuery)] string? containerId,
     [FromQuery(Name = UnassignedQuery)] bool unassigned,
+    [FromQuery(Name = InstanceQuery)] string? instanceAppId,
+    [FromQuery(Name = UnassignedInstanceQuery)] bool unassignedInstance,
     [FromQuery] int pageSize,
     [FromQuery] string? pageToken,
     CancellationToken ct)
@@ -46,6 +50,8 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
       Name = name ?? string.Empty,
       ContainerId = containerId ?? string.Empty,
       Unassigned = unassigned,
+      InstanceAppId = instanceAppId ?? string.Empty,
+      UnassignedInstance = unassignedInstance,
       PageSize = pageSize,
       PageToken = pageToken ?? string.Empty,
       OrderBy = "name",
@@ -181,6 +187,7 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
     ConfigRevision = summary.ConfigRevision,
     CreatedAt = summary.CreatedAt?.ToDateTime(),
     ContainerId = summary.ContainerId,
+    InstanceAppId = summary.InstanceAppId,
   };
 
   private static DeviceDetailDto ToDetail(Device device) => new()
@@ -194,6 +201,7 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
     ConfigRevision = device.Summary.ConfigRevision,
     CreatedAt = device.Summary.CreatedAt?.ToDateTime(),
     ContainerId = device.Summary.ContainerId,
+    InstanceAppId = device.Summary.InstanceAppId,
     Config = device.Generic is null ? null : StructJson.ToJson(device.Generic.Fields),
   };
 }

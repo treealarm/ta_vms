@@ -2,8 +2,9 @@ using System.Text.Json.Nodes;
 
 namespace web_srv.Types.Dto
 {
-  // A device as the registry summarises it. app_id is deliberately absent: the instance a device
-  // is assigned to is an internal deployment fact, exactly as in the integrations list.
+  // A device as the registry summarises it. instanceAppId names the integration instance that owns
+  // it: the device tree groups by it, so it is part of the device's answer. (D4 kept it internal;
+  // integration instances made it the tree's second level, so that decision is revised.)
   public record DeviceDto
   {
     public string Id { get; init; } = string.Empty;
@@ -15,6 +16,8 @@ namespace web_srv.Types.Dto
     public ulong ConfigRevision { get; init; }
     public DateTime? CreatedAt { get; init; }
     public string ContainerId { get; init; } = string.Empty;
+    // Empty when the device is not assigned to any instance.
+    public string InstanceAppId { get; init; } = string.Empty;
   }
 
   // The summary plus the manifest-driven configuration. A camera keeps its typed setup on the
