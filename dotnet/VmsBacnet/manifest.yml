@@ -1,6 +1,19 @@
 integration:
   id: bacnet
   api_version: 1
+  title_key: integration.bacnet
+  # The adapter's own settings, one definition per instance. The device's connection to a panel is
+  # per-device configuration, below; this is how the process itself behaves.
+  instance:
+    config:
+      - name: local_ip
+        type: string
+        required: false
+      - name: poll_interval_seconds
+        type: integer
+        required: true
+        default_value: '10'
+        min: '1'
 
 kinds:
   - kind: fire_panel

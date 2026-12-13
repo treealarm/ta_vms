@@ -23,11 +23,24 @@ public static class DeviceConfigValidator
     out IReadOnlyList<ManifestError> errors)
   {
     ArgumentNullException.ThrowIfNull(kind);
+    return TryNormalize(kind.Config, $"kind '{kind.Kind}'", input, out normalized, out errors);
+  }
+
+  // The same rules serve a kind's configuration and an instance's: both are a declared field list
+  // with the same types and limits. owner names the schema in an unknown-field error.
+  public static bool TryNormalize(
+    IReadOnlyList<ManifestField> fields,
+    string owner,
+    JsonObject? input,
+    out JsonObject normalized,
+    out IReadOnlyList<ManifestError> errors)
+  {
+    ArgumentNullException.ThrowIfNull(fields);
 
     normalized = new JsonObject();
     var found = new List<ManifestError>();
 
-    var declared = kind.Config
+    var declared = fields
       .Where(f => f is not null && !string.IsNullOrWhiteSpace(f.Name))
       .ToDictionary(f => f.Name!, StringComparer.Ordinal);
 
@@ -38,12 +51,12 @@ public static class DeviceConfigValidator
         if (!declared.ContainsKey(name))
         {
           found.Add(new ManifestError(name, "unknown_field",
-            $"field '{name}' is not declared by kind '{kind.Kind}'"));
+            $"field '{name}' is not declared by {owner}"));
         }
       }
     }
 
-    foreach (var field in kind.Config)
+    foreach (var field in fields)
     {
       if (field is null || string.IsNullOrWhiteSpace(field.Name))
       {
@@ -55,13 +68,8 @@ public static class DeviceConfigValidator
         && input.TryGetPropertyValue(field.Name, out value);
       if (!hasValue)
       {
-        if (field.Required)
-        {
-          found.Add(new ManifestError(field.Name, "required",
-            $"field '{field.Name}' is required"));
-          continue;
-        }
-
+        // A declared default satisfies required: the field always has a value. Without one, the
+        // caller must supply it.
         if (!string.IsNullOrEmpty(field.DefaultValue))
         {
           if (!TryParseValue(field, field.DefaultValue, out var defaultValue, out var error))
@@ -71,6 +79,13 @@ public static class DeviceConfigValidator
           }
 
           normalized[field.Name] = defaultValue;
+          continue;
+        }
+
+        if (field.Required)
+        {
+          found.Add(new ManifestError(field.Name, "required",
+            $"field '{field.Name}' is required"));
         }
 
         continue;

@@ -17,6 +17,17 @@ public sealed class ManifestIntegration
   // Core-owned: the integration runs inside ta_vms and has no adapter process to probe. Only the
   // embedded camera manifest sets it; an adapter registering its own manifest leaves it false.
   public bool Builtin { get; set; }
+  // The device tree's group title; empty falls back to integration_id.
+  public string? TitleKey { get; set; }
+  // The configuration schema of an instance of this integration. An instance is not a device:
+  // one adapter process serves its devices, and its own settings (a listening address, a poll
+  // interval) are what this section describes.
+  public ManifestInstance Instance { get; set; } = new();
+}
+
+public sealed class ManifestInstance
+{
+  public List<ManifestField> Config { get; set; } = [];
 }
 
 public sealed class ManifestKind

@@ -22,6 +22,7 @@ public static class BacnetHost
     TimeSpan pollInterval,
     string? pubSubName = null,
     string? bacnetLocalIp = null,
+    IntegrationInstanceConfig? instanceConfig = null,
     Action<WebApplicationBuilder>? configureBuilder = null,
     Action<IServiceCollection>? configureServices = null,
     Action<VmsIntegrationOptions>? configureIntegration = null)
@@ -56,6 +57,7 @@ public static class BacnetHost
       options.Version = Version;
       options.ManifestPath = Path.Combine(AppContext.BaseDirectory, "manifest.yml");
       options.PubSubName = pubSubName ?? string.Empty;
+      options.InstanceConfig = instanceConfig;
       options.DevicePollInterval = pollInterval;
       options.HeartbeatInterval = TimeSpan.FromSeconds(30);
       configureIntegration?.Invoke(options);

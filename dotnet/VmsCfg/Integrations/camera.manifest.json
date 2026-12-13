@@ -1,5 +1,11 @@
 {
-  "integration": { "id": "onvif", "api_version": 1, "builtin": true },
+  "integration": {
+    "id": "onvif",
+    "api_version": 1,
+    "builtin": true,
+    "title_key": "integration.onvif",
+    "instance": { "config": [] }
+  },
   "kinds": [
     {
       "kind": "camera",

@@ -91,6 +91,19 @@ public static class ManifestValidator
         $"api_version {integration.ApiVersion} is not supported; this Core serves " +
         $"{ManifestLimits.SupportedApiVersion}");
     }
+
+    if (!string.IsNullOrEmpty(integration.TitleKey)
+        && !TitleKeyPattern.IsMatch(integration.TitleKey))
+    {
+      Add(errors, "integration.title_key", "format",
+        "title_key must match [A-Za-z][A-Za-z0-9_.]*");
+    }
+
+    ValidateFields(
+      integration.Instance?.Config,
+      "integration.instance.config",
+      ManifestLimits.MaxInstanceFieldsPerIntegration,
+      errors);
   }
 
   private static void ValidateKind(

@@ -1,6 +1,15 @@
 integration:
   id: __INTEGRATION__
   api_version: 1
+  # Optional: the adapter's own settings, one definition per instance (a poll interval, a bind
+  # address). A device's settings belong to its kind's config below.
+  instance:
+    config:
+      - name: poll_interval_seconds
+        type: integer
+        required: true
+        default_value: '10'
+        min: '1'
 
 kinds:
   - kind: __KIND__

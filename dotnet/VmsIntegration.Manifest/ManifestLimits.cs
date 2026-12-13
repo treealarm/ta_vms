@@ -12,6 +12,7 @@ public static class ManifestLimits
   public const int MaxManifestBytes = 262_144;
   public const int MaxKindsPerIntegration = 32;
   public const int MaxFieldsPerKind = 128;
+  public const int MaxInstanceFieldsPerIntegration = 32;
   public const int MaxFeaturesPerKind = 64;
   public const int MaxCapabilitiesPerKind = 32;
   public const int MaxExtensionsPerKind = 32;

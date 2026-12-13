@@ -10,6 +10,10 @@ public sealed class VmsIntegrationOptions
   public string Version { get; set; } = string.Empty;
   public string ManifestPath { get; set; } = string.Empty;
 
+  // Loaded by the host before the services are built (IntegrationInstanceConfigLoader): the SDK
+  // does not read it, but a service that needs a wiring value lets the host carry it here.
+  public IntegrationInstanceConfig? InstanceConfig { get; set; }
+
   // The bus the adapter's device messages travel on. Empty disables the device source and the
   // publisher: an adapter that only implements the gRPC contract (a contract test, a diagnostic
   // tool) needs neither a sidecar nor a bus.

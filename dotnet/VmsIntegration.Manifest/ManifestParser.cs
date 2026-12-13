@@ -170,7 +170,17 @@ public static class ManifestParser
   private static void Normalize(ManifestDocument document)
   {
     document.Integration ??= new ManifestIntegration();
+    document.Integration.Instance ??= new ManifestInstance();
+    document.Integration.Instance.Config ??= [];
     document.Kinds ??= [];
+
+    foreach (var field in document.Integration.Instance.Config)
+    {
+      if (field is not null)
+      {
+        field.EnumValues ??= [];
+      }
+    }
 
     foreach (var kind in document.Kinds)
     {
