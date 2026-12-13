@@ -444,8 +444,15 @@ integration:
 - [x] 3.3. Windows: `TaVmsHost instances apply`, реестр адаптеров, токены.
 - [x] 3.4. Dev: `scripts/dev-instances.py`, `dev-up.sh --instances`.
 - [x] 3.5a. Тесты рендера, слияния compose и `TaVmsHost`.
-- [ ] 3.5b. Живой E2E на поднятом стеке (два экземпляра, heartbeat, stop/delete) — в общей
-  проверке ниже; не выполнялся при реализации.
+- [x] 3.5b. Живой E2E на поднятом стеке (два экземпляра, heartbeat, stop/delete) — выполнен
+  2026-12-13 на `scripts/dev-up.sh`: два определения `test` на `vms`, до `apply` — «ожидает
+  запуска», после — heartbeat, `version 0.1.0`, `available=true`; устройство под каждым
+  экземпляром видно только в своём экземпляре; `stopped` + `apply` останавливает процесс, через
+  TTL heartbeat экземпляр становится недоступным; удаление отказано при `running` и при
+  устройствах, после остановки и TTL — успешно. Найден и исправлен дефект dev-скрипта: он брал
+  `KEYCLOAK_URL` только из `.env` (пуст в dev), тогда как запущенный `dev_stack.py` включает
+  Keycloak из `.vscode/launch.json`; теперь скрипт пробует анонимный вызов и при 401 берёт
+  настройки из launch-конфигурации web, затем из окружения.
 
 Реализовано так: реестр адаптеров — `ta_install/init_files/instances/adapters.json` (образ, exe,
 протокол, переменная порта); токен для sidecar экземпляра выпускает VmsCfg по новому RPC
