@@ -143,24 +143,52 @@ without registering on `DeviceIntegration`. The first two are recorded in
 
 ## The Devices page
 
-Admin → Devices is the registry's own page and the administration's default one. A camera keeps its
-specialized editor; every manifest-driven kind gets the universal form.
+Admin → Devices is the registry's own page, the administration's default one and the device tree.
+It has three levels — integration → instance → device — and the camera keeps its specialized editor
+at the bottom of them.
 
-- **The list** is paged (`pageSize`, `nextPageToken`), filtered by kind on the server, searchable by
-  a case-insensitive name substring (`pg_trgm`), and the next page loads as the last row comes into
-  view. A row's dot is the map's state: disabled > alarm > offline > ok > unknown. The kind's
-  `connection_loss_state` reads as offline, and a node with no live state row is unknown rather
-  than ok. The node ids come from `MapService.GetDeviceNodes` once per page — the browser cannot
-  compute the hashed id — and the ordinary states read and watch stream keep the dots current.
+- **The tree.** "All devices" is the global, paged search. Each registered integration is a group;
+  opening one lists its instances, and opening an instance lists its devices a page at a time.
+  "Unassigned" is the separate root for devices with `instance_app_id IS NULL`. The groups are the
+  integrations from `ListIntegrations`, titled by the manifest's `title_key` with the id as fallback;
+  a device naming an integration with no manifest appears under "Other devices", discovered from
+  the rows already in view. Instances are ordered by `display_name`, with the app id and the state
+  on the second line. Nothing is expanded until it is chosen, so the page does not size itself by
+  the number of devices in the installation.
+- **Instances.** An instance is a definition or a fact: `defined` rows are created here, `builtin`
+  rows are the camera projection (below), and `registered` rows are a process that discovered
+  VmsCfg on its own. The instance card shows the state, the placement node, the configuration from
+  the manifest's `instance.config`, and start/stop/delete for a definition. Every write is a
+  definition change, not a process change: the card says `instances apply` on the placement machine,
+  and deployment is what starts, reconfigures or stops the adapter. A `registered` instance is
+  read-only — to manage it, create a definition with its app id and adopt it. Deleting is reserved
+  for definitions and only after they are stopped; a live process left running registers itself
+  again as `registered`, which is visible in the tree rather than silently lost.
+- **Creating.** "+" on a group creates an instance: display name, an app id suggested as
+  `<integration>` or `<integration>-N`, a placement node from `GET /api/deployment/nodes`, and the
+  manifest's instance fields. For the builtin camera integration the "+" leads to Deployment: its
+  instances are nodes and are created there, not here. "+" on an instance offers only that
+  integration's kinds; a camera is therefore never offered under BACnet and a panel never under
+  ONVIF. The instance is fixed by the tree, so the universal form asks for no assignment.
+- **Cameras are a projection.** An ONVIF instance is not a separate record to create: VmsCfg's
+  `SyncOnvifInstancesAsync` projects every `media_server_node` into a `builtin` instance
+  (`app_id = onvif_id`, `display_name = server_id`, placement `server_id`), and existing cameras get
+  `device.instance_app_id = onvif_id` by an idempotent backfill. The camera create path finds the
+  video server whose `onvif_id` is the selected instance's app id — a different entity from the
+  placement node, even when the strings coincide — and the camera form receives that server. The
+  builtin instance's availability is the node's status, merged by web_srv; the universal registry
+  itself reads no video columns.
 - **The detail** is chosen by a small registry: a camera gets `CameraSetupPanel`, every other kind
   the universal form built from the manifest — types, required, pattern, min/max, enum, defaults,
   and an unknown type read-only with a warning. On update the identity fields are read-only because
   the server refuses to change them. `editable_on_update` is not the source of truth yet: its
   `bool` default makes an omitted YAML key look read-only (see
   [future_plans/36](../future_plans/36-fire-panel-discovery-reset-nesting.md)).
-- **Instances.** When an integration has more than one registered instance, the create form picks
-  one explicitly — the only place `app_id` reaches the browser. A stale instance is selectable with
-  a warning and a mandatory confirmation; VmsCfg re-validates the choice.
+- **A camera's streams** are a tab of the camera card: the list, the dialog, the duplicate-name
+  check and the write are one section, and a stream is saved into the same camera as the card's
+  other fields. Closing a half-edited stream asks first; the card's own unsaved changes are
+  unrelated. Removing the last stream clears the legacy top-level `path`, so a synthetic "main"
+  stream is not recreated.
 - **Restore.** The create form's optional id recreates a device with a previously deleted one. For
   a `server` identity this is manual id assignment: the id must be a free UUID, and if it belonged
   to a deleted device its journal and closed alarms become visible again; rights and map placement
@@ -173,6 +201,10 @@ specialized editor; every manifest-driven kind gets the universal form.
 - **Health** is on Admin → Integrations: an aggregate over the live instances, asked on demand.
   `builtin` is declared by the manifest; a regular integration with no live instance, or none
   answering, is `unavailable`; part of them failing is `degraded`.
+- **D4 revised.** D4 kept `instance_app_id` out of the device DTO and left the assignment to the
+  create form. The tree made it the second level, so `DeviceDto` carries `instanceAppId` and the
+  list accepts `integration`, `instanceAppId` and `unassignedInstance`. The browser still never
+  writes an instance except through the tree's choice of one.
 
 ## The map palette
 
