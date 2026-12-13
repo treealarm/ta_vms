@@ -222,6 +222,31 @@ public class IntegrationInstanceLifecyclePostgresTests
   }
 
   [Fact]
+  public async Task OnlyADefinitionServesItsConfiguration()
+  {
+    var fixture = await OpenAsync();
+    if (fixture is null) return;
+    await using var f = fixture;
+
+    // A definition with no stored config is served with the manifest's defaults.
+    var defined = NewAppId();
+    await f.Registry.CreateInstanceAsync(Request(IntegrationId, defined), default);
+
+    var response = await f.Registry.GetInstanceConfigAsync(defined, defined, default);
+    var config = JsonNode.Parse(response.ConfigJson)!.AsObject();
+    Assert.Equal(PollInterval, config["poll_interval_seconds"]!.GetValue<long>());
+    Assert.False(config.ContainsKey("local_ip"));
+
+    // A registered row is a fact, not a definition: the adapter runs externally and takes its
+    // configuration from the environment, so there is nothing for VmsCfg to serve.
+    var registered = NewAppId();
+    await RegisterAsync(f, registered);
+
+    await Rejects(StatusCode.NotFound, () =>
+      f.Registry.GetInstanceConfigAsync(registered, registered, default));
+  }
+
+  [Fact]
   public async Task TheAdapterCanOnlyReadItsOwnConfiguration()
   {
     var fixture = await OpenAsync();
