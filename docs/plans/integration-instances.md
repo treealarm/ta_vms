@@ -600,10 +600,12 @@ integration:
 - `build_world.cjs` проверял группу BACnet по счётчику до загрузки списка интеграций — гонка;
   теперь ждёт строку.
 
-Не исправлено, записано в [43-external-instance-config.md](../future_plans/43-external-instance-config.md):
-внешний (`registered`) экземпляр читает пустую строку определения вместо env после первой
-регистрации, из-за чего фиксированный `vmsbacnet` на машине с несколькими интерфейсами не
-переживает перезапуск. Для проверки устаревшая строка регистрации была удалена.
+Исправлено после проверки: внешний (`registered`) экземпляр читал пустую строку определения вместо
+env после первой регистрации, из-за чего фиксированный `vmsbacnet` на машине с несколькими
+интерфейсами не переживал перезапуск. `GetInstanceConfigAsync` теперь отвечает `NotFound` для
+`managed_by != 'defined'` (ветка `integration/instance-external-config`, слита в `master`), на
+dev-стенде проверено, что `BACNET_LOCAL_IP` снова применяется. Осталась проверка на Windows —
+[43-external-instance-config.md](../future_plans/43-external-instance-config.md).
 
 ## Риски и ограничения
 
