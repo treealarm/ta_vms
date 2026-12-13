@@ -1,4 +1,4 @@
-import { ListItemButton, ListItemText } from '@mui/material'
+import { Box, ListItemButton, ListItemText } from '@mui/material'
 
 type Props = {
   selected: boolean
@@ -15,11 +15,13 @@ type Props = {
    * children, they would be hard-clipped by the narrow list column.
    */
   wrap?: boolean
+  /** A control belonging to this row — an "add" on a tree group — kept out of the row's click. */
+  trailing?: React.ReactNode
 }
 
 /** Standard left-list row for admin settings pages. */
 export default function SettingsListItem({
-  selected, onClick, primary, secondary, depth = 0, dimmed, wrap = false,
+  selected, onClick, primary, secondary, depth = 0, dimmed, wrap = false, trailing,
 }: Props) {
   return (
     <ListItemButton
@@ -35,6 +37,15 @@ export default function SettingsListItem({
         primaryTypographyProps={{ noWrap: !wrap, component: 'div' }}
         secondaryTypographyProps={{ noWrap: !wrap, component: 'div' }}
       />
+      {trailing && (
+        <Box
+          component="span"
+          sx={{ display: 'flex', flexShrink: 0, ml: 0.5 }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {trailing}
+        </Box>
+      )}
     </ListItemButton>
   )
 }

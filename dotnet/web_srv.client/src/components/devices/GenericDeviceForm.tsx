@@ -31,6 +31,8 @@ type Props = {
   descriptor: IntegrationKindDto | null
   /** Absent for a create. */
   deviceId?: string | null
+  /** Create under this instance, chosen in the tree; the form then offers no instance choice. */
+  fixedInstanceAppId?: string
   /** The map's live view of this device, when it has a node the caller may see. */
   nodeId?: string
   state?: MapObjectState
@@ -48,7 +50,7 @@ type Props = {
  * change them; any other field is editable and validated by the declared type.
  */
 export default function GenericDeviceForm({
-  ref, descriptor, deviceId, nodeId, state, alarm, descriptions,
+  ref, descriptor, deviceId, fixedInstanceAppId, nodeId, state, alarm, descriptions,
   onCreated, onChanged, onRemoved,
 }: Props) {
   const { t } = useTranslation()
@@ -68,19 +70,20 @@ export default function GenericDeviceForm({
   const [dirty, setDirty] = useState(false)
 
   const [instances, setInstances] = useState<IntegrationInstanceDto[]>([])
-  const [instanceAppId, setInstanceAppId] = useState('')
+  const [instanceAppId, setInstanceAppId] = useState(fixedInstanceAppId ?? '')
   const [staleConfirmed, setStaleConfirmed] = useState(false)
   const [restoreId, setRestoreId] = useState('')
 
-  // Create: the instances this integration has registered, so >1 can be chosen explicitly.
+  // Create: the instances this integration has registered, so >1 can be chosen explicitly. The
+  // tree has already chosen one when `fixedInstanceAppId` is set, and then there is nothing to ask.
   useEffect(() => {
-    if (!isCreate || !descriptor) return
+    if (!isCreate || !descriptor || fixedInstanceAppId) return
     let cancelled = false
     void listIntegrationInstances(descriptor.integration)
       .then((list) => { if (!cancelled) setInstances(list) })
       .catch(() => { if (!cancelled) setInstances([]) })
     return () => { cancelled = true }
-  }, [isCreate, descriptor])
+  }, [isCreate, descriptor, fixedInstanceAppId])
 
   // Edit: the full configuration and the revision the update must carry.
   useEffect(() => {
@@ -147,7 +150,8 @@ export default function GenericDeviceForm({
           integration: descriptor.integration,
           name: name.trim(),
           config: fieldsToConfig(fields, values),
-          instanceAppId: instances.length > 1 ? instanceAppId : undefined,
+          instanceAppId: fixedInstanceAppId
+            || (instances.length > 1 ? instanceAppId : undefined),
           restoreDeviceId: restoreId.trim() || undefined,
         })
         setDirty(false)
@@ -163,6 +167,7 @@ export default function GenericDeviceForm({
   }, [
     descriptor, name, fieldErrors, run, deviceId, fields, values, revision, instances,
     instanceAppId, selectedStale, staleConfirmed, restoreId, t, onChanged, onCreated,
+    fixedInstanceAppId,
   ])
 
   const toggleEnabled = useCallback(async (next: boolean) => {
@@ -271,7 +276,7 @@ export default function GenericDeviceForm({
             />
           )}
 
-          {isCreate && (
+          {isCreate && !fixedInstanceAppId && (
             <InstanceChoice
               instances={instances}
               value={instanceAppId}

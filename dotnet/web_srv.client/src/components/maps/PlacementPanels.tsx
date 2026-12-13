@@ -73,7 +73,7 @@ export function CameraPlacementPanel({
             <Button
               size="small"
               sx={{ px: 0 }}
-              onClick={() => navigate(`/admin/cameras?camera=${encodeURIComponent(camera.cameraId)}`)}
+              onClick={() => navigate(`/admin/devices?camera=${encodeURIComponent(camera.cameraId)}`)}
             >
               {t('maps.editor.cameraSettings')}
             </Button>
