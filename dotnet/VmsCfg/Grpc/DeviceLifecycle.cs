@@ -65,9 +65,6 @@ public sealed class DeviceLifecycleService(
   IDeviceConfigNotifier notifier,
   ILogger<DeviceLifecycleService> logger)
 {
-  private const string AssignmentLock =
-    "device_assignment";
-
   public async Task<ListDevicesResponse> ListAsync(
     ListDevicesRequest request, CancellationToken ct)
   {
@@ -138,7 +135,7 @@ public sealed class DeviceLifecycleService(
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
-    await AcquireAssignmentLockAsync(db, descriptor.Integration, ct);
+    await IntegrationLocks.AcquireDeviceAssignmentAsync(db, descriptor.Integration, ct);
 
     if (await db.Devices.AnyAsync(d => d.Id == id, ct))
       throw new RpcException(new Status(StatusCode.AlreadyExists, $"device '{id}' already exists"));
@@ -183,7 +180,7 @@ public sealed class DeviceLifecycleService(
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
-    await AcquireAssignmentLockAsync(db, descriptor.Integration, ct);
+    await IntegrationLocks.AcquireDeviceAssignmentAsync(db, descriptor.Integration, ct);
 
     var current = await storage.GetForUpdateAsync(db, request.Id, ct)
       ?? throw NotFound(request.Id);
@@ -466,14 +463,6 @@ public sealed class DeviceLifecycleService(
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     return await CameraServerAsync(db, row.Id, ct);
-  }
-
-  private static async Task AcquireAssignmentLockAsync(
-    VmsCfgDbContext db, string integration, CancellationToken ct)
-  {
-    await db.Database.ExecuteSqlInterpolatedAsync($"""
-      SELECT pg_advisory_xact_lock(hashtext({AssignmentLock}), hashtext({integration}));
-      """, ct);
   }
 
   internal static DeviceSummary ToSummary(DbDevice row, string containerId) => new()

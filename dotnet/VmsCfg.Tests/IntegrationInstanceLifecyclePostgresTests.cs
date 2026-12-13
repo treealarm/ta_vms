@@ -354,6 +354,32 @@ public class IntegrationInstanceLifecyclePostgresTests
   }
 
   [Fact]
+  public async Task AnAppIdCannotBeRegisteredUnderAnotherIntegration()
+  {
+    var fixture = await OpenAsync();
+    if (fixture is null) return;
+    await using var f = fixture;
+    await StoreManifestAsync(f, OtherIntegrationId);
+
+    var appId = NewAppId();
+    await RegisterAsync(f, appId);
+
+    // The unique index makes an app id one identity in the registry; the caller is told whose it
+    // is rather than getting the bare constraint violation the upsert would raise.
+    await Rejects(StatusCode.AlreadyExists, () =>
+      f.Registry.RegisterAsync(new RegisterIntegrationRequest
+      {
+        IntegrationId = OtherIntegrationId,
+        AppId = appId,
+        ApiVersion = 1,
+        Version = "0.1.0",
+        ManifestJson = ManifestFor(OtherIntegrationId),
+      }, appId, default));
+
+    Assert.Equal(IntegrationId, (await ReadInstanceAsync(f, appId)).IntegrationId);
+  }
+
+  [Fact]
   public async Task UpdateChangesTheNamePlacementAndConfiguration()
   {
     var fixture = await OpenAsync();

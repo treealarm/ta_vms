@@ -80,7 +80,14 @@ public sealed class IntegrationRegistry(
     await using var connection = await dataSource.OpenConnectionAsync(ct);
     await using var transaction = await connection.BeginTransactionAsync(ct);
     await AcquireRegistrationLockAsync(connection, transaction, ct);
-    await AcquireAssignmentLockAsync(connection, transaction, request.IntegrationId, ct);
+    await IntegrationLocks.AcquireDeviceAssignmentAsync(
+      connection, transaction, request.IntegrationId, ct);
+
+    // app_id is unique across the registry, not just within the integration, and the upsert's
+    // conflict target does not cover that index: without this check a row of another integration
+    // would surface as a bare unique violation instead of the answer CreateInstance gives.
+    await RejectForeignAppIdAsync(
+      connection, transaction, request.IntegrationId, request.AppId, ct);
 
     var stored = await ReadManifestForUpdateAsync(
       connection, transaction, request.IntegrationId, ct);
@@ -481,6 +488,9 @@ public sealed class IntegrationRegistry(
     await using var db = await dbContextFactory.CreateDbContextAsync(ct);
     await using var transaction = await db.Database.BeginTransactionAsync(ct);
     await AcquireRegistrationLockAsync(db, ct);
+    // The device check below is only a promise if a create cannot commit a device for this
+    // instance after it: the foreign key would clear that device's assignment instead of failing.
+    await IntegrationLocks.AcquireDeviceAssignmentAsync(db, request.IntegrationId, ct);
 
     var row = await FindDefinedAsync(db, request.IntegrationId, request.AppId, ct);
 
@@ -755,6 +765,10 @@ public sealed class IntegrationRegistry(
     await using var connection = await dataSource.OpenConnectionAsync(ct);
     await using var transaction = await connection.BeginTransactionAsync(ct);
     await AcquireRegistrationLockAsync(connection, transaction, ct);
+    // The projection deletes builtin rows too; the same reason as DeleteInstanceAsync's lock
+    // applies — a device created for one must not lose its assignment through the foreign key.
+    await IntegrationLocks.AcquireDeviceAssignmentAsync(
+      connection, transaction, BuiltinIntegrationId, ct);
 
     // Insert the nodes' rows, and refresh the label and placement of a row this method owns.
     await using (var upsert = new NpgsqlCommand("""
@@ -1089,22 +1103,6 @@ public sealed class IntegrationRegistry(
     await command.ExecuteNonQueryAsync(ct);
   }
 
-  // Assignment is a second lock, keyed by integration: registration, device creation, an explicit
-  // change and a manifest delete must all see the same number of instances. The two-int form keeps
-  // one integration's devices from serialising against another's.
-  private static async Task AcquireAssignmentLockAsync(
-    NpgsqlConnection connection,
-    NpgsqlTransaction transaction,
-    string integrationId,
-    CancellationToken ct)
-  {
-    await using var command = new NpgsqlCommand("""
-      SELECT pg_advisory_xact_lock(hashtext('device_assignment'), hashtext(@integration_id));
-      """, connection, transaction);
-    command.Parameters.AddWithValue("integration_id", integrationId);
-    await command.ExecuteNonQueryAsync(ct);
-  }
-
   // Assigns the devices that have no explicit instance yet: a camera whose node names this app id,
   // or every device of the integration when this is its only instance. An existing assignment is
   // never rewritten, so a second instance cannot take over devices the first one already serves.
@@ -1212,6 +1210,28 @@ public sealed class IntegrationRegistry(
     command.Parameters.AddWithValue("api_version", apiVersion);
     command.Parameters.AddWithValue("manifest", canonical);
     await command.ExecuteNonQueryAsync(ct);
+  }
+
+  private static async Task RejectForeignAppIdAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    string integrationId,
+    string appId,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand("""
+      SELECT integration_id FROM integration_instance
+      WHERE app_id = @app_id AND integration_id <> @integration_id;
+      """, connection, transaction);
+    command.Parameters.AddWithValue("app_id", appId);
+    command.Parameters.AddWithValue("integration_id", integrationId);
+
+    if (await command.ExecuteScalarAsync(ct) is string owner)
+    {
+      throw new RpcException(new Status(
+        StatusCode.AlreadyExists,
+        $"app_id '{appId}' already belongs to integration '{owner}'"));
+    }
   }
 
   private static async Task<string?> ReadInstanceVersionAsync(

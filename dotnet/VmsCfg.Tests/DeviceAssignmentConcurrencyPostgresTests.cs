@@ -1,4 +1,5 @@
 using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -21,6 +22,10 @@ public class DeviceAssignmentConcurrencyPostgresTests
   private const string LabelField = "label";
   private const string InstanceA = "d1conc-a";
   private const string InstanceB = "d1conc-b";
+  private const string DeletionPrefix = "d1conc-del-";
+
+  // Long enough for the deletion to reach the assignment lock, short enough not to slow the suite.
+  private static readonly TimeSpan DeletionWindow = TimeSpan.FromMilliseconds(200);
 
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
 
@@ -173,6 +178,87 @@ public class DeviceAssignmentConcurrencyPostgresTests
     await assign;
 
     Assert.Equal(InstanceB, await AssignedAsync(fixture, id));
+  }
+
+  // A device's creation and the deletion of the instance it names are two transactions on the
+  // same rows. Without the shared assignment lock the deletion's device check runs before the
+  // create commits, and the instance_app_id foreign key then silently clears the assignment of
+  // the device the user created for that instance.
+  [Fact]
+  public async Task ADeletionCannotClearTheAssignmentOfADeviceBeingCreated()
+  {
+    var f = await OpenAsync();
+    if (f is null) return;
+    await using var fixture = f;
+
+    // The manifest, then a stopped definition no process is heartbeating: deletion would be
+    // allowed if no device existed.
+    await RegisterAsync(fixture, InstanceA);
+    var appId = DeletionPrefix + Guid.NewGuid().ToString("N")[..8];
+    await fixture.Integrations.CreateInstanceAsync(new CreateIntegrationInstanceRequest
+    {
+      IntegrationId = IntegrationId,
+      AppId = appId,
+    }, default);
+    await fixture.Integrations.SetDesiredStateAsync(new SetIntegrationInstanceDesiredStateRequest
+    {
+      IntegrationId = IntegrationId,
+      AppId = appId,
+      DesiredState = DbIntegrationInstance.DesiredStopped,
+    }, default);
+
+    var deviceId = Guid.NewGuid();
+    try
+    {
+      // A create in flight: it holds the assignment lock and its device row is not committed yet.
+      await using var creating = await fixture.Source.OpenConnectionAsync();
+      await using var transaction = await creating.BeginTransactionAsync();
+      await IntegrationLocks.AcquireDeviceAssignmentAsync(
+        creating, transaction, IntegrationId, default);
+      await using (var insert = new NpgsqlCommand("""
+        INSERT INTO device (id, kind, integration, name, enabled, generation, instance_app_id)
+        VALUES ($1::uuid, $2, $3, 'sensor', true, gen_random_uuid(), $4);
+        """, creating, transaction))
+      {
+        insert.Parameters.AddWithValue(deviceId.ToString());
+        insert.Parameters.AddWithValue(Kind);
+        insert.Parameters.AddWithValue(IntegrationId);
+        insert.Parameters.AddWithValue(appId);
+        await insert.ExecuteNonQueryAsync();
+      }
+
+      var deletion = fixture.Integrations.DeleteInstanceAsync(new DeleteIntegrationInstanceRequest
+      {
+        IntegrationId = IntegrationId,
+        AppId = appId,
+      }, default);
+
+      await Task.Delay(DeletionWindow);
+      Assert.False(
+        deletion.IsCompleted,
+        "the deletion passed the device check while a device was being created");
+
+      await transaction.CommitAsync();
+
+      // The committed device now owns the instance, so the deletion has to refuse.
+      await Assert.ThrowsAsync<RpcException>(() => deletion);
+      Assert.Equal(appId, await AssignedAsync(fixture, deviceId.ToString()));
+    }
+    finally
+    {
+      await ExecuteAsync(fixture, "DELETE FROM device WHERE id = $1::uuid;", deviceId.ToString());
+      await ExecuteAsync(fixture,
+        "DELETE FROM integration_instance WHERE app_id = $1;", appId);
+    }
+  }
+
+  private static async Task ExecuteAsync(
+    Fixture fixture, string sql, params object[] parameters)
+  {
+    await using var command = fixture.Source.CreateCommand(sql);
+    foreach (var parameter in parameters)
+      command.Parameters.AddWithValue(parameter);
+    await command.ExecuteNonQueryAsync();
   }
 
   private static async Task<string?> AssignedAsync(Fixture fixture, string deviceId)
