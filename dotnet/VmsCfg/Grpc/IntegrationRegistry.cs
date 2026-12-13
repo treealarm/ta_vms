@@ -712,7 +712,7 @@ public sealed class IntegrationRegistry(
           manifest = EXCLUDED.manifest
       WHERE NOT EXISTS (
         SELECT 1 FROM integration_instance i
-        WHERE i.integration_id = @integration_id
+        WHERE i.integration_id = @integration_id AND i.managed_by <> 'builtin'
       );
       """, connection, transaction))
     {
@@ -1151,9 +1151,12 @@ public sealed class IntegrationRegistry(
     string integrationId,
     CancellationToken ct)
   {
+    // A builtin projection is not a registration: the placeholder manifest it was projected from
+    // must still yield to the first adapter that registers.
     await using var command = new NpgsqlCommand("""
       SELECT EXISTS (
-        SELECT 1 FROM integration_instance WHERE integration_id = @integration_id
+        SELECT 1 FROM integration_instance
+        WHERE integration_id = @integration_id AND managed_by <> 'builtin'
       );
       """, connection, transaction);
     command.Parameters.AddWithValue("integration_id", integrationId);
@@ -1210,7 +1213,8 @@ public sealed class IntegrationRegistry(
       """, connection, transaction);
     command.Parameters.AddWithValue("integration_id", integrationId);
     command.Parameters.AddWithValue("app_id", appId);
-    return (string?)await command.ExecuteScalarAsync(ct);
+    // A definition has no version until it runs; ExecuteScalar answers DBNull for that.
+    return await command.ExecuteScalarAsync(ct) is string version ? version : null;
   }
 
   private static async Task UpsertInstanceAsync(

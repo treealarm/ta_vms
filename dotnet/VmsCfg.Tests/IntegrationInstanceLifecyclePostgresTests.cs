@@ -108,6 +108,55 @@ public class IntegrationInstanceLifecyclePostgresTests
   }
 
   [Fact]
+  public async Task ANodeProjectionYieldsToTheFirstRealRegistration()
+  {
+    var fixture = await OpenAsync();
+    if (fixture is null) return;
+    await using var f = fixture;
+
+    // Start from the camera placeholder, whatever an earlier test left on the shared database.
+    await ExecuteAsync(f.Source, "DELETE FROM integration_manifest WHERE integration_id = 'onvif';");
+    await f.Registry.EnsureBuiltinAsync(default);
+
+    var (serverId, onvifId) = await InsertNodeAsync(f);
+    try
+    {
+      await f.Registry.SyncOnvifInstancesAsync(default);
+      Assert.Equal(DbIntegrationInstance.ManagedBuiltin,
+        (await ReadInstanceAsync(f, onvifId)).ManagedBy);
+
+      // The projection is not a registration: the adapter may still replace the placeholder.
+      await f.Registry.RegisterAsync(new RegisterIntegrationRequest
+      {
+        IntegrationId = "onvif",
+        AppId = onvifId,
+        ApiVersion = 1,
+        Version = "1.2.3",
+        ManifestJson = RegisteredCameraManifest,
+      }, onvifId, default);
+
+      var instance = await ReadInstanceAsync(f, onvifId);
+      Assert.Equal(DbIntegrationInstance.ManagedRegistered, instance.ManagedBy);
+      Assert.Equal("1.2.3", instance.Version);
+      Assert.NotNull(instance.LastSeenAt);
+      // The node's label survives the projection turning into a fact.
+      Assert.Equal(serverId, instance.DisplayName);
+
+      var onvif = (await f.Registry.ListIntegrationsAsync(default)).Integrations
+        .Single(i => i.IntegrationId == "onvif");
+      Assert.False(onvif.Builtin);
+    }
+    finally
+    {
+      await ExecuteAsync(f.Source,
+        "DELETE FROM integration_instance WHERE integration_id = 'onvif' AND app_id = $1;",
+        onvifId);
+      await f.Registry.EnsureBuiltinAsync(default);
+      await DeleteNodeAsync(f, serverId);
+    }
+  }
+
+  [Fact]
   public async Task TheBuiltinIntegrationCannotBeDefinedByHand()
   {
     var fixture = await OpenAsync();
@@ -597,6 +646,27 @@ public class IntegrationInstanceLifecyclePostgresTests
   }
 
   private static string NewAppId() => "app-" + Guid.NewGuid().ToString("N")[..12];
+
+  // A camera manifest an adapter would register; different from the builtin placeholder so the
+  // replacement path is what is exercised.
+  private static readonly string RegisteredCameraManifest = """
+    {
+      "integration": { "id": "onvif", "api_version": 1, "title_key": "integration.onvif" },
+      "kinds": [{
+        "kind": "camera",
+        "title_key": "deviceKind.cameraRegistered",
+        "icon": "camera",
+        "container": "server",
+        "config_storage": "typed",
+        "config_schema_version": 1,
+        "connection_loss_state": "DISCONNECTED",
+        "identity": { "rule": "caller" },
+        "config": [],
+        "features": ["video_stream"],
+        "states": [{ "code": "NO_VIDEO", "class": "warning" }]
+      }]
+    }
+    """;
 
   private static string ManifestFor(string integrationId, bool builtin = false) => $$"""
     {
