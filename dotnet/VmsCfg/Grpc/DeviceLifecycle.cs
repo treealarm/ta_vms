@@ -78,6 +78,7 @@ public sealed class DeviceLifecycleService(
       request.InstanceAppId,
       request.Name,
       request.Unassigned,
+      request.UnassignedInstance,
       string.IsNullOrEmpty(request.OrderBy) ? "name" : request.OrderBy,
       request.PageSize,
       request.PageToken,
@@ -486,6 +487,7 @@ public sealed class DeviceLifecycleService(
     ConfigRevision = (ulong)row.ConfigRevision,
     CreatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc)),
     ContainerId = containerId,
+    InstanceAppId = row.InstanceAppId ?? string.Empty,
   };
 
   private static RpcException InvalidArgument(string message) =>

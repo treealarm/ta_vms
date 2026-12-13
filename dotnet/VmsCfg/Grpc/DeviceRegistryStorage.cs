@@ -85,6 +85,7 @@ public sealed class DeviceRegistryStorage(
     string instanceAppId,
     string name,
     bool unassigned,
+    bool unassignedInstance,
     string orderBy,
     int pageSize,
     string pageToken,
@@ -146,6 +147,12 @@ public sealed class DeviceRegistryStorage(
            SELECT 1 FROM camera_setup c
            WHERE c.camera_id = device.id)
         """);
+    }
+
+    if (unassignedInstance)
+    {
+      // The device tree's "unassigned" root; distinct from no container.
+      sql.Append(" AND instance_app_id IS NULL");
     }
 
     if (token is not null)
