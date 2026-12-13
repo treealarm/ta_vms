@@ -1,7 +1,7 @@
 # 43 — Проверка внешнего экземпляра на Windows
 
 **Найдено 2026-12-13** при проверке целиком этапов 2–3
-(`docs/plans/integration-instances.md`); исправлено в тот же день.
+(`docs/plans/archive/integration-instances.md`); исправлено в тот же день.
 
 `GetInstanceConfigAsync` теперь отвечает `NotFound` для любого `integration_instance` с
 `managed_by != 'defined'`, так что внешний запуск снова берёт конфигурацию из env. На dev-стенде

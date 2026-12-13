@@ -1,6 +1,6 @@
 # 42 — Агент запуска экземпляров интеграций в один клик
 
-**Найдено 2026-12-13** при закрытии этапа 3 (`docs/plans/integration-instances.md`).
+**Найдено 2026-12-13** при закрытии этапа 3 (`docs/plans/archive/integration-instances.md`).
 
 Этап 3 оставляет запуск определений ручным: администратор создаёт экземпляр в UI, а затем на
 машине размещения выполняет `scripts/instances.sh apply` (Linux) или `TaVmsHost instances apply`

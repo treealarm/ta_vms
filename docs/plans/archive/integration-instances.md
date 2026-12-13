@@ -1,10 +1,11 @@
 # План: Интеграции → экземпляры → устройства
 
-> **Статус (2026-12-13):** этап 1 реализован в ветке `integration/instance-registry` и слит в
-> `master`; этап 2 — в ветке `ui/devices-instance-tree`; этап 3 — в ветке
-> `integration/instance-deployment` (`ta_install` и небольшие правки `ta_vms`). Этапы 2 и 3 сведены
-> в ветке `integration/instances-stage2-3` (от `master`), проверка целиком пройдена — результаты в
-> разделе [«Проверка целиком»](#проверка-целиком).
+> **Статус (2026-12-13): закрыт.** Все три этапа слиты в `master`: этап 1 —
+> `integration/instance-registry`, этап 2 — `ui/devices-instance-tree`, этап 3 —
+> `integration/instance-deployment` (`ta_install` и небольшие правки `ta_vms`), сведённые этапы 2
+> и 3 — `integration/instances-stage2-3`. Проверка целиком пройдена — результаты в разделе
+> [«Проверка целиком»](#проверка-целиком); найденный при ней дефект внешнего экземпляра исправлен
+> в `integration/instance-external-config` и тоже слит в `master`.
 > Принятые решения: `integration_instance` и `integration_instance_placement` разделены;
 > размещение не входит в `config`; `bacnet` — один экземпляр на машину как правило `apply`;
 > `camera_setup.server_id` остаётся видеоспецифичным; модель — одна локальная установка.

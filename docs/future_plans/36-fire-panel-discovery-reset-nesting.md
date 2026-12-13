@@ -59,7 +59,7 @@ manifest-driven виды — через форму, команда `Discover` о
 
 ## Фиксированный `vmsbacnet` и определения экземпляров
 
-**Найдено 2026-12-13** при реализации этапа 3 (`docs/plans/integration-instances.md`).
+**Найдено 2026-12-13** при реализации этапа 3 (`docs/plans/archive/integration-instances.md`).
 
 `apply` считает экземплярами только строки `integration_instance` с `managed_by = defined`:
 второй такой `bacnet` на одной машине отклоняется. Но продуктовая установка по-прежнему запускает
