@@ -22,6 +22,23 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
   public ConcurrentQueue<StatusCode> RegistrationFailures { get; } = new();
   public ConcurrentQueue<StatusCode> HeartbeatFailures { get; } = new();
   public ConcurrentQueue<StatusCode> ListDeviceFailures { get; } = new();
+  public ConcurrentQueue<StatusCode> InstanceConfigFailures { get; } = new();
+
+  /// <summary>Instance configurations by app id; no entry answers NOT_FOUND.</summary>
+  public ConcurrentDictionary<string, string> InstanceConfigs { get; } = new(StringComparer.Ordinal);
+
+  public override Task<GetIntegrationInstanceConfigResponse> GetIntegrationInstanceConfig(
+    GetIntegrationInstanceConfigRequest request,
+    ServerCallContext context)
+  {
+    if (InstanceConfigFailures.TryDequeue(out var status))
+      throw new RpcException(new Status(status, "fake config failure"));
+
+    if (!InstanceConfigs.TryGetValue(request.AppId, out var json))
+      throw new RpcException(new Status(StatusCode.NotFound, "no definition"));
+
+    return Task.FromResult(new GetIntegrationInstanceConfigResponse { ConfigJson = json });
+  }
 
   public override Task<OperationStatus> RegisterIntegration(
     RegisterIntegrationRequest request,

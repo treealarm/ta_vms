@@ -38,6 +38,45 @@ public class IntegrationManifestValidationTests
   }
 
   [Fact]
+  public void AnInstanceSchemaIsValidatedLikeAKindConfiguration()
+  {
+    var manifest = Manifest();
+    manifest["integration"]!["instance"] = JsonNode.Parse("""
+      {
+        "config": [
+          { "name": "poll interval", "type": "integer", "required": true },
+          { "name": "unknown_type", "type": "timestamp" },
+          { "name": "optional", "type": "integer", "required": false, "default_value": "0" }
+        ]
+      }
+      """);
+
+    var errors = Invalid(manifest.ToJsonString());
+
+    Assert.Contains(errors, e =>
+      e.Path == "integration.instance.config[0].name" && e.Code == "format");
+    Assert.Contains(errors, e =>
+      e.Path == "integration.instance.config[1].type" && e.Code == "unknown_value");
+  }
+
+  [Fact]
+  public void TheInstanceSchemaAndTitleKeyCanonicalise()
+  {
+    var manifest = Manifest();
+    manifest["integration"]!["title_key"] = "integration.test";
+    manifest["integration"]!["instance"] = JsonNode.Parse(
+      """{ "config": [{ "name": "local_ip", "type": "string", "required": false }] }""");
+
+    var canonical = ManifestParser.ToCanonicalJson(
+      ManifestParser.Parse(manifest.ToJsonString()));
+
+    Assert.Contains("\"title_key\":\"integration.test\"", canonical);
+    Assert.Contains("\"instance\":{\"config\":[{\"name\":\"local_ip\"", canonical);
+    Assert.Equal(canonical,
+      ManifestParser.ToCanonicalJson(ManifestParser.Parse(canonical)));
+  }
+
+  [Fact]
   public void AnIntegrationIdIsRequired()
   {
     var manifest = Manifest();
