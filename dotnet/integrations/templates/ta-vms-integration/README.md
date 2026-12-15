@@ -7,8 +7,7 @@ you.
 
 The paths below assume the template is installed from this checkout and the adapter is generated
 under `dotnet/integrations/`, next to the other adapters. That keeps the SDK project references valid. Building
-an adapter outside this checkout needs packaged SDK assemblies; that distribution is not part of D6
-(see `docs/future_plans/41-integration-sdk-distribution.md`).
+an adapter outside this checkout needs packaged SDK assemblies.
 
 ## What an integration is
 

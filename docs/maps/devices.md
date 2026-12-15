@@ -136,8 +136,7 @@ generates a throwaway adapter, runs its contract tests and, with `--docker`, bui
 
 The limits are those of the contract, not of the map: the SDK is a `ProjectReference` inside this
 checkout (not a NuGet package yet), `config_storage: typed` belongs to the core-owned camera alone,
-and the `secret` field type has no defined semantics. The first two are recorded in
-[future_plans/41](../future_plans/41-integration-sdk-distribution.md).
+and the `secret` field type has no defined semantics.
 
 `VmsOnvif` is the built-in camera adapter: it registers on the contract through the SDK's
 registration-only extension (`AddVmsIntegrationRegistration`) and passes the same contract tests.
@@ -196,8 +195,7 @@ at the bottom of them.
   the universal form built from the manifest — types, required, pattern, min/max, enum, defaults,
   and an unknown type read-only with a warning. On update the identity fields are read-only because
   the server refuses to change them. `editable_on_update` is not the source of truth yet: its
-  `bool` default makes an omitted YAML key look read-only (see
-  [future_plans/36](../future_plans/36-fire-panel-discovery-reset-nesting.md)).
+  `bool` default makes an omitted YAML key look read-only.
 - **A camera's streams** are a tab of the camera card: the list, the dialog, the duplicate-name
   check and the write are one section, and a stream is saved into the same camera as the card's
   other fields. Closing a half-edited stream asks first; the card's own unsaved changes are

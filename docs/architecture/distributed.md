@@ -100,7 +100,7 @@ new address it then moves to) needs them even while enrollment is open: an added
 list, but a second package would let anyone become one unseen. Without Keycloak the join endpoint
 takes nobody for an administrator. Enrollment starts open only on a new database; one VmsCfg ran on
 before the switch existed starts closed. The administrator removes a node there as well; removal
-does not yet revoke its tokens (`docs/future_plans/16-distributed-hardening.md`). `MEDIA_SERVER_PAIRS`
+does not yet revoke its tokens. `MEDIA_SERVER_PAIRS`
 names only what this machine's own configuration fixes — the core's own node, and nodes joined with
 a package before the registry existed — and VmsCfg writes those rows at every start, marked
 configured: they cannot be removed in the web, since they would be back on the next start.
