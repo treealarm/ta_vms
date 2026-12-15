@@ -783,7 +783,28 @@
     "autoStreamTip": "Pick the stream automatically, to suit the size of this tile",
     "pinStreamToEdit": "Pick a stream above to change its recording settings",
     "streamStatsOpen": "Show stream data",
-    "streamStatsClose": "Hide stream data"
+    "streamStatsClose": "Hide stream data",
+    "liveStatus": {
+      "cameraDisabled": "Camera disabled",
+      "cameraDisabledHint": "Live view is unavailable while the camera is disabled",
+      "streamDisabled": "Stream disabled",
+      "streamDisabledHint": "The selected video stream is disabled in the camera settings",
+      "noStream": "No video stream",
+      "noStreamHint": "No WebRTC stream is configured for this camera",
+      "connecting": "Connecting…",
+      "streamStarting": "Starting stream…",
+      "streamStartingHint": "Waiting for video from the camera",
+      "noSignal": "No video stream",
+      "noSignalHint": "The camera is not sending video — check the RTSP source",
+      "connectionError": "Connection error",
+      "connectionErrorHint": "The stream connection was lost, reconnecting",
+      "serverUnavailable": "Video server unavailable",
+      "serverUnavailableHint": "Could not reach the media server",
+      "noServer": "No video server assigned",
+      "noServerHint": "This camera is not assigned to a media server",
+      "forbidden": "No access to video",
+      "forbiddenHint": "Insufficient rights to view the live stream"
+    }
   },
   "recordings": {
     "earlier": "Earlier",

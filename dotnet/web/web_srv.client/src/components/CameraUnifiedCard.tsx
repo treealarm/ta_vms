@@ -47,6 +47,7 @@ import {
 import { useAdaptiveStream } from '../hooks/useAdaptiveStream'
 import { formatStreamParams } from '../utils/streamParams'
 import SeamlessCameraStream from './SeamlessCameraStream'
+import LiveVideoStatusOverlay from './LiveVideoStatus'
 import ArchiveHlsStreamCard from './ArchiveHlsStreamCard'
 import ArchiveWallPlayer from './wall/ArchiveWallPlayer'
 import StreamOverrideRow from './StreamOverrideRow'
@@ -1180,18 +1181,30 @@ export default function CameraUnifiedCard({
           </Box>
         ) : (
           <>
-            {mode === 'live' && whepUrl && (
-              <SeamlessCameraStream
-                whepUrl={whepUrl}
-                stunUrl={camera.effectiveWebrtcStunUrl}
-                cameraId={camera.cameraId}
-                bboxEnabled={bboxOpen && hasBoxSource}
-                onShownUrlChange={setShownWhepUrl}
-                onFindSimilar={openFindSimilar}
-                onTrackObject={canPickTarget ? (box) => void trackObject(box) : undefined}
-                trackAimsOthers={isMaster && !selfGuiding}
-                trackingHighlight={tracking?.target ?? null}
-              />
+            {mode === 'live' && (
+              isDisabled || !whepUrl ? (
+                <LiveVideoStatusOverlay
+                  status={
+                    isDisabled
+                      ? 'cameraDisabled'
+                      : activeStreamObj?.disabled
+                        ? 'streamDisabled'
+                        : 'noStream'
+                  }
+                />
+              ) : (
+                <SeamlessCameraStream
+                  whepUrl={whepUrl}
+                  stunUrl={camera.effectiveWebrtcStunUrl}
+                  cameraId={camera.cameraId}
+                  bboxEnabled={bboxOpen && hasBoxSource}
+                  onShownUrlChange={setShownWhepUrl}
+                  onFindSimilar={openFindSimilar}
+                  onTrackObject={canPickTarget ? (box) => void trackObject(box) : undefined}
+                  trackAimsOthers={isMaster && !selfGuiding}
+                  trackingHighlight={tracking?.target ?? null}
+                />
+              )
             )}
             {mode === 'archive' && (
               <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>

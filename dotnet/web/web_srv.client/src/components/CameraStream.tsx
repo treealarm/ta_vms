@@ -1,7 +1,8 @@
 ﻿import { Box } from '@mui/material';
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import BboxOverlay from './BboxOverlay'
 import EventOverlay from './EventOverlay';
+import LiveVideoStatusOverlay, { type LiveVideoStatus } from './LiveVideoStatus'
 import { iceServersFromStunUrl } from '../utils/iceServers';
 import type { DrawableBox } from './bbox/bboxDraw'
 
@@ -54,6 +55,25 @@ const WHEP_OFFER_TIMEOUT_MS = 10000;
 const RETRY_MS = 2000;
 const PROGRESS_CHECK_MS = 3000;
 const PROGRESS_STALL_LIMIT = 5;
+// A stream brought up on demand takes a few seconds; after this long of "not published yet" the
+// operator is told the source is not sending video instead of watching "starting" forever.
+const STREAM_START_GRACE_MS = 8000;
+
+class WhepHttpError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`WHEP failed: ${status}`);
+    this.status = status;
+  }
+}
+
+function statusForWhepHttp(status: number): LiveVideoStatus {
+  if (status === 503) return 'streamStarting';
+  if (status === 502) return 'serverUnavailable';
+  if (status === 404) return 'noServer';
+  if (status === 403 || status === 401) return 'forbidden';
+  return 'connectionError';
+}
 
 const CameraStream: React.FC<CameraStreamProps> = ({
   whepUrl,
@@ -72,6 +92,8 @@ const CameraStream: React.FC<CameraStreamProps> = ({
   // Announced once per mount. A re-negotiation after a stall is not a new arrival for the caller:
   // it is the same stream still being shown.
   const firstFramesSeenRef = useRef(false);
+  const [status, setStatus] = useState<LiveVideoStatus>('connecting');
+  const markStreamingRef = useRef<(() => void) | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const retryTimeoutRef = useRef<number | null>(null);
   const progressTimerRef = useRef<number | null>(null);
@@ -79,12 +101,43 @@ const CameraStream: React.FC<CameraStreamProps> = ({
   useEffect(() => {
     if (!whepUrl) {
       console.error('whepUrl is null');
+      setStatus('noStream');
       return;
     }
 
     let stopped = false;
     let sessionId = 0;
     let reconnecting = false;
+    let startTimer: number | null = null;
+    let streamStartTimedOut = false;
+    const reportStatus = (next: LiveVideoStatus) => {
+      if (!stopped) setStatus((prev) => (prev === next ? prev : next));
+    };
+    const clearStartTimer = () => {
+      if (startTimer !== null) {
+        window.clearTimeout(startTimer);
+        startTimer = null;
+      }
+    };
+    const markStreamStarting = () => {
+      if (streamStartTimedOut) return;
+      reportStatus('streamStarting');
+      if (startTimer === null) {
+        startTimer = window.setTimeout(() => {
+          startTimer = null;
+          if (stopped) return;
+          streamStartTimedOut = true;
+          reportStatus('noSignal');
+        }, STREAM_START_GRACE_MS);
+      }
+    };
+    const markStreaming = () => {
+      clearStartTimer();
+      streamStartTimedOut = false;
+      reportStatus('streaming');
+    };
+    markStreamingRef.current = markStreaming;
+    reportStatus('connecting');
     // Scoped to this effect run, not a ref: when the effect re-runs (whepUrl/stunUrl change), the
     // old run's cleanup must only ever DELETE the session it opened itself, never the new one's.
     let sessionUrl: string | null = null;
@@ -187,6 +240,7 @@ const CameraStream: React.FC<CameraStreamProps> = ({
         stalledChecks += 1;
         if (stalledChecks >= PROGRESS_STALL_LIMIT) {
           console.warn('WebRTC delivered no frames, re-negotiating');
+          reportStatus('noSignal');
           cleanupAndRetry(pc);
         }
       }, PROGRESS_CHECK_MS);
@@ -258,6 +312,7 @@ const CameraStream: React.FC<CameraStreamProps> = ({
         // A malformed STUN URL in the media router config makes every attempt throw the same way,
         // so retrying would just spin — report it and leave playback stopped instead.
         console.error('Invalid ICE configuration, live playback disabled:', stunUrl, err);
+        reportStatus('connectionError');
         return;
       }
 
@@ -277,6 +332,7 @@ const CameraStream: React.FC<CameraStreamProps> = ({
         // 'closed' belongs here too: every close this component performs itself nulls this handler
         // first, so reaching it means the connection went away on its own.
         if (state === 'failed' || state === 'disconnected' || state === 'closed') {
+          reportStatus('connectionError');
           cleanupAndRetry(pc);
           return;
         }
@@ -344,8 +400,12 @@ const CameraStream: React.FC<CameraStreamProps> = ({
         }
 
         if (!resp.ok) {
-          throw new Error(`WHEP failed: ${resp.status}`);
+          throw new WhepHttpError(resp.status);
         }
+
+        clearStartTimer();
+        streamStartTimedOut = false;
+        reportStatus('connecting');
 
         const answerSDP = await resp.text();
 
@@ -365,6 +425,13 @@ const CameraStream: React.FC<CameraStreamProps> = ({
         reconnecting = false;
       } catch (err) {
         console.error('WebRTC connection error:', err);
+        if (err instanceof WhepHttpError) {
+          const failure = statusForWhepHttp(err.status);
+          if (failure === 'streamStarting') markStreamStarting();
+          else reportStatus(failure);
+        } else {
+          reportStatus('connectionError');
+        }
         cleanupAndRetry(pc);
       }
     };
@@ -374,6 +441,8 @@ const CameraStream: React.FC<CameraStreamProps> = ({
     return () => {
       stopped = true;
       stopWatchdog();
+      clearStartTimer();
+      if (markStreamingRef.current === markStreaming) markStreamingRef.current = null;
 
       if (retryTimeoutRef.current) {
         clearTimeout(retryTimeoutRef.current);
@@ -395,6 +464,7 @@ const CameraStream: React.FC<CameraStreamProps> = ({
     <Box
       className="vms-video-frame"
       sx={{
+        position: 'relative',
         width: '100%',
         height: '100%',
         overflow: 'hidden',
@@ -410,9 +480,10 @@ const CameraStream: React.FC<CameraStreamProps> = ({
         muted
         controls={controls}
         onTimeUpdate={() => {
-          if (firstFramesSeenRef.current) return;
           const el = videoRef.current;
           if (!el || el.currentTime <= 0) return;
+          markStreamingRef.current?.();
+          if (firstFramesSeenRef.current) return;
           firstFramesSeenRef.current = true;
           onFirstFrames?.();
         }}
@@ -439,6 +510,7 @@ const CameraStream: React.FC<CameraStreamProps> = ({
           (cell motion, tamper) announce a condition instead, and it shows as text where a box
           would be. */}
       {bboxEnabled && cameraId && <EventOverlay cameraId={cameraId} enabled />}
+      {status !== 'streaming' && <LiveVideoStatusOverlay status={status} />}
       {overlay?.(videoRef)}
     </Box>
   );

@@ -795,7 +795,28 @@
     "autoStreamTip": "Выбирать поток автоматически под размер этой плитки",
     "pinStreamToEdit": "Выберите поток выше, чтобы изменить его настройки записи",
     "streamStatsOpen": "Показать данные потока",
-    "streamStatsClose": "Скрыть данные потока"
+    "streamStatsClose": "Скрыть данные потока",
+    "liveStatus": {
+      "cameraDisabled": "Камера отключена",
+      "cameraDisabledHint": "Прямой эфир недоступен, пока камера отключена",
+      "streamDisabled": "Поток отключён",
+      "streamDisabledHint": "Выбранный видеопоток отключён в настройках камеры",
+      "noStream": "Нет видеопотока",
+      "noStreamHint": "Для камеры не настроен поток WebRTC",
+      "connecting": "Подключение…",
+      "streamStarting": "Запуск потока…",
+      "streamStartingHint": "Ожидание видео от камеры",
+      "noSignal": "Нет видеопотока",
+      "noSignalHint": "Камера не передаёт поток — проверьте источник RTSP",
+      "connectionError": "Ошибка подключения",
+      "connectionErrorHint": "Соединение с потоком потеряно, выполняется переподключение",
+      "serverUnavailable": "Видеосервер недоступен",
+      "serverUnavailableHint": "Не удалось связаться с медиасервером",
+      "noServer": "Видеосервер не назначен",
+      "noServerHint": "Камера не привязана к медиасерверу",
+      "forbidden": "Нет доступа к видео",
+      "forbiddenHint": "Недостаточно прав для просмотра прямого эфира"
+    }
   },
   "recordings": {
     "earlier": "Раньше",

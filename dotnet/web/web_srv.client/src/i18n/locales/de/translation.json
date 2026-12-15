@@ -783,7 +783,28 @@
     "autoStreamTip": "Den Stream automatisch passend zur Größe dieser Kachel wählen",
     "pinStreamToEdit": "Wählen Sie oben einen Stream, um seine Aufnahmeeinstellungen zu ändern",
     "streamStatsOpen": "Stream-Daten anzeigen",
-    "streamStatsClose": "Stream-Daten ausblenden"
+    "streamStatsClose": "Stream-Daten ausblenden",
+    "liveStatus": {
+      "cameraDisabled": "Kamera deaktiviert",
+      "cameraDisabledHint": "Livebild ist nicht verfügbar, solange die Kamera deaktiviert ist",
+      "streamDisabled": "Stream deaktiviert",
+      "streamDisabledHint": "Der ausgewählte Videostream ist in den Kameraeinstellungen deaktiviert",
+      "noStream": "Kein Videostream",
+      "noStreamHint": "Für diese Kamera ist kein WebRTC-Stream konfiguriert",
+      "connecting": "Verbinden…",
+      "streamStarting": "Stream wird gestartet…",
+      "streamStartingHint": "Warten auf Video von der Kamera",
+      "noSignal": "Kein Videostream",
+      "noSignalHint": "Die Kamera sendet kein Video — prüfen Sie die RTSP-Quelle",
+      "connectionError": "Verbindungsfehler",
+      "connectionErrorHint": "Die Stream-Verbindung wurde unterbrochen, erneuter Verbindungsaufbau",
+      "serverUnavailable": "Videoserver nicht verfügbar",
+      "serverUnavailableHint": "Der Medienserver ist nicht erreichbar",
+      "noServer": "Kein Videoserver zugewiesen",
+      "noServerHint": "Diese Kamera ist keinem Medienserver zugewiesen",
+      "forbidden": "Kein Zugriff auf Video",
+      "forbiddenHint": "Unzureichende Berechtigungen für den Live-Stream"
+    }
   },
   "recordings": {
     "earlier": "Früher",

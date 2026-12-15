@@ -777,7 +777,28 @@
     "autoStreamTip": "根据此画面单元的大小自动选择视频流",
     "pinStreamToEdit": "请先在上方选择视频流以更改其录像设置",
     "streamStatsOpen": "显示视频流数据",
-    "streamStatsClose": "隐藏视频流数据"
+    "streamStatsClose": "隐藏视频流数据",
+    "liveStatus": {
+      "cameraDisabled": "摄像头已禁用",
+      "cameraDisabledHint": "摄像头禁用期间无法查看实时画面",
+      "streamDisabled": "视频流已禁用",
+      "streamDisabledHint": "所选视频流已在摄像头设置中禁用",
+      "noStream": "无视频流",
+      "noStreamHint": "此摄像头未配置 WebRTC 视频流",
+      "connecting": "正在连接…",
+      "streamStarting": "正在启动视频流…",
+      "streamStartingHint": "正在等待摄像头视频",
+      "noSignal": "无视频流",
+      "noSignalHint": "摄像头未发送视频 — 请检查 RTSP 源",
+      "connectionError": "连接错误",
+      "connectionErrorHint": "视频流连接已断开，正在重新连接",
+      "serverUnavailable": "视频服务器不可用",
+      "serverUnavailableHint": "无法连接媒体服务器",
+      "noServer": "未分配视频服务器",
+      "noServerHint": "此摄像头未分配给媒体服务器",
+      "forbidden": "无权访问视频",
+      "forbiddenHint": "没有查看实时视频流的权限"
+    }
   },
   "recordings": {
     "earlier": "更早",
