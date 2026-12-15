@@ -19,6 +19,8 @@ const TRACK_H = 16
 const ZOOM_STEP = 0.8
 // Must match ArchiveWallPlayer's, so both share one cache entry.
 const COVERAGE_PSEUDO_WIDTH = 1200
+// Refresh the visible window's archive coverage while the timeline is on screen.
+const COVERAGE_REFRESH_MS = 8000
 
 type Props = {
   monitorId: string
@@ -54,7 +56,13 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
 
   // Fixed resolution rather than the measured width: the cells request the same coverage, and a
   // key that shifted with the container size would split one batched request into several.
-  const coverage = useWallCoverage(cameraIds, windowStartMs, windowWidthMs, COVERAGE_PSEUDO_WIDTH)
+  const coverage = useWallCoverage(
+    cameraIds,
+    windowStartMs,
+    windowWidthMs,
+    COVERAGE_PSEUDO_WIDTH,
+    COVERAGE_REFRESH_MS
+  )
   const focusedSegments = useMemo(
     () => (focusedCameraId ? (coverage.byCamera[focusedCameraId] ?? []) : []),
     [focusedCameraId, coverage.byCamera]

@@ -19,6 +19,9 @@ const DEBOUNCE_MS = 300
 // with the same key, and a per-instance guard would still let each of them fire its own request —
 // exactly the fan-out the batched endpoint exists to avoid.
 const inFlight = new Set<string>()
+// When each key was last requested, so several hooks polling the same key collapse into one
+// request per interval instead of chasing each other's timers.
+const lastRequestedAt = new Map<string, number>()
 
 /** Quantizes the window so panning by a few pixels does not mint a fresh cache key every frame. */
 function quantize(ms: number, stepMs: number): number {
@@ -50,7 +53,8 @@ export function useWallCoverage(
   cameraIds: readonly string[],
   windowStartMs: number,
   windowWidthMs: number,
-  pxWidth: number
+  pxWidth: number,
+  refreshMs = 0
 ): WallCoverage {
   const dispatch = useAppDispatch()
 
@@ -78,28 +82,41 @@ export function useWallCoverage(
   const failed = useAppSelector(selectWallCoverageFailed(key))
   const missing = useAppSelector(selectWallCoverageMissing(key)) ?? NO_MISSING
 
+  const request = useCallback((target: RecordingTimelineQueryDto, targetKey: string) => {
+    if (inFlight.has(targetKey)) return
+    inFlight.add(targetKey)
+    lastRequestedAt.set(targetKey, Date.now())
+    // Released either way: on success the Redux cache answers subsequent renders, and on failure
+    // the key must become requestable again — otherwise one transient error leaves this window
+    // permanently blank, which also blocks the wall's initial jump.
+    void dispatch(fetchRecordingTimeline(target)).finally(() => inFlight.delete(targetKey))
+  }, [dispatch])
+
   useEffect(() => {
     if (!query || cached || inFlight.has(key)) return
-
-    const timer = window.setTimeout(() => {
-      if (inFlight.has(key)) return
-      inFlight.add(key)
-      // Released either way: on success the Redux cache answers subsequent renders, and on failure
-      // the key must become requestable again — otherwise one transient error leaves this window
-      // permanently blank, which also blocks the wall's initial jump.
-      void dispatch(fetchRecordingTimeline(query)).finally(() => inFlight.delete(key))
-    }, DEBOUNCE_MS)
-
+    const timer = window.setTimeout(() => request(query, key), DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [dispatch, query, key, cached])
+  }, [request, query, key, cached])
+
+  // New clips land in the archive behind the open timeline. Re-ask for the visible window on an
+  // interval so its coverage grows without the operator having to pan or zoom first.
+  useEffect(() => {
+    if (!query || !cached || failed || refreshMs <= 0) return
+    const timer = window.setInterval(() => {
+      if (inFlight.has(key)) return
+      const last = lastRequestedAt.get(key) ?? 0
+      if (Date.now() - last < refreshMs) return
+      request(query, key)
+    }, refreshMs)
+    return () => window.clearInterval(timer)
+  }, [request, query, key, cached, failed, refreshMs])
 
   // A failed key is deliberately not retried by the effect: an outage would then hammer the
   // endpoint on every render. The operator asks for it again from the timeline.
   const retry = useCallback(() => {
-    if (!query || inFlight.has(key)) return
-    inFlight.add(key)
-    void dispatch(fetchRecordingTimeline(query)).finally(() => inFlight.delete(key))
-  }, [dispatch, query, key])
+    if (!query) return
+    request(query, key)
+  }, [request, query, key])
 
   const byCamera = cached ?? EMPTY
   const union = useMemo(() => unionSegments(Object.values(byCamera)), [byCamera])

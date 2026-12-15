@@ -74,12 +74,20 @@ const wallCoverageSlice = createSlice({
         // A camera the server returns no track for did not answer; one it answers with an empty
         // interval list simply has no recording. The timeline shows the first as unknown, so the
         // distinction is kept before the missing entries are filled in for the cells.
-        state.missingByKey[key] = action.meta.arg.cameraIds.filter((id) => !(id in byCamera))
+        const missing = action.meta.arg.cameraIds.filter((id) => !(id in byCamera))
         // Every requested camera must still resolve to "no coverage" rather than "not loaded", or
         // its cell would sit in a loading state forever.
         for (const cameraId of action.meta.arg.cameraIds) byCamera[cameraId] ??= []
 
-        state.byKey[key] = byCamera
+        // A periodic refresh that found nothing new must keep the previous object identity, or
+        // every cell and lane on the wall re-renders every tick for data that did not change.
+        const previous = state.byKey[key]
+        const missingChanged =
+          JSON.stringify(state.missingByKey[key] ?? []) !== JSON.stringify(missing)
+        if (!previous || JSON.stringify(previous) !== JSON.stringify(byCamera)) {
+          state.byKey[key] = byCamera
+        }
+        if (missingChanged) state.missingByKey[key] = missing
       })
       .addCase(fetchRecordingTimeline.rejected, (state, action) => {
         const key = wallCoverageKey(action.meta.arg)
