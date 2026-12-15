@@ -10,6 +10,7 @@ namespace VmsCfg;
 internal static class LegacyArmingGuard
 {
   internal const string ImportMarkerKey = "object-settings-seeded";
+  internal const string ImportMarkerValue = "1";
 
   internal static async Task RequireImportedAsync(
     NpgsqlConnection connection,
@@ -20,7 +21,7 @@ internal static class LegacyArmingGuard
       return;
 
     var marker = await readMarker(ct);
-    if (!string.IsNullOrEmpty(marker))
+    if (string.Equals(marker, ImportMarkerValue, StringComparison.Ordinal))
       return;
 
     throw new InvalidOperationException(

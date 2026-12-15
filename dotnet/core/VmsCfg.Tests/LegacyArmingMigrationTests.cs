@@ -53,9 +53,13 @@ public class LegacyArmingMigrationTests
       LegacyArmingGuard.RequireImportedAsync(
         connection, _ => Task.FromResult<string?>(null), default));
     Assert.Contains(LegacyArmingGuard.ImportMarkerKey, missingMarker.Message);
+    var wrongMarker = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      LegacyArmingGuard.RequireImportedAsync(
+        connection, _ => Task.FromResult<string?>("seed"), default));
+    Assert.Contains(LegacyArmingGuard.ImportMarkerKey, wrongMarker.Message);
 
     await LegacyArmingGuard.RequireImportedAsync(
-      connection, _ => Task.FromResult<string?>("1"), default);
+      connection, _ => Task.FromResult<string?>(LegacyArmingGuard.ImportMarkerValue), default);
 
     await database.ApplyMigrationAsync(LegacyMigration);
 
