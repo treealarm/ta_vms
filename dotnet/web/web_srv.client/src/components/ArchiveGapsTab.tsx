@@ -51,6 +51,10 @@ const IMPORT_MARGIN_MS = 1000
 // report, so the two never agree to the millisecond. Same tolerance the backend applies.
 const FILL_TOLERANCE_MS = 1000
 
+// Action labels differ a lot in length between languages. The row wraps instead of squeezing
+// buttons below their text width, where the nowrap label used to spill over its neighbours.
+const ACTION_BTN_SX = { flexShrink: 0, maxWidth: '100%', whiteSpace: 'normal' } as const
+
 const WINDOWS = [
   { key: '24h', ms: 24 * 3600_000 },
   { key: '7d', ms: 7 * 24 * 3600_000 },
@@ -453,7 +457,10 @@ export default function ArchiveGapsTab() {
             </Typography>
           )}
 
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems="flex-start">
+          {/* Wrap rather than squeezing three fixed-width columns into a narrow content area: the
+              middle column needs room for its action row, and the preview moves below when it
+              does not fit. */}
+          <Stack direction="row" spacing={2} alignItems="flex-start" flexWrap="wrap" useFlexGap>
             <Box sx={{
               width: { xs: '100%', md: 280 }, flexShrink: 0,
               display: 'flex', flexDirection: 'column',
@@ -515,59 +522,71 @@ export default function ArchiveGapsTab() {
               </Stack>
             </Box>
 
-            <Box sx={{ flex: 1, minWidth: 0, width: '100%' }}>
+            <Box sx={{ flex: '1 1 380px', minWidth: 0, width: '100%' }}>
               {selected ? (
                 <Stack spacing={2}>
-                  <Stack direction="row" alignItems="center" spacing={1}>
-                    <Typography variant="subtitle1" sx={{ flex: 1, minWidth: 0 }} noWrap>
+                  <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
+                    <Typography variant="subtitle1" sx={{ flex: 1, minWidth: 160 }} noWrap>
                       {cameraLabel(selected.cameraId)}
                       {selected.streamName ? ` / ${selected.streamName}` : ''}
                     </Typography>
-                    {autoJob ? (
-                      <Button size="small" color="warning" onClick={() => void cancelAutoJob()}>
-                        {t('gaps.cancelRefill')}
-                      </Button>
-                    ) : selected.state !== 'open' && selected.state !== 'filling' ? (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        onClick={() => void (async () => {
-                          await fetch(`/api/gaps/${encodeURIComponent(selected.outageUid)}/resume`,
-                            { method: 'POST' }).catch(() => undefined)
-                          void load()
-                        })()}
-                      >
-                        {t('gaps.resume')}
-                      </Button>
-                    ) : (
-                      <>
-                        {/* A judgement about value, not about the archive: the footage is not wanted,
-                            so the gap stops being work. Reversible through Resume above — a misclick
-                            must not cost a recovery that was still possible. */}
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      flexWrap="wrap"
+                      useFlexGap
+                      alignItems="center"
+                      sx={{ justifyContent: 'flex-end', flexShrink: 0, maxWidth: '100%' }}
+                    >
+                      {autoJob ? (
+                        <Button size="small" color="warning" sx={ACTION_BTN_SX} onClick={() => void cancelAutoJob()}>
+                          {t('gaps.cancelRefill')}
+                        </Button>
+                      ) : selected.state !== 'open' && selected.state !== 'filling' ? (
                         <Button
                           size="small"
+                          variant="outlined"
+                          sx={ACTION_BTN_SX}
                           onClick={() => void (async () => {
-                            await fetch(`/api/gaps/${encodeURIComponent(selected.outageUid)}/ignore`,
+                            await fetch(`/api/gaps/${encodeURIComponent(selected.outageUid)}/resume`,
                               { method: 'POST' }).catch(() => undefined)
                             void load()
                           })()}
                         >
-                          {t('gaps.ignore')}
+                          {t('gaps.resume')}
                         </Button>
-                        <Button
-                          size="small"
-                          variant="contained"
-                          // Never disabled. With nothing missing it only re-reads the state, which is
-                          // how a gap filled earlier stops claiming it is not; and "nothing left on
-                          // the camera" is a verdict from one search, which a camera that was merely
-                          // unreachable can produce — asking again costs a session and nothing else.
-                          onClick={() => void runRefill()}
-                        >
-                          {missing.length === 0 ? t('gaps.recheck') : t('gaps.refill')}
-                        </Button>
-                      </>
-                    )}
-                    <EventOpenInPlayback episode={asEpisode} />
+                      ) : (
+                        <>
+                          {/* A judgement about value, not about the archive: the footage is not wanted,
+                              so the gap stops being work. Reversible through Resume above — a misclick
+                              must not cost a recovery that was still possible. */}
+                          <Button
+                            size="small"
+                            sx={ACTION_BTN_SX}
+                            onClick={() => void (async () => {
+                              await fetch(`/api/gaps/${encodeURIComponent(selected.outageUid)}/ignore`,
+                                { method: 'POST' }).catch(() => undefined)
+                              void load()
+                            })()}
+                          >
+                            {t('gaps.ignore')}
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            sx={ACTION_BTN_SX}
+                            // Never disabled. With nothing missing it only re-reads the state, which is
+                            // how a gap filled earlier stops claiming it is not; and "nothing left on
+                            // the camera" is a verdict from one search, which a camera that was merely
+                            // unreachable can produce — asking again costs a session and nothing else.
+                            onClick={() => void runRefill()}
+                          >
+                            {missing.length === 0 ? t('gaps.recheck') : t('gaps.refill')}
+                          </Button>
+                        </>
+                      )}
+                      <EventOpenInPlayback episode={asEpisode} />
+                    </Stack>
                   </Stack>
 
                   {autoJob && (() => {
@@ -650,7 +669,7 @@ export default function ArchiveGapsTab() {
 
             {/* Right: what has actually been recovered, played back without leaving the page. */}
             <Box sx={{
-              width: { xs: '100%', md: 380 }, flexShrink: 0,
+              width: { xs: '100%', md: 380 }, flexShrink: 0, minWidth: 0,
               maxHeight: { xs: 'none', md: COLUMN_HEIGHT }, overflow: 'auto'
             }}>
               {preview ? (

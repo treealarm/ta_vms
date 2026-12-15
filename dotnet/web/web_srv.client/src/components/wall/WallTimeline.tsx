@@ -140,13 +140,23 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
     [win]
   )
 
-  const dragRef = useRef<{ startX: number; startWindowMs: number } | null>(null)
+  const dragRef = useRef<{ startX: number; startWindowMs: number; widthMs: number } | null>(null)
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    dragRef.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+  }
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Shift-drag pans; a plain click seeks (handled on pointerup so a drag does not also seek).
-    if (!e.shiftKey) return
+    // Shift-drag pans with either mouse button — left is conventional, right avoids accidentally
+    // seeking when the drag is short. A plain primary click seeks (handled on pointerup so a drag
+    // does not also seek).
+    if (!e.shiftKey || (e.button !== 0 && e.button !== 2)) return
+    e.preventDefault()
     followSuppressedRef.current = true
-    dragRef.current = { startX: e.clientX, startWindowMs: windowStartMs }
+    dragRef.current = { startX: e.clientX, startWindowMs: windowStartMs, widthMs: windowWidthMs }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
 
@@ -154,19 +164,24 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
     const drag = dragRef.current
     const rect = rootRef.current?.getBoundingClientRect()
     if (!drag || !rect || rect.width === 0) return
-    const deltaMs = ((drag.startX - e.clientX) / rect.width) * windowWidthMs
-    dispatch(setWindow({ monitorId, startMs: drag.startWindowMs + deltaMs, widthMs: windowWidthMs }))
+    const deltaMs = ((drag.startX - e.clientX) / rect.width) * drag.widthMs
+    dispatch(setWindow({ monitorId, startMs: drag.startWindowMs + deltaMs, widthMs: drag.widthMs }))
   }
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (dragRef.current) {
-      dragRef.current = null
+      finishDrag(e)
       return
     }
+    if (e.button !== 0) return
     const target = msAtClientX(e.clientX)
     if (target === null) return
     wallClockBus.reset(target)
     dispatch(seekTo({ monitorId, seekMs: target, arm: true }))
+  }
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current) finishDrag(e)
   }
 
   // Wheel pans, ctrl/cmd+wheel zooms around the cursor. Bound natively because React's wheel
@@ -199,6 +214,10 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onContextMenu={(e) => {
+          if (e.shiftKey || dragRef.current) e.preventDefault()
+        }}
         sx={{ position: 'relative', cursor: 'pointer', touchAction: 'none' }}
       >
         {/* Ruler. No filled band behind it — a grey strip here would sit on top of the tracks. */}

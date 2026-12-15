@@ -110,6 +110,7 @@ export default function EventOpenInPlayback({ episode }: { episode: EpisodeDto |
         size="small"
         variant="outlined"
         startIcon={<PlayCircleOutlineIcon />}
+        sx={{ flexShrink: 0, maxWidth: '100%', whiteSpace: 'normal' }}
         onClick={(e) => setAnchor(e.currentTarget)}
       >
         {t('wall.openOnMonitor')}
