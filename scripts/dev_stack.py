@@ -57,7 +57,7 @@ if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
 ROOT = Path(__file__).resolve().parent.parent
 PID_DIR = Path("/tmp/web_vms-dapr")
 RUN_FILE = ROOT / "dotnet" / "dapr.yaml"
-VITE_CONFIG = ROOT / "dotnet" / "web_srv.client" / "vite.config.ts"
+VITE_CONFIG = ROOT / "dotnet" / "web" / "web_srv.client" / "vite.config.ts"
 
 # Every process this script starts carries a fresh id in its environment, and the pid file records
 # it. A pid plus a start time still cannot separate a process from one that reused its number
