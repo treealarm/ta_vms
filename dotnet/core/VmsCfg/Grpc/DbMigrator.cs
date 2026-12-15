@@ -1,4 +1,5 @@
 using System.Net;
+using Dapr.Client;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using VmsDb;
@@ -10,19 +11,61 @@ namespace VmsCfg;
 public class DbMigrator(
   NpgsqlDataSource dataSource,
   IWebHostEnvironment environment,
-  IDbContextFactory<VmsCfgDbContext> dbContextFactory)
+  IDbContextFactory<VmsCfgDbContext> dbContextFactory,
+  DaprClient dapr)
 {
+  private static readonly TimeSpan MarkerProbeInterval = TimeSpan.FromSeconds(2);
+  private const int MarkerProbeAttempts = 5;
+
   private readonly NpgsqlDataSource _dataSource = dataSource;
   private readonly IWebHostEnvironment _environment = environment;
   private readonly IDbContextFactory<VmsCfgDbContext> _dbContextFactory = dbContextFactory;
+  private readonly DaprClient _dapr = dapr;
 
-  public Task MigrateAsync(CancellationToken ct = default) =>
-    new VmsDbMigrator(
+  private static string StateStoreName =>
+    Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")
+      ?? throw new InvalidOperationException(
+        "Required environment variable 'DAPR_STATE_STORE_NAME' is not set");
+
+  public async Task MigrateAsync(CancellationToken ct = default) =>
+    await new VmsDbMigrator(
       _dataSource,
       "VmsCfg",
       _environment.ContentRootPath,
       "hashtext('ta_vms_schema_migrations')",
-      SeedAsync).MigrateAsync(ct);
+      afterMigrations: SeedAsync,
+      beforeMigrations: CheckLegacyArmingImportAsync).MigrateAsync(ct);
+
+  private Task CheckLegacyArmingImportAsync(NpgsqlConnection connection, CancellationToken ct) =>
+    LegacyArmingGuard.RequireImportedAsync(connection, ReadLegacyImportMarkerAsync, ct);
+
+  private async Task<string?> ReadLegacyImportMarkerAsync(CancellationToken ct)
+  {
+    Exception? lastError = null;
+    for (var attempt = 1; attempt <= MarkerProbeAttempts; attempt++)
+    {
+      try
+      {
+        return await _dapr.GetStateAsync<string>(
+          StateStoreName, LegacyArmingGuard.ImportMarkerKey, cancellationToken: ct);
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        lastError = ex;
+        if (attempt < MarkerProbeAttempts)
+          await Task.Delay(MarkerProbeInterval, ct);
+      }
+    }
+
+    throw new InvalidOperationException(
+      "VmsCfg: could not read the D1 import marker "
+      + $"'{LegacyArmingGuard.ImportMarkerKey}' from the state store; refusing to drop the "
+      + "legacy arming columns until it can be checked.", lastError);
+  }
 
   private async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
   {

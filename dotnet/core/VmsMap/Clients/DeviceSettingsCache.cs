@@ -10,17 +10,14 @@ using Vms.Cfg;
 
 namespace VmsMap.Clients
 {
-  /// <summary>What the operator configured for one camera part.</summary>
+  /// <summary>What the operator configured for one camera part: its identity and display name.</summary>
   public sealed record DeviceSettingsInfo(
     string CameraId,
     string Kind,
     string Token,
-    string Name,
-    string ArmMode,
-    string? TriggerOn,
-    bool AlarmEnabled);
+    string Name);
 
-  /// <summary>Where the arming resolver and the node namer read a part's settings from.</summary>
+  /// <summary>Where the map reads a configured camera part's identity and display name from.</summary>
   public interface IDeviceSettingsSource
   {
     Task<IReadOnlyList<DeviceSettingsInfo>> ListAsync(string cameraId, CancellationToken ct);
@@ -99,10 +96,7 @@ namespace VmsMap.Clients
             s.CameraId,
             s.Kind,
             s.Token,
-            s.Name,
-            s.ArmMode,
-            string.IsNullOrWhiteSpace(s.TriggerOn) ? null : s.TriggerOn,
-            s.AlarmEnabled))
+            s.Name))
           .ToList();
 
         // A read that outlived an invalidation or a version change is stale by definition: it is
@@ -171,10 +165,7 @@ namespace VmsMap.Clients
             s.CameraId,
             s.Kind,
             s.Token,
-            s.Name,
-            s.ArmMode,
-            string.IsNullOrWhiteSpace(s.TriggerOn) ? null : s.TriggerOn,
-            s.AlarmEnabled))
+            s.Name))
           .GroupBy(s => s.CameraId, StringComparer.Ordinal)
           .ToDictionary(g => g.Key, g => (IReadOnlyList<DeviceSettingsInfo>)g.ToList(),
             StringComparer.Ordinal);

@@ -35,7 +35,7 @@ public class CameraArmingTests
 
     var db = new VmsMapDbContext(options);
     var map = new MapDb(db);
-    var cameraState = new TestCameraState(false, cameraMode);
+    var cameraState = new TestCameraState(false);
     var cfg = new TestWiring.TestCfgArmingWriter(cameraState);
     var reconciler = TestWiring.CameraArming(db, map, cameraState, cfg);
     if (!string.Equals(cameraMode, ArmMode.Inherit, StringComparison.Ordinal))

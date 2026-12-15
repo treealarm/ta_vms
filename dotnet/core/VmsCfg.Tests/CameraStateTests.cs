@@ -7,19 +7,8 @@ using VmsDb;
 
 namespace VmsCfg.Tests;
 
-// The rules are pure and always run. What a row actually does — an explicit mode, the derived
-// value the map writes, the check that keeps the two from disagreeing — needs PostgreSQL and runs
-// only when VMS_CFG_TEST_DSN points at a scratch database.
-public class CameraArmingRulesTests
-{
-  [Fact]
-  public void ACameraIdThatIsNotAUuidIsRefused()
-  {
-    Assert.Null(CameraArmingRules.ValidateCameraId(Guid.NewGuid().ToString()));
-    Assert.NotNull(CameraArmingRules.ValidateCameraId("sim-master"));
-  }
-}
-
+// The effective flag the map writes is a row in camera_states; proving what a write does needs
+// PostgreSQL and runs only when VMS_CFG_TEST_DSN points at a scratch database.
 public class CameraStatePostgresTests
 {
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
@@ -51,43 +40,14 @@ public class CameraStatePostgresTests
   }
 
   [Fact]
-  public async Task ACameraThatNeverHadAStateRowFollowsItsZone()
+  public async Task ACameraThatNeverHadAStateRowIsNotArmed()
   {
     var opened = await OpenAsync();
     if (opened is not { } o)
       return;
 
     await using var source = o.Source;
-    var state = await o.Storage.GetCameraArmStateAsync(o.CameraId, default);
-
-    Assert.False(state.Armed);
-    Assert.Equal(CameraArmingRules.Inherit, state.ArmMode);
-  }
-
-  [Fact]
-  public async Task TheMapWritesTheFlagWhateverTheLegacyModeSays()
-  {
-    var opened = await OpenAsync();
-    if (opened is not { } o)
-      return;
-
-    await using var source = o.Source;
-
-    // A row the previous release left behind: an explicit mode, and the flag that matched it.
-    await using (var insert = source.CreateCommand("""
-      INSERT INTO camera_states (camera_id, armed, arm_mode) VALUES ($1::uuid, false, 'disarmed');
-      """))
-    {
-      insert.Parameters.AddWithValue(o.CameraId);
-      await insert.ExecuteNonQueryAsync();
-    }
-
-    // The map has resolved the flag from the mode or the zone; VmsCfg no longer has a say.
-    Assert.True(await o.Storage.SetCameraEffectiveArmedAsync(o.CameraId, true, default));
-    var state = await o.Storage.GetCameraArmStateAsync(o.CameraId, default);
-    Assert.True(state.Armed);
-    Assert.Equal("disarmed", state.ArmMode);
-    Assert.False(await o.Storage.SetCameraEffectiveArmedAsync(o.CameraId, true, default));
+    Assert.False(await o.Storage.GetCameraArmedAsync(o.CameraId, default));
   }
 
   [Fact]
@@ -100,11 +60,29 @@ public class CameraStatePostgresTests
     await using var source = o.Source;
 
     Assert.True(await o.Storage.SetCameraEffectiveArmedAsync(o.CameraId, true, default));
-    var state = await o.Storage.GetCameraArmStateAsync(o.CameraId, default);
-    Assert.True(state.Armed);
-    Assert.Equal(CameraArmingRules.Inherit, state.ArmMode);
+    Assert.True(await o.Storage.GetCameraArmedAsync(o.CameraId, default));
 
     Assert.False(await o.Storage.SetCameraEffectiveArmedAsync(o.CameraId, true, default));
+    Assert.True(await o.Storage.SetCameraEffectiveArmedAsync(o.CameraId, false, default));
+    Assert.False(await o.Storage.GetCameraArmedAsync(o.CameraId, default));
   }
 
+  [Fact]
+  public async Task TheBulkReadAnswersOnlyCamerasWithARow()
+  {
+    var opened = await OpenAsync();
+    if (opened is not { } o)
+      return;
+
+    await using var source = o.Source;
+    var missingCameraId = Guid.NewGuid().ToString();
+    await o.Storage.SetCameraEffectiveArmedAsync(o.CameraId, true, default);
+
+    var states = await o.Storage.GetCameraArmedManyAsync(
+      [o.CameraId, missingCameraId, "not-a-uuid"], default);
+
+    var state = Assert.Single(states);
+    Assert.Equal(o.CameraId, state.Key);
+    Assert.True(state.Value);
+  }
 }

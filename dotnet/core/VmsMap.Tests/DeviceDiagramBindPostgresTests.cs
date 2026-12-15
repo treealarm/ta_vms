@@ -26,7 +26,6 @@ public class DeviceDiagramBindPostgresTests
   private const string RelayRegion = "lamp";
   private const string RelayName = "Lamp";
   private const string SpareName = "spare panel";
-  private const string ArmModeInherit = "inherit";
 
   /// <summary>A stand-in for VmsCfg: whether it still knows a camera is the test's to say.</summary>
   private sealed class TestCatalog : ICameraCatalog
@@ -45,7 +44,7 @@ public class DeviceDiagramBindPostgresTests
   private sealed class OneRelay : IDeviceSettingsSource
   {
     private static readonly IReadOnlyList<DeviceSettingsInfo> Rows =
-      [new(CameraId, DeviceObjectId.RelayPart, RelayToken, RelayName, ArmModeInherit, null, false)];
+      [new(CameraId, DeviceObjectId.RelayPart, RelayToken, RelayName)];
 
     public Task<IReadOnlyList<DeviceSettingsInfo>> ListAsync(string cameraId, CancellationToken ct) =>
       Task.FromResult(cameraId == CameraId ? Rows : (IReadOnlyList<DeviceSettingsInfo>)[]);

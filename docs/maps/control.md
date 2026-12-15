@@ -81,10 +81,11 @@ a zone change that lands between the read and the write cannot leave a stale fla
 the next trigger.
 
 **The settings live on the node.** `device_object_settings` (VmsMap) holds the arming mode of every
-camera and input node and, for a digital input, `trigger_on`/`alarm_enabled`. The old columns —
-`camera_states.arm_mode` and the same three in VmsCfg's `device_settings` — are a migration source
-for this release only: the map's one-time import copies them before the first flag derivation, and
-VmsCfg refuses the writes. An administrator edits them through one card, the same for a camera and
+camera and input node and, for a digital input, `trigger_on`/`alarm_enabled`. VmsCfg keeps only the
+camera's effective `armed` flag in `camera_states` and each configured part's display name in
+`device_settings`; the legacy `camera_states.arm_mode` and the behaviour columns of `device_settings`
+were removed in release D2 after the one-time import into the map. An administrator edits them
+through one card, the same for a camera and
 an input (`Inherit / Armed / Disarmed`, plus the alarm rule for an input), shown wherever the object
 is selected — Admin → Nodes and the admin map's inspector (a camera or a part as its picture,
 resolved through its owner). The camera's page is about the hardware: its Main tab points there,
@@ -124,7 +125,7 @@ resolves in one pass, with the settings and the camera flags read in bulk.
 - A camera with no reference placement stands nowhere: a space filter leaves it out, the
   unfiltered list still shows it.
 - No write path is added. The actions are the commands that already write — the camera flag, the
-  sensor's `SetDeviceArmMode`, the relay's state.
+  sensor's `SetDeviceArming`, the relay's state.
 
 **The tab is the selected object's surface, and its groups' parent.** The operator's navigation
 has no Control page of its own: the tree selects a camera, a sensor, a relay or a space, and the

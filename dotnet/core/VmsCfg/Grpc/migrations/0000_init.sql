@@ -271,9 +271,8 @@ CREATE TABLE onvif_event_subscription (
 
 -- A camera is armed the way a sensor is: an explicit mode, otherwise the zone it stands in,
 -- otherwise not at all. `armed` stays the effective flag every other service reads, so the map
--- derives it for the cameras that inherit. The mode itself now belongs to VmsMap's
--- device_object_settings; this column is the migration source for that move and goes away after
--- the installations have run on this release (docs/future_plans/23-remove-vmscfg-legacy-arming.md).
+-- derives it for the cameras that inherit. The mode itself belongs to VmsMap's
+-- device_object_settings; the legacy arm_mode column is dropped by 0007_drop_legacy_arming.sql.
 CREATE TABLE camera_states (
   camera_id uuid    PRIMARY KEY REFERENCES camera_setup(camera_id) ON DELETE CASCADE,
   armed     boolean NOT NULL DEFAULT false,
@@ -284,10 +283,9 @@ CREATE TABLE camera_states (
 -- What the operator says about a camera's digital inputs and relays. A camera stays one row of
 -- camera_setup; its parts are described here, keyed by the ONVIF token the device itself uses.
 --
--- No row is not a missing configuration: it is the default (inherit the camera's arming, no alarm,
--- name from the token). The adapter never writes a row on discovery; only an administrator does.
--- Arming fields belong to an input: a relay is driven by a command, not watched for a contact, and
--- storing arming on one would be a configuration the product cannot apply.
+-- No row is not a missing configuration: it is the default (name from the token). The adapter
+-- never writes a row on discovery; only an administrator does. The behaviour columns (arm_mode,
+-- trigger_on, alarm_enabled) are legacy import sources and are dropped by 0007_drop_legacy_arming.sql.
 CREATE TABLE device_settings (
   camera_id     uuid NOT NULL REFERENCES camera_setup(camera_id) ON DELETE CASCADE,
   kind          text NOT NULL CHECK (kind IN ('digital_input','relay')),

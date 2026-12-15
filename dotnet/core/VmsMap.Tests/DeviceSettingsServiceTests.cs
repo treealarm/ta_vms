@@ -37,9 +37,7 @@ public class DeviceSettingsServiceTests
   private sealed class Configured(bool configured) : IDeviceSettingsSource
   {
     private DeviceSettingsInfo? Row => configured
-      ? new DeviceSettingsInfo(
-          CameraId, DeviceObjectId.DigitalInputPart, Token, "door", ArmMode.Inherit,
-          ClosedContact, true)
+      ? new DeviceSettingsInfo(CameraId, DeviceObjectId.DigitalInputPart, Token, "door")
       : null;
 
     public Task<IReadOnlyList<DeviceSettingsInfo>> ListAsync(string cameraId, CancellationToken ct) =>
@@ -66,9 +64,7 @@ public class DeviceSettingsServiceTests
     private bool _configured;
 
     private DeviceSettingsInfo? Row => _configured
-      ? new DeviceSettingsInfo(
-          CameraId, DeviceObjectId.DigitalInputPart, Token, "door", ArmMode.Inherit,
-          ClosedContact, true)
+      ? new DeviceSettingsInfo(CameraId, DeviceObjectId.DigitalInputPart, Token, "door")
       : null;
 
     public Task<IReadOnlyList<DeviceSettingsInfo>> ListAsync(string cameraId, CancellationToken ct) =>
