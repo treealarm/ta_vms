@@ -1,3 +1,5 @@
+using Dapr.Client;
+using Dapr.Messaging.PublishSubscribe;
 using Grpc.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -45,6 +47,34 @@ public class IntegrationSdkTests
       var loader = new IntegrationManifestLoader();
       var error = Assert.Throws<ManifestValidationException>(() => loader.LoadYaml(path));
       Assert.NotEmpty(error.Errors);
+    }
+    finally
+    {
+      File.Delete(path);
+    }
+  }
+
+  [Fact]
+  public async Task RegistrationOnlyRegistersAndHeartbeatsWithoutPubSubOrDevicePolling()
+  {
+    using var cfg = FakeCfgHost.Start();
+    var path = WriteTemp(".yml", SensorYaml);
+
+    try
+    {
+      using var host = BuildHost(cfg, path, registrationOnly: true);
+      await host.StartAsync();
+
+      await UntilAsync(() => cfg.Service.Registrations.Count >= 1);
+      await UntilAsync(() => cfg.Service.Heartbeats.Count >= 2);
+
+      Assert.Null(host.Services.GetService<IntegrationDeviceSource>());
+      Assert.Null(host.Services.GetService<IDeviceStatePublisher>());
+      Assert.Null(host.Services.GetService<DaprPublishSubscribeClient>());
+      Assert.Null(host.Services.GetService<DaprClient>());
+      Assert.Equal(0, cfg.Service.ListDevicesCalls);
+
+      await host.StopAsync();
     }
     finally
     {
@@ -167,13 +197,13 @@ public class IntegrationSdkTests
     }
   }
 
-  private static IHost BuildHost(FakeCfgHost cfg, string manifestPath) =>
+  private static IHost BuildHost(FakeCfgHost cfg, string manifestPath, bool registrationOnly = false) =>
     new HostBuilder()
       .ConfigureServices(services =>
       {
-        // Registered before the SDK call, so TryAddSingleton in AddVmsIntegration keeps it.
+        // Registered before the SDK call, so TryAddSingleton keeps it.
         services.AddSingleton(cfg.Client);
-        services.AddVmsIntegration(options =>
+        void Configure(VmsIntegrationOptions options)
         {
           options.IntegrationId = IntegrationId;
           options.AppId = AppId;
@@ -182,7 +212,12 @@ public class IntegrationSdkTests
           options.ManifestPath = manifestPath;
           options.RegistrationRetryInterval = TimeSpan.FromMilliseconds(20);
           options.HeartbeatInterval = TimeSpan.FromMilliseconds(50);
-        });
+        }
+
+        if (registrationOnly)
+          services.AddVmsIntegrationRegistration(Configure);
+        else
+          services.AddVmsIntegration(Configure);
       })
       .Build();
 

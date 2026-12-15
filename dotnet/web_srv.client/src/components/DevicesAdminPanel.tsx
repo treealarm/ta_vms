@@ -18,9 +18,9 @@ import DeviceKindIcon from '../devices/DeviceKindIcon'
 import { detailKind } from '../devices/deviceRegistry'
 import { DEVICE_STATUS_COLOR, deviceStatus } from '../devices/deviceStatus'
 import {
-  instanceName, instanceStatus, initialTreeState, selectionVersion, serverForInstance,
-  sortInstances, treeActionsForDevice, treeQuery, treeReducer, unknownIntegrations,
-  type InstanceKey, type TreeAction,
+  instanceName, instanceStatus, instancesComeFromDeployment, initialTreeState, selectionVersion,
+  serverForInstance, sortInstances, treeActionsForDevice, treeQuery, treeReducer,
+  unknownIntegrations, type InstanceKey, type TreeAction,
 } from '../devices/deviceTree'
 import { useDeviceInstances } from '../devices/useDeviceInstances'
 import { useDeviceList } from '../devices/useDeviceList'
@@ -351,17 +351,17 @@ export default function DevicesAdminPanel(
           primary={title}
           secondary={t('devices.tree.instanceCount', { count: instances.length })}
           trailing={(
-            <Tooltip title={integration.builtin
+            <Tooltip title={instancesComeFromDeployment(integration)
               ? t('devices.tree.addNode')
               : t('devices.tree.addInstance')}
             >
               <IconButton
                 size="small"
-                aria-label={integration.builtin
+                aria-label={instancesComeFromDeployment(integration)
                   ? t('devices.tree.addNode')
                   : t('devices.tree.addInstance')}
                 onClick={() => {
-                  if (integration.builtin) void goToDeployment()
+                  if (instancesComeFromDeployment(integration)) void goToDeployment()
                   else setCreateFor(integration)
                 }}
               >

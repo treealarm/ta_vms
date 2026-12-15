@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type {
-  DeviceDto, IntegrationDto, IntegrationInstanceDto, MediaServerNodeDto,
+  DeviceDto, IntegrationDto, IntegrationInstanceDto, IntegrationKindDto, MediaServerNodeDto,
 } from '../dto/dtos'
 import {
-  initialTreeState, instanceName, instanceStatus, selectionVersion, serverForInstance,
-  sortInstances, suggestAppId, treeActionsForDevice, treeQuery, treeReducer,
-  unknownIntegrations,
+  initialTreeState, instanceName, instanceStatus, instancesComeFromDeployment,
+  selectionVersion, serverForInstance, sortInstances, suggestAppId, treeActionsForDevice,
+  treeQuery, treeReducer, unknownIntegrations,
 } from './deviceTree'
 
 const instance = (
@@ -34,6 +34,27 @@ const device = (overrides: Partial<DeviceDto> = {}): DeviceDto => ({
   containerId: 'vms',
   instanceAppId: 'vms',
   ...overrides,
+})
+
+const kind = (container: string): IntegrationKindDto => ({
+  kind: 'camera',
+  integration: 'onvif',
+  titleKey: 'deviceKind.camera',
+  icon: 'camera',
+  container,
+  connectionLossState: 'DISCONNECTED',
+  fields: [],
+  capabilities: [],
+  states: [],
+  commands: [],
+  extensions: [],
+  features: [],
+  configStorage: 'typed',
+  placeable: true,
+  childrenPlaceable: false,
+  identity: null,
+  objectTypes: [],
+  configSchemaVersion: 1,
 })
 
 const integration = (id: string): IntegrationDto => ({
@@ -177,5 +198,17 @@ describe('instance helpers', () => {
       [integration('onvif')],
       [device(), device({ integration: 'legacy' }), device({ integration: 'legacy' })],
     )).toEqual(['legacy'])
+  })
+
+  it('treats server-container kinds as deployment-backed instances', () => {
+    expect(instancesComeFromDeployment({
+      ...integration('onvif'),
+      kinds: [kind('server')],
+    })).toBe(true)
+    expect(instancesComeFromDeployment({
+      ...integration('bacnet'),
+      kinds: [kind('root')],
+    })).toBe(false)
+    expect(instancesComeFromDeployment(integration('onvif'))).toBe(false)
   })
 })

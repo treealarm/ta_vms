@@ -18,6 +18,14 @@ A long session carries every earlier turn with it, so a different task starts in
 
 The exception is when the user has said they are leaving and the work is to go on without them: then keep working in the same session, ask nothing, take the reasonable default where a choice comes up, and record that choice in the commit message or the plan.
 
+## Device model: core, camera subsystem and adapters
+
+A camera is a built-in device type of the platform; ONVIF is one connection adapter, not the owner
+of the camera subsystem. Universal infrastructure must not depend on camera specifics, and
+specialist subsystems must not duplicate core mechanisms. Full statement, including who owns the
+`camera` kind and what manifest `features` mean:
+[docs/architecture/device-model.md](docs/architecture/device-model.md).
+
 ## Engineering principles (mandatory)
 
 For all new code and refactors, treat these as hard constraints rather than style preferences:

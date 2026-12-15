@@ -23,11 +23,17 @@
   <ItemGroup>
     <ProjectReference Include="..\web_srv.Types\web_srv.Types.csproj" />
     <ProjectReference Include="..\VmsLog\VmsLog.csproj" />
+    <ProjectReference Include="..\VmsIntegration.Contracts\VmsIntegration.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="manifest.yml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
     <Protobuf Include="..\..\proto\onvif.proto" GrpcServices="Both" />
-    <Protobuf Include="..\..\proto\vms_cfg.proto" GrpcServices="Client" />
+    <!-- vms_cfg.proto comes from VmsIntegration.Contracts; generating it here again would create
+         a second CfgServiceClient type that DI could not hand to either side. -->
     <Protobuf Include="..\..\proto\vms_fs.proto" GrpcServices="Client" />
     <Protobuf Include="..\..\proto\vms_analytics.proto" GrpcServices="Client" />
   </ItemGroup>

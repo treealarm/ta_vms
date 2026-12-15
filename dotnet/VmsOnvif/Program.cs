@@ -5,6 +5,7 @@ using OnvifLib;
 using Vms.Cfg;
 using VmsLog;
 using VmsOnvif;
+using VmsIntegration.Contracts;
 using web_srv.Types.Actors;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -50,9 +51,16 @@ builder.Services.AddSingleton(sp => new PtzServiceImpl(
 builder.Services.AddSingleton<DeviceIoServiceImpl>();
 
 var cfgAppId = Require("DAPR_CFG_APP_ID");
-builder.Services.AddSingleton(_ =>
-  new CfgService.CfgServiceClient(
-    DaprClient.CreateInvocationInvoker(cfgAppId)));
+var appId = Require("APP_ID");
+builder.Services.AddVmsIntegrationRegistration(options =>
+{
+  options.IntegrationId = VmsOnvifHost.IntegrationId;
+  options.AppId = appId;
+  options.CfgAppId = cfgAppId;
+  options.Version = VmsOnvifHost.Version;
+  options.ManifestPath = Path.Combine(AppContext.BaseDirectory, "manifest.yml");
+});
+builder.Services.AddSingleton<CameraIntegrationService>();
 
 builder.Services.AddSingleton(sp =>
   new ServerPairRegistry(sp.GetRequiredService<CfgService.CfgServiceClient>(), ownServerId));
@@ -175,6 +183,7 @@ await RetryAsync(() => registry.InitAsync());
 app.MapGrpcService<OnvifServiceImpl>();
 app.MapGrpcService<PtzServiceImpl>();
 app.MapGrpcService<DeviceIoServiceImpl>();
+app.MapGrpcService<CameraIntegrationService>();
 app.Run();
 
 static async Task RetryAsync(Func<Task> action)

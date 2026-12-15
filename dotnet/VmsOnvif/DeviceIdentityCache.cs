@@ -21,6 +21,12 @@ public sealed class DeviceIdentityCache
   public DeviceIdentity? Get(string cameraId) =>
     _identities.TryGetValue(cameraId, out var identity) ? identity : null;
 
+  /// <summary>
+  /// Cameras known to the last successful discovery sweep — configured on this node, not a count
+  /// of cameras currently reachable.
+  /// </summary>
+  public int Count => _identities.Count;
+
   public void ForgetNotIn(IReadOnlySet<string> known)
   {
     foreach (var cameraId in _identities.Keys)

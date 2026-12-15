@@ -17,20 +17,7 @@ public static class ServiceCollectionExtensions
     ArgumentNullException.ThrowIfNull(services);
     ArgumentNullException.ThrowIfNull(configure);
 
-    var options = new VmsIntegrationOptions();
-    configure(options);
-    options.Validate();
-
-    services.AddSingleton(options);
-
-    // TryAdd: a test (or a host that routes the call another way) registers its own client before
-    // this call and keeps it. Production gets the Dapr invocation invoker for the registry's app
-    // id, so nothing here knows a URL.
-    services.TryAddSingleton(_ => new CfgService.CfgServiceClient(
-      DaprClient.CreateInvocationInvoker(options.CfgAppId)));
-
-    services.AddSingleton<IntegrationManifestLoader>();
-    services.AddHostedService<IntegrationRegistrationService>();
+    AddVmsIntegrationRegistration(services, configure);
 
     // The read side and the publishing side of the device platform. A test replaces either before
     // this call; production resolves Dapr from the sidecar's ordinary environment.
@@ -47,6 +34,37 @@ public static class ServiceCollectionExtensions
       sp.GetRequiredService<DeviceStatePublisher>());
     services.AddSingleton<IntegrationDeviceSource>();
     services.AddHostedService(sp => sp.GetRequiredService<IntegrationDeviceSource>());
+
+    return services;
+  }
+
+  /// <summary>
+  /// Registers the instance with the registry and keeps its heartbeat: options, the config
+  /// service client over Dapr invocation, the manifest loader and the registration hosted service.
+  /// No pub/sub client, no device publisher and no device polling are added.
+  /// </summary>
+  public static IServiceCollection AddVmsIntegrationRegistration(
+    this IServiceCollection services,
+    Action<VmsIntegrationOptions> configure)
+  {
+    ArgumentNullException.ThrowIfNull(services);
+    ArgumentNullException.ThrowIfNull(configure);
+
+    var options = new VmsIntegrationOptions();
+    configure(options);
+    options.Validate();
+
+    services.AddSingleton(options);
+
+    // TryAdd: a test (or a host that routes the call another way) registers its own client before
+    // this call and keeps it. Production gets the Dapr invocation invoker for the registry's app
+    // id, so nothing here knows a URL. The invoker owns its Dapr client; no DaprClient is exposed
+    // to DI for invocation alone.
+    services.TryAddSingleton(_ => new CfgService.CfgServiceClient(
+      DaprClient.CreateInvocationInvoker(options.CfgAppId)));
+
+    services.AddSingleton<IntegrationManifestLoader>();
+    services.AddHostedService<IntegrationRegistrationService>();
 
     return services;
   }

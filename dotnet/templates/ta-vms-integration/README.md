@@ -387,7 +387,7 @@ changes”. For a product adapter:
 - `config_storage: typed` is for the core-owned camera only. Every other kind uses `generic`.
 - The `secret` field type is declared but its semantics (write-only, return, encryption) are not
   defined; do not build a manifest-driven kind on it yet.
-- `VmsOnvif` still uses its camera path and does not register on `DeviceIntegration`; its contract
-  test is `docs/future_plans/40`.
+- `VmsOnvif` is the built-in camera adapter; it registers on `DeviceIntegration` through the SDK's
+  registration-only extension and keeps its own camera pipeline and configuration subscription.
 - Dynamic registration does not remove the deployment entries: a new adapter still needs its
   compose, `.env`, Dapr and (on Windows) supervisor rows.

@@ -10,6 +10,10 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
 {
   public ConcurrentQueue<RegisterIntegrationRequest> Registrations { get; } = new();
   public ConcurrentQueue<IntegrationHeartbeat> Heartbeats { get; } = new();
+  private int _listDevicesCalls;
+
+  /// <summary>How many times the SDK called ListDevices, including failed attempts.</summary>
+  public int ListDevicesCalls => Volatile.Read(ref _listDevicesCalls);
 
   /// <summary>The registry's devices, by id, as the SDK reads them through the ordinary client.</summary>
   public ConcurrentDictionary<string, Device> Devices { get; } = new(StringComparer.Ordinal);
@@ -60,6 +64,7 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
     ListDevicesRequest request,
     ServerCallContext context)
   {
+    Interlocked.Increment(ref _listDevicesCalls);
     if (ListDeviceFailures.TryDequeue(out var status))
       throw new RpcException(new Status(status, "fake ListDevices failure"));
 

@@ -157,6 +157,75 @@ public class IntegrationInstanceLifecyclePostgresTests
   }
 
   [Fact]
+  public async Task PartialNodeRegistrationKeepsBuiltinAndStoppedRowsOnTheirNodes()
+  {
+    var fixture = await OpenAsync();
+    if (fixture is null) return;
+    await using var f = fixture;
+
+    // Start from the camera placeholder, whatever an earlier test left on the shared database.
+    await ExecuteAsync(f.Source, "DELETE FROM integration_manifest WHERE integration_id = 'onvif';");
+    await f.Registry.EnsureBuiltinAsync(default);
+
+    var (serverA, onvifA) = await InsertNodeAsync(f);
+    var (serverB, onvifB) = await InsertNodeAsync(f);
+    var (serverC, onvifC) = await InsertNodeAsync(f);
+
+    try
+    {
+      await f.Registry.SyncOnvifInstancesAsync(default);
+      await RegisterCameraAdapterAsync(f, onvifA);
+      await RegisterCameraAdapterAsync(f, onvifB);
+
+      var listed = await ListAsync(f, onvifA, onvifB, onvifC);
+      Assert.Equal(DbIntegrationInstance.ManagedRegistered, listed[onvifA].ManagedBy);
+      Assert.Equal(serverA, listed[onvifA].PlacementNode);
+      Assert.True(listed[onvifA].Available);
+
+      Assert.Equal(DbIntegrationInstance.ManagedRegistered, listed[onvifB].ManagedBy);
+      Assert.Equal(serverB, listed[onvifB].PlacementNode);
+      Assert.True(listed[onvifB].Available);
+
+      // A node without a live adapter stays a projection of that node, not a hand-made record.
+      Assert.Equal(DbIntegrationInstance.ManagedBuiltin, listed[onvifC].ManagedBy);
+      Assert.Equal(serverC, listed[onvifC].PlacementNode);
+      Assert.False(listed[onvifC].Available);
+      Assert.Null(listed[onvifC].LastSeenAt);
+
+      // One registered adapter stops heartbeating; the next projection must leave it in place.
+      await ExecuteAsync(f.Source, """
+        UPDATE integration_instance
+        SET last_seen_at = now() - interval '2 minutes'
+        WHERE integration_id = 'onvif' AND app_id = $1;
+        """, onvifA);
+      await f.Registry.SyncOnvifInstancesAsync(default);
+
+      listed = await ListAsync(f, onvifA, onvifB, onvifC);
+      Assert.Equal(DbIntegrationInstance.ManagedRegistered, listed[onvifA].ManagedBy);
+      Assert.Equal(serverA, listed[onvifA].PlacementNode);
+      Assert.False(listed[onvifA].Available);
+      Assert.NotNull(listed[onvifA].LastSeenAt);
+
+      Assert.Equal(DbIntegrationInstance.ManagedRegistered, listed[onvifB].ManagedBy);
+      Assert.Equal(serverB, listed[onvifB].PlacementNode);
+      Assert.True(listed[onvifB].Available);
+
+      Assert.Equal(DbIntegrationInstance.ManagedBuiltin, listed[onvifC].ManagedBy);
+      Assert.Equal(serverC, listed[onvifC].PlacementNode);
+      Assert.False(listed[onvifC].Available);
+    }
+    finally
+    {
+      await DeleteOnvifTestRowsAsync(f, onvifA, onvifB, onvifC);
+      await DeleteNodeAsync(f, serverA);
+      await DeleteNodeAsync(f, serverB);
+      await DeleteNodeAsync(f, serverC);
+      await ExecuteAsync(f.Source, "DELETE FROM integration_manifest WHERE integration_id = 'onvif';");
+      await f.Registry.EnsureBuiltinAsync(default);
+    }
+  }
+
+  [Fact]
   public async Task TheBuiltinIntegrationCannotBeDefinedByHand()
   {
     var fixture = await OpenAsync();
@@ -624,6 +693,41 @@ public class IntegrationInstanceLifecyclePostgresTests
   {
     await using var db = await fixture.Factory.CreateDbContextAsync();
     return await db.IntegrationInstances.AsNoTracking().SingleAsync(i => i.AppId == appId);
+  }
+
+  private static async Task RegisterCameraAdapterAsync(Fixture fixture, string appId)
+  {
+    var status = await fixture.Registry.RegisterAsync(new RegisterIntegrationRequest
+    {
+      IntegrationId = "onvif",
+      AppId = appId,
+      ApiVersion = 1,
+      Version = "0.1.0",
+      ManifestJson = RegisteredCameraManifest,
+    }, appId, default);
+    Assert.True(status.Success);
+  }
+
+  private static async Task<Dictionary<string, IntegrationInstance>> ListAsync(
+    Fixture fixture, params string[] appIds)
+  {
+    var response = await fixture.Registry.ListIntegrationInstancesAsync("onvif", default);
+    return response.Instances
+      .Where(instance => appIds.Contains(instance.AppId))
+      .ToDictionary(instance => instance.AppId);
+  }
+
+  private static async Task DeleteOnvifTestRowsAsync(
+    Fixture fixture, params string[] appIds)
+  {
+    foreach (var appId in appIds)
+    {
+      await ExecuteAsync(fixture.Source,
+        "DELETE FROM integration_instance WHERE integration_id = 'onvif' AND app_id = $1;",
+        appId);
+      await ExecuteAsync(fixture.Source,
+        "DELETE FROM integration_instance_placement WHERE app_id = $1;", appId);
+    }
   }
 
   private static Task SetLastSeenAsync(Fixture fixture, string appId, DateTime value) =>

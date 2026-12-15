@@ -136,10 +136,13 @@ generates a throwaway adapter, runs its contract tests and, with `--docker`, bui
 
 The limits are those of the contract, not of the map: the SDK is a `ProjectReference` inside this
 checkout (not a NuGet package yet), `config_storage: typed` belongs to the core-owned camera alone,
-the `secret` field type has no defined semantics, and `VmsOnvif` still runs on its camera path
-without registering on `DeviceIntegration`. The first two are recorded in
-[future_plans/41](../future_plans/41-integration-sdk-distribution.md), the last in
-[future_plans/40](../future_plans/40-vmsonvif-device-contract.md).
+and the `secret` field type has no defined semantics. The first two are recorded in
+[future_plans/41](../future_plans/41-integration-sdk-distribution.md).
+
+`VmsOnvif` is the built-in camera adapter: it registers on the contract through the SDK's
+registration-only extension (`AddVmsIntegrationRegistration`) and passes the same contract tests.
+Its camera pipeline keeps its own configuration subscription, so it does not use the generic device
+source. See [architecture/device-model.md](../architecture/device-model.md).
 
 ## The Devices page
 
@@ -157,28 +160,38 @@ at the bottom of them.
   on the second line. Nothing is expanded until it is chosen, so the page does not size itself by
   the number of devices in the installation.
 - **Instances.** An instance is a definition or a fact: `defined` rows are created here, `builtin`
-  rows are the camera projection (below), and `registered` rows are a process that discovered
-  VmsCfg on its own. The instance card shows the state, the placement node, the configuration from
-  the manifest's `instance.config`, and start/stop/delete for a definition. Every write is a
-  definition change, not a process change: the card says `instances apply` on the placement machine,
-  and deployment is what starts, reconfigures or stops the adapter. A `registered` instance is
-  read-only — to manage it, create a definition with its app id and adopt it. Deleting is reserved
-  for definitions and only after they are stopped; a live process left running registers itself
-  again as `registered`, which is visible in the tree rather than silently lost.
+  rows are projections of media server nodes for nodes whose adapter has not registered yet (below),
+  and `registered` rows are a process that registered itself with VmsCfg, including live `VmsOnvif`
+  instances. The instance card shows the state, the placement node, the configuration from the
+  manifest's `instance.config`, and start/stop/delete for a definition. Every write is a definition
+  change, not a process change: the card says `instances apply` on the placement machine, and
+  deployment is what starts, reconfigures or stops the adapter. A `registered` instance is read-only
+  — to manage it, create a definition with its app id and adopt it. Deleting is reserved for
+  definitions and only after they are stopped; a live process left running registers itself again
+  as `registered`, which is visible in the tree rather than silently lost.
 - **Creating.** "+" on a group creates an instance: display name, an app id suggested as
   `<integration>` or `<integration>-N`, a placement node from `GET /api/deployment/nodes`, and the
-  manifest's instance fields. For the builtin camera integration the "+" leads to Deployment: its
-  instances are nodes and are created there, not here. "+" on an instance offers only that
+  manifest's instance fields. For an integration whose kinds use `container: server` — the camera
+  today — the "+" leads to Deployment: its instances are nodes and are created there, not here.
+  (`instancesComeFromDeployment` in `deviceTree.ts` uses that check as a temporary heuristic for
+  the current model, not as a universal meaning of `container`; the manifest's `builtin` flag is not
+  used because a live camera registration turns it false.) "+" on an instance offers only that
   integration's kinds; a camera is therefore never offered under BACnet and a panel never under
   ONVIF. The instance is fixed by the tree, so the universal form asks for no assignment.
 - **Cameras are a projection.** An ONVIF instance is not a separate record to create: VmsCfg's
   `SyncOnvifInstancesAsync` projects every `media_server_node` into a `builtin` instance
   (`app_id = onvif_id`, `display_name = server_id`, placement `server_id`), and existing cameras get
-  `device.instance_app_id = onvif_id` by an idempotent backfill. The camera create path finds the
-  video server whose `onvif_id` is the selected instance's app id — a different entity from the
-  placement node, even when the strings coincide — and the camera form receives that server. The
-  builtin instance's availability is the node's status, merged by web_srv; the universal registry
-  itself reads no video columns.
+  `device.instance_app_id = onvif_id` by an idempotent backfill. When `VmsOnvif` starts on a node it
+  registers `(onvif, node app id)`: the row becomes `registered` with its version and heartbeat, the
+  node's display name and placement survive, and the first live registration replaces the builtin
+  placeholder manifest so the integration is no longer `builtin`. The projection leaves `registered`
+  and `defined` rows alone and keeps creating `builtin` rows for nodes without a live adapter; a
+  stopped adapter's row stays `registered` with `available = false` and its placement, not a
+  hand-made record. The camera create path finds the video server whose `onvif_id` is the selected
+  instance's app id — a different entity from the placement node, even when the strings coincide —
+  and the camera form receives that server. A builtin projection's availability is the node's
+  status, merged by web_srv; a registered instance's availability is its heartbeat freshness. The
+  universal registry itself reads no video columns.
 - **The detail** is chosen by a small registry: a camera gets `CameraSetupPanel`, every other kind
   the universal form built from the manifest — types, required, pattern, min/max, enum, defaults,
   and an unknown type read-only with a warning. On update the identity fields are read-only because
@@ -200,8 +213,11 @@ at the bottom of them.
   physical device and its history do not. The confirmation shows the id so it can be used to
   restore.
 - **Health** is on Admin → Integrations: an aggregate over the live instances, asked on demand.
-  `builtin` is declared by the manifest; a regular integration with no live instance, or none
-  answering, is `unavailable`; part of them failing is `degraded`.
+  `builtin` is the placeholder for an integration with no adapter process yet; after the first live
+  registration the adapter's `Health` is polled like any other integration. A regular integration
+  with no live instance, or none answering, is `unavailable`; part of them failing is `degraded`.
+  `Health.active_devices` counts cameras known to the last successful discovery sweep, not cameras
+  currently reachable; one offline camera does not make the adapter's `Health.Ok` false.
 - **D4 revised.** D4 kept `instance_app_id` out of the device DTO and left the assignment to the
   create form. The tree made it the second level, so `DeviceDto` carries `instanceAppId` and the
   list accepts `integration`, `instanceAppId` and `unassignedInstance`. The browser still never

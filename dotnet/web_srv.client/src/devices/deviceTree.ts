@@ -102,6 +102,18 @@ export function instanceName(instance: IntegrationInstanceDto): string {
   return instance.displayName || instance.appId
 }
 
+/**
+ * Whether an integration's instances follow deployment nodes instead of being records an
+ * administrator creates by hand.
+ *
+ * The `container === 'server'` check is a temporary heuristic for the current model, not a
+ * universal meaning of `container`: a creation policy belongs on the model when another integration
+ * needs one.
+ */
+export function instancesComeFromDeployment(integration: Pick<IntegrationDto, 'kinds'>): boolean {
+  return integration.kinds.some((kind) => kind.container === 'server')
+}
+
 /** The tree's order: the administrator's label, with the app id as the tie-breaker. */
 export function sortInstances(instances: readonly IntegrationInstanceDto[]): IntegrationInstanceDto[] {
   return [...instances].sort((a, b) =>
