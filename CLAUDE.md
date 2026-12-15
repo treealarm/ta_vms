@@ -72,6 +72,11 @@ A problem found while doing something else, which needs doing but not next, goes
 `docs/future_plans/` — one file per topic, listed in its README — rather than only into a chat or a
 commit message. When work on it starts, the file is deleted or cut down to what is left.
 
+Write an idea into a plan or into `docs/future_plans/` **only when the operator proposes it and
+gives permission**. Do not add plans or future-plan files on your own initiative: a finding noticed
+in passing is mentioned in the reply and left out of the plans until the operator decides to record
+it.
+
 ## ta-deps is shared with video_a
 
 `ta-deps` is the C++ toolchain + vcpkg base image for **two** consumers: this repo's `video_srv`
