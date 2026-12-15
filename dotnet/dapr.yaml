@@ -19,7 +19,7 @@ common:
 # and `<appDirPath>/.dapr/logs/` sat there empty. Logs land beside each app.
 apps:
   - appID: web-vms
-    appDirPath: ./web_srv.Server
+    appDirPath: ./web/web_srv.Server
     appProtocol: http
     appPort: 5134
     daprHTTPPort: 3600
@@ -29,7 +29,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmscfg
-    appDirPath: ./VmsCfg
+    appDirPath: ./core/VmsCfg
     appProtocol: grpc
     appPort: 5135
     daprHTTPPort: 3601
@@ -39,7 +39,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsmap
-    appDirPath: ./VmsMap
+    appDirPath: ./core/VmsMap
     appProtocol: grpc
     appPort: 5151
     daprHTTPPort: 3617
@@ -49,7 +49,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsutils
-    appDirPath: ./VmsUtils
+    appDirPath: ./video/VmsUtils
     appProtocol: grpc
     appPort: 5139
     daprHTTPPort: 3606
@@ -59,7 +59,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsonvif
-    appDirPath: ./VmsOnvif
+    appDirPath: ./integrations/VmsOnvif
     appProtocol: grpc
     appPort: 5136
     daprHTTPPort: 3602
@@ -73,7 +73,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsonvif-actors
-    appDirPath: ./VmsOnvifActors
+    appDirPath: ./integrations/VmsOnvifActors
     appProtocol: http
     appPort: 5141
     daprHTTPPort: 3603
@@ -87,7 +87,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsfs
-    appDirPath: ./VmsFs
+    appDirPath: ./video/VmsFs
     appProtocol: grpc
     appPort: 5137
     daprHTTPPort: 3604
@@ -97,7 +97,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsanalyticssingleton
-    appDirPath: ./VmsAnalyticsSingleton
+    appDirPath: ./video/VmsAnalyticsSingleton
     appProtocol: grpc
     appPort: 5140
     daprHTTPPort: 3610
@@ -107,7 +107,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmslogger
-    appDirPath: ./VmsLogger
+    appDirPath: ./core/VmsLogger
     appProtocol: grpc
     appPort: 5138
     daprHTTPPort: 3605
@@ -117,7 +117,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmssingleton
-    appDirPath: ./VmsSingleton
+    appDirPath: ./core/VmsSingleton
     appProtocol: grpc
     appPort: 5145
     daprHTTPPort: 3613
@@ -131,7 +131,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsptztrackingsingleton
-    appDirPath: ./VmsPtzTrackingSingleton
+    appDirPath: ./video/VmsPtzTrackingSingleton
     appProtocol: grpc
     appPort: 5148
     daprHTTPPort: 3616
@@ -141,7 +141,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmsbacnet
-    appDirPath: ./VmsBacnet
+    appDirPath: ./integrations/VmsBacnet
     appProtocol: grpc
     appPort: 5152
     daprHTTPPort: 3618
@@ -151,7 +151,7 @@ apps:
     daprdLogDestination: fileAndConsole
 
   - appID: vmstestsensor
-    appDirPath: ./VmsTestSensor
+    appDirPath: ./integrations/VmsTestSensor
     appProtocol: grpc
     appPort: 5153
     daprHTTPPort: 3619

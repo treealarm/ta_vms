@@ -9,7 +9,7 @@
 загруженные строки (`visibleRows`), а страницы идут назад по keyset (`loadEvents`,
 `store/eventsSlice.ts:50-62`). Серверный контракт этого не умеет.
 
-**Что есть на сервере.** `SearchEventFilterDTO` (`dotnet/VmsMap/Domain/SearchEventFilterDTO.cs`)
+**Что есть на сервере.** `SearchEventFilterDTO` (`dotnet/core/VmsMap/Domain/SearchEventFilterDTO.cs`)
 принимает период, поддерево `objects`, `images_only`, `param0` и `param1`;
 `EventsService.GetEventsByFilter` применяет их до keyset-курсора. Имени события и текста в
 контракте нет — ни в DTO, ни в `GetEventsByFilterRequest` (`MapServiceImpl.Reads.cs`), ни в

@@ -131,9 +131,9 @@ partitioning and no volume metric in the MVP.
 
 | Part | File |
 |---|---|
-| recorder, sampling, projection | `dotnet/VmsPtzTrackingSingleton/DetectionTrackRecorder.cs`, `TrackSamplingPolicy.cs`, `TrackRecording.cs`, `MapTrackPointSink.cs` |
-| setting and its cache | `proto/vms_cfg.proto` (`store_tracks`), `dotnet/VmsCfg/Grpc/migrations/0000_init.sql` (`camera_setup.store_tracks`), `TrackSettingsCache.cs` |
-| storage, reads, retention | `dotnet/VmsMap/Db/Services/TrackService.cs`, `dotnet/VmsMap/Db/TrackRetentionService.cs`, `dotnet/VmsMap/Domain/GeoDTO/TrackPointPage.cs` |
-| map layer, grouping, live layer | `dotnet/web_srv.client/src/map/tracks.ts`, `map/TracksLayer.tsx`, `components/operator/tabs/LiveTracks.tsx`, `store/tracksSlice.ts` |
+| recorder, sampling, projection | `dotnet/video/VmsPtzTrackingSingleton/DetectionTrackRecorder.cs`, `TrackSamplingPolicy.cs`, `TrackRecording.cs`, `MapTrackPointSink.cs` |
+| setting and its cache | `proto/vms_cfg.proto` (`store_tracks`), `dotnet/core/VmsCfg/Grpc/migrations/0000_init.sql` (`camera_setup.store_tracks`), `TrackSettingsCache.cs` |
+| storage, reads, retention | `dotnet/core/VmsMap/Db/Services/TrackService.cs`, `dotnet/core/VmsMap/Db/TrackRetentionService.cs`, `dotnet/core/VmsMap/Domain/GeoDTO/TrackPointPage.cs` |
+| map layer, grouping, live layer | `dotnet/web/web_srv.client/src/map/tracks.ts`, `map/TracksLayer.tsx`, `components/operator/tabs/LiveTracks.tsx`, `store/tracksSlice.ts` |
 
 The plan and its decisions: [plans/archive/object-tracks.md](../plans/archive/object-tracks.md).

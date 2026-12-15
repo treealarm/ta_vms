@@ -17,7 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\dotnet\VmsIntegration.Contracts\VmsIntegration.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\dotnet\integrations\VmsIntegration.Contracts\VmsIntegration.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

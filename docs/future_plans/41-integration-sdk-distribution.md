@@ -14,7 +14,7 @@ checkout, собрать адаптер по шаблону не сможет. �
    `VmsIntegration.Testing` упаковать в NuGet (`PackageId`, версия, `IsPackable` для Testing —
    сейчас `false`). Версия пакета — версия SDK, а не `api_version` контракта; `api_version`
    остаётся полем манифеста и сверяется при регистрации.
-2. **Шаблон как пакет.** `dotnet/templates/ta-vms-integration` упаковать в NuGet-пакет шаблона
+2. **Шаблон как пакет.** `dotnet/integrations/templates/ta-vms-integration` упаковать в NuGet-пакет шаблона
    (`PackageType: Template`), чтобы `dotnet new install TaVms.Integration.Templates` работал без
    локального пути. Параметр `--sdkRoot` тогда не нужен: csproj ссылается на пакеты.
 3. **Версионирование и совместимость.** Описать, какие версии SDK совместимы с каким

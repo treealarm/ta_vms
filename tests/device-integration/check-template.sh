@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generates an adapter from dotnet/templates/ta-vms-integration and proves that it builds, passes
+# Generates an adapter from dotnet/integrations/templates/ta-vms-integration and proves that it builds, passes
 # its contract tests, and (with --docker) builds its image. Every artifact it creates is removed,
 # including the template cache in an isolated DOTNET_CLI_HOME.
 #
@@ -22,7 +22,7 @@ esac
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$script_dir/../.." && pwd)
-template="$repo/dotnet/templates/ta-vms-integration"
+template="$repo/dotnet/integrations/templates/ta-vms-integration"
 # A per-run tag: a fixed one would make the trap delete an image the developer already had.
 image="acme-integration-smoke:$$"
 
@@ -47,7 +47,7 @@ if [[ $docker_mode == true ]]; then
   fi
   # The generated Dockerfile copies from the checkout root, so it must be generated there. The
   # relative SDK paths are the same on the host and inside the image's /src tree.
-  out_dir="$repo/dotnet/Acme.Integration"
+  out_dir="$repo/dotnet/integrations/Acme.Integration"
   sdk_root=".."
   sdk_root_tests="../.."
   if [[ -e "$out_dir" ]]; then
@@ -56,9 +56,9 @@ if [[ $docker_mode == true ]]; then
   fi
 else
   work_dir=$(mktemp -d)
-  out_dir="$work_dir/dotnet/Acme.Integration"
-  sdk_root="$repo/dotnet"
-  sdk_root_tests="$repo/dotnet"
+  out_dir="$work_dir/dotnet/integrations/Acme.Integration"
+  sdk_root="$repo/dotnet/integrations"
+  sdk_root_tests="$repo/dotnet/integrations"
 fi
 
 mkdir -p "$(dirname "$out_dir")"

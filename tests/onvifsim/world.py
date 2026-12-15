@@ -552,7 +552,7 @@ def build_world(onvif_base_port, pairs=None, with_walker=True):
 
 # ── The demo world: Maryland ─────────────────────────────────────────────────────
 #
-# ta_vms's demo world (dotnet/VmsMap/Demo/DemoWorlds.cs) places its cameras on the first floor of
+# ta_vms's demo world (dotnet/core/VmsMap/Demo/DemoWorlds.cs) places its cameras on the first floor of
 # Biomolecular Sciences on the University of Maryland campus — the real building, at the place
 # OpenStreetMap puts it. OnvifSim builds that world from the same constants and ships it as
 # data/worlds/maryland.json (World/MarylandWorld.cs); the bench loads that file rather than keeping a

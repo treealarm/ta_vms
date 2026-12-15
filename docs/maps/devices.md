@@ -115,14 +115,14 @@ a translator of their own; nothing in the generic one names a kind.
 
 [`tests/device-integration/README.md`](../../tests/device-integration/README.md) runs the
 `test_sensor` proof end to end. A new adapter starts from
-[`dotnet/templates/ta-vms-integration/README.md`](../../dotnet/templates/ta-vms-integration/README.md):
+[`dotnet/integrations/templates/ta-vms-integration/README.md`](../../dotnet/integrations/templates/ta-vms-integration/README.md):
 the template generates the service, manifest, Dockerfile, Dapr run file and contract tests.
 
 ## Writing an adapter
 
 A new integration is a service, not a change to VmsCfg, VmsMap or web_srv. `dotnet new
 ta-vms-integration` generates the service, the manifest, a Dockerfile, a Dapr run file and the
-contract tests; [`dotnet/templates/ta-vms-integration/README.md`](../../dotnet/templates/ta-vms-integration/README.md)
+contract tests; [`dotnet/integrations/templates/ta-vms-integration/README.md`](../../dotnet/integrations/templates/ta-vms-integration/README.md)
 walks from that skeleton to a registered adapter, a device, a snapshot and a command. The adapter
 implements `DeviceIntegration`, reads its devices through `IntegrationDeviceSource`, publishes
 snapshots through `IDeviceStatePublisher`, and answers the commands its manifest declares. It never

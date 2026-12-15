@@ -234,7 +234,7 @@ jobs:
       # Built the way the web_vms image builds it: the esproj does not run npm itself
       # (ShouldRunBuildScript=false), and publishing web_srv.Server copies its dist/ into wwwroot.
       - name: Build web client
-        working-directory: dotnet/web_srv.client
+        working-directory: dotnet/web/web_srv.client
         run: |
           npm ci
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
@@ -249,7 +249,7 @@ jobs:
       - name: Publish .NET services
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'ta_vms\dotnet'
-          foreach ($dockerfile in Get-ChildItem dotnet\*\Dockerfile) {
+          foreach ($dockerfile in Get-ChildItem dotnet\*\*\Dockerfile) {
             $service = $dockerfile.Directory
             $project = @(Get-ChildItem $service.FullName -Filter *.csproj)
             if ($project.Count -ne 1) { throw "$($service.Name): expected one .csproj beside its Dockerfile, found $($project.Count)" }

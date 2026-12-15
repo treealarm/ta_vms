@@ -140,7 +140,7 @@ plan.
 ## Algorithms
 
 What the calibrations and the aiming compute, for a reader who wants to know what is exact and
-what is a model. Everything is in `dotnet/VmsPtzTrackingSingleton/Geo` unless said otherwise.
+what is a model. Everything is in `dotnet/video/VmsPtzTrackingSingleton/Geo` unless said otherwise.
 
 **The frame** (`EnuFrame`). Every camera has its own equirectangular east-north frame centred on
 itself, on a sphere of radius R = 6 378 137 m: a metre of north is 1/(R·π/180) degrees of latitude,
