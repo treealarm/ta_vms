@@ -6,7 +6,7 @@ import { useAppDispatch, useAppSelector, useCameraName } from '../../store'
 import { panWindow, seekTo, selectWall, setWindow, zoomWindow } from '../../store/wallPlaybackSlice'
 import { wallClockBus } from '../../hooks/wallClockBus'
 import { useWallCoverage } from '../../hooks/useWallCoverage'
-import { buildTicks, msToX, xToMs } from '../../utils/timelineTicks'
+import { buildTicks, labelWidthPx, msToX, xToMs } from '../../utils/timelineTicks'
 import { DAY_MS, isSameLocalDay, windowRangeLabel } from '../../utils/wallTime'
 import type { WallRange } from '../../utils/wallTime'
 import WallTimelineTrack from './WallTimelineTrack'
@@ -64,9 +64,10 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
   const focusedSilent = !coverage.failed && focusedCameraId !== null && coverage.missing.includes(focusedCameraId)
   const missingCount = coverage.failed ? 0 : coverage.missing.length
 
+  const rangeLabel = windowRangeLabel(win)
   const ticks = useMemo(
-    () => buildTicks(win, pxWidth, focusedSegments),
-    [win, pxWidth, focusedSegments]
+    () => buildTicks(win, pxWidth, focusedSegments, labelWidthPx(rangeLabel)),
+    [win, pxWidth, focusedSegments, rangeLabel]
   )
 
   const events = useWallEvents(focusedCameraId, windowStartMs, windowWidthMs)
@@ -90,15 +91,37 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
   // Keep the playhead on screen while playing — but never drag the window back to "today" once the
   // operator has navigated to an older date. A sample more than a day away from the committed seek
   // is a stale clock from a cell that has not caught up yet, and is ignored outright.
+  //
+  // The subscription must outlive window changes: re-subscribing on every pan/zoom replays the
+  // last playhead immediately and yanks the window back, which turns a wheel gesture into a fight
+  // with the follow logic. Manual panning/zooming also pauses follow until the playhead is back on
+  // screen or the operator commits a new seek.
+  const windowRef = useRef(win)
+  const seekMsRef = useRef(seekMs)
+  const followSuppressedRef = useRef(false)
+  useEffect(() => {
+    windowRef.current = win
+  }, [win])
+  useEffect(() => {
+    seekMsRef.current = seekMs
+    followSuppressedRef.current = false
+  }, [seekMs])
   useEffect(() => {
     return wallClockBus.subscribePlayhead((ms) => {
       if (ms === null) return
-      if (Math.abs(ms - seekMs) > DAY_MS) return
-      if (!isSameLocalDay(ms, seekMs)) return
-      if (ms >= windowStartMs && ms <= windowStartMs + windowWidthMs) return
-      dispatch(setWindow({ monitorId, startMs: ms - windowWidthMs / 2, widthMs: windowWidthMs }))
+      const currentSeek = seekMsRef.current
+      if (Math.abs(ms - currentSeek) > DAY_MS) return
+      if (!isSameLocalDay(ms, currentSeek)) return
+      const current = windowRef.current
+      const width = current.endMs - current.startMs
+      if (ms >= current.startMs && ms <= current.endMs) {
+        followSuppressedRef.current = false
+        return
+      }
+      if (followSuppressedRef.current) return
+      dispatch(setWindow({ monitorId, startMs: ms - width / 2, widthMs: width }))
     })
-  }, [dispatch, monitorId, seekMs, windowStartMs, windowWidthMs])
+  }, [dispatch, monitorId])
 
   const msAtClientX = useCallback(
     (clientX: number) => {
@@ -114,6 +137,7 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Shift-drag pans; a plain click seeks (handled on pointerup so a drag does not also seek).
     if (!e.shiftKey) return
+    followSuppressedRef.current = true
     dragRef.current = { startX: e.clientX, startWindowMs: windowStartMs }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
@@ -145,6 +169,7 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      followSuppressedRef.current = true
       if (e.ctrlKey || e.metaKey) {
         const rect = el.getBoundingClientRect()
         const anchorMs = xToMs(e.clientX - rect.left, win, rect.width)
@@ -182,7 +207,7 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
               pointerEvents: 'none',
             }}
           >
-            {windowRangeLabel(win)}
+            {rangeLabel}
           </Typography>
           {pxWidth > 0 &&
             ticks.map((tick) => {

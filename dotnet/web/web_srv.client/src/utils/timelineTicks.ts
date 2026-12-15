@@ -100,7 +100,7 @@ function coveredAt(segments: readonly Segment[], ms: number): boolean {
 const CHAR_PX = 6.2
 const LABEL_GAP_PX = 10
 
-function labelWidthPx(label: string): number {
+export function labelWidthPx(label: string): number {
   return label.length * CHAR_PX + LABEL_GAP_PX
 }
 
@@ -116,7 +116,12 @@ const PRIORITY: Record<TickKind, number> = { major: 1, edge: 2, minor: 3 }
  * at a coarse zoom a recording boundary keeps its mark but loses its timestamp rather than printing
  * it on top of the hour beside it.
  */
-export function buildTicks(win: WallRange, pxWidth: number, segments: readonly Segment[]): Tick[] {
+export function buildTicks(
+  win: WallRange,
+  pxWidth: number,
+  segments: readonly Segment[],
+  reservedRightPx = 0
+): Tick[] {
   const span = win.endMs - win.startMs
   if (span <= 0 || pxWidth <= 0) return []
 
@@ -180,11 +185,12 @@ export function buildTicks(win: WallRange, pxWidth: number, segments: readonly S
     return pa !== pb ? pa - pb : a.ms - b.ms
   })
 
+  const rightLimit = pxWidth + LABEL_GAP_PX - reservedRightPx
   for (const tick of ordered) {
     const x = msToX(tick.ms, win, pxWidth)
     const from = x
     const to = x + labelWidthPx(tick.label)
-    if (to > pxWidth + LABEL_GAP_PX) continue
+    if (to > rightLimit) continue
     if (claimed.some((c) => from < c.to && to > c.from)) continue
     claimed.push({ from, to })
     tick.showLabel = true

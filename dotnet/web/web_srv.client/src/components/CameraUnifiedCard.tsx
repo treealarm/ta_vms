@@ -823,7 +823,9 @@ export default function CameraUnifiedCard({
                 onClick={() => void toggleContinuousRecording()}
                 sx={{
                   ...BTN_SX,
-                  ...(scheduleActive || cameraContinuous ? { color: 'error.main' } : {}),
+                  ...(scheduleActive || cameraContinuous
+                    ? { color: 'error.main', '&:hover': { color: 'error.main', bgcolor: alpha(W, 0.12) } }
+                    : {}),
                   ...((pendingContinuous || isDisabled || !hasArchivableStreams) ? { opacity: 0.35 } : {}),
                 }}
               >
