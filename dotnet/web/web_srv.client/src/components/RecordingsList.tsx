@@ -9,7 +9,7 @@ import NavigateNextIcon from '@mui/icons-material/NavigateNext'
 import CalendarMonthIcon from '@mui/icons-material/CalendarMonth'
 import LayersIcon from '@mui/icons-material/Layers'
 import { type RecordingDto, type RecordingRangeDto } from '../dto/dtos'
-import { fetchRecordingRanges } from '../store/fsSlice'
+import { fetchRecordingRanges, refreshRecordingRanges } from '../store/fsSlice'
 
 // How many ranges one page holds.
 // Module scope, and emphatically not a fresh [] per render: this value is handed to onRangesChange
@@ -19,6 +19,10 @@ import { fetchRecordingRanges } from '../store/fsSlice'
 const EMPTY_RANGES: RecordingRangeDto[] = []
 
 const PAGE_LIMIT = 50
+
+// A new clip appears in the archive shortly after it is written; the open list picks it up
+// without the operator reloading the page.
+const RANGES_POLL_MS = 8000
 import { useAppDispatch, useAppSelector } from '../store'
 import dayjs, { Dayjs } from 'dayjs'
 import ArchiveDateTimePicker from './ArchiveDateTimePicker'
@@ -50,6 +54,11 @@ export type RecordingsListHandle = {
   openCalendar: (anchor: HTMLElement) => void
 }
 
+export type RangesChangeInfo = {
+  /** The query anchor changed — the operator picked another page rather than a silent refresh. */
+  pageChanged: boolean
+}
+
 type Props = {
   open: boolean
   cameraId: string
@@ -57,7 +66,7 @@ type Props = {
   filePath?: string
   onSelect: (rec: RecordingDto) => void
   onTimeChange?: (iso: string) => void
-  onRangesChange?: (ranges: RecordingRangeDto[]) => void
+  onRangesChange?: (ranges: RecordingRangeDto[], info: RangesChangeInfo) => void
   playbackStartTime?: string
   dark?: boolean
 }
@@ -86,6 +95,9 @@ const RecordingsList = forwardRef<RecordingsListHandle, Props>(function Recordin
     ? { p: '3px', color: alpha(W, 0.7), '&:hover': { color: W, bgcolor: alpha(W, 0.1) } }
     : { p: '4px' }
 
+  const pendingScrollRef = useRef(false)
+  const reportedPageRef = useRef('')
+
   useEffect(() => { setDisplayTime(normalizeTs(timestamp)) }, [timestamp])
 
   useEffect(() => {
@@ -93,6 +105,7 @@ const RecordingsList = forwardRef<RecordingsListHandle, Props>(function Recordin
       const t = normalizeTs(timestamp)
       setPickerTime(dayjs(t))
       setQueryTime(t)
+      pendingScrollRef.current = true
       setLoaded(false)
     }
   }, [open, timestamp])
@@ -113,10 +126,36 @@ const RecordingsList = forwardRef<RecordingsListHandle, Props>(function Recordin
     return () => { cancelled = true }
   }, [cameraId, dispatch, loaded, open, queryTime])
 
+  useEffect(() => {
+    if (!open || !queryTime || !loaded) return
+    let cancelled = false
+    let timer: number | undefined
+    const poll = async () => {
+      try {
+        await dispatch(refreshRecordingRanges({ cameraId, timestamp: queryTime, limit: PAGE_LIMIT }))
+      } finally {
+        if (!cancelled) timer = window.setTimeout(poll, RANGES_POLL_MS)
+      }
+    }
+    timer = window.setTimeout(poll, RANGES_POLL_MS)
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [cameraId, dispatch, loaded, open, queryTime])
+
   const recordingsKey = queryTime ? `${cameraId}:${queryTime}` : ''
   const data = useAppSelector((s) => s.fs.recordingRangesByKey[recordingsKey]?.ranges ?? EMPTY_RANGES)
 
-  useEffect(() => { onRangesChange?.(data) }, [data, onRangesChange])
+  useEffect(() => {
+    if (data.length === 0) {
+      onRangesChange?.(data, { pageChanged: false })
+      return
+    }
+    const pageChanged = reportedPageRef.current !== recordingsKey
+    reportedPageRef.current = recordingsKey
+    onRangesChange?.(data, { pageChanged })
+  }, [data, onRangesChange, recordingsKey])
 
   const streamNames = useMemo(() => {
     const names = new Set<string>()
@@ -143,6 +182,8 @@ const RecordingsList = forwardRef<RecordingsListHandle, Props>(function Recordin
   const listRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!loaded || filteredData.length === 0) return
+    if (!pendingScrollRef.current) return
+    pendingScrollRef.current = false
     const target = new Date(displayTime).getTime()
     let nearestStart: string | undefined
     let minDelta = Infinity
@@ -172,6 +213,7 @@ const RecordingsList = forwardRef<RecordingsListHandle, Props>(function Recordin
     const iso = d.toISOString()
     // A new anchor makes both edges unknown again; the effect below re-establishes them.
     setAtEarliest(false); setAtLatest(false)
+    pendingScrollRef.current = true
     setQueryTime(iso); setPickerTime(d); setDisplayTime(iso); setLoaded(false)
     onTimeChange?.(iso)
   }

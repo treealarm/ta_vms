@@ -48,18 +48,24 @@ export const fetchRecordings = createAsyncThunk('fs/fetchRecordings', async (pay
   return parseJson<RecordingsResponseDto>(response)
 })
 
-export const fetchRecordingRanges = createAsyncThunk(
-  'fs/fetchRecordingRanges',
-  async (payload: RecordingsQueryDto) => {
-    const response = await fetch('/api/fs/recording-ranges', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
+async function requestRecordingRanges(payload: RecordingsQueryDto) {
+  const response = await fetch('/api/fs/recording-ranges', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
 
-    return parseJson<RecordingRangesResponseDto>(response)
-  }
-)
+  return parseJson<RecordingRangesResponseDto>(response)
+}
+
+export const fetchRecordingRanges = createAsyncThunk('fs/fetchRecordingRanges', requestRecordingRanges)
+
+// Background poll of a page that is already on screen. Deliberately separate from
+// fetchRecordingRanges: it must not flip isBusy or write an error into the global status.
+export const refreshRecordingRanges = createAsyncThunk('fs/refreshRecordingRanges', requestRecordingRanges)
+
+const sameRecordingRanges = (a: RecordingRangesResponseDto, b: RecordingRangesResponseDto) =>
+  JSON.stringify(a.ranges) === JSON.stringify(b.ranges)
 
 export const fetchRecordingCoverage = createAsyncThunk(
   'fs/fetchRecordingCoverage',
@@ -84,6 +90,9 @@ export const sendRetentionEvent = createAsyncThunk('fs/sendRetentionEvent', asyn
   return parseJson<ApiResponseDto>(response)
 })
 
+const isForegroundFsAction = (action: AnyAction) =>
+  action.type.startsWith('fs/') && !action.type.startsWith('fs/refreshRecordingRanges/')
+
 const fsSlice = createSlice({
   name: 'fs',
   initialState,
@@ -106,6 +115,14 @@ const fsSlice = createSlice({
         const key = recordingRangesKey(action.meta.arg as RecordingsQueryDto)
         state.recordingRangesByKey[key] = action.payload
       })
+      .addCase(refreshRecordingRanges.fulfilled, (state, action: AnyAction) => {
+        const key = recordingRangesKey(action.meta.arg as RecordingsQueryDto)
+        const previous = state.recordingRangesByKey[key]
+        // An unchanged poll must leave the slice alone: a fresh array identity on every tick
+        // would re-fire every effect downstream of the list.
+        if (previous && sameRecordingRanges(previous, action.payload as RecordingRangesResponseDto)) return
+        state.recordingRangesByKey[key] = action.payload
+      })
       .addCase(fetchRecordingCoverage.fulfilled, (state, action: AnyAction) => {
         const key = recordingCoverageKey(action.meta.arg as RecordingCoverageQueryDto)
         state.recordingCoverageByKey[key] = action.payload
@@ -119,13 +136,13 @@ const fsSlice = createSlice({
         state.status = `Error: ${msg}`
         state.simulationResult = { ok: false, message: msg }
       })
-      .addMatcher((action: AnyAction) => action.type.startsWith('fs/') && action.type.endsWith('/pending'), (state) => {
+      .addMatcher((action: AnyAction) => isForegroundFsAction(action) && action.type.endsWith('/pending'), (state) => {
         state.isBusy = true
       })
-      .addMatcher((action: AnyAction) => action.type.startsWith('fs/') && action.type.endsWith('/fulfilled'), (state) => {
+      .addMatcher((action: AnyAction) => isForegroundFsAction(action) && action.type.endsWith('/fulfilled'), (state) => {
         state.isBusy = false
       })
-      .addMatcher((action: AnyAction) => action.type.startsWith('fs/') && action.type.endsWith('/rejected'), (state, action: AnyAction) => {
+      .addMatcher((action: AnyAction) => isForegroundFsAction(action) && action.type.endsWith('/rejected'), (state, action: AnyAction) => {
         state.isBusy = false
         state.status = `Error: ${action.error.message ?? 'Unknown error'}`
       })

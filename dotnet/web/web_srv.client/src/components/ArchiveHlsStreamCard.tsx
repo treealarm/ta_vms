@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { alpha, Alert, Box, Divider, IconButton, Stack, Tooltip, Typography } from '@mui/material'
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline'
 import { useTranslation } from 'react-i18next'
 
 import type { RecordingDto, RecordingRangeDto } from '../dto/dtos'
-import RecordingsList, { type RecordingsListHandle } from './RecordingsList'
+import RecordingsList, { type RangesChangeInfo, type RecordingsListHandle } from './RecordingsList'
 import { useHlsPlayer } from '../hooks/useHlsPlayer'
 import { playlistWallBounds, wallMsAtMediaTime } from '../utils/playlistTime'
 import ArchiveBboxOverlay from './bbox/ArchiveBboxOverlay'
@@ -72,33 +72,67 @@ export default function ArchiveHlsStreamCard({
   // range can now span an entire uninterrupted recording session. Clicking a clip deep inside
   // such a range must seek the player to that exact clip, not just to the range's first clip.
   const [seekTarget, setSeekTarget] = useState<{ iso: string; filePath: string } | null>(null)
+  // The playlist URL is kept in state rather than derived from `ranges`: a silent list refresh
+  // extends the selected range with new clips, and rebuilding the URL would tear the HLS pipeline
+  // down and jump playback back to the start of the range. It changes only when the selection does.
+  const [playlistUrl, setPlaylistUrl] = useState<string | null>(null)
   const rangesRef = useRef<RecordingRangeDto[]>([])
+  const startIndexRef = useRef(0)
+  const seekTargetRef = useRef<{ iso: string; filePath: string } | null>(null)
   // Handlers read the ranges through the ref; assigning it after the render keeps the ref out of
   // rendering, and every handler runs later than the commit anyway.
   useEffect(() => { rangesRef.current = ranges }, [ranges])
 
-  const onRangesChange = useCallback((r: RecordingRangeDto[]) => {
+  const onRangesChange = useCallback((r: RecordingRangeDto[], info: RangesChangeInfo) => {
+    const previous = rangesRef.current
+    rangesRef.current = r
     setRanges(r)
     // An empty list is "the page has not loaded yet", not "the operator's choice is void" — resetting
     // on it threw away a freshly picked clip and dropped playback back to the oldest range.
-    if (r.length === 0) return
-    setStartIndex(0)
+    if (r.length === 0) {
+      setPlaylistUrl(null)
+      return
+    }
+    if (info.pageChanged) {
+      startIndexRef.current = 0
+      seekTargetRef.current = null
+      setStartIndex(0)
+      setSeekTarget(null)
+      setPlaylistUrl(buildPlaylistUrl(cameraId, r[0]))
+      return
+    }
+    // A silent refresh can shift the page or extend the range being played. Keep the same range
+    // selected, identified by its first clip rather than by the index it happened to occupy.
+    const currentIndex = startIndexRef.current
+    const currentStart = previous[currentIndex]?.recordings[0]?.startTime
+    const nextIndex = currentStart
+      ? r.findIndex((x) => x.recordings[0]?.startTime === currentStart)
+      : -1
+    if (nextIndex >= 0) {
+      startIndexRef.current = nextIndex
+      setStartIndex(nextIndex)
+      return
+    }
+    const fallback = Math.min(currentIndex, r.length - 1)
+    startIndexRef.current = fallback
+    seekTargetRef.current = null
+    setStartIndex(fallback)
     setSeekTarget(null)
-  }, [])
+    setPlaylistUrl(buildPlaylistUrl(cameraId, r[fallback]))
+  }, [cameraId])
 
   const handleSelectRecording = (rec: RecordingDto) => {
     const i = ranges.findIndex((x) =>
       x.recordings.some((r) => r.filePath === rec.filePath && r.startTime === rec.startTime)
     )
     if (i < 0) return
+    const target = { iso: rec.startTime, filePath: rec.filePath }
+    startIndexRef.current = i
+    seekTargetRef.current = target
     setStartIndex(i)
-    setSeekTarget({ iso: rec.startTime, filePath: rec.filePath })
+    setSeekTarget(target)
+    setPlaylistUrl(buildPlaylistUrl(cameraId, ranges[i], target.iso))
   }
-
-  const playlistUrl = useMemo(
-    () => buildPlaylistUrl(cameraId, ranges[startIndex], seekTarget?.iso),
-    [cameraId, ranges, startIndex, seekTarget]
-  )
 
   const rangeFilePath = seekTarget?.filePath ?? ranges[startIndex]?.recordings[0]?.filePath
 
@@ -177,11 +211,15 @@ export default function ArchiveHlsStreamCard({
 
     let prefetched = false
     const advanceToNextClip = () => {
+      const list = rangesRef.current
+      const next = startIndex + 1
+      seekTargetRef.current = null
       setSeekTarget(null)
-      setStartIndex((i) => {
-        const list = rangesRef.current
-        return i < list.length - 1 ? i + 1 : i
-      })
+      if (next < list.length) {
+        startIndexRef.current = next
+        setStartIndex(next)
+        setPlaylistUrl(buildPlaylistUrl(cameraId, list[next]))
+      }
     }
     // The next range's manifest is cheap to warm up (server marks it
     // `Cache-Control: private, max-age=60`), so firing one extra GET a few
