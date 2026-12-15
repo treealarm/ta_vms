@@ -32,7 +32,7 @@ import {
 import { loadCanvas, loadNodes, loadObjProps, revealNodePath } from '../../store/objectsSlice'
 import { loadLevels } from '../../store/levelsSlice'
 import { isUnder } from '../../map/tree'
-import { createDiagramNode, createReplicaAt, deleteNode, moveNode, movePlacedCamera, saveFigure, saveNodeDetails } from '../../store/mapEditsSlice'
+import { createDiagramNode, createReplicaAt, deleteNode, moveNode, movePlacedCamera, saveFigure, saveNodeDetails, setNodeVisual } from '../../store/mapEditsSlice'
 import { loadDiagramContent } from '../../store/diagramsSlice'
 import { useMapChildren } from '../../hooks/useMapChildren'
 import SpaceCanvas from '../../map/SpaceCanvas'
@@ -41,6 +41,7 @@ import PlanOverlay from '../../map/PlanOverlay'
 import FiguresLayer from '../../map/FiguresLayer'
 import DrawingPreview, { FinishOnDoubleClick } from '../../map/DrawingPreview'
 import { CameraMarker, LandmarkMarker } from '../../map/markers'
+import { DEFAULT_CAMERA_ICON } from '../../map/cameraVisual'
 import { FootprintEditor, Footprints } from '../../map/footprints'
 import { cameraMapStatus, STATUS_COLOR } from '../../map/cameraStatus'
 import { cornersAround, distance, pointsCentre, rescaleCorners } from '../../map/geo'
@@ -372,6 +373,16 @@ export default function SpaceEditor({
       // container is selected goes inside it.
       const isNew = !here.some((stored) => stored.deviceId === p.deviceId)
       const placements = await dispatch(upsertPlacement(p)).unwrap()
+      const savedPlacement = placements.find(
+        (stored) => stored.deviceId === p.deviceId && stored.spaceId === spaceId)
+      if (isNew && p.kind === 'camera' && savedPlacement?.nodeId) {
+        // A camera picture starts with the camera glyph instead of the bare marker; the
+        // administrator can replace it in the object's properties afterwards.
+        await dispatch(setNodeVisual({
+          nodeId: savedPlacement.nodeId,
+          visual: DEFAULT_CAMERA_ICON,
+        })).unwrap()
+      }
       if (isNew && containerId && p.kind === 'camera') {
         await dispatch(movePlacedCamera({
           deviceId: p.deviceId,
@@ -383,8 +394,7 @@ export default function SpaceEditor({
       // Another kind is drawn from its figure, so the canvas is re-read; a camera is drawn from
       // the placement itself, but the read also names the replica the caller selects next.
       await dispatch(loadCanvas(spaceId)).unwrap()
-      return placements.find(
-        (stored) => stored.deviceId === p.deviceId && stored.spaceId === spaceId)
+      return savedPlacement
     } catch (e) {
       setError(errorText(e))
       return undefined

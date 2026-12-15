@@ -77,6 +77,14 @@ export const saveNodeDetails = createAsyncThunk(
   },
 )
 
+/** Writes a node's look alone — used when a new picture gets its default icon on creation. */
+export const setNodeVisual = createAsyncThunk(
+  'mapEdits/setNodeVisual',
+  async ({ nodeId, visual }: { nodeId: string; visual: MapVisual }) => {
+    await mapApi.updateVisual([{ ...visual, objectId: nodeId }])
+  },
+)
+
 /**
  * Moves a node elsewhere in the tree -- into a container on the same canvas, or into a space. The
  * canvas composition is re-read because the node, and everything under it, may have left this one.
