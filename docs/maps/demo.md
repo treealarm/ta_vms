@@ -62,7 +62,7 @@ floor (`space/building`) — a deliberate narrowing of the write scope to the bu
 the yard's; an ancestor grant on the map would reach them too, through the space a device's
 reference replica stands in.
 
-**The world is code.** `dotnet/VmsMap/Demo/DemoWorlds.cs` builds it from loops and constants;
+**The world is code.** `dotnet/core/VmsMap/Demo/DemoWorlds.cs` builds it from loops and constants;
 `DemoWorld.cs` is the description (spaces, types and their regions, nodes, levels, camera
 placements, states, rights) and `DemoSeeder.cs` applies it through the ordinary services. The
 pictures ship with the code, so an install never depends on a file on the instance's disk: the floor

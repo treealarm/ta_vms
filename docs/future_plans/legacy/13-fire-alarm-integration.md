@@ -117,7 +117,7 @@ host-network режим.
 Срез сделан и проверен на SME BACnetSim; план и ограничения —
 [../plans/archive/device-integration.md](../../plans/archive/device-integration.md).
 
-- **Сервис.** `dotnet/VmsBacnet`: опрос `objectList`/`objectName`/`Present_Value`, публикация
+- **Сервис.** `dotnet/integrations/VmsBacnet`: опрос `objectList`/`objectName`/`Present_Value`, публикация
   `device-snapshot` в Dapr, `/healthz`. Только чтение; `set`, `reset`, DCC остались в стендовом
   драйвере. COV для `lsp`/`lsz` симулятор отклоняет, поэтому путь событий — периодический опрос.
 - **Карта.** `source_kind='bacnet'`, канонический узел панели в корне, зоны

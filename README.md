@@ -76,15 +76,15 @@ for state and RabbitMQ as the message bus.
 | Part | What it does |
 |---|---|
 | `video_srv/` (C++20) | Pulls RTSP from the cameras, writes the archive, transcodes HEVC to H.264 for browsers |
-| `dotnet/web_srv.Server` | The gateway the browser talks to: REST, WebRTC (WHEP) and archive HLS |
-| `dotnet/web_srv.client` | The web interface (React, TypeScript, Vite) |
-| `dotnet/VmsCfg` | Every piece of configuration: cameras, storages, profiles, maps |
-| `dotnet/VmsFs` | The archive on disk: clips, retention, filling gaps from camera SD cards |
-| `dotnet/VmsOnvif`, `VmsOnvifActors` | ONVIF: discovery, events, PTZ, device settings |
-| `dotnet/VmsPtzTrackingSingleton` | PTZ tracking and aiming one camera from another through the map |
-| `dotnet/VmsAnalyticsSingleton` | Hands cameras to the analytics workers and keeps their detections |
+| `dotnet/web/web_srv.Server` | The gateway the browser talks to: REST, WebRTC (WHEP) and archive HLS |
+| `dotnet/web/web_srv.client` | The web interface (React, TypeScript, Vite) |
+| `dotnet/core/VmsCfg` | Every piece of configuration: cameras, storages, profiles, maps |
+| `dotnet/video/VmsFs` | The archive on disk: clips, retention, filling gaps from camera SD cards |
+| `dotnet/integrations/VmsOnvif`, `VmsOnvifActors` | ONVIF: discovery, events, PTZ, device settings |
+| `dotnet/video/VmsPtzTrackingSingleton` | PTZ tracking and aiming one camera from another through the map |
+| `dotnet/video/VmsAnalyticsSingleton` | Hands cameras to the analytics workers and keeps their detections |
 | `roitrc/` (C++) | Re-compresses finished clips, keeping detected objects sharp |
-| `dotnet/VmsUtils`, `VmsLogger`, `VmsSingleton` | MediaMTX control, logs, system-wide jobs |
+| `dotnet/video/VmsUtils`, `VmsLogger`, `VmsSingleton` | MediaMTX control, logs, system-wide jobs |
 
 Live video reaches the browser through [MediaMTX](https://github.com/bluenviron/mediamtx). Detection
 runs in a separate worker, [video_a](https://github.com/treealarm/video_a).

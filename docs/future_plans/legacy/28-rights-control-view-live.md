@@ -11,7 +11,7 @@ UX-аудит 2026-11-27 (P1, [27-ux-audit-web-frontend.md](27-ux-audit-web-fron
 
 **Что наблюдается.** Демо-мир выдаёт роли `user` два права: `view` на `map1` и `control` на
 `plan1` (`ta_map.rights`). Control фильтрует список объектов по `view_live`
-(`dotnet/web_srv.client/src/api/controlApi.ts`, комментарий к `listControlObjects`), а `view_live`
+(`dotnet/web/web_srv.client/src/api/controlApi.ts`, комментарий к `listControlObjects`), а `view_live`
 роли не выдан. При выбранном `plan1` панель охраны пространства открывается, но список пуст:
 «Nothing to control in this space. 0 shown». Стена `UMD DC` у того же пользователя показывает
 девять пустых ячеек. То же правило записано в [docs/maps/control.md](../../maps/control.md): строки

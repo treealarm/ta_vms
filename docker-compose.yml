@@ -132,7 +132,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsUtils/Dockerfile
+      dockerfile: dotnet/video/VmsUtils/Dockerfile
     env_file:
       - .env
     environment:
@@ -182,7 +182,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsSingleton/Dockerfile
+      dockerfile: dotnet/core/VmsSingleton/Dockerfile
     env_file:
       - .env
     environment:
@@ -228,7 +228,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsPtzTrackingSingleton/Dockerfile
+      dockerfile: dotnet/video/VmsPtzTrackingSingleton/Dockerfile
     env_file:
       - .env
     environment:
@@ -274,7 +274,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsLogger/Dockerfile
+      dockerfile: dotnet/core/VmsLogger/Dockerfile
     env_file:
       - .env
     environment:
@@ -318,7 +318,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsCfg/Dockerfile
+      dockerfile: dotnet/core/VmsCfg/Dockerfile
     env_file:
       - .env
     environment:
@@ -371,7 +371,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsMap/Dockerfile
+      dockerfile: dotnet/core/VmsMap/Dockerfile
     env_file:
       - .env
     environment:
@@ -416,7 +416,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsOnvif/Dockerfile
+      dockerfile: dotnet/integrations/VmsOnvif/Dockerfile
     env_file:
       - .env
     environment:
@@ -440,7 +440,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsOnvifActors/Dockerfile
+      dockerfile: dotnet/integrations/VmsOnvifActors/Dockerfile
     env_file:
       - .env
     environment:
@@ -458,7 +458,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsFs/Dockerfile
+      dockerfile: dotnet/video/VmsFs/Dockerfile
     env_file:
       - .env
     environment:
@@ -504,7 +504,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsAnalyticsSingleton/Dockerfile
+      dockerfile: dotnet/video/VmsAnalyticsSingleton/Dockerfile
     env_file:
       - .env
     environment:
@@ -712,7 +712,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/web_srv.Server/Dockerfile
+      dockerfile: dotnet/web/web_srv.Server/Dockerfile
     ports:
       - "${WEB_VMS_PORT}:${WEB_VMS_PORT}"
     depends_on:
@@ -760,7 +760,7 @@ services:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/VmsBacnet/Dockerfile
+      dockerfile: dotnet/integrations/VmsBacnet/Dockerfile
     env_file:
       - .env
     environment:
@@ -802,7 +802,7 @@ services:
     profiles: [test]
     build:
       context: .
-      dockerfile: dotnet/VmsTestSensor/Dockerfile
+      dockerfile: dotnet/integrations/VmsTestSensor/Dockerfile
     env_file:
       - .env
     environment:

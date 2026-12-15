@@ -61,12 +61,12 @@ jobs:
         run: PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE ta_map_test'
 
       - name: Test
-        run: dotnet test dotnet/VmsMap.Tests/VmsMap.Tests.csproj --nologo
+        run: dotnet test dotnet/core/VmsMap.Tests/VmsMap.Tests.csproj --nologo
 
       - name: Test VmsBacnet
-        run: dotnet test dotnet/VmsBacnet.Tests/VmsBacnet.Tests.csproj --nologo
+        run: dotnet test dotnet/integrations/VmsBacnet.Tests/VmsBacnet.Tests.csproj --nologo
 
-      # Generates an adapter from dotnet/templates/ta-vms-integration, runs its contract tests and
+      # Generates an adapter from dotnet/integrations/templates/ta-vms-integration, runs its contract tests and
       # builds its image. The generated project and image are removed by the script's trap.
       - name: Check the adapter template
         run: bash tests/device-integration/check-template.sh --docker

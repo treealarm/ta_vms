@@ -175,7 +175,7 @@ Conventions that hold everywhere:
 
 ## Where things live
 
-- **VmsMap** owns the tables (`dotnet/VmsMap/Grpc/migrations/0000_init.sql`,
+- **VmsMap** owns the tables (`dotnet/core/VmsMap/Grpc/migrations/0000_init.sql`,
   `Db/Services/SpatialDb.cs`) and the gRPC contract (`proto/vms_map.proto`, section
   "Maps & plans"). Plan images are `bytea` in its database and travel as chunked gRPC streams,
   because Dapr service invocation caps one message at 4 MiB. Limit: 20 MiB per image. A placement

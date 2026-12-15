@@ -10,11 +10,11 @@ VmsMap и кэш ONVIF-маршрутизации web_srv. Ещё четыре �
 D1/D2:
 
 - `video_srv/config_subscriber.cpp` — перезагружает камеры узла по `server_id`;
-- `dotnet/VmsPtzTrackingSingleton/CameraConfigSubscriber.cs` — кэши маршрутизатора, калибровки,
+- `dotnet/video/VmsPtzTrackingSingleton/CameraConfigSubscriber.cs` — кэши маршрутизатора, калибровки,
   привязок и политик трекинга;
-- `dotnet/VmsAnalyticsSingleton/AnalyticsWatchSubscriber.cs` — кэш сервера камеры и сверка
+- `dotnet/video/VmsAnalyticsSingleton/AnalyticsWatchSubscriber.cs` — кэш сервера камеры и сверка
   аналитических наблюдений;
-- `dotnet/VmsUtils/MediaMtxConfigSubscriber.cs` — кэш MediaMTX-путей по камере.
+- `dotnet/video/VmsUtils/MediaMtxConfigSubscriber.cs` — кэш MediaMTX-путей по камере.
 
 Пока они не переключены, камерная часть `server-config-changed` публикуется. Это не второй способ
 конфигурирования новых видов: новые виды используют только `device-config-changed`.

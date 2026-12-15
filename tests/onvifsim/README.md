@@ -54,7 +54,7 @@ above; that is why the camera is high and narrow.
 ## The demo world: Maryland
 
 The demo deployment runs OnvifSim with a different world, `Maryland`: the real campus of the
-University of Maryland, where ta_vms's demo world (`dotnet/VmsMap/Demo/DemoWorlds.cs`) places its
+University of Maryland, where ta_vms's demo world (`dotnet/core/VmsMap/Demo/DemoWorlds.cs`) places its
 cameras. Everything of the place comes from OpenStreetMap — the Biomolecular Sciences building (way
 24303349, one `prism` of its 19-corner footprint at 11.78 m), the ring of Regents, Paint Branch and
 Technology Drive the car drives, the parking lots, the pond and the neighbours — and OnvifSim builds

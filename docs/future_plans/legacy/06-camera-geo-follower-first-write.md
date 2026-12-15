@@ -5,7 +5,7 @@
 
 ## Суть
 
-`CameraGeoFollower` ([CameraGeoFollower.cs](../../../dotnet/VmsMap/Adapter/CameraGeoFollower.cs))
+`CameraGeoFollower` ([CameraGeoFollower.cs](../../../dotnet/core/VmsMap/Adapter/CameraGeoFollower.cs))
 раз в 5 секунд опрашивает камеры с флагом `geo_from_device` и двигает их точку в дереве карты,
 когда та сместилась больше чем на 0,5 м или повернулась больше чем на 2°. Последнюю записанную
 точку он держит в памяти, поэтому неподвижная камера не стоит записей в дерево. После рестарта
