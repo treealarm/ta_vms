@@ -34,6 +34,12 @@ const SCALE_ICON = handleIcon('⤡', 'resize', 'nwse-resize')
 /** How far above the plan's top edge the rotate handle stands, as a share of its height. */
 const ROTATE_HANDLE_OFFSET = 0.12
 
+// The plan picture belongs above the background grid/tiles and below every drawn object: Leaflet's
+// overlay pane holds the SVG shapes, and markers live higher still. Its own pane keeps the image
+// from ever ending up on top of what was placed on it, regardless of layer mount order.
+const PLAN_PANE = 'vms-plan-pane'
+const PLAN_PANE_Z = '350'
+
 type Handle = 'move' | 'rotate' | 'scale'
 
 /**
@@ -55,7 +61,13 @@ export default function PlanOverlay({ space, corners, editable, onCornersChange,
 
   useEffect(() => {
     if (!url || !plan || !placed) return
-    const layer = new RotatedImageLayer(url, placed, plan.widthPx, plan.heightPx, opacity)
+    let pane = map.getPane(PLAN_PANE)
+    if (!pane) {
+      pane = map.createPane(PLAN_PANE)
+      pane.style.zIndex = PLAN_PANE_Z
+      pane.style.pointerEvents = 'none'
+    }
+    const layer = new RotatedImageLayer(url, placed, plan.widthPx, plan.heightPx, opacity, PLAN_PANE)
     layer.addTo(map)
     layerRef.current = layer
     return () => {

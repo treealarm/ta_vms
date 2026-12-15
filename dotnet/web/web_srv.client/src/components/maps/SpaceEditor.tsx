@@ -1000,7 +1000,14 @@ export default function SpaceEditor({
         {/* The map's own tools sit on the map's edge: they act on what is drawn below them. A
             diagram in the map's place has its own header, so they step aside. */}
         {!openDiagramId && (
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ px: 1, py: 0.5, flexShrink: 0, minHeight: 44 }}>
+        <Stack
+          direction="row"
+          spacing={1}
+          useFlexGap
+          flexWrap="wrap"
+          alignItems="center"
+          sx={{ px: 1, py: 0.5, flexShrink: 0, minHeight: 44 }}
+        >
           <Tooltip title={draftPoints && drawingPath ? t('maps.editor.finishFirst') : ''}>
             <span>
               <ToggleButtonGroup
@@ -1075,7 +1082,7 @@ export default function SpaceEditor({
             <Typography
               variant="caption"
               color="info.main"
-              sx={{ ml: 1 }}
+              sx={{ ml: 1, minWidth: 0, flex: '1 1 120px' }}
               noWrap
               role="status"
               aria-live="polite"
@@ -1085,7 +1092,7 @@ export default function SpaceEditor({
           )}
           {(pendingNode || pendingDiagramId || pendingPicture || pendingNewDiagram
             || mode === 'text' || mode === 'picture') && (
-            <Button size="small" onClick={() => {
+            <Button size="small" sx={{ flexShrink: 0, whiteSpace: 'nowrap' }} onClick={() => {
               setPendingNode(null)
               setPendingDiagramId(null)
               setPendingPicture(null)
@@ -1097,8 +1104,21 @@ export default function SpaceEditor({
           )}
           {draftPoints && drawingPath && (
             <>
-              <Button size="small" variant="outlined" onClick={finishDrawing}>{t('maps.editor.finish')}</Button>
-              <Button size="small" onClick={() => setDraftPoints(null)}>{t('common.cancel')}</Button>
+              <Button
+                size="small"
+                variant="outlined"
+                sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                onClick={finishDrawing}
+              >
+                {t('maps.editor.finish')}
+              </Button>
+              <Button
+                size="small"
+                sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                onClick={() => setDraftPoints(null)}
+              >
+                {t('common.cancel')}
+              </Button>
             </>
           )}
         </Stack>

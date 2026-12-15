@@ -16,14 +16,23 @@ export class RotatedImageLayer extends L.Layer {
   private readonly widthPx: number
   private readonly heightPx: number
   private opacity: number
+  private readonly paneName: string
 
-  constructor(url: string, corners: PlanCornersDto, widthPx: number, heightPx: number, opacity = 0.85) {
+  constructor(
+    url: string,
+    corners: PlanCornersDto,
+    widthPx: number,
+    heightPx: number,
+    opacity = 0.85,
+    paneName = 'overlayPane'
+  ) {
     super()
     this.url = url
     this.corners = corners
     this.widthPx = widthPx
     this.heightPx = heightPx
     this.opacity = opacity
+    this.paneName = paneName
   }
 
   onAdd(map: L.Map): this {
@@ -38,7 +47,8 @@ export class RotatedImageLayer extends L.Layer {
     img.style.opacity = String(this.opacity)
     img.style.maxWidth = 'none'
     img.draggable = false
-    this.getPane()?.appendChild(img)
+    const pane = map.getPane(this.paneName) ?? this.getPane()
+    pane?.appendChild(img)
     this.img = img
     this.place((ll) => map.latLngToLayerPoint(ll))
     return this
