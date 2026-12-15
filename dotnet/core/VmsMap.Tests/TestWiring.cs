@@ -37,21 +37,18 @@ internal sealed class NoDeviceSettings : IDeviceSettingsSource
   public void Invalidate(string cameraId) { }
 }
 
-internal sealed class TestCameraState(bool armed = false, string armMode = "inherit") : ICameraStateSource
+internal sealed class TestCameraState(bool armed = false) : ICameraStateSource
 {
   public bool Armed { get; set; } = armed;
 
-  /// <summary>Every camera answers the same mode: a test that needs two answers makes its own.</summary>
-  public string ArmMode { get; set; } = armMode;
-
   public Task<CameraArmState?> GetStateAsync(string cameraId, CancellationToken ct) =>
-    Task.FromResult<CameraArmState?>(new CameraArmState(cameraId, Armed, ArmMode));
+    Task.FromResult<CameraArmState?>(new CameraArmState(cameraId, Armed));
 
   public Task<IReadOnlyDictionary<string, CameraArmState>> GetStatesAsync(
     IReadOnlyCollection<string> cameraIds, CancellationToken ct) =>
     Task.FromResult<IReadOnlyDictionary<string, CameraArmState>>(
       cameraIds.Distinct(StringComparer.Ordinal)
-        .ToDictionary(id => id, id => new CameraArmState(id, Armed, ArmMode), StringComparer.Ordinal));
+        .ToDictionary(id => id, id => new CameraArmState(id, Armed), StringComparer.Ordinal));
 }
 
 internal static class TestWiring

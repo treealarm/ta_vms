@@ -46,8 +46,7 @@
   (`Alarm on contact`, `Trigger on`) остаётся в строке входа вкладки Devices — рядом с полярностью
   контакта, о котором оно и говорит. Демо-мир ставит поведение своих датчиков сам
   (`DemoDeviceSettings`), имена частей остаются в VmsCfg. Решение 2026-11-13 (ветка
-  `device-object-settings`); legacy-колонки VmsCfg убираются в
-  [23-remove-vmscfg-legacy-arming.md](../23-remove-vmscfg-legacy-arming.md).
+  `device-object-settings`); legacy-колонки VmsCfg удалены в релизе D2.
 - **Части устройства — не отдельные устройства.** Потоки, цифровые входы и реле — части одной
   камеры; манифест частей приходит от `VmsOnvif` в `device-snapshot`, узлы частей заводит
   `EnsurePartsAsync` (`DeviceEventReconciler`). В дереве у части свой узел (`part_kind`), но узел

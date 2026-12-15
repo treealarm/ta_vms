@@ -92,7 +92,7 @@ public class ControlObjectTests
           .ToDictionary(id => id, State, StringComparer.Ordinal));
 
     private CameraArmState State(string cameraId) =>
-      new(cameraId, Armed.GetValueOrDefault(cameraId), InheritMode);
+      new(cameraId, Armed.GetValueOrDefault(cameraId));
   }
 
   private static async Task<Fixture> CreateAsync()
@@ -125,9 +125,9 @@ public class ControlObjectTests
     // The names come from the settings at the moment the part's node is created, so they are
     // configured before the tree is. B has no row: an observed input nobody configured.
     settings.Rows.Add(new DeviceSettingsInfo(
-      CameraA, DeviceObjectId.DigitalInputPart, InputToken, "door", InheritMode, ClosedTrigger, true));
+      CameraA, DeviceObjectId.DigitalInputPart, InputToken, "door"));
     settings.Rows.Add(new DeviceSettingsInfo(
-      CameraC, DeviceObjectId.DigitalInputPart, InputToken, "gate", "armed", ClosedTrigger, true));
+      CameraC, DeviceObjectId.DigitalInputPart, InputToken, "gate"));
 
     // A stands on the floor, B directly on the site, C elsewhere. A also declares a relay.
     var partA = (await nodes.EnsureAsync(

@@ -6,8 +6,8 @@ using VmsDb;
 
 namespace VmsCfg.Tests;
 
-// The rules are pure, so they are checked without a database. They cover the part's identity only:
-// what it does — its arming and its contact rule — is the map's and is not written here.
+// The rules are pure, so they are checked without a database. They cover the part's identity and
+// display name only; what it does — its arming and its contact rule — is the map's.
 public class DeviceSettingsRulesTests
 {
   private static DeviceSettings Input(string kind = DeviceSettingsRules.DigitalInput) => new()
@@ -49,8 +49,8 @@ public class DeviceSettingsRulesTests
   }
 }
 
-// The part of the table that only PostgreSQL can prove: the migration, the idempotent upsert, the
-// cascade from camera_setup, and that a write here touches the name alone.
+// The part of the table that only PostgreSQL can prove: the migration, the idempotent name
+// upsert and the cascade from camera_setup.
 public class DeviceSettingsPostgresTests
 {
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
@@ -97,44 +97,6 @@ public class DeviceSettingsPostgresTests
       Name = "Door contact",
     }, default);
 
-    // A caller that still sends the behaviour must not have it stored: it is the map's now.
-    await o.Storage.SetAsync(new DeviceSettings
-    {
-      CameraId = o.CameraId,
-      Kind = DeviceSettingsRules.DigitalInput,
-      Token = "input1",
-      Name = "Rear door",
-      ArmMode = "armed",
-      TriggerOn = "closed",
-      AlarmEnabled = true,
-    }, default);
-
-    var row = Assert.Single(await o.Storage.ListAsync(o.CameraId, default));
-    Assert.Equal("Rear door", row.Name);
-    Assert.Equal(CameraArmingRules.Inherit, row.ArmMode);
-    Assert.Empty(row.TriggerOn);
-    Assert.False(row.AlarmEnabled);
-  }
-
-  [Fact]
-  public async Task ANameWriteLeavesTheLegacyColumnsAnOlderReleaseWrote()
-  {
-    // Release D1 reads the old columns once, into the map. Until that import has run, a name edit
-    // must not erase what an older release stored there.
-    var opened = await OpenAsync();
-    if (opened is not { } o)
-      return;
-
-    await using var source = o.Source;
-    await using (var command = source.CreateCommand("""
-      INSERT INTO device_settings (camera_id, kind, token, name, arm_mode, trigger_on, alarm_enabled)
-      VALUES ($1::uuid, 'digital_input', 'input1', 'Door contact', 'armed', 'closed', true);
-      """))
-    {
-      command.Parameters.AddWithValue(o.CameraId);
-      await command.ExecuteNonQueryAsync();
-    }
-
     await o.Storage.SetAsync(new DeviceSettings
     {
       CameraId = o.CameraId,
@@ -145,9 +107,6 @@ public class DeviceSettingsPostgresTests
 
     var row = Assert.Single(await o.Storage.ListAsync(o.CameraId, default));
     Assert.Equal("Rear door", row.Name);
-    Assert.Equal("armed", row.ArmMode);
-    Assert.Equal("closed", row.TriggerOn);
-    Assert.True(row.AlarmEnabled);
   }
 
   [Fact]

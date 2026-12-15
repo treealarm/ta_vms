@@ -47,9 +47,6 @@ public class DemoInstallerTests
     Assert.Equal("sensor2", sensor.Name);
     Assert.Equal(DeviceSettingsRules.DigitalInput, sensor.Kind);
     Assert.Equal("input", sensor.Token);
-    Assert.Empty(sensor.ArmMode);
-    Assert.Empty(sensor.TriggerOn);
-    Assert.False(sensor.AlarmEnabled);
 
     // The operator's arming demo: the master's input is configured here and its behaviour — follow
     // the camera, alarm on the closed contact — is the map's, under the same name.
@@ -57,7 +54,6 @@ public class DemoInstallerTests
     Assert.Null(DeviceSettingsRules.Validate(master));
     Assert.Equal(DemoCameraIds.For("sim-master"), master.CameraId);
     Assert.Equal("sensor1", master.Name);
-    Assert.Empty(master.ArmMode);
     Assert.Contains(
       DemoDevices.MasterSettings(),
       s => s.Kind == DeviceSettingsRules.DigitalInput && s.Token == "input");

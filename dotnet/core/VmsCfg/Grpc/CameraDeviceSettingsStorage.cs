@@ -6,10 +6,8 @@ namespace VmsCfg;
 // What an operator configured for a camera's digital inputs and relays.
 //
 // The table stores only configured parts; a part without a row is not an error and not a gap —
-// it keeps the defaults. What it writes is the part's name: the behaviour — who decides its
-// arming and what its contact means — is a logical object's setting and lives in VmsMap. The
-// `arm_mode`, `trigger_on` and `alarm_enabled` columns remain readable in this release because
-// the map imports them once (release D1); they go away in D2.
+// it keeps the defaults. What it writes is the part's display name: the behaviour — who decides
+// its arming and what its contact means — is a logical object's setting and lives in VmsMap.
 public class CameraDeviceSettingsStorage(IDbContextFactory<VmsCfgDbContext> dbFactory)
 {
   public async Task<List<DeviceSettings>> ListAsync(string cameraId, CancellationToken ct)
@@ -29,9 +27,6 @@ public class CameraDeviceSettingsStorage(IDbContextFactory<VmsCfgDbContext> dbFa
         Kind = x.Kind,
         Token = x.Token,
         Name = x.Name,
-        ArmMode = x.ArmMode,
-        TriggerOn = x.TriggerOn ?? string.Empty,
-        AlarmEnabled = x.AlarmEnabled,
       })
       .ToListAsync(ct);
   }
@@ -61,19 +56,12 @@ public class CameraDeviceSettingsStorage(IDbContextFactory<VmsCfgDbContext> dbFa
         Kind = x.Kind,
         Token = x.Token,
         Name = x.Name,
-        ArmMode = x.ArmMode,
-        TriggerOn = x.TriggerOn ?? string.Empty,
-        AlarmEnabled = x.AlarmEnabled,
       })
       .ToListAsync(ct);
   }
 
   // The name only. An upsert, not an insert: saving the same part twice is how an operator edits
   // it, and the natural key (camera, kind, token) is what makes that idempotent.
-  //
-  // The insert leaves the behaviour columns at their defaults and the update does not name them at
-  // all, so a row written by an older release keeps what it had until the map's one-time import
-  // has read it. Writing them here would make this a second source of a decision the map owns.
   public async Task SetAsync(DeviceSettings settings, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -93,11 +81,7 @@ public static class DeviceSettingsRules
 
   private static readonly HashSet<string> Kinds = [DigitalInput, Relay];
 
-  /// <summary>
-  /// The first thing wrong with a part's identity, or null when it is valid. The behaviour the
-  /// request may still carry is not checked here: it is not stored, and the map validates what it
-  /// receives.
-  /// </summary>
+  /// <summary>The first thing wrong with a part's identity, or null when it is valid.</summary>
   public static string? Validate(DeviceSettings settings)
   {
     if (!Guid.TryParse(settings.CameraId, out _))

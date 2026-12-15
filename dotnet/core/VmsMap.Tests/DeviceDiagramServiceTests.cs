@@ -169,7 +169,7 @@ public class DeviceDiagramServiceTests
     });
 
     s.Settings.Rows.Add(new DeviceSettingsInfo(
-      cameraId, kind, token, name ?? string.Empty, "inherit", null, false));
+      cameraId, kind, token, name ?? string.Empty));
 
     await s.Db.SaveChangesAsync();
     return Utils.ConvertGuidToObjectId(id);

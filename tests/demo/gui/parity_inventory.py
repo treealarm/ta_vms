@@ -190,10 +190,7 @@ FROM camera_stream s
 UNION ALL
 SELECT 'device_settings', json_build_object(
   'kind', d.kind,
-  'named', d.name <> '',
-  'arm_mode', d.arm_mode,
-  'trigger_on', d.trigger_on,
-  'alarm', d.alarm_enabled
+  'named', d.name <> ''
 )::text
 FROM device_settings d
 

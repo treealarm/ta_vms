@@ -22,6 +22,7 @@ public sealed class VmsDbMigrator
   private readonly string _contentRootPath;
   private readonly string _advisoryLockExpression;
   private readonly Func<NpgsqlConnection, CancellationToken, Task>? _afterMigrations;
+  private readonly Func<NpgsqlConnection, CancellationToken, Task>? _beforeMigrations;
 
   // advisoryLockExpression is a SQL expression, not a value: VmsCfg keeps the
   // hashtext('ta_vms_schema_migrations') it has always used, the other services their numeric
@@ -31,13 +32,15 @@ public sealed class VmsDbMigrator
     string serviceName,
     string contentRootPath,
     string advisoryLockExpression,
-    Func<NpgsqlConnection, CancellationToken, Task>? afterMigrations = null)
+    Func<NpgsqlConnection, CancellationToken, Task>? afterMigrations = null,
+    Func<NpgsqlConnection, CancellationToken, Task>? beforeMigrations = null)
   {
     _dataSource = dataSource;
     _serviceName = serviceName;
     _contentRootPath = contentRootPath;
     _advisoryLockExpression = advisoryLockExpression;
     _afterMigrations = afterMigrations;
+    _beforeMigrations = beforeMigrations;
   }
 
   public async Task MigrateAsync(CancellationToken ct = default)
@@ -85,6 +88,11 @@ public sealed class VmsDbMigrator
 
       var applied = await LoadAppliedMigrationsAsync(connection, ct);
       await RejectPreBaselineSchemaAsync(connection, applied, ct);
+
+      if (_beforeMigrations != null)
+      {
+        await _beforeMigrations(connection, ct);
+      }
 
       foreach (var migrationPath in Directory.EnumerateFiles(GetMigrationsPath(), "*.sql").Order())
       {

@@ -35,8 +35,7 @@ public class ArmingBypassSweepTests
   private sealed class ConfiguredInput : IDeviceSettingsSource
   {
     private static DeviceSettingsInfo Info(string cameraId) =>
-      new(cameraId, DeviceObjectId.DigitalInputPart, Token, "door",
-          ArmMode.Inherit, "closed", true);
+      new(cameraId, DeviceObjectId.DigitalInputPart, Token, "door");
 
     public Task<IReadOnlyList<DeviceSettingsInfo>> ListAsync(
       string cameraId, CancellationToken ct) =>

@@ -5,19 +5,6 @@ using Vms.Cfg;
 
 namespace VmsCfg;
 
-/// <summary>
-/// What the one remaining camera write accepts: the map's effective flag, which names a real
-/// camera. The mode and its vocabulary belong to VmsMap now.
-/// </summary>
-public static class CameraArmingRules
-{
-  /// <summary>The mode an older release wrote on a camera that followed its zone.</summary>
-  public const string Inherit = "inherit";
-
-  public static string? ValidateCameraId(string cameraId) =>
-    Guid.TryParse(cameraId, out _) ? null : "camera_id must be a UUID";
-}
-
 public class CameraStorage(
   NpgsqlDataSource dataSource,
   IDbContextFactory<VmsCfgDbContext> dbFactory,
@@ -1322,28 +1309,21 @@ public class CameraStorage(
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
-  /// <summary>A camera's arming: the effective flag and the mode it was decided with.</summary>
-  public sealed record CameraArmStateRow(bool Armed, string ArmMode);
-
-  public async Task<bool> GetCameraArmedAsync(string cameraId, CancellationToken ct) =>
-    (await GetCameraArmStateAsync(cameraId, ct)).Armed;
-
-  /// <summary>A camera that never had a state row follows its zone — `inherit`, and off.</summary>
-  public async Task<CameraArmStateRow> GetCameraArmStateAsync(string cameraId, CancellationToken ct)
+  /// <summary>A camera that never had a state row has never been armed by the map — off.</summary>
+  public async Task<bool> GetCameraArmedAsync(string cameraId, CancellationToken ct)
   {
     await using var cmd = _dataSource.CreateCommand(
-      "SELECT armed, arm_mode FROM camera_states WHERE camera_id = $1::uuid;");
+      "SELECT armed FROM camera_states WHERE camera_id = $1::uuid;");
     cmd.Parameters.AddWithValue(cameraId);
 
     await using var reader = await cmd.ExecuteReaderAsync(ct);
-    if (await reader.ReadAsync(ct))
-      return new CameraArmStateRow(reader.GetBoolean(0), reader.GetString(1));
-    return new CameraArmStateRow(false, CameraArmingRules.Inherit);
+    return await reader.ReadAsync(ct) && reader.GetBoolean(0);
   }
 
   // The same state for a page's worth of cameras. Only rows that exist are returned: a camera that
-  // never had one follows its zone, exactly as the single read says. Callers default the missing.
-  public async Task<Dictionary<string, CameraArmStateRow>> GetCameraArmStatesAsync(
+  // never had one has never been armed by the map, exactly as the single read says. Callers default
+  // the missing.
+  public async Task<Dictionary<string, bool>> GetCameraArmedManyAsync(
     IReadOnlyCollection<string> cameraIds, CancellationToken ct)
   {
     var ids = cameraIds
@@ -1353,25 +1333,24 @@ public class CameraStorage(
       .Select(guid => guid!.Value)
       .Distinct()
       .ToArray();
-    var result = new Dictionary<string, CameraArmStateRow>(StringComparer.Ordinal);
+    var result = new Dictionary<string, bool>(StringComparer.Ordinal);
     if (ids.Length == 0)
       return result;
 
     await using var cmd = _dataSource.CreateCommand(
-      "SELECT camera_id::text, armed, arm_mode FROM camera_states WHERE camera_id = ANY($1::uuid[]);");
+      "SELECT camera_id::text, armed FROM camera_states WHERE camera_id = ANY($1::uuid[]);");
     cmd.Parameters.AddWithValue(ids);
 
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
-      result[reader.GetString(0)] = new CameraArmStateRow(reader.GetBoolean(1), reader.GetString(2));
+      result[reader.GetString(0)] = reader.GetBoolean(1);
 
     return result;
   }
 
   /// <summary>
   /// The camera's effective flag, for the services near the hardware. The map is the only writer:
-  /// it resolved the flag from the camera's mode or the zone the camera stands in, so no mode
-  /// condition belongs here — the legacy <c>arm_mode</c> column is a migration source, not a gate.
+  /// it resolves the flag from the camera's arming mode or the zone the camera stands in.
   /// </summary>
   public async Task<bool> SetCameraEffectiveArmedAsync(string cameraId, bool armed, CancellationToken ct)
   {

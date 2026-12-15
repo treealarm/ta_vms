@@ -182,13 +182,7 @@ namespace VmsMap.Adapter
           });
       }
 
-      await LegacyCameraPassAsync(
-        devices
-          .Where(device => string.Equals(
-            device.Kind, DeviceObjectId.CameraSource, StringComparison.Ordinal))
-          .Select(device => device.Id)
-          .ToList(),
-        ct);
+      await CameraArmingPassAsync(ct);
 
       // A device deleted while this replica was down has no event left to deliver.
       await using (var scope = _scopes.CreateAsyncScope())
@@ -288,29 +282,11 @@ namespace VmsMap.Adapter
     }
 
     /// <summary>
-    /// The camera-only start-of-life work: the arming columns still in VmsCfg move into the map
-    /// once, and a zone armed while this replica was down is written into its cameras' flags.
+    /// The camera-only start-of-life work: a zone armed while this replica was down is written
+    /// into its cameras' flags.
     /// </summary>
-    private async Task LegacyCameraPassAsync(
-      IReadOnlyList<string> cameraIds, CancellationToken ct)
+    private async Task CameraArmingPassAsync(CancellationToken ct)
     {
-      await using (var scope = _scopes.CreateAsyncScope())
-      {
-        try
-        {
-          var importer = scope.ServiceProvider.GetRequiredService<LegacyArmingImporter>();
-          await importer.EnsureImportedAsync(cameraIds, ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-          throw;
-        }
-        catch (Exception ex)
-        {
-          _logger.LogWarning(ex, "Importing the arming settings from VmsCfg failed");
-        }
-      }
-
       await using (var scope = _scopes.CreateAsyncScope())
       {
         try

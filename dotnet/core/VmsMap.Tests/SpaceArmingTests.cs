@@ -31,8 +31,7 @@ public class SpaceArmingTests
     public bool Configured { get; set; }
 
     public DeviceSettingsInfo? Row => Configured
-      ? new DeviceSettingsInfo(
-          CameraId, DeviceObjectId.DigitalInputPart, Token, "door", ArmMode.Inherit, "closed", true)
+      ? new DeviceSettingsInfo(CameraId, DeviceObjectId.DigitalInputPart, Token, "door")
       : null;
 
     public Task<IReadOnlyList<DeviceSettingsInfo>> ListAsync(string cameraId, CancellationToken ct) =>
@@ -81,7 +80,7 @@ public class SpaceArmingTests
 
     var nodes = TestWiring.DeviceNodes(db, map, updates);
     var settings = new FakeSettings { Configured = armMode is not null };
-    var cameraState = new TestCameraState(cameraArmed, cameraMode);
+    var cameraState = new TestCameraState(cameraArmed);
     var cfg = new TestWiring.TestCfgArmingWriter(cameraState);
     var arming = TestWiring.NodeArming(db, map, cfg, cameraState, settings);
     var objectSettings = TestWiring.ObjectSettings(db);
