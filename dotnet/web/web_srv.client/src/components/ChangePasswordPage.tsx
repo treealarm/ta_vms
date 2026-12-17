@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, Paper, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch } from '../store'
-import { decodeRoles, setTokens } from '../store/authSlice'
+import { decodeRoles, logout, setTokens } from '../store/authSlice'
 import PasswordField from './PasswordField'
 
 /** Sets a new password, reached from the view controls. Nothing makes anyone do it. */
@@ -32,6 +32,13 @@ export default function ChangePasswordPage() {
       })
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as { code?: string; error?: string } | null
+        if (body?.code === 'password_changed_relogin') {
+          // The password is already changed; the old session cannot be renewed anyway.
+          const notice = t('auth.changePassword.errors.password_changed_relogin')
+          dispatch(logout())
+          navigate('/login', { replace: true, state: { notice } })
+          return
+        }
         const known = body?.code ? `auth.changePassword.errors.${body.code}` : null
         setError(known ? t(known, { defaultValue: body?.error ?? response.statusText }) : (body?.error ?? response.statusText))
         return

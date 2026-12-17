@@ -16,6 +16,7 @@ export default function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState(false)
+  const notice = (location.state as { notice?: string } | null)?.notice
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -34,6 +35,7 @@ export default function LoginPage() {
     <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100dvh' }}>
       <Paper component="form" onSubmit={handleSubmit} sx={{ p: 4, width: 320, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <Typography variant="h6">{t('auth.title')}</Typography>
+        {notice && <Alert severity="info">{notice}</Alert>}
         {error && <Alert severity="error">{t('auth.invalidCredentials')}</Alert>}
         <TextField
           label={t('auth.username')}

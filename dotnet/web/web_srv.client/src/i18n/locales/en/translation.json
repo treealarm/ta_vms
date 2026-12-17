@@ -132,7 +132,9 @@
         "same_as_current": "The new password must differ from the current one",
         "password_required": "The new password must not be empty",
         "wrong_current_password": "The current password is wrong",
-        "identity_provider_unavailable": "The login service does not answer: try again in a minute"
+        "identity_provider_unavailable": "The login service does not answer: try again in a minute",
+        "keycloak": "The password was not changed: the login service rejected the request",
+        "password_changed_relogin": "The password was changed, but signing in failed; sign in again with the new password"
       }
     }
   },

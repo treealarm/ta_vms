@@ -135,7 +135,7 @@ export default function UsersAdminPanel() {
           return !resetRealmUserPassword.rejected.match(result)
         })}
       />
-      <Dialog open={deleting !== null} onClose={() => setDeleting(null)}>
+      <Dialog open={deleting !== null} onClose={() => { if (!busy) setDeleting(null) }}>
         <DialogTitle>{t('users.deleteTitle', { username: deleting ?? '' })}</DialogTitle>
         <DialogContent>
           {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
@@ -272,7 +272,7 @@ function AddUserDialog({ open, roles, busy, error, onClose, onSubmit }: {
   }
 
   return (
-    <Dialog open={open} onClose={onClose}>
+    <Dialog open={open} onClose={() => { if (!busy && !submitting) onClose() }}>
       <DialogTitle>{t('users.addUser')}</DialogTitle>
       <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 3, pt: '12px !important', minWidth: 360 }}>
         {error && <Alert severity="error">{error}</Alert>}
@@ -280,6 +280,7 @@ function AddUserDialog({ open, roles, busy, error, onClose, onSubmit }: {
           label={t('users.username')}
           value={username}
           onChange={(e) => setUsername(e.target.value)}
+          disabled={busy || submitting}
           autoFocus
         />
         <TextField
@@ -287,6 +288,7 @@ function AddUserDialog({ open, roles, busy, error, onClose, onSubmit }: {
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
+          disabled={busy || submitting}
         />
         <Box>
           <Typography variant="subtitle2" gutterBottom>{t('users.roles')}</Typography>
@@ -352,7 +354,7 @@ function ResetPasswordDialog({ username, busy, error, onClose, onSubmit }: {
   }
 
   return (
-    <Dialog open={username !== null} onClose={onClose}>
+    <Dialog open={username !== null} onClose={() => { if (!busy && !submitting) onClose() }}>
       <DialogTitle>{t('users.resetPasswordTitle', { username: username ?? '' })}</DialogTitle>
       <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important', minWidth: 360 }}>
         {error && <Alert severity="error">{error}</Alert>}
@@ -363,6 +365,7 @@ function ResetPasswordDialog({ username, busy, error, onClose, onSubmit }: {
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
+          disabled={busy || submitting}
           autoFocus
         />
       </DialogContent>

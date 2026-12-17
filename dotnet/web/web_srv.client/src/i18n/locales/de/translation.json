@@ -132,7 +132,9 @@
         "same_as_current": "Das neue Passwort muss vom aktuellen abweichen",
         "password_required": "Das neue Passwort darf nicht leer sein",
         "wrong_current_password": "Das aktuelle Passwort ist falsch",
-        "identity_provider_unavailable": "Der Anmeldedienst antwortet nicht: Versuchen Sie es in einer Minute erneut"
+        "identity_provider_unavailable": "Der Anmeldedienst antwortet nicht: Versuchen Sie es in einer Minute erneut",
+        "keycloak": "Das Passwort wurde nicht geändert: Der Anmeldedienst hat die Anfrage abgelehnt",
+        "password_changed_relogin": "Das Passwort wurde geändert, aber die Anmeldung ist fehlgeschlagen; melden Sie sich erneut mit dem neuen Passwort an"
       }
     }
   },

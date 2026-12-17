@@ -193,7 +193,9 @@ export default function App() {
             {/* Always reachable regardless of the backend connectivity probe below — neither
                 depends on it, and /login must stay reachable even if the backend never responds. */}
             <Route path="/login" element={<LoginPage />} />
-            <Route path="/change-password" element={<ChangePasswordPage />} />
+            <Route path="/change-password" element={
+              <RequireRole role="admin"><ChangePasswordPage /></RequireRole>
+            } />
             {/* Dev-only and anonymous end to end: the backend refuses to enable it alongside
                 Keycloak, so don't offer the page when it says the endpoints aren't there. */}
             {liveTestPlayer && <Route path="/test/live" element={<TestLivePage />} />}

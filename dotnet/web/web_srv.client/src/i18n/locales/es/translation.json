@@ -132,7 +132,9 @@
         "same_as_current": "La contraseña nueva debe ser distinta de la actual",
         "password_required": "La contraseña nueva no puede estar vacía",
         "wrong_current_password": "La contraseña actual es incorrecta",
-        "identity_provider_unavailable": "El servicio de inicio de sesión no responde: inténtelo de nuevo en un minuto"
+        "identity_provider_unavailable": "El servicio de inicio de sesión no responde: inténtelo de nuevo en un minuto",
+        "keycloak": "La contraseña no se cambió: el servicio de inicio de sesión rechazó la solicitud",
+        "password_changed_relogin": "La contraseña se cambió, pero no se pudo iniciar sesión; inicie sesión de nuevo con la contraseña nueva"
       }
     }
   },
