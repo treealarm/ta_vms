@@ -12,6 +12,13 @@ Chat communication with the user is in Russian. Code — comments, identifiers, 
 
 Everything addressed to the user rather than to the codebase follows the chat, not the code: **implementation plans (including plan files) and code-review findings are written in Russian.** The code they talk about stays English, so quoted identifiers, file paths and code snippets are of course unchanged.
 
+## Plans: a finished plan goes to the archive
+
+A file in `docs/plans/` is a task still open. When the work is done — every item checked and the
+branches merged — mark it closed with the date at the top, move it to `docs/plans/archive/`,
+list it under closed plans in `docs/plans/README.md`, and add it to the history line in
+`docs/README.md`. Do not leave a finished plan in `docs/plans/` or keep a link to its old path.
+
 ## Session handoff: propose the next prompt
 
 A long session carries every earlier turn with it, so a different task starts in a fresh one: it reads the repository, the plan files and `MEMORY.md` instead of the chat, and a commit is what it starts from. When a task is finished and the next one is different, say so and give the user a ready-to-paste prompt for that new session — naming the task, the branch to cut from `master`, and the plan file or starting point.
