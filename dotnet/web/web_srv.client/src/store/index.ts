@@ -29,6 +29,7 @@ import tracksReducer from './tracksSlice'
 import diagramsReducer from './diagramsSlice'
 import mapEditsReducer from './mapEditsSlice'
 import rightsReducer from './rightsSlice'
+import realmUsersReducer from './realmUsersSlice'
 
 export const store = configureStore({
   reducer: {
@@ -61,6 +62,7 @@ export const store = configureStore({
     diagrams: diagramsReducer,
     mapEdits: mapEditsReducer,
     rights: rightsReducer,
+    realmUsers: realmUsersReducer,
   }
 })
 

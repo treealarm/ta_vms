@@ -98,6 +98,7 @@
     "changePassword": "Passwort ändern",
     "deployment": "Bereitstellung",
     "integrations": "Integrationen",
+    "users": "Benutzer",
     "groups": {
       "devices": "Geräte",
       "space": "Bereich",
@@ -1814,6 +1815,24 @@
     "residualHint": "Wie weit die Abbildung diesen Orientierungspunkt von seinem Standort auf dem Boden entfernt platziert. Markieren Sie zuerst den größten neu; angezeigt ab dem fünften Orientierungspunkt.",
     "forget": "Diese Markierung verwerfen",
     "keptHint": "Jede Markierung wird beim Setzen gespeichert: Schließen Sie dies, fügen Sie Orientierungspunkte auf der Karte hinzu, und die Markierungen sind beim nächsten Öffnen wieder da."
+  },
+  "users": {
+    "title": "Benutzer",
+    "addUser": "Benutzer hinzufügen",
+    "roles": "Rollen",
+    "administrator": "Administrator",
+    "username": "Benutzername",
+    "newPassword": "Neues Passwort",
+    "resetPassword": "Passwort zurücksetzen",
+    "reset": "Zurücksetzen",
+    "resetPasswordTitle": "Passwort von {{username}} zurücksetzen",
+    "resetPasswordNotice": "Das neue Passwort gilt sofort; das alte funktioniert ab diesem Zeitpunkt nicht mehr.",
+    "deleteTitle": "{{username}} löschen?",
+    "deleteBody": "Das Konto wird aus dem Realm entfernt und kann sich nicht mehr anmelden. Dies kann nicht rückgängig gemacht werden.",
+    "passwordRule": "Mindestens {{min}} Zeichen, nicht gleich dem Benutzernamen",
+    "passwordTooShort": "Das Passwort muss mindestens {{min}} Zeichen lang sein",
+    "passwordSameAsUsername": "Das Passwort muss sich vom Benutzernamen unterscheiden",
+    "defaultRoleHint": "Ohne die Rolle Administrator erhält ein neuer Benutzer automatisch die Rolle user."
   },
   "deployment": {
     "title": "Server",

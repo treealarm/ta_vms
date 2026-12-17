@@ -111,6 +111,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     titleKey: 'nav.groups.system',
     items: [
       leaf('deployment', 'nav.deployment', '/admin'),
+      leaf('users', 'nav.users', '/admin'),
       leaf('integrations', 'nav.integrations', '/admin'),
     ],
   },

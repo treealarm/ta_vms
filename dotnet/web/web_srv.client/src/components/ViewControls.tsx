@@ -53,7 +53,7 @@ export default function ViewControls({ current }: Props) {
         </ToggleButtonGroup>
       )}
       <LangMenu />
-      {token && (
+      {token && mayAdminister && (
         <Button
           size="small"
           variant="text"

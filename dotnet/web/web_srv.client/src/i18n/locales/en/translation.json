@@ -98,6 +98,7 @@
     "changePassword": "Change password",
     "deployment": "Deployment",
     "integrations": "Integrations",
+    "users": "Users",
     "groups": {
       "devices": "Devices",
       "space": "Space",
@@ -1814,6 +1815,24 @@
     "residualHint": "How far the mapping puts this landmark from where it stands, on the ground. Re-mark the largest first; shown from the fifth landmark.",
     "forget": "Forget this mark",
     "keptHint": "Every mark is saved as it is made: close this, add landmarks on the map, and the marks will be here when you come back."
+  },
+  "users": {
+    "title": "Users",
+    "addUser": "Add user",
+    "roles": "Roles",
+    "administrator": "Administrator",
+    "username": "Username",
+    "newPassword": "New password",
+    "resetPassword": "Reset password",
+    "reset": "Reset",
+    "resetPasswordTitle": "Reset the password of {{username}}",
+    "resetPasswordNotice": "The new password takes effect immediately. The old password stops working at once.",
+    "deleteTitle": "Delete {{username}}?",
+    "deleteBody": "The account is removed from the realm and can no longer sign in. This cannot be undone.",
+    "passwordRule": "At least {{min}} characters, different from the username",
+    "passwordTooShort": "The password must be at least {{min}} characters long",
+    "passwordSameAsUsername": "The password must differ from the username",
+    "defaultRoleHint": "Without the Administrator role, a new user gets the user role automatically."
   },
   "deployment": {
     "title": "Servers",

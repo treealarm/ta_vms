@@ -98,6 +98,7 @@
     "changePassword": "Cambiar contraseña",
     "deployment": "Despliegue",
     "integrations": "Integraciones",
+    "users": "Usuarios",
     "groups": {
       "devices": "Dispositivos",
       "space": "Espacio",
@@ -1814,6 +1815,24 @@
     "residualHint": "A qué distancia sobre el suelo sitúa la proyección este punto respecto de donde está. Vuelva a marcar primero el mayor; se muestra a partir del quinto punto.",
     "forget": "Olvidar esta marca",
     "keptHint": "Cada marca se guarda al hacerla: cierre esto, añada puntos de referencia en el mapa y las marcas seguirán aquí al volver."
+  },
+  "users": {
+    "title": "Usuarios",
+    "addUser": "Añadir usuario",
+    "roles": "Roles",
+    "administrator": "Administrador",
+    "username": "Nombre de usuario",
+    "newPassword": "Nueva contraseña",
+    "resetPassword": "Restablecer contraseña",
+    "reset": "Restablecer",
+    "resetPasswordTitle": "Restablecer la contraseña de {{username}}",
+    "resetPasswordNotice": "La nueva contraseña surte efecto de inmediato; la anterior deja de funcionar.",
+    "deleteTitle": "¿Eliminar a {{username}}?",
+    "deleteBody": "La cuenta se elimina del realm y ya no podrá iniciar sesión. Esta acción no se puede deshacer.",
+    "passwordRule": "Al menos {{min}} caracteres, distinta del nombre de usuario",
+    "passwordTooShort": "La contraseña debe tener al menos {{min}} caracteres",
+    "passwordSameAsUsername": "La contraseña debe ser distinta del nombre de usuario",
+    "defaultRoleHint": "Sin el rol Administrador, un usuario nuevo recibe automáticamente el rol user."
   },
   "deployment": {
     "title": "Servidores",

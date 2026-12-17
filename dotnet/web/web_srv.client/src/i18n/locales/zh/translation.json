@@ -98,6 +98,7 @@
     "changePassword": "修改密码",
     "deployment": "部署",
     "integrations": "集成",
+    "users": "用户",
     "groups": {
       "devices": "设备",
       "space": "空间",
@@ -1807,6 +1808,24 @@
     "residualHint": "映射把此标志点偏离其实际站立位置的距离，在地面上计算。请先重新标记最大的偏差；从第五个标志点起显示。",
     "forget": "忘记此标记",
     "keptHint": "每个标记一旦作出即保存：关闭此面板，在地图上添加标志点，回来时标记依然在此。"
+  },
+  "users": {
+    "title": "用户",
+    "addUser": "添加用户",
+    "roles": "角色",
+    "administrator": "管理员",
+    "username": "用户名",
+    "newPassword": "新密码",
+    "resetPassword": "重置密码",
+    "reset": "重置",
+    "resetPasswordTitle": "重置 {{username}} 的密码",
+    "resetPasswordNotice": "新密码立即生效，旧密码随即失效。",
+    "deleteTitle": "删除 {{username}}？",
+    "deleteBody": "该账户将从领域(Realm)中删除，之后无法再登录。此操作无法撤销。",
+    "passwordRule": "至少 {{min}} 个字符，且不能与用户名相同",
+    "passwordTooShort": "密码必须至少为 {{min}} 个字符",
+    "passwordSameAsUsername": "密码必须不同于用户名",
+    "defaultRoleHint": "未选择管理员角色时，新用户会自动获得 user 角色。"
   },
   "deployment": {
     "title": "服务器",
