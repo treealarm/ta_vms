@@ -143,10 +143,37 @@ public class AuthController(IKeycloakAdminClient? kcAdmin = null) : ControllerBa
         new { code = "identity_provider_unavailable", error = "Identity provider unavailable" });
     }
 
-    if (!await kcAdmin.SetPasswordAsync(realm, username, dto.NewPassword))
-      return StatusCode(StatusCodes.Status500InternalServerError, new { error = "Keycloak did not accept the new password" });
+    bool passwordSet;
+    try
+    {
+      passwordSet = await kcAdmin.SetPasswordAsync(realm, username, dto.NewPassword);
+    }
+    catch (FlurlHttpException ex) when (ex.StatusCode is not null)
+    {
+      return StatusCode(StatusCodes.Status502BadGateway,
+        new { code = "keycloak", error = "Keycloak rejected the request" });
+    }
+    catch (Exception)
+    {
+      return StatusCode(StatusCodes.Status503ServiceUnavailable,
+        new { code = "identity_provider_unavailable", error = "Identity provider unavailable" });
+    }
 
-    return Ok(await kcAdmin.GetTokenAsync(realm, clientId, username, dto.NewPassword));
+    if (!passwordSet)
+      return StatusCode(StatusCodes.Status502BadGateway,
+        new { code = "keycloak", error = "Keycloak did not accept the new password" });
+
+    // The password is already changed. A failure to obtain a token now must not tell the caller
+    // that nothing happened: they sign in again with the new password.
+    try
+    {
+      return Ok(await kcAdmin.GetTokenAsync(realm, clientId, username, dto.NewPassword));
+    }
+    catch (Exception)
+    {
+      return StatusCode(StatusCodes.Status503ServiceUnavailable,
+        new { code = "password_changed_relogin", error = "The password was changed; sign in again" });
+    }
   }
 
   /// <summary>

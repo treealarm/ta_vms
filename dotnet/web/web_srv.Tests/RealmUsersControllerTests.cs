@@ -35,8 +35,10 @@ public class RealmUsersControllerTests : IDisposable
   private const string UmaAuthorization = "uma_authorization";
   private const string DefaultRoles = "default-roles-realm";
   private const string ValidPassword = "correct-horse-battery";
+  private const string NewPassword = "another-valid-password";
   private const string KeycloakUrlVariable = "KEYCLOAK_URL";
   private const string KeycloakTestUrl = "http://keycloak.test";
+  private const string KeycloakClientId = "web";
 
   private const string SelfCode = "self";
   private const string LastAdminCode = "last_admin";
@@ -47,15 +49,18 @@ public class RealmUsersControllerTests : IDisposable
   private const string UnavailableCode = "identity_provider_unavailable";
 
   private readonly string? _previousRealm = Environment.GetEnvironmentVariable("KEYCLOAK_REALM_NAME");
+  private readonly string? _previousClientId = Environment.GetEnvironmentVariable("KEYCLOAK_CLIENT_ID");
 
   public RealmUsersControllerTests()
   {
     Environment.SetEnvironmentVariable("KEYCLOAK_REALM_NAME", Realm);
+    Environment.SetEnvironmentVariable("KEYCLOAK_CLIENT_ID", KeycloakClientId);
   }
 
   public void Dispose()
   {
     Environment.SetEnvironmentVariable("KEYCLOAK_REALM_NAME", _previousRealm);
+    Environment.SetEnvironmentVariable("KEYCLOAK_CLIENT_ID", _previousClientId);
   }
 
   [Fact]
@@ -92,6 +97,19 @@ public class RealmUsersControllerTests : IDisposable
 
     AssertError(result, StatusCodes.Status409Conflict, UserExistsCode);
     Assert.Equal(0, kc.CreateCalls);
+  }
+
+  [Fact]
+  public async Task CreatingAUserThatAppearedAfterTheDuplicateCheckIsAConflict()
+  {
+    var kc = new FakeKeycloak { ConcurrentCreate = true };
+
+    var result = await Controller(kc).CreateUser(Request(NewUserName, ValidPassword, UserRole));
+
+    AssertError(result, StatusCodes.Status409Conflict, UserExistsCode);
+    Assert.Equal(1, kc.CreateCalls);
+    Assert.Equal(0, kc.DeleteCalls);
+    Assert.True(kc.HasUser(NewUserName));
   }
 
   [Fact]
@@ -242,6 +260,30 @@ public class RealmUsersControllerTests : IDisposable
     var result = await Controller(kc).DeleteUser(UserName);
 
     AssertError(result, StatusCodes.Status502BadGateway, KeycloakCode);
+  }
+
+  [Fact]
+  public async Task AnUnreachableKeycloakDuringDeleteIs503()
+  {
+    var kc = new FakeKeycloak { DeleteUserException = await KeycloakUnavailableAsync() };
+    kc.AddUser(UserName, UserRole);
+
+    var result = await Controller(kc).DeleteUser(UserName);
+
+    AssertError(result, StatusCodes.Status503ServiceUnavailable, UnavailableCode);
+    Assert.True(kc.HasUser(UserName));
+  }
+
+  [Fact]
+  public async Task AKeycloakHttpErrorDuringDeleteIs502()
+  {
+    var kc = new FakeKeycloak { DeleteUserException = await KeycloakHttpFailureAsync() };
+    kc.AddUser(UserName, UserRole);
+
+    var result = await Controller(kc).DeleteUser(UserName);
+
+    AssertError(result, StatusCodes.Status502BadGateway, KeycloakCode);
+    Assert.True(kc.HasUser(UserName));
   }
 
   [Fact]
@@ -515,6 +557,93 @@ public class RealmUsersControllerTests : IDisposable
   }
 
   [Fact]
+  public async Task ChangingThePasswordReturnsTokensForTheNewPassword()
+  {
+    var kc = new FakeKeycloak();
+    kc.AddUser(AdminName, AdminRole);
+    kc.Passwords[AdminName] = ValidPassword;
+    kc.TokenHandler = (_, password) => Task.FromResult(new Token { AccessToken = password });
+
+    var result = await AuthApi(kc).ChangePassword(
+      new ChangePasswordDto { CurrentPassword = ValidPassword, NewPassword = NewPassword });
+
+    var ok = Assert.IsType<OkObjectResult>(result);
+    Assert.Equal(NewPassword, Assert.IsType<Token>(ok.Value).AccessToken);
+    Assert.Equal(NewPassword, kc.Passwords[AdminName]);
+  }
+
+  [Fact]
+  public async Task ChangingThePasswordWithAWrongCurrentPasswordIsRefused()
+  {
+    var kc = new FakeKeycloak();
+    kc.AddUser(AdminName, AdminRole);
+    var wrong = await KeycloakHttpFailureAsync(HttpStatusCode.BadRequest);
+    kc.TokenHandler = (_, _) => Task.FromException<Token>(wrong);
+
+    var result = await AuthApi(kc).ChangePassword(
+      new ChangePasswordDto { CurrentPassword = ValidPassword, NewPassword = NewPassword });
+
+    AssertError(result, StatusCodes.Status400BadRequest, "wrong_current_password");
+    Assert.Equal(0, kc.SetPasswordCalls);
+  }
+
+  [Fact]
+  public async Task ChangingThePasswordWhenKeycloakRejectsTheSetIs502()
+  {
+    var kc = new FakeKeycloak { SetPasswordException = await KeycloakHttpFailureAsync() };
+    kc.AddUser(AdminName, AdminRole);
+    kc.TokenHandler = (_, _) => Task.FromResult(new Token { AccessToken = "tok" });
+
+    var result = await AuthApi(kc).ChangePassword(
+      new ChangePasswordDto { CurrentPassword = ValidPassword, NewPassword = NewPassword });
+
+    AssertError(result, StatusCodes.Status502BadGateway, KeycloakCode);
+  }
+
+  [Fact]
+  public async Task ChangingThePasswordWhenKeycloakIsUnreachableAtSetIs503()
+  {
+    var kc = new FakeKeycloak { SetPasswordException = await KeycloakUnavailableAsync() };
+    kc.AddUser(AdminName, AdminRole);
+    kc.TokenHandler = (_, _) => Task.FromResult(new Token { AccessToken = "tok" });
+
+    var result = await AuthApi(kc).ChangePassword(
+      new ChangePasswordDto { CurrentPassword = ValidPassword, NewPassword = NewPassword });
+
+    AssertError(result, StatusCodes.Status503ServiceUnavailable, UnavailableCode);
+  }
+
+  [Fact]
+  public async Task ChangingThePasswordRefusedByKeycloakIs502()
+  {
+    var kc = new FakeKeycloak { SetPasswordResult = false };
+    kc.AddUser(AdminName, AdminRole);
+    kc.TokenHandler = (_, _) => Task.FromResult(new Token { AccessToken = "tok" });
+
+    var result = await AuthApi(kc).ChangePassword(
+      new ChangePasswordDto { CurrentPassword = ValidPassword, NewPassword = NewPassword });
+
+    AssertError(result, StatusCodes.Status502BadGateway, KeycloakCode);
+  }
+
+  [Fact]
+  public async Task ANewTokenFailureAfterThePasswordChangedAsksToSignInAgain()
+  {
+    var kc = new FakeKeycloak();
+    kc.AddUser(AdminName, AdminRole);
+    var unavailable = await KeycloakUnavailableAsync();
+    kc.TokenHandler = (_, password) => password == ValidPassword
+      ? Task.FromResult(new Token { AccessToken = "current" })
+      : Task.FromException<Token>(unavailable);
+
+    var result = await AuthApi(kc).ChangePassword(
+      new ChangePasswordDto { CurrentPassword = ValidPassword, NewPassword = NewPassword });
+
+    AssertError(result, StatusCodes.Status503ServiceUnavailable, "password_changed_relogin");
+    Assert.Equal(NewPassword, kc.Passwords[AdminName]);
+  }
+
+  [Fact]
   public async Task TheUserDropdownListStaysForgiving()
   {
     var kc = new FakeKeycloak();
@@ -585,11 +714,11 @@ public class RealmUsersControllerTests : IDisposable
     Assert.IsType<string>(value?.GetType().GetProperty("error")?.GetValue(value));
   }
 
-  private static async Task<Exception> KeycloakHttpFailureAsync()
+  private static async Task<Exception> KeycloakHttpFailureAsync(HttpStatusCode status = HttpStatusCode.BadGateway)
   {
     try
     {
-      await new FlurlClient(new HttpClient(new StatusHandler())).Request(KeycloakTestUrl).GetAsync();
+      await new FlurlClient(new HttpClient(new StatusHandler(status))).Request(KeycloakTestUrl).GetAsync();
     }
     catch (FlurlHttpException ex)
     {
@@ -611,11 +740,11 @@ public class RealmUsersControllerTests : IDisposable
     throw new InvalidOperationException("expected a connection failure");
   }
 
-  private sealed class StatusHandler : HttpMessageHandler
+  private sealed class StatusHandler(HttpStatusCode status = HttpStatusCode.BadGateway) : HttpMessageHandler
   {
     protected override Task<HttpResponseMessage> SendAsync(
       HttpRequestMessage request, CancellationToken cancellationToken) =>
-      Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway) { RequestMessage = request });
+      Task.FromResult(new HttpResponseMessage(status) { RequestMessage = request });
   }
 
   private sealed class UnavailableHandler : HttpMessageHandler
@@ -634,6 +763,8 @@ public class RealmUsersControllerTests : IDisposable
       [AdminRole, UserRole, OperatorRole, OfflineAccess, UmaAuthorization, DefaultRoles];
 
     public bool CreateResult { get; set; } = true;
+    public bool ConcurrentCreate { get; set; }
+    public Func<string, string, Task<Token>>? TokenHandler { get; set; }
     public bool AssignResult { get; set; } = true;
     public bool DeleteResult { get; set; } = true;
     public bool SetPasswordResult { get; set; } = true;
@@ -676,14 +807,19 @@ public class RealmUsersControllerTests : IDisposable
     public Task<bool> RemoveRealmFromCustomerAsync(
       string realmName, string customerUserName, string customerRealmName) => Task.FromResult(false);
 
-    public Task<bool> CreateUserAsync(
+    public Task<CreateUserResult> CreateUserAsync(
       string realmName, string username, string password, string email)
     {
       CreateCalls++;
-      if (HasUser(username)) return Task.FromResult(true);
-      if (!CreateResult) return Task.FromResult(false);
+      if (ConcurrentCreate)
+      {
+        AddUser(username);
+        return Task.FromResult(CreateUserResult.AlreadyExists);
+      }
+      if (HasUser(username)) return Task.FromResult(CreateUserResult.AlreadyExists);
+      if (!CreateResult) return Task.FromResult(CreateUserResult.Failed);
       AddUser(username);
-      return Task.FromResult(true);
+      return Task.FromResult(CreateUserResult.Created);
     }
 
     public Task<bool> CreateRoleAsync(string realmName, string roleName) => Task.FromResult(false);
@@ -743,7 +879,7 @@ public class RealmUsersControllerTests : IDisposable
       Task.FromResult<RsaSecurityKey?>(null);
 
     public Task<Token> GetTokenAsync(string realm, string clientId, string username, string password) =>
-      throw new NotSupportedException();
+      TokenHandler is not null ? TokenHandler(username, password) : throw new NotSupportedException();
 
     public bool IsTokenValid(string token) => false;
 

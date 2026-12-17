@@ -149,7 +149,8 @@ public class RealmUsersController(
     var realm = RequireEnv("KEYCLOAK_REALM_NAME");
     try
     {
-      // CreateUserAsync reports an existing user as success, so the duplicate is caught here.
+      // Fast duplicate check for the common case; CreateUserAsync reports a concurrent creation
+      // as AlreadyExists too, so compensation never touches an account this request did not make.
       var users = await kcAdmin.GetUsersAsync(realm);
       if (FindUser(users, username) is not null)
         return Conflict(Error("user_exists", $"User '{username}' already exists"));
@@ -166,7 +167,10 @@ public class RealmUsersController(
       if (ValidateRoles(roles, assignable) is { } defaultRoleError)
         return BadRequest(Error(defaultRoleError.Code, defaultRoleError.Error));
 
-      if (!await kcAdmin.CreateUserAsync(realm, username, dto.Password, string.Empty))
+      var created = await kcAdmin.CreateUserAsync(realm, username, dto.Password, string.Empty);
+      if (created == CreateUserResult.AlreadyExists)
+        return Conflict(Error("user_exists", $"User '{username}' already exists"));
+      if (created != CreateUserResult.Created)
       {
         logger.LogError("Keycloak did not create user '{Username}'", username);
         return StatusCode(StatusCodes.Status502BadGateway,
