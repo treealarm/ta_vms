@@ -118,12 +118,10 @@ public class AuthController(IKeycloakAdminClient? kcAdmin = null) : ControllerBa
     var username = User.Identity?.Name;
     if (string.IsNullOrEmpty(username))
       return Unauthorized();
-    if (RealmUserRules.TooShort(dto.NewPassword))
-      return BadRequest(new { code = "too_short", error = $"The new password must be at least {RealmUserRules.MinPasswordLength} characters long" });
+    if (RealmUserRules.PasswordProblem(dto.NewPassword) is { } problem)
+      return BadRequest(new { code = problem.Code, error = "The new password must not be empty" });
     if (dto.NewPassword == dto.CurrentPassword)
       return BadRequest(new { code = "same_as_current", error = "The new password must differ from the current one" });
-    if (RealmUserRules.SameAsUsername(dto.NewPassword, username))
-      return BadRequest(new { code = "same_as_username", error = "The new password must differ from the username" });
 
     var realm = RequireEnv("KEYCLOAK_REALM_NAME");
     var clientId = RequireEnv("KEYCLOAK_CLIENT_ID");

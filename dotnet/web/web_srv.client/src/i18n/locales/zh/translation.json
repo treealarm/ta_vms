@@ -125,14 +125,12 @@
       "current": "当前密码",
       "new": "新密码",
       "repeat": "重复新密码",
-      "rule": "至少 {{min}} 个字符，且不同于用户名",
+      "rule": "任意非空密码",
       "submit": "修改密码",
-      "tooShort": "新密码长度至少为 {{min}} 个字符",
       "mismatch": "两次输入的新密码不一致",
       "errors": {
-        "too_short": "新密码太短",
         "same_as_current": "新密码必须不同于当前密码",
-        "same_as_username": "新密码必须不同于用户名",
+        "password_required": "新密码不能为空",
         "wrong_current_password": "当前密码错误",
         "identity_provider_unavailable": "登录服务无响应：请稍后重试"
       }
@@ -1822,9 +1820,6 @@
     "resetPasswordNotice": "新密码立即生效，旧密码随即失效。",
     "deleteTitle": "删除 {{username}}？",
     "deleteBody": "该账户将从领域(Realm)中删除，之后无法再登录。此操作无法撤销。",
-    "passwordRule": "至少 {{min}} 个字符，且不能与用户名相同",
-    "passwordTooShort": "密码必须至少为 {{min}} 个字符",
-    "passwordSameAsUsername": "密码必须不同于用户名",
     "defaultRoleHint": "未选择管理员角色时，新用户会自动获得 user 角色。"
   },
   "deployment": {

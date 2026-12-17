@@ -33,7 +33,7 @@ multitenant_admin's, on `localhost:8080` from the services debugged on the host 
   refuses the password grant for those ("Account is not fully set up"), so the user could never log
   in to change anything.
 - The realm has no password policy (Keycloak would refuse to import `admin`/`admin` under one) and
-  no required profile fields (a user without an email could not log in); web_srv checks a new
-  password's length (at least 8 characters, different from the username) itself.
+  no required profile fields (a user without an email could not log in); web_srv only requires a
+  new password to be non-empty.
 - `[AllowAnonymous]` belongs on actions, never on a controller: on the class it overrides every
   `[Authorize]` inside, which is how `/api/auth/users` was once open to anyone.

@@ -95,27 +95,25 @@ public class RealmUsersControllerTests : IDisposable
   }
 
   [Fact]
-  public async Task CreatingAUserWithAShortPasswordIsRefused()
+  public async Task CreatingAUserWithAnEmptyPasswordIsRefused()
   {
     var kc = new FakeKeycloak();
-    var shortPassword = new string('x', RealmUserRules.MinPasswordLength - 1);
 
-    var result = await Controller(kc).CreateUser(Request(NewUserName, shortPassword, UserRole));
+    var result = await Controller(kc).CreateUser(Request(NewUserName, "", UserRole));
 
-    AssertError(result, StatusCodes.Status400BadRequest, "too_short");
+    AssertError(result, StatusCodes.Status400BadRequest, "password_required");
     Assert.Equal(0, kc.CreateCalls);
   }
 
   [Fact]
-  public async Task CreatingAUserWhosePasswordEqualsTheUsernameIsRefused()
+  public async Task CreatingAUserWithAShortPasswordIsAllowed()
   {
     var kc = new FakeKeycloak();
 
-    var result = await Controller(kc).CreateUser(
-      Request(NewUserName, NewUserName.ToUpperInvariant(), UserRole));
+    var result = await Controller(kc).CreateUser(Request(NewUserName, "x", UserRole));
 
-    AssertError(result, StatusCodes.Status400BadRequest, "same_as_username");
-    Assert.Equal(0, kc.CreateCalls);
+    Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
+    Assert.True(kc.HasUser(NewUserName));
   }
 
   [Fact]
@@ -284,15 +282,15 @@ public class RealmUsersControllerTests : IDisposable
   }
 
   [Fact]
-  public async Task ResettingAPasswordToTheUsernameIsRefused()
+  public async Task ResettingAPasswordToEmptyIsRefused()
   {
     var kc = new FakeKeycloak();
     kc.AddUser(UserName, UserRole);
 
     var result = await Controller(kc).ResetPassword(
-      UserName, new ResetRealmUserPasswordRequest { Password = UserName.ToUpperInvariant() });
+      UserName, new ResetRealmUserPasswordRequest { Password = "" });
 
-    AssertError(result, StatusCodes.Status400BadRequest, "same_as_username");
+    AssertError(result, StatusCodes.Status400BadRequest, "password_required");
     Assert.Equal(0, kc.SetPasswordCalls);
   }
 

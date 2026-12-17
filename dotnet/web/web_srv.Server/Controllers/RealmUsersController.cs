@@ -143,7 +143,7 @@ public class RealmUsersController(
     var username = RealmUserRules.NormalizeUsername(dto.Username);
     if (username.Length == 0)
       return BadRequest(Error("username_required", "A username is required"));
-    if (RealmUserRules.PasswordProblem(dto.Password, username) is { } problem)
+    if (RealmUserRules.PasswordProblem(dto.Password) is { } problem)
       return BadRequest(Error(problem.Code, problem.Error));
 
     var realm = RequireEnv("KEYCLOAK_REALM_NAME");
@@ -265,7 +265,7 @@ public class RealmUsersController(
     if (kcAdmin is null) return KcNotConfigured();
 
     var name = RealmUserRules.NormalizeUsername(username);
-    if (RealmUserRules.PasswordProblem(dto.Password, name) is { } problem)
+    if (RealmUserRules.PasswordProblem(dto.Password) is { } problem)
       return BadRequest(Error(problem.Code, problem.Error));
     if (string.Equals(name, User.Identity?.Name, StringComparison.OrdinalIgnoreCase))
       return BadRequest(Error("self", "Change your own password with Change password"));

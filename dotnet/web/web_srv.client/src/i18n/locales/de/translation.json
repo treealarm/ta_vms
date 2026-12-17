@@ -125,14 +125,12 @@
       "current": "Aktuelles Passwort",
       "new": "Neues Passwort",
       "repeat": "Neues Passwort wiederholen",
-      "rule": "Mindestens {{min}} Zeichen, abweichend vom Benutzernamen",
+      "rule": "Beliebiges nicht leeres Passwort",
       "submit": "Passwort ändern",
-      "tooShort": "Das neue Passwort muss mindestens {{min}} Zeichen lang sein",
       "mismatch": "Die beiden neuen Passwörter stimmen nicht überein",
       "errors": {
-        "too_short": "Das neue Passwort ist zu kurz",
         "same_as_current": "Das neue Passwort muss vom aktuellen abweichen",
-        "same_as_username": "Das neue Passwort muss vom Benutzernamen abweichen",
+        "password_required": "Das neue Passwort darf nicht leer sein",
         "wrong_current_password": "Das aktuelle Passwort ist falsch",
         "identity_provider_unavailable": "Der Anmeldedienst antwortet nicht: Versuchen Sie es in einer Minute erneut"
       }
@@ -1829,9 +1827,6 @@
     "resetPasswordNotice": "Das neue Passwort gilt sofort; das alte funktioniert ab diesem Zeitpunkt nicht mehr.",
     "deleteTitle": "{{username}} löschen?",
     "deleteBody": "Das Konto wird aus dem Realm entfernt und kann sich nicht mehr anmelden. Dies kann nicht rückgängig gemacht werden.",
-    "passwordRule": "Mindestens {{min}} Zeichen, nicht gleich dem Benutzernamen",
-    "passwordTooShort": "Das Passwort muss mindestens {{min}} Zeichen lang sein",
-    "passwordSameAsUsername": "Das Passwort muss sich vom Benutzernamen unterscheiden",
     "defaultRoleHint": "Ohne die Rolle Administrator erhält ein neuer Benutzer automatisch die Rolle user."
   },
   "deployment": {

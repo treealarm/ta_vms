@@ -125,14 +125,12 @@
       "current": "Contraseña actual",
       "new": "Contraseña nueva",
       "repeat": "Repita la contraseña nueva",
-      "rule": "Al menos {{min}} caracteres, distinta del nombre de usuario",
+      "rule": "Cualquier contraseña no vacía",
       "submit": "Cambiar contraseña",
-      "tooShort": "La contraseña nueva debe tener al menos {{min}} caracteres",
       "mismatch": "Las dos contraseñas nuevas no coinciden",
       "errors": {
-        "too_short": "La contraseña nueva es demasiado corta",
         "same_as_current": "La contraseña nueva debe ser distinta de la actual",
-        "same_as_username": "La contraseña nueva debe ser distinta del nombre de usuario",
+        "password_required": "La contraseña nueva no puede estar vacía",
         "wrong_current_password": "La contraseña actual es incorrecta",
         "identity_provider_unavailable": "El servicio de inicio de sesión no responde: inténtelo de nuevo en un minuto"
       }
@@ -1829,9 +1827,6 @@
     "resetPasswordNotice": "La nueva contraseña surte efecto de inmediato; la anterior deja de funcionar.",
     "deleteTitle": "¿Eliminar a {{username}}?",
     "deleteBody": "La cuenta se elimina del realm y ya no podrá iniciar sesión. Esta acción no se puede deshacer.",
-    "passwordRule": "Al menos {{min}} caracteres, distinta del nombre de usuario",
-    "passwordTooShort": "La contraseña debe tener al menos {{min}} caracteres",
-    "passwordSameAsUsername": "La contraseña debe ser distinta del nombre de usuario",
     "defaultRoleHint": "Sin el rol Administrador, un usuario nuevo recibe automáticamente el rol user."
   },
   "deployment": {

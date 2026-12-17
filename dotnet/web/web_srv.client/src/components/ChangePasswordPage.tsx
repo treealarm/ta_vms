@@ -7,10 +7,6 @@ import { useAppDispatch } from '../store'
 import { decodeRoles, setTokens } from '../store/authSlice'
 import PasswordField from './PasswordField'
 
-// The server's own rule (AuthController.MinPasswordLength), checked here first so the common mistake
-// is answered in the user's language without a round trip.
-const MIN_PASSWORD_LENGTH = 8
-
 /** Sets a new password, reached from the view controls. Nothing makes anyone do it. */
 export default function ChangePasswordPage() {
   const { t } = useTranslation()
@@ -25,7 +21,6 @@ export default function ChangePasswordPage() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setError(null)
-    if (next.length < MIN_PASSWORD_LENGTH) return setError(t('auth.changePassword.tooShort', { min: MIN_PASSWORD_LENGTH }))
     if (next !== repeat) return setError(t('auth.changePassword.mismatch'))
 
     setBusy(true)
@@ -56,7 +51,7 @@ export default function ChangePasswordPage() {
         {error && <Alert severity="error">{error}</Alert>}
         <PasswordField pass={current} setPass={setCurrent} label={t('auth.changePassword.current')} />
         <PasswordField pass={next} setPass={setNext} label={t('auth.changePassword.new')}
-          helperText={t('auth.changePassword.rule', { min: MIN_PASSWORD_LENGTH })} />
+          helperText={t('auth.changePassword.rule')} />
         <PasswordField pass={repeat} setPass={setRepeat} label={t('auth.changePassword.repeat')} />
         <Button type="submit" variant="contained" fullWidth disabled={busy || !current || !next || !repeat}>
           {t('auth.changePassword.submit')}

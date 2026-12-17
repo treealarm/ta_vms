@@ -125,14 +125,12 @@
       "current": "Current password",
       "new": "New password",
       "repeat": "Repeat the new password",
-      "rule": "At least {{min}} characters, different from the username",
+      "rule": "Any non-empty password",
       "submit": "Change password",
-      "tooShort": "The new password must be at least {{min}} characters long",
       "mismatch": "The two new passwords differ",
       "errors": {
-        "too_short": "The new password is too short",
         "same_as_current": "The new password must differ from the current one",
-        "same_as_username": "The new password must differ from the username",
+        "password_required": "The new password must not be empty",
         "wrong_current_password": "The current password is wrong",
         "identity_provider_unavailable": "The login service does not answer: try again in a minute"
       }
@@ -1829,9 +1827,6 @@
     "resetPasswordNotice": "The new password takes effect immediately. The old password stops working at once.",
     "deleteTitle": "Delete {{username}}?",
     "deleteBody": "The account is removed from the realm and can no longer sign in. This cannot be undone.",
-    "passwordRule": "At least {{min}} characters, different from the username",
-    "passwordTooShort": "The password must be at least {{min}} characters long",
-    "passwordSameAsUsername": "The password must differ from the username",
     "defaultRoleHint": "Without the Administrator role, a new user gets the user role automatically."
   },
   "deployment": {

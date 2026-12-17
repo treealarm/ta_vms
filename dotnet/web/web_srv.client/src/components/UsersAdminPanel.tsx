@@ -14,24 +14,7 @@ import {
   resetRealmUserPassword, setRealmUserRoles, type RealmUserDto,
 } from '../store/realmUsersSlice'
 
-// The server's rule (RealmUserRules.MinPasswordLength), checked here first.
-const MIN_PASSWORD_LENGTH = 8
 const ADMIN_ROLE = 'admin'
-
-type PasswordProblem = 'tooShort' | 'sameAsUsername'
-type TFunction = ReturnType<typeof useTranslation>['t']
-
-function passwordProblem(password: string, username: string): PasswordProblem | null {
-  if (password.length < MIN_PASSWORD_LENGTH) return 'tooShort'
-  if (password.toLowerCase() === username.toLowerCase()) return 'sameAsUsername'
-  return null
-}
-
-function passwordProblemMessage(problem: PasswordProblem | null, t: TFunction): string | null {
-  if (problem === 'tooShort') return t('users.passwordTooShort', { min: MIN_PASSWORD_LENGTH })
-  if (problem === 'sameAsUsername') return t('users.passwordSameAsUsername')
-  return null
-}
 
 function toggleRole(selected: string[], role: string, checked: boolean): string[] {
   return checked
@@ -279,9 +262,6 @@ function AddUserDialog({ open, roles, busy, error, onClose, onSubmit }: {
     }
   }, [open])
 
-  const problem = password ? passwordProblem(password, username.trim()) : null
-  const problemMessage = passwordProblemMessage(problem, t)
-
   const handleSubmit = async () => {
     setSubmitting(true)
     try {
@@ -307,8 +287,6 @@ function AddUserDialog({ open, roles, busy, error, onClose, onSubmit }: {
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          error={problem !== null}
-          helperText={problemMessage ?? t('users.passwordRule', { min: MIN_PASSWORD_LENGTH })}
         />
         <Box>
           <Typography variant="subtitle2" gutterBottom>{t('users.roles')}</Typography>
@@ -335,7 +313,7 @@ function AddUserDialog({ open, roles, busy, error, onClose, onSubmit }: {
         <Button onClick={onClose} disabled={busy || submitting}>{t('common.cancel')}</Button>
         <Button
           variant="contained"
-          disabled={!username.trim() || !password || problem !== null || busy || submitting}
+          disabled={!username.trim() || !password || busy || submitting}
           onClick={() => void handleSubmit()}
         >
           {t('common.add')}
@@ -363,9 +341,6 @@ function ResetPasswordDialog({ username, busy, error, onClose, onSubmit }: {
     }
   }, [username])
 
-  const problem = password && username ? passwordProblem(password, username) : null
-  const problemMessage = passwordProblemMessage(problem, t)
-
   const handleSubmit = async () => {
     if (!username) return
     setSubmitting(true)
@@ -388,8 +363,6 @@ function ResetPasswordDialog({ username, busy, error, onClose, onSubmit }: {
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          error={problem !== null}
-          helperText={problemMessage ?? t('users.passwordRule', { min: MIN_PASSWORD_LENGTH })}
           autoFocus
         />
       </DialogContent>
@@ -397,7 +370,7 @@ function ResetPasswordDialog({ username, busy, error, onClose, onSubmit }: {
         <Button onClick={onClose} disabled={busy || submitting}>{t('common.cancel')}</Button>
         <Button
           variant="contained"
-          disabled={!password || problem !== null || busy || submitting}
+          disabled={!password || busy || submitting}
           onClick={() => void handleSubmit()}
         >
           {t('users.reset')}
