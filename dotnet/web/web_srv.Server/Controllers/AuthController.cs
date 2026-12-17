@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Mvc;
 using web_srv.Authentication;
 using web_srv.Authorization;
 using web_srv.Types.Dto;
-using RoleConstants = web_srv.Authentication.RoleConstants;
 
 namespace web_srv.Controllers;
 
@@ -39,10 +38,6 @@ public class AuthController(IKeycloakAdminClient? kcAdmin = null) : ControllerBa
   private static string RequireEnv(string name) =>
     Environment.GetEnvironmentVariable(name)
       ?? throw new InvalidOperationException($"Required environment variable '{name}' is not set");
-
-  // The realm has no password policy of its own: Keycloak would refuse to import the initial
-  // admin/admin under one. A password set here is held to this instead.
-  private const int MinPasswordLength = 8;
 
   // Anonymous per action, not on the class: [AllowAnonymous] on a controller overrides every
   // [Authorize] in it, which had left /users open to anyone.
@@ -108,9 +103,10 @@ public class AuthController(IKeycloakAdminClient? kcAdmin = null) : ControllerBa
 
   /// <summary>
   /// The caller sets a new password, proving the current one, and gets tokens issued against it.
+  /// Only administrators change their own password; ordinary users are refused.
   /// </summary>
   [HttpPost("change-password")]
-  [Authorize(Policy = AuthPolicies.Authenticated)]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
   [NoRights("changes the caller's own password")]
   public async Task<IActionResult> ChangePassword(ChangePasswordDto dto)
   {
@@ -122,11 +118,11 @@ public class AuthController(IKeycloakAdminClient? kcAdmin = null) : ControllerBa
     var username = User.Identity?.Name;
     if (string.IsNullOrEmpty(username))
       return Unauthorized();
-    if (dto.NewPassword.Length < MinPasswordLength)
-      return BadRequest(new { code = "too_short", error = $"The new password must be at least {MinPasswordLength} characters long" });
+    if (RealmUserRules.TooShort(dto.NewPassword))
+      return BadRequest(new { code = "too_short", error = $"The new password must be at least {RealmUserRules.MinPasswordLength} characters long" });
     if (dto.NewPassword == dto.CurrentPassword)
       return BadRequest(new { code = "same_as_current", error = "The new password must differ from the current one" });
-    if (string.Equals(dto.NewPassword, username, StringComparison.OrdinalIgnoreCase))
+    if (RealmUserRules.SameAsUsername(dto.NewPassword, username))
       return BadRequest(new { code = "same_as_username", error = "The new password must differ from the username" });
 
     var realm = RequireEnv("KEYCLOAK_REALM_NAME");
@@ -183,43 +179,17 @@ public class AuthController(IKeycloakAdminClient? kcAdmin = null) : ControllerBa
     var me = User.Identity?.Name;
     try
     {
-      var users = await kcAdmin.GetUsersAsync(realm);
-      var names = users
-        .Select(u => u.UserName)
-        .Where(n => !string.IsNullOrWhiteSpace(n) && (includeSelf || n != me))
-        .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-        .ToArray();
-
-      if (!withRoles)
-        return Ok(names.Select(n => new RealmUserDto { Username = n }).ToArray());
-
-      var result = new List<RealmUserDto>(names.Length);
-      foreach (var name in names)
-      {
-        bool? isAdmin;
-        IReadOnlyList<string> roles = [];
-        try
-        {
-          var held = await kcAdmin.GetUserRolesAsync(realm, name);
-          roles = held
-            .Select(r => r.Name)
-            .Where(role => !string.IsNullOrWhiteSpace(role))
-            .Select(role => role!)
-            .OrderBy(role => role, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-          isAdmin = roles.Any(role => string.Equals(role, RoleConstants.Admin, StringComparison.OrdinalIgnoreCase));
-        }
-        catch (Exception)
-        {
-          // One unreadable user must not blank the whole list; unknown is reported as unknown.
-          isAdmin = null;
-        }
-        result.Add(new RealmUserDto { Username = name, IsAdmin = isAdmin, Roles = roles });
-      }
-      return Ok(result);
+      var users = await RealmUserDirectory.ListAsync(
+        kcAdmin,
+        realm,
+        excludeUsername: includeSelf ? null : me,
+        withRoles: withRoles,
+        tolerateRoleFailures: true);
+      return Ok(users);
     }
     catch (Exception)
     {
+      // Dropdown lists keep working as an empty list when the identity provider is unreachable.
       return Ok(Array.Empty<RealmUserDto>());
     }
   }

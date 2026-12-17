@@ -6,12 +6,12 @@
 
 ## Прогресс
 
-- [ ] Backend: `RealmUsersController` в web_srv (`GET /api/admin/users`, `GET /api/admin/roles`,
+- [x] Backend: `RealmUsersController` в web_srv (`GET /api/admin/users`, `GET /api/admin/roles`,
       создание, удаление, сброс пароля, роли пользователя), общий помощник чтения пользователей с
       ролями, валидация, самозащита и защита последнего администратора, тесты
-- [ ] Backend: безопасная замена ролей (сохранение служебных, отказ на неизвестные роли),
+- [x] Backend: безопасная замена ролей (сохранение служебных, отказ на неизвестные роли),
       компенсация при частичном создании, различение ошибок Keycloak (503/502/404/409), тесты
-- [ ] Backend: `POST /api/auth/change-password` только для роли `admin`
+- [x] Backend: `POST /api/auth/change-password` только для роли `admin`
 - [ ] Frontend: `Admin → System → Users`, диалоги создания/пароля/удаления, роли с локальной
       правкой и кнопкой «Сохранить»
 - [ ] Frontend: кнопка «Change password» в `ViewControls` только администратору
