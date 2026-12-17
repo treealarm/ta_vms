@@ -16,10 +16,10 @@
       правкой и кнопкой «Сохранить»
 - [x] Frontend: кнопка «Change password» в `ViewControls` только администратору
 - [x] i18n: строки страницы во всех пяти языках
-- [ ] `../ta_install`: убрать сервис `mt_admin` (standalone) из поставки, `MT_ADMIN_PORT`,
+- [x] `../ta_install`: убрать сервис `mt_admin` (standalone) из поставки, `MT_ADMIN_PORT`,
       скрипты сборки/установки/остановки, CI, тесты и проверку уборки при обновлении
-- [ ] ta_vms: убрать `userAdminPort`/`MT_ADMIN_PORT` из конфигурации фронтенда
-- [ ] Документация: `login.md`, `distributed.md`, `../ta_install/README.md`,
+- [x] ta_vms: убрать `userAdminPort`/`MT_ADMIN_PORT` из конфигурации фронтенда
+- [x] Документация: `login.md`, `distributed.md`, `../ta_install/README.md`,
       `../ta_install/windows/README.md`
 - [ ] Живая проверка: создать/удалить пользователя, сменить пароль, назначить роль, проверить
       ошибки Keycloak, 403 и скрытую кнопку под обычным пользователем

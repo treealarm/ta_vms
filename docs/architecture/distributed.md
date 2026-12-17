@@ -55,7 +55,8 @@ A deployment is one **core** and any number of **nodes**, and one machine may be
   entry in VmsCfg's node registry. A node may run Linux (compose) or Windows (the installer).
 - **Every machine runs a `web_srv`** (`web-vms-<node>` on a node): an operator opens any of them and
   sees the whole deployment as one system, logged in at the core's Keycloak, which therefore
-  listens on the core's address. User administration (mt_admin) stays on the core.
+  listens on the core's address. Realm users are managed from any machine's web under
+  Admin → System → Users.
 - **MediaMTX runs on the core, and on a node unless it was joined without one** (`--no-mediamtx`,
   the installer's `NodeMediaMtx=0`). Which one a camera publishes to is configuration: a MediaMTX
   row in VmsCfg pinned to a node (`server_id`) or shared, and VmsCfg gives a camera its own node's

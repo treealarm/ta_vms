@@ -14,12 +14,6 @@ public class FrontendConfigDto
   public bool MapTilesEnabled { get; set; }
   /// <summary>Credit line the tile provider requires to be shown on the map.</summary>
   public string? MapTileAttribution { get; set; }
-  /// <summary>
-  /// Port of the user administration (multitenant_admin in its standalone mode) on this same host,
-  /// which the standalone installs run beside the web UI. Null where users live elsewhere, as in
-  /// dev.
-  /// </summary>
-  public int? UserAdminPort { get; set; }
 }
 
 // Relays backend runtime settings to the SPA. The React client is built into the Docker image
@@ -44,41 +38,13 @@ public class FrontendConfigController : ControllerBase
     Environment.GetEnvironmentVariable("VMS_LIVE_TEST_PLAYER"), "true", StringComparison.OrdinalIgnoreCase);
 
   [HttpGet("frontend")]
-  public ActionResult<FrontendConfigDto> GetConfig()
-  {
-    // Read here rather than in a static initialiser: MT_ADMIN_PORT is optional and only this answer
-    // uses it, so a bad value must fail this request, not the process (and every service sharing it)
-    // at start. Refused rather than hidden, all the same.
-    if (!TryUserAdminPort(out var userAdminPort, out var error))
-      return Problem(detail: error, statusCode: StatusCodes.Status500InternalServerError);
-
-    return Ok(new FrontendConfigDto
+  public ActionResult<FrontendConfigDto> GetConfig() =>
+    Ok(new FrontendConfigDto
     {
       LiveTestPlayer = LiveTestPlayerEnabled,
       MapTilesEnabled = MapTilesController.TileUrlTemplate is not null,
       // Optional, shown under the map as given. Empty with tiles on is a misconfiguration for most
       // providers (OpenStreetMap requires the credit), but not one this service can judge.
       MapTileAttribution = Environment.GetEnvironmentVariable("VMS_MAP_TILE_ATTRIBUTION"),
-      UserAdminPort = userAdminPort,
     });
-  }
-
-  /// <summary>
-  /// Optional: only the standalone installs set it (see <see cref="FrontendConfigDto.UserAdminPort"/>).
-  /// False, with the reason, when it is set to something that is not a port number.
-  /// </summary>
-  private static bool TryUserAdminPort(out int? port, out string? error)
-  {
-    port = null;
-    error = null;
-    if (Environment.GetEnvironmentVariable("MT_ADMIN_PORT") is not { Length: > 0 } text)
-      return true;
-    if (!int.TryParse(text, out var value))
-    {
-      error = $"MT_ADMIN_PORT='{text}' is not a port number";
-      return false;
-    }
-    port = value;
-    return true;
-  }
 }

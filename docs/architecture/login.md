@@ -19,13 +19,21 @@ multitenant_admin's, on `localhost:8080` from the services debugged on the host 
   `GetEffectiveRights` for the signed-in user, caches the answer and drops it when VmsMap bumps
   `rights-version`; `[RequiresRight(...)]` is the attribute every action carries. The open/enforced
   switch is one value for the whole deployment, also on the tree.
+- Realm users of the current realm are managed in the web UI under Admin → System → Users, by
+  realm role `admin`: add and remove users, reset their password, change their realm role
+  assignments from the roles already present in the realm. Realms and realm roles themselves are
+  not created or deleted in VMS — they belong to the realm/keycloak provisioning. The old
+  standalone `mt_admin` app is no longer part of the standalone delivery; the multi-tenant console
+  remains for multi-tenant deployments.
 - Nobody is made to change a password, the initial `admin`/`admin` included (user, 2026-10-22:
-  whoever wants to changes it): the view controls lead to `POST /api/auth/change-password`. If a
-  forced change is ever wanted back, it cannot be Keycloak's "temporary password" or required
-  actions: Keycloak refuses the password grant for those ("Account is not fully set up"), so the
-  user could never log in to change anything.
+  whoever wants to changes it): administrators change their own via the view controls →
+  `POST /api/auth/change-password`, proving the current password. Ordinary users cannot change
+  their own password; an administrator resets it from Admin → System → Users. If a forced change is
+  ever wanted back, it cannot be Keycloak's "temporary password" or required actions: Keycloak
+  refuses the password grant for those ("Account is not fully set up"), so the user could never log
+  in to change anything.
 - The realm has no password policy (Keycloak would refuse to import `admin`/`admin` under one) and
   no required profile fields (a user without an email could not log in); web_srv checks a new
-  password's length itself.
+  password's length (at least 8 characters, different from the username) itself.
 - `[AllowAnonymous]` belongs on actions, never on a controller: on the class it overrides every
   `[Authorize]` inside, which is how `/api/auth/users` was once open to anyone.
