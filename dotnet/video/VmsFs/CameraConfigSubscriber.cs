@@ -11,9 +11,9 @@ public sealed class CameraConfigSubscriber(
   ILogger<CameraConfigSubscriber> logger) : IHostedService, IDisposable
 {
   private const string DeviceConfigChangedTopic = "device-config-changed";
-  // Runtime changes — a schedule boundary, a manual/alarm override — still arrive here. The
-  // declarative configuration travels on device-config-changed.
-  private const string ServerConfigChangedTopic = "server-config-changed";
+  // Runtime changes — a schedule boundary, a manual/alarm override — travel separately so they do
+  // not re-read declarative configuration. Declarative configuration is on device-config-changed.
+  private const string CameraRuntimeChangedTopic = "camera-runtime-changed";
 
   private static readonly string PubSubName =
     Environment.GetEnvironmentVariable("PUBSUB_NAME")
@@ -31,7 +31,7 @@ public sealed class CameraConfigSubscriber(
     _ = StreamingSubscriptions.KeepAsync(pubSubClient, PubSubName, options,
       [
         new(DeviceConfigChangedTopic, HandleDeviceConfigAsync),
-        new(ServerConfigChangedTopic, HandleServerConfigAsync),
+        new(CameraRuntimeChangedTopic, HandleCameraRuntimeConfigAsync),
       ], logger, _cts.Token);
     _ = FallbackInvalidateLoopAsync(_cts.Token);
     return Task.CompletedTask;
@@ -46,10 +46,10 @@ public sealed class CameraConfigSubscriber(
     IReadOnlyList<string>? DeviceIds,
     IReadOnlyList<string>? ContainerIds);
 
-  // Wire shape of server-config-changed; VmsCfg owns it. Empty CameraIds means everything on the
+  // Wire shape of camera-runtime-changed; VmsCfg owns it. Empty CameraIds means everything on the
   // node. Not filtered by server here: dropping a cache entry for a camera this instance does not
   // own costs nothing, and the archive follows the camera when one is reassigned.
-  private sealed record ServerConfigChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
+  private sealed record CameraRuntimeChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
 
   private Task<TopicResponseAction> HandleDeviceConfigAsync(
     TopicMessage message, CancellationToken _)
@@ -84,12 +84,12 @@ public sealed class CameraConfigSubscriber(
     }
   }
 
-  private Task<TopicResponseAction> HandleServerConfigAsync(
+  private Task<TopicResponseAction> HandleCameraRuntimeConfigAsync(
     TopicMessage message, CancellationToken _)
   {
     try
     {
-      var evt = JsonSerializer.Deserialize<ServerConfigChanged>(message.Data.Span, JsonOptions);
+      var evt = JsonSerializer.Deserialize<CameraRuntimeChanged>(message.Data.Span, JsonOptions);
       if (evt is null)
         return Task.FromResult(TopicResponseAction.Drop);
 
