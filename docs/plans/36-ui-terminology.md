@@ -138,22 +138,76 @@ ta_vms). Аудит дал два класса находок: (а) англий
 
 ### M2 — Аудит использований ключей
 
-- [ ] Одноразовым скриптом (в план, не в коммит, либо как `scripts/audit-i18n.mjs` — решить по
-      итогу) собрать:
-  - ключи, на которые нет ссылок ни в `src/`, ни в бэкенде (`dotnet/`, `video_srv/`,
-    `scripts/`, `tests/`): строковые литералы и шаблонные префиксы (`deviceKind.${kind}` и
-    `t(\`...\`)`, `title_key` в манифестах/дескрипторах);
-  - группы одинаковых значений в `en` и в каждой локали;
-  - ключи, встречающиеся только в одной локали, с учётом плюральных форм.
-- [ ] Отделить **динамические семейства**, которые нельзя объявлять мёртвыми: ключи, приходящие
-      из бэкенда (`deviceKind.*`, `deviceObject.*`, `command.*`, `events.kind.*`,
-      `events.value.*`, `events.param.*`, `events.prop.*`, `maps.node.kind.*`,
-      `diagramEditor.*`-манифесты, `title_key` интеграций). Для каждого семейства — проверка по
-      бэкенду, а не догадка.
-- [ ] Результат — таблица в этом плане (или приложение): ключ → вердикт (`dead` / `dynamic` /
-      `keep` / `merge` / `split`). Из подтверждённых мёртвых — удалить все пять локалей
-      (`nav.forensic`, `forensic.openPlayback`, `nav.videoWalls` — уже подтверждены grep; остальные
-      после скрипта).
+- [x] Одноразовым скриптом пройти весь репозиторий (исключая `node_modules`, `obj`, `bin`,
+      `dist`, `build`, `docs`): литералы ключей, шаблонные префиксы (`t(\`prefix.${x}\`)`,
+      `` `ptzCalibration.method_${m}` ``), конкатенацию, `titleKey`/`title_key` в манифестах
+      (`*.yml`) и тестах, плюральные формы (`_one`/`_other`/…). Скрипт одноразовый: в
+      `scripts/` его не добавляли — это аудит, а не постоянная проверка.
+- [x] Отделить **динамические семейства**: 30 префиксов в `src/` (`alarms.severity.`,
+      `cameraCard.liveStatus.`, `diagramEditor.` и др., полный список ниже) + ключи из
+      манифестов интеграций (`integration.onvif`, `integration.bacnet`, `deviceKind.*`,
+      `deviceObject.*`, `command.*` — `*/manifest.yml`). Все остальные неподтверждённые
+      префиксы и выдуманные семейства в классификацию не попали.
+- [x] Группы одинаковых значений в `en` — 170 после чистки; разобраны: подавляющая часть —
+      нормальные повторы одного слова в разных контекстах (`Name`, `Camera`, `Refresh`,
+      `nav.X` + `X.title`). Кандидаты на `merge`/`split` — §Приложение A.2.
+- [x] Проверка обратной стороны: все `t('...')`/`labelKey`-литералы в `src/` есть в `en`
+      (0 отсутствующих).
+- [x] Удалить подтверждённые мёртвые ключи из всех пяти локалей: **87 баз (88 плоских форм,
+      включая плюральное `forensic.resultCount`)**. После удаления `en` — 1893 ключа,
+      `ru` — 1907 (+14 плюральных форм), `de`/`es` — 1893, `zh` — 1887 (−6 `_one`-форм, для
+      `zh` верно). `vitest`: 48 файлов / 403 теста — проходят.
+
+**Приложение A. Результат аудита**
+
+A.1. Мёртвые ключи (удалены из `en`, `ru`, `de`, `es`, `zh`), по пространствам:
+
+| Пространство | Ключи (базовые) |
+|---|---|
+| `alarms` | `cannotAcknowledge` |
+| `archive` | `cameraAlarm` |
+| `auth` | `password` |
+| `cameraControl` | `hide`, `listTitle`, `newCameraOn`, `newStreamOn`, `selectHint`, `serverHint`, `showControls` |
+| `cameras` | `cameraId`, `cameraLabel`, `onvifEventsEnabled` |
+| `control` | `allSpaces`, `guardPending`, `space` |
+| `entityState` | `entityId`, `title` |
+| `events` | `camId` |
+| `forensic` | `hint`, `imageProbeUnavailable`, `openFromObject`, `openPlayback`, `resultCount` (+`_one`/`_other`), `title` |
+| `fsActivity` | `retainedChip` |
+| `gaps` | `alreadyComplete`, `nothingOnCamera`, `refillFailed` |
+| `integrations` | `integration`, `loadError` |
+| `logs` | `source` |
+| `maps` | `alarmEnded`, `alarmNow`, `alarmSince`, `alarmsHint`, `cameras`, `camerasHint`, `devices.input`, `devices.relay`, `devicesHint`, `editor.nodeInTree`, `inside`, `noCamerasHereOperator`, `noLive`, `node.enter`, `node.enterHint`, `openInMonitor`, `states.tab`, `status.disabled`, `status.live`, `status.quiet`, `status.recording`, `tree.tab`, `viewAlarm`, `viewLive` |
+| `monitors` | `cameraPool` |
+| `nav` | `control`, `forensic`, `groups.map`, `logs`, `map`, `videoWalls` |
+| `onvifFilters` | `noCameraSelected`, `tabSetup` |
+| `onvifSettings` | `encoding` |
+| `serverSetup` | `cameraId`, `changeParent`, `hide`, `ip`, `mediaServers`, `noServer`, `parentChanged`, `path`, `port`, `refreshList`, `selectServer`, `server`, `setup`, `show`, `title` |
+| `slaveBinding` | `title` |
+| `storage` | `gbReserved` |
+| `wall` | `jumpedToLastArchive`, `noDayWithArchive`, `noEvents`, `snapshot` |
+
+Отдельно: `serverSetup.*` и `cameraControl.*` — остатки прежней панели настройки камер; `maps.devices.input/relay` заменены на `control.kindLabel.*`; `maps.alarms*`/`maps.status.*` — прежняя отрисовка тревог и статусов.
+
+A.2. Вердикты по совпадающим значениям, требующим действия:
+
+| Группа | Вердикт | Действие (M5) |
+|---|---|---|
+| `cameraCard.liveStatus.noStream` / `noSignal` (оба «No video stream») | **split** | разные состояния: «No stream configured» / «No video signal» |
+| `forensic.openPlayback` / `wall.openOnMonitor` (оба «Open in playback») | `forensic.*` — **dead**, удалён; `wall.openOnMonitor` — keep | дублирующего ключа больше нет; переименование ключа в `common.openInPlayback` — отдельно, по желанию |
+| `onvifSubs.noCamerasWithOnvif`, `onvifSettings.noCamerasWithOnvif`, `edge.noOnvifCameras` | **merge** (одна фраза, один смысл, три панели) | один общий ключ `common.noCamerasWithOnvif` (или оставить три — решить в M5) |
+| `nav.*` + `X.title`, `monitors.editMonitor`/`editTitle`, `events.param.*`/`events.prop.*` и остальные 166 групп | **keep** | не объединять: разные контексты/роли (меню и заголовок, кнопка и диалог, имя события и параметр) |
+| `maps.standsIn` / `nodes.standsIn` | **keep** (одинаковый текст, разные места) | менять текст согласованно в M3 («Located in {{name}}») |
+
+A.3. Динамические семейства, которые нельзя удалять по grep-аудиту:
+`alarms.severity.`, `alarms.source.`, `alarms.status.`, `analytics.class.`, `analytics.source.`,
+`auth.changePassword.errors.`, `cameraCard.liveStatus.`, `cameraCard.notReady.`,
+`control.kindLabel.`, `devices.field.`, `devices.instance.managedBy.`, `devices.instance.status.`,
+`devices.status.`, `diagramEditor.`, `edge.state.`, `events.kind.`, `gaps.cause.`, `gaps.state.`,
+`gaps.window.`, `integration.` (манифесты), `integrations.health.`, `maps.node.kind.`,
+`maps.tracks.kind.`, `objectSettings.`, `onvifFilters.topicPresets.`, `operator.group.state.`,
+`operator.group.type.`, `ptzCalibration.direction.`, `ptzCalibration.method_`, `rights.action.`;
+из манифестов — `deviceKind.*`, `deviceObject.*`, `command.*`.
 
 ### M3 — Однозначные исправления английского текста
 
