@@ -1,4 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
+using NpgsqlTypes;
 using Vms.Cfg;
 
 namespace VmsCfg;
@@ -7,6 +10,34 @@ namespace VmsCfg;
 /// here is written at runtime, the active/inactive state is always recomputed from the wall clock.
 public class ScheduleDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
 {
+  private static async Task BumpConfigRevisionsAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    IReadOnlyList<string> cameraIds,
+    CancellationToken ct)
+  {
+    var ids = cameraIds
+      .Select(id => Guid.TryParse(id, out var parsed) ? parsed : (Guid?)null)
+      .Where(id => id.HasValue)
+      .Select(id => id!.Value)
+      .Distinct()
+      .ToArray();
+    if (ids.Length == 0)
+      return;
+
+    await using var command = new NpgsqlCommand("""
+      UPDATE device
+      SET config_revision = config_revision + 1
+      WHERE id = ANY($1::uuid[]) AND kind = 'camera';
+      """, connection, transaction);
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = ids,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
   public async Task<List<RecordingSchedule>> ListSchedulesAsync(CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -27,8 +58,10 @@ public class ScheduleDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
       .ToDictionary(g => g.Key, g => g.Select(r => r.ScheduleId).ToList());
   }
 
-  /// Inserts or replaces a schedule together with its windows. Returns the schedule id.
-  public async Task<Guid> UpsertScheduleAsync(RecordingSchedule schedule, CancellationToken ct)
+  /// Inserts or replaces a schedule together with its windows. Returns the schedule id and the
+  /// cameras whose effective windows it affects.
+  public async Task<(Guid Id, IReadOnlyList<string> AffectedCameraIds)> UpsertScheduleAsync(
+    RecordingSchedule schedule, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -55,24 +88,56 @@ public class ScheduleDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
       db.RecordingScheduleWindows.Add(FromProto(w, id));
 
     await db.SaveChangesAsync(ct);
-    await tx.CommitAsync(ct);
-    return id;
-  }
-
-  public async Task<bool> RemoveScheduleAsync(Guid id, CancellationToken ct)
-  {
-    await using var db = await dbFactory.CreateDbContextAsync(ct);
-    return await db.RecordingSchedules.Where(s => s.Id == id).ExecuteDeleteAsync(ct) > 0;
-  }
-
-  /// Cameras a schedule is assigned to — used to notify the affected media servers.
-  public async Task<List<string>> ListCamerasUsingScheduleAsync(Guid id, CancellationToken ct)
-  {
-    await using var db = await dbFactory.CreateDbContextAsync(ct);
-    return await db.CameraSchedules
+    var affected = await db.CameraSchedules
+      .AsNoTracking()
       .Where(cs => cs.ScheduleId == id)
       .Select(cs => cs.CameraId)
+      .Distinct()
       .ToListAsync(ct);
+    await BumpConfigRevisionsAsync(
+      (NpgsqlConnection)db.Database.GetDbConnection(),
+      (NpgsqlTransaction)tx.GetDbTransaction(),
+      affected,
+      ct);
+    await tx.CommitAsync(ct);
+    return (id, affected);
+  }
+
+  public async Task<(bool Removed, IReadOnlyList<string> AffectedCameraIds)> RemoveScheduleAsync(
+    Guid id, CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+    var transaction = (NpgsqlTransaction)tx.GetDbTransaction();
+
+    // Lock the schedule before collecting its cameras: a concurrent assignment takes a key-share
+    // lock on this row and must either commit before the collection or fail after the delete.
+    bool exists;
+    await using (var lockCmd = new NpgsqlCommand("""
+      SELECT 1 FROM recording_schedule WHERE id = $1::uuid FOR UPDATE;
+      """, connection, transaction))
+    {
+      lockCmd.Parameters.AddWithValue(id);
+      exists = await lockCmd.ExecuteScalarAsync(ct) is not null;
+    }
+    if (!exists)
+    {
+      await tx.CommitAsync(ct);
+      return (false, []);
+    }
+
+    var affected = await db.CameraSchedules
+      .AsNoTracking()
+      .Where(cs => cs.ScheduleId == id)
+      .Select(cs => cs.CameraId)
+      .Distinct()
+      .ToListAsync(ct);
+
+    await db.RecordingSchedules.Where(s => s.Id == id).ExecuteDeleteAsync(ct);
+    await BumpConfigRevisionsAsync(connection, transaction, affected, ct);
+    await tx.CommitAsync(ct);
+    return (true, affected);
   }
 
   public async Task SetCameraSchedulesAsync(
@@ -93,6 +158,11 @@ public class ScheduleDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
     }
 
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(
+      (NpgsqlConnection)db.Database.GetDbConnection(),
+      (NpgsqlTransaction)tx.GetDbTransaction(),
+      [cameraId],
+      ct);
     await tx.CommitAsync(ct);
   }
 

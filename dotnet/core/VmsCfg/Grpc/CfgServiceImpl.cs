@@ -49,39 +49,15 @@ namespace VmsCfg
 
 
     /// <summary>
-    /// Moves the affected cameras' declarative revision. Every write announced here ends up in
-    /// CameraSetup or MediaMTX routing, so the periodic resync must see it even when the event is
-    /// lost.
-    /// </summary>
-    private async Task BumpCameraConfigRevisionAsync(
-      IReadOnlyList<string> cameraIds, CancellationToken ct)
-    {
-      if (cameraIds.Count == 0)
-        return;
-
-      try
-      {
-        await storage.BumpConfigRevisionAsync(cameraIds, ct);
-      }
-      catch (Exception ex)
-      {
-        logger.LogWarning(
-          ex, "Bumping camera config_revision failed for [{CameraIds}]",
-          string.Join(", ", cameraIds));
-      }
-    }
-
-    /// <summary>
-    /// Declarative camera configuration changed: moves the cameras' revision and announces it on
-    /// device-config-changed.
+    /// Declarative camera configuration changed: announces it on device-config-changed. The
+    /// storage write has already moved the affected cameras' config_revision in its own
+    /// transaction, so a lost announcement is still recovered by the periodic resync.
     /// </summary>
     private async Task AnnounceCameraConfigAsync(
       IReadOnlyList<string> cameraIds,
       IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
       CancellationToken ct)
     {
-      await BumpCameraConfigRevisionAsync(cameraIds, ct);
-
       try
       {
         await deviceConfigNotifier.NotifyCameraConfigAsync(cameraIds, oldServerIdsByCamera, ct);
@@ -184,10 +160,9 @@ namespace VmsCfg
       if (cameraIds.Count == 0)
         return true;
 
-      bool ok;
       try
       {
-        ok = await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
+        return await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
       }
       catch (Exception ex)
       {
@@ -196,23 +171,6 @@ namespace VmsCfg
           string.Join(", ", cameraIds));
         return false;
       }
-
-      if (ok)
-      {
-        try
-        {
-          await storage.AcknowledgeAlarmOverrideNotificationsAsync(cameraIds, ct);
-        }
-        catch (Exception ex)
-        {
-          // The publish already happened; leaving the markers makes the next sweep re-announce
-          // (idempotent) instead of losing the change.
-          logger.LogWarning(
-            ex, "Acknowledging alarm override expiry notifications failed for [{CameraIds}]",
-            string.Join(", ", cameraIds));
-        }
-      }
-      return ok;
     }
 
     /// Everything the schedule ticker in VmsSingleton needs, resolved here against the wall clock.
@@ -275,11 +233,30 @@ namespace VmsCfg
       }
 
       // Also answer with cameras cleared by an earlier sweep whose runtime announcement was never
-      // confirmed: VmsSingleton keeps its retry queue only in memory, and its restart must not
-      // lose an expiry that the database has already applied.
-      response.PendingCameraIds.AddRange(
-        await storage.ListPendingAlarmOverrideNotificationsAsync(context.CancellationToken));
+      // acknowledged: VmsSingleton keeps its retry queue only in memory, and its restart must not
+      // lose an expiry that the database has already applied. Each entry carries the generation
+      // the caller must send back with its acknowledgement.
+      foreach (var pending in await storage.ListPendingAlarmOverrideNotificationsAsync(
+        context.CancellationToken))
+      {
+        response.Pending.Add(new PendingAlarmOverride
+        {
+          CameraId = pending.CameraId,
+          Generation = (ulong)pending.Generation,
+        });
+      }
       return response;
+    }
+
+    public override async Task<OperationStatus> AcknowledgeAlarmOverrideExpiry(
+      AcknowledgeAlarmOverrideExpiryRequest request,
+      ServerCallContext context)
+    {
+      var pending = request.Pending
+        .Select(p => new PendingAlarmOverrideNotification(p.CameraId, (long)p.Generation))
+        .ToList();
+      await storage.AcknowledgeAlarmOverrideNotificationsAsync(pending, context.CancellationToken);
+      return new OperationStatus { Success = true };
     }
 
     public override async Task<ListMediaServersResponse> ListMediaServers(
@@ -390,12 +367,8 @@ namespace VmsCfg
       // CameraSetup embeds the profile's parameters, so editing an existing profile changes the
       // configuration of every camera that uses it — as base or as an override. Creating a profile
       // has no users yet, and a no-op or a refused builtin edit changed nothing.
-      if (outcome.Changed && outcome.Id is not null && Guid.TryParse(outcome.Id, out var profileId))
-      {
-        var affected = await storage.ListCamerasUsingProfileAsync(profileId, ct);
-        if (affected.Count > 0)
-          await AnnounceCameraConfigAsync(affected, null, ct);
-      }
+      if (outcome.Changed && outcome.AffectedCameraIds.Count > 0)
+        await AnnounceCameraConfigAsync(outcome.AffectedCameraIds, null, ct);
       return new OperationStatus { Success = true };
     }
 
@@ -405,13 +378,11 @@ namespace VmsCfg
     {
       if (string.IsNullOrWhiteSpace(request.Id))
         return new OperationStatus { Success = false, Message = "id must not be empty" };
-      if (!Guid.TryParse(request.Id, out var profileId))
+      if (!Guid.TryParse(request.Id, out _))
         return new OperationStatus { Success = false, Message = "id must be a valid UUID" };
 
       var ct = context.CancellationToken;
-      // The foreign keys clear the reference on delete, so the list has to be collected before it.
-      var affected = await storage.ListCamerasUsingProfileAsync(profileId, ct);
-      var removed = await storage.RemoveRecordingProfileAsync(request.Id, ct);
+      var (removed, affected) = await storage.RemoveRecordingProfileAsync(request.Id, ct);
       if (removed)
       {
         logger.LogInformation("Recording profile '{Id}' removed", request.Id);
@@ -533,9 +504,10 @@ namespace VmsCfg
       var ct = context.CancellationToken;
 
       Guid id;
+      IReadOnlyList<string> affected;
       try
       {
-        id = await scheduleDb.UpsertScheduleAsync(request, ct);
+        (id, affected) = await scheduleDb.UpsertScheduleAsync(request, ct);
       }
       catch (Exception ex) when (IsUniqueViolation(ex))
       {
@@ -554,10 +526,8 @@ namespace VmsCfg
       await BumpScheduleVersionAsync(ct);
       NotifyRecordingScheduleChanged();
       // Editing a schedule changes which windows are open for every camera using it. The runtime
-      // event is the fast path; moving the camera revisions lets the periodic resync recover a
-      // lost event even after a VmsSingleton restart.
-      var affected = await scheduleDb.ListCamerasUsingScheduleAsync(id, ct);
-      await BumpCameraConfigRevisionAsync(affected, ct);
+      // event is the fast path; ScheduleDb moved the camera revisions in the same transaction, so
+      // the periodic resync recovers a lost event even after a VmsSingleton restart.
       _ = await NotifyCameraRuntimeChangedAsync(affected, ct);
       return new OperationStatus { Success = true };
     }
@@ -633,10 +603,7 @@ namespace VmsCfg
         return new OperationStatus { Success = false, Message = "id must be a valid UUID" };
 
       var ct = context.CancellationToken;
-      // Collected before the delete cascades camera_schedule away.
-      var affected = await scheduleDb.ListCamerasUsingScheduleAsync(id, ct);
-
-      var removed = await scheduleDb.RemoveScheduleAsync(id, ct);
+      var (removed, affected) = await scheduleDb.RemoveScheduleAsync(id, ct);
       if (!removed)
         return new OperationStatus { Success = false, Message = "schedule not found" };
 
@@ -645,9 +612,9 @@ namespace VmsCfg
       await BumpScheduleVersionAsync(ct);
       NotifyRecordingScheduleChanged();
       // Best effort: the DB is the truth and the periodic re-evaluation announces the closed
-      // window for cameras that lost their assignment. Their revisions move too, so a camera
-      // removed from every schedule is still re-read by the periodic resync after a restart.
-      await BumpCameraConfigRevisionAsync(affected, ct);
+      // window for cameras that lost their assignment. Their revisions moved in the same
+      // transaction, so a camera removed from every schedule is still re-read by the periodic
+      // resync after a restart.
       _ = await NotifyCameraRuntimeChangedAsync(affected, ct);
       return new OperationStatus { Success = true };
     }

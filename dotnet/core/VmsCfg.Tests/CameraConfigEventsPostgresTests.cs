@@ -1035,7 +1035,7 @@ public class CameraConfigEventsPostgresTests
   }
 
   [Fact]
-  public async Task AnExpiredAlarmOverrideStaysPendingUntilTheRuntimeEventIsAcknowledged()
+  public async Task AnExpiredAlarmOverrideStaysPendingUntilItsExactGenerationIsAcknowledged()
   {
     var f = await OpenAsync();
     if (f is null)
@@ -1057,28 +1057,79 @@ public class CameraConfigEventsPostgresTests
 
     var firstSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     Assert.Contains(firstSweep.Expired, row => row.CameraId == cameraId);
-    Assert.Contains(cameraId, firstSweep.PendingCameraIds);
+    var firstPending = Assert.Single(firstSweep.Pending, row => row.CameraId == cameraId);
+    Assert.True(firstPending.Generation > 0);
 
-    // A restarted VmsSingleton sees no newly expired row, but the durable marker still asks for
-    // the announcement.
+    // A restarted VmsSingleton sees no newly expired row, but the durable marker still asks for the
+    // announcement with the same generation.
     var secondSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     Assert.Empty(secondSweep.Expired);
-    Assert.Contains(cameraId, secondSweep.PendingCameraIds);
+    var repeatedPending = Assert.Single(secondSweep.Pending, row => row.CameraId == cameraId);
+    Assert.Equal(firstPending.Generation, repeatedPending.Generation);
 
     fixture.RuntimeNotifier.FailPublish = true;
     var failed = await fixture.Cfg.NotifyCameraRuntimeChanged(
       new NotifyCameraRuntimeChangedRequest { CameraIds = { cameraId } },
       TestServerCallContext.Default);
     Assert.False(failed.Success);
-    var thirdSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
-    Assert.Contains(cameraId, thirdSweep.PendingCameraIds);
 
+    // A second expiry for the same camera advances the generation, so an acknowledgement of the
+    // first publication cannot drop the newer pending notification.
     fixture.RuntimeNotifier.FailPublish = false;
+    var restarted = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+      },
+      TestServerCallContext.Default);
+    Assert.True(restarted.Activated);
+    var thirdSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    var newerPending = Assert.Single(thirdSweep.Pending, row => row.CameraId == cameraId);
+    Assert.True(newerPending.Generation > firstPending.Generation);
+
+    var staleAck = await fixture.Cfg.AcknowledgeAlarmOverrideExpiry(
+      new AcknowledgeAlarmOverrideExpiryRequest
+      {
+        Pending =
+        {
+          new PendingAlarmOverride
+          {
+            CameraId = cameraId,
+            Generation = firstPending.Generation,
+          },
+        },
+      },
+      TestServerCallContext.Default);
+    Assert.True(staleAck.Success);
+    var afterStaleAck = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Equal(
+      newerPending.Generation,
+      Assert.Single(afterStaleAck.Pending, row => row.CameraId == cameraId).Generation);
+
+    // The generic runtime notification is not an acknowledgement of the expiry outbox.
     var published = await fixture.Cfg.NotifyCameraRuntimeChanged(
       new NotifyCameraRuntimeChangedRequest { CameraIds = { cameraId } },
       TestServerCallContext.Default);
     Assert.True(published.Success);
+    var afterPublish = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Contains(afterPublish.Pending, row => row.CameraId == cameraId);
+
+    var ack = await fixture.Cfg.AcknowledgeAlarmOverrideExpiry(
+      new AcknowledgeAlarmOverrideExpiryRequest
+      {
+        Pending =
+        {
+          new PendingAlarmOverride
+          {
+            CameraId = cameraId,
+            Generation = newerPending.Generation,
+          },
+        },
+      },
+      TestServerCallContext.Default);
+    Assert.True(ack.Success);
     var afterAck = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
-    Assert.Empty(afterAck.PendingCameraIds);
+    Assert.Empty(afterAck.Pending);
   }
 }

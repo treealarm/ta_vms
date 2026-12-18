@@ -51,6 +51,9 @@ service CfgService {
   // clearing itself stays here, over VmsCfg's own table, and is a compare-and-swap, so a caller
   // never sees a row someone else cleared.
   rpc ExpireAlarmOverrides(google.protobuf.Empty) returns (ExpireAlarmOverridesResponse);
+  // Acknowledges the expiry notifications that were actually published. Matched by the row's
+  // generation, so a stale acknowledgement cannot drop a newer expiry for the same camera.
+  rpc AcknowledgeAlarmOverrideExpiry(AcknowledgeAlarmOverrideExpiryRequest) returns (OperationStatus);
   rpc ListRecordingSchedules(ListRecordingSchedulesRequest) returns (ListRecordingSchedulesResponse);
   rpc UpsertRecordingSchedule(RecordingSchedule) returns (OperationStatus);
   rpc RemoveRecordingSchedule(RecordingScheduleRequest) returns (OperationStatus);
@@ -447,11 +450,20 @@ message ExpiredAlarmOverride {
   string stream_name = 2;
 }
 
+message PendingAlarmOverride {
+  string camera_id = 1;
+  uint64 generation = 2;
+}
+
 message ExpireAlarmOverridesResponse {
   repeated ExpiredAlarmOverride expired = 1;
   // Cameras cleared by an earlier sweep whose runtime notification has not been acknowledged yet
   // (for example, VmsSingleton restarted before publishing). The caller must announce these too.
-  repeated string pending_camera_ids = 2;
+  repeated PendingAlarmOverride pending = 2;
+}
+
+message AcknowledgeAlarmOverrideExpiryRequest {
+  repeated PendingAlarmOverride pending = 1;
 }
 
 message SetCameraSchedulesRequest {

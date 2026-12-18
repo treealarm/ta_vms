@@ -1,9 +1,13 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using NpgsqlTypes;
 using Vms.Cfg;
 
 namespace VmsCfg;
+
+/// <summary>One unacknowledged alarm override expiry, tagged with the generation to acknowledge.</summary>
+public readonly record struct PendingAlarmOverrideNotification(string CameraId, long Generation);
 
 public class CameraStorage(
   NpgsqlDataSource dataSource,
@@ -16,6 +20,68 @@ public class CameraStorage(
   private static readonly Guid BuiltinContinuousProfileId = new("00000000-0000-0000-0000-000000000001");
   private static readonly Guid BuiltinPrealarmProfileId   = new("00000000-0000-0000-0000-000000000002");
   private static readonly Guid BuiltinOffProfileId        = new("00000000-0000-0000-0000-000000000003");
+
+  private static Guid[] ParseCameraIds(IReadOnlyList<string> cameraIds) =>
+    cameraIds
+      .Select(id => Guid.TryParse(id, out var parsed) ? parsed : (Guid?)null)
+      .Where(id => id.HasValue)
+      .Select(id => id!.Value)
+      .Distinct()
+      .ToArray();
+
+  // Moves the declarative version of the listed cameras inside the caller's transaction. A write
+  // whose result is part of CameraSetup or MediaMTX routing and its revision bump must commit
+  // together; otherwise a crash or a failed bump leaves the periodic resync blind to the change.
+  private static async Task BumpConfigRevisionsAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction? transaction,
+    IReadOnlyList<string> cameraIds,
+    CancellationToken ct)
+  {
+    var ids = ParseCameraIds(cameraIds);
+    if (ids.Length == 0)
+      return;
+
+    await using var command = new NpgsqlCommand("""
+      UPDATE device
+      SET config_revision = config_revision + 1
+      WHERE id = ANY($1::uuid[]) AND kind = 'camera';
+      """, connection, transaction);
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = ids,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  private static Task BumpConfigRevisionsAsync(
+    VmsCfgDbContext db, IReadOnlyList<string> cameraIds, CancellationToken ct)
+  {
+    var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+    var transaction = (NpgsqlTransaction?)db.Database.CurrentTransaction?.GetDbTransaction();
+    return BumpConfigRevisionsAsync(connection, transaction, cameraIds, ct);
+  }
+
+  private static async Task<List<string>> ListCamerasUsingProfileAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    Guid profileId,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand("""
+      SELECT DISTINCT camera_id::text
+      FROM camera_stream
+      WHERE recording_profile_id = $1::uuid OR override_profile_id = $1::uuid
+      ORDER BY camera_id::text;
+      """, connection, transaction);
+    command.Parameters.AddWithValue(profileId);
+    var result = new List<string>();
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    while (await reader.ReadAsync(ct))
+      result.Add(reader.GetString(0));
+    return result;
+  }
 
   public async Task SetupCameraAsync(CameraSetup camera, CancellationToken ct)
   {
@@ -284,12 +350,18 @@ public class CameraStorage(
   /// but only a changed existing profile changes what cameras using it read back.
   /// </summary>
   public readonly record struct RecordingProfileUpsertOutcome(
-    string? Id, bool Created, bool Changed);
+    string? Id, bool Created, bool Changed, IReadOnlyList<string> AffectedCameraIds);
 
   public async Task<RecordingProfileUpsertOutcome> UpsertRecordingProfileAsync(
     RecordingProfile profile, CancellationToken ct)
   {
-    await using var command = _dataSource.CreateCommand("""
+    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+
+    string? id = null;
+    bool created = false;
+    bool changed = false;
+    await using (var command = new NpgsqlCommand("""
       INSERT INTO recording_profile (id, name, mode, pre_record_seconds, post_record_seconds, segment_seconds, is_override_preset)
       VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7)
       ON CONFLICT (id) DO UPDATE SET
@@ -308,37 +380,34 @@ public class CameraStorage(
              EXCLUDED.post_record_seconds, EXCLUDED.segment_seconds,
              EXCLUDED.is_override_preset)
       RETURNING id::text, (xmax = 0) AS created;
-      """);
-    command.Parameters.AddWithValue(profile.Id ?? string.Empty);
-    command.Parameters.AddWithValue(profile.Name);
-    command.Parameters.AddWithValue(RecordingModeToDb(profile.Mode));
-    command.Parameters.AddWithValue((int)profile.PreRecordSeconds);
-    command.Parameters.AddWithValue((int)profile.PostRecordSeconds);
-    command.Parameters.AddWithValue((int)Math.Max(1u, profile.SegmentSeconds));
-    command.Parameters.AddWithValue(profile.IsOverridePreset);
+      """, connection, tx))
+    {
+      command.Parameters.AddWithValue(profile.Id ?? string.Empty);
+      command.Parameters.AddWithValue(profile.Name);
+      command.Parameters.AddWithValue(RecordingModeToDb(profile.Mode));
+      command.Parameters.AddWithValue((int)profile.PreRecordSeconds);
+      command.Parameters.AddWithValue((int)profile.PostRecordSeconds);
+      command.Parameters.AddWithValue((int)Math.Max(1u, profile.SegmentSeconds));
+      command.Parameters.AddWithValue(profile.IsOverridePreset);
 
-    await using var reader = await command.ExecuteReaderAsync(ct);
-    if (!await reader.ReadAsync(ct))
-      return new RecordingProfileUpsertOutcome(null, Created: false, Changed: false);
+      await using var reader = await command.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+      {
+        id = reader.GetString(0);
+        created = reader.GetBoolean(1);
+        changed = !created;
+      }
+    }
 
-    var created = reader.GetBoolean(1);
-    return new RecordingProfileUpsertOutcome(reader.GetString(0), created, Changed: !created);
-  }
+    IReadOnlyList<string> affected = [];
+    if (changed && id is not null && Guid.TryParse(id, out var profileId))
+    {
+      affected = await ListCamerasUsingProfileAsync(connection, tx, profileId, ct);
+      await BumpConfigRevisionsAsync(connection, tx, affected, ct);
+    }
 
-  /// <summary>
-  /// The cameras whose configuration includes this profile: as their base recording profile or as
-  /// an override profile. Their CameraSetup embeds the profile's parameters, so editing or removing
-  /// it changes what those cameras report.
-  /// </summary>
-  public async Task<List<string>> ListCamerasUsingProfileAsync(Guid profileId, CancellationToken ct)
-  {
-    await using var db = await dbFactory.CreateDbContextAsync(ct);
-    return await db.CameraStreams
-      .AsNoTracking()
-      .Where(cs => cs.RecordingProfileId == profileId || cs.OverrideProfileId == profileId)
-      .Select(cs => cs.CameraId)
-      .Distinct()
-      .ToListAsync(ct);
+    await tx.CommitAsync(ct);
+    return new RecordingProfileUpsertOutcome(id, created, changed, affected);
   }
 
   public async Task SetStreamOverrideAsync(string cameraId, string streamName, string profileId, CancellationToken ct)
@@ -346,14 +415,23 @@ public class CameraStorage(
     await using var command = _dataSource.CreateCommand("""
       -- alarm_override_until is cleared with it: a manual override lasts until it is taken away,
       -- and inheriting a deadline left by a timed one would end it at a moment nobody chose.
-      UPDATE camera_stream
-      SET override_profile_id = $3::uuid, alarm_override_until = NULL
-      WHERE camera_id = $1::uuid AND stream_name = $2;
+      WITH updated AS (
+        UPDATE camera_stream
+        SET override_profile_id = $3::uuid, alarm_override_until = NULL
+        WHERE camera_id = $1::uuid AND stream_name = $2
+        RETURNING camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
+      )
+      SELECT count(*)::int FROM updated;
       """);
     command.Parameters.AddWithValue(cameraId);
     command.Parameters.AddWithValue(streamName);
     command.Parameters.AddWithValue(profileId);
-    await command.ExecuteNonQueryAsync(ct);
+    await command.ExecuteScalarAsync(ct);
   }
 
   public async Task ClearStreamOverrideAsync(string cameraId, string streamName, CancellationToken ct)
@@ -361,13 +439,22 @@ public class CameraStorage(
     await using var command = _dataSource.CreateCommand("""
       -- Also drops the deadline: leaving it behind would have the expiry sweep act on a stream
       -- whose override is already gone.
-      UPDATE camera_stream
-      SET override_profile_id = NULL, alarm_override_until = NULL
-      WHERE camera_id = $1::uuid AND stream_name = $2;
+      WITH updated AS (
+        UPDATE camera_stream
+        SET override_profile_id = NULL, alarm_override_until = NULL
+        WHERE camera_id = $1::uuid AND stream_name = $2
+        RETURNING camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
+      )
+      SELECT count(*)::int FROM updated;
       """);
     command.Parameters.AddWithValue(cameraId);
     command.Parameters.AddWithValue(streamName);
-    await command.ExecuteNonQueryAsync(ct);
+    await command.ExecuteScalarAsync(ct);
   }
 
   /// <summary>
@@ -393,14 +480,22 @@ public class CameraStorage(
                  WHEN COALESCE((SELECT armed FROM camera_states WHERE camera_id = $1::uuid), false) THEN $4::uuid
                  ELSE $5::uuid
                END AS profile_id
+      ),
+      updated AS (
+        UPDATE camera_stream cs
+        SET recording_profile_id = (SELECT profile_id FROM target)
+        WHERE cs.camera_id = $1::uuid
+          AND cs.recordable
+          AND COALESCE(cs.disabled, false) = false
+          AND cs.recording_profile_id IS DISTINCT FROM (SELECT profile_id FROM target)
+        RETURNING cs.stream_name, cs.camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
       )
-      UPDATE camera_stream cs
-      SET recording_profile_id = (SELECT profile_id FROM target)
-      WHERE cs.camera_id = $1::uuid
-        AND cs.recordable
-        AND COALESCE(cs.disabled, false) = false
-        AND cs.recording_profile_id IS DISTINCT FROM (SELECT profile_id FROM target)
-      RETURNING cs.stream_name;
+      SELECT stream_name FROM updated;
       """);
     command.Parameters.AddWithValue(cameraId);
     command.Parameters.AddWithValue(on);
@@ -444,14 +539,23 @@ public class CameraStorage(
   public async Task SetStreamRecordingProfileAsync(string cameraId, string streamName, string profileId, CancellationToken ct)
   {
     await using var command = _dataSource.CreateCommand("""
-      UPDATE camera_stream
-      SET recording_profile_id = $3::uuid
-      WHERE camera_id = $1::uuid AND stream_name = $2;
+      WITH updated AS (
+        UPDATE camera_stream
+        SET recording_profile_id = $3::uuid
+        WHERE camera_id = $1::uuid AND stream_name = $2
+        RETURNING camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
+      )
+      SELECT count(*)::int FROM updated;
       """);
     command.Parameters.AddWithValue(cameraId);
     command.Parameters.AddWithValue(streamName);
     command.Parameters.AddWithValue(profileId);
-    await command.ExecuteNonQueryAsync(ct);
+    await command.ExecuteScalarAsync(ct);
   }
 
   /// Outcome of an alarm activation. The distinction matters far more than it looks: a chatty
@@ -549,10 +653,11 @@ public class CameraStorage(
         RETURNING camera_id
       ),
       pending AS (
-        INSERT INTO alarm_override_expiry_pending (camera_id)
-        SELECT DISTINCT camera_id FROM cleared
-        ON CONFLICT (camera_id) DO NOTHING
-        RETURNING camera_id
+        INSERT INTO alarm_override_expiry_pending (camera_id, generation)
+        SELECT DISTINCT camera_id, 1::bigint FROM cleared
+        ON CONFLICT (camera_id) DO UPDATE
+          SET generation = alarm_override_expiry_pending.generation + 1
+        RETURNING camera_id, generation
       )
       SELECT count(*)::int FROM cleared;
       """);
@@ -567,72 +672,50 @@ public class CameraStorage(
   /// Cameras whose expired alarm override has been cleared but whose runtime change has not been
   /// published yet. Survives a VmsSingleton restart, unlike an in-memory queue.
   /// </summary>
-  public async Task<List<string>> ListPendingAlarmOverrideNotificationsAsync(CancellationToken ct)
+  public async Task<List<PendingAlarmOverrideNotification>> ListPendingAlarmOverrideNotificationsAsync(
+    CancellationToken ct)
   {
     await using var command = _dataSource.CreateCommand(
-      "SELECT camera_id::text FROM alarm_override_expiry_pending ORDER BY camera_id;");
-    var result = new List<string>();
+      "SELECT camera_id::text, generation FROM alarm_override_expiry_pending ORDER BY camera_id;");
+    var result = new List<PendingAlarmOverrideNotification>();
     await using var reader = await command.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
-      result.Add(reader.GetString(0));
+      result.Add(new PendingAlarmOverrideNotification(reader.GetString(0), reader.GetInt64(1)));
     return result;
   }
 
   /// <summary>
-  /// Drops pending markers once NotifyCameraRuntimeChanged has published the runtime change for
-  /// those cameras. An acknowledgement failure is harmless: the next sweep re-announces them.
+  /// Drops pending markers only for the generation that was published. A concurrent expiry for the
+  /// same camera advances the generation, so a stale acknowledgement leaves the newer marker in
+  /// place. An acknowledgement failure is harmless: the next sweep re-announces the same tokens.
   /// </summary>
   public async Task AcknowledgeAlarmOverrideNotificationsAsync(
-    IReadOnlyList<string> cameraIds, CancellationToken ct)
+    IReadOnlyList<PendingAlarmOverrideNotification> pending, CancellationToken ct)
   {
-    var ids = cameraIds
-      .Select(id => Guid.TryParse(id, out var parsed) ? parsed : (Guid?)null)
-      .Where(id => id.HasValue)
-      .Select(id => id!.Value)
-      .Distinct()
-      .ToArray();
-    if (ids.Length == 0)
-      return;
-
-    await using var command = _dataSource.CreateCommand(
-      "DELETE FROM alarm_override_expiry_pending WHERE camera_id = ANY($1::uuid[]);");
-    command.Parameters.Add(new NpgsqlParameter
+    var pairs = new List<(Guid CameraId, long Generation)>();
+    foreach (var item in pending)
     {
-      Value = ids,
-      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
-    });
-    await command.ExecuteNonQueryAsync(ct);
-  }
-
-  /// <summary>
-  /// Moves the declarative version of the listed cameras. Every camera write whose result is part
-  /// of CameraSetup or MediaMTX routing must move it: subscribers' periodic resync compares
-  /// DeviceSummary.ConfigRevision and re-reads only the cameras whose revision moved, so a write
-  /// that leaves the revision alone is a blind spot when its event is lost.
-  /// </summary>
-  public async Task BumpConfigRevisionAsync(IReadOnlyList<string> cameraIds, CancellationToken ct)
-  {
-    if (cameraIds.Count == 0)
-      return;
-
-    var ids = cameraIds
-      .Select(id => Guid.TryParse(id, out var parsed) ? parsed : (Guid?)null)
-      .Where(id => id.HasValue)
-      .Select(id => id!.Value)
-      .Distinct()
-      .ToArray();
-    if (ids.Length == 0)
+      if (Guid.TryParse(item.CameraId, out var id))
+        pairs.Add((id, item.Generation));
+    }
+    var unique = pairs.Distinct().ToArray();
+    if (unique.Length == 0)
       return;
 
     await using var command = _dataSource.CreateCommand("""
-      UPDATE device
-      SET config_revision = config_revision + 1
-      WHERE id = ANY($1::uuid[]) AND kind = 'camera';
+      DELETE FROM alarm_override_expiry_pending p
+      USING unnest($1::uuid[], $2::bigint[]) AS a(camera_id, generation)
+      WHERE p.camera_id = a.camera_id AND p.generation = a.generation;
       """);
     command.Parameters.Add(new NpgsqlParameter
     {
-      Value = ids,
+      Value = unique.Select(p => p.CameraId).ToArray(),
       NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = unique.Select(p => p.Generation).ToArray(),
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint,
     });
     await command.ExecuteNonQueryAsync(ct);
   }
@@ -648,12 +731,42 @@ public class CameraStorage(
     return rows.Select(x => (x.CameraId, x.StreamName)).ToList();
   }
 
-  public async Task<bool> RemoveRecordingProfileAsync(string id, CancellationToken ct)
+  public async Task<(bool Removed, IReadOnlyList<string> AffectedCameraIds)> RemoveRecordingProfileAsync(
+    string id, CancellationToken ct)
   {
-    await using var command = _dataSource.CreateCommand(
-      "DELETE FROM recording_profile WHERE id = $1::uuid AND is_builtin = false;");
-    command.Parameters.AddWithValue(id);
-    return await command.ExecuteNonQueryAsync(ct) > 0;
+    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+
+    // Lock the profile row before collecting its cameras: a concurrent assignment takes a key-share
+    // lock on this row and must either commit before the collection or fail after the delete,
+    // never slip between the collection and ON DELETE SET NULL.
+    bool exists;
+    await using (var lockCmd = new NpgsqlCommand("""
+      SELECT 1 FROM recording_profile WHERE id = $1::uuid AND is_builtin = false FOR UPDATE;
+      """, connection, tx))
+    {
+      lockCmd.Parameters.AddWithValue(id);
+      exists = await lockCmd.ExecuteScalarAsync(ct) is not null;
+    }
+    if (!exists)
+    {
+      await tx.CommitAsync(ct);
+      return (false, []);
+    }
+
+    var profileId = Guid.Parse(id);
+    var affected = await ListCamerasUsingProfileAsync(connection, tx, profileId, ct);
+
+    await using (var delete = new NpgsqlCommand(
+      "DELETE FROM recording_profile WHERE id = $1::uuid AND is_builtin = false;", connection, tx))
+    {
+      delete.Parameters.AddWithValue(id);
+      await delete.ExecuteNonQueryAsync(ct);
+    }
+    await BumpConfigRevisionsAsync(connection, tx, affected, ct);
+
+    await tx.CommitAsync(ct);
+    return (true, affected);
   }
 
   private static async Task LoadStreamsAsync(
@@ -880,6 +993,23 @@ public class CameraStorage(
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var tx = await connection.BeginTransactionAsync(ct);
 
+    // Lock the row first: a concurrent GetOrAssign takes a key-share lock on it when it writes
+    // camera_setup.media_mtx_server_id, so it must either commit before this transaction collects
+    // the affected cameras or fail after the delete — never slip between the bump and the delete.
+    bool exists;
+    await using (var lockCmd = new NpgsqlCommand("""
+      SELECT 1 FROM media_mtx_server WHERE id = $1::uuid FOR UPDATE;
+      """, connection, tx))
+    {
+      lockCmd.Parameters.AddWithValue(id);
+      exists = await lockCmd.ExecuteScalarAsync(ct) is not null;
+    }
+    if (!exists)
+    {
+      await tx.CommitAsync(ct);
+      return false;
+    }
+
     // ON DELETE SET NULL clears the cameras' assignment, so the affected set has to be read (and
     // their revisions moved) before the delete.
     await using (var bump = new NpgsqlCommand("""
@@ -993,6 +1123,7 @@ public class CameraStorage(
       await assignCmd.ExecuteNonQueryAsync(ct);
     }
 
+    await BumpConfigRevisionsAsync(connection, tx, [cameraId], ct);
     await tx.CommitAsync(ct);
     return (picked, true);
   }
@@ -1389,6 +1520,7 @@ public class CameraStorage(
   public async Task<OnvifAlarmFilter> UpsertOnvifAlarmFilterAsync(OnvifAlarmFilter filter, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
 
     DbOnvifAlarmFilter entity;
     if (Guid.TryParse(filter.Id, out var existingId))
@@ -1406,6 +1538,8 @@ public class CameraStorage(
     entity.TextFilter     = filter.TextFilter;
 
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(db, [entity.CameraId], ct);
+    await tx.CommitAsync(ct);
     return ToProto(entity);
   }
 
@@ -1413,10 +1547,13 @@ public class CameraStorage(
   {
     if (!Guid.TryParse(id, out var guid)) return (false, null);
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
     var filter = await db.OnvifAlarmFilters.FindAsync([guid], ct);
     if (filter == null) return (false, null);
     db.OnvifAlarmFilters.Remove(filter);
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(db, [filter.CameraId], ct);
+    await tx.CommitAsync(ct);
     return (true, filter.CameraId);
   }
 
@@ -1433,28 +1570,57 @@ public class CameraStorage(
   public async Task SubscribeOnvifEventsAsync(string cameraId, CancellationToken ct)
   {
     await using var cmd = _dataSource.CreateCommand("""
-      INSERT INTO onvif_event_subscription (camera_id, subscribed) VALUES ($1::uuid, true)
-      ON CONFLICT (camera_id) DO NOTHING;
+      WITH updated AS (
+        INSERT INTO onvif_event_subscription (camera_id, subscribed) VALUES ($1::uuid, true)
+        ON CONFLICT (camera_id) DO NOTHING
+        RETURNING camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
+      )
+      SELECT count(*)::int FROM updated;
       """);
     cmd.Parameters.AddWithValue(cameraId);
-    await cmd.ExecuteNonQueryAsync(ct);
+    await cmd.ExecuteScalarAsync(ct);
   }
 
   public async Task UnsubscribeOnvifEventsAsync(string cameraId, CancellationToken ct)
   {
-    await using var cmd = _dataSource.CreateCommand(
-      "DELETE FROM onvif_event_subscription WHERE camera_id = $1::uuid;");
+    await using var cmd = _dataSource.CreateCommand("""
+      WITH updated AS (
+        DELETE FROM onvif_event_subscription WHERE camera_id = $1::uuid RETURNING camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
+      )
+      SELECT count(*)::int FROM updated;
+      """);
     cmd.Parameters.AddWithValue(cameraId);
-    await cmd.ExecuteNonQueryAsync(ct);
+    await cmd.ExecuteScalarAsync(ct);
   }
 
   public async Task SetOnvifSubscribedAsync(string cameraId, bool subscribed, CancellationToken ct)
   {
-    await using var cmd = _dataSource.CreateCommand(
-      "UPDATE onvif_event_subscription SET subscribed = $2 WHERE camera_id = $1::uuid;");
+    await using var cmd = _dataSource.CreateCommand("""
+      WITH updated AS (
+        UPDATE onvif_event_subscription SET subscribed = $2
+        WHERE camera_id = $1::uuid
+        RETURNING camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
+      )
+      SELECT count(*)::int FROM updated;
+      """);
     cmd.Parameters.AddWithValue(cameraId);
     cmd.Parameters.AddWithValue(subscribed);
-    await cmd.ExecuteNonQueryAsync(ct);
+    await cmd.ExecuteScalarAsync(ct);
   }
 
   public async Task<List<(string CameraId, bool Subscribed, int PollTimeoutSeconds, int MessageLimit)>> ListOnvifSubscriptionsAsync(CancellationToken ct)
@@ -1470,12 +1636,24 @@ public class CameraStorage(
 
   public async Task SetOnvifPollConfigAsync(string cameraId, int pollTimeoutSeconds, int messageLimit, CancellationToken ct)
   {
-    await using var cmd = _dataSource.CreateCommand(
-      "UPDATE onvif_event_subscription SET poll_timeout_seconds = $2, message_limit = $3 WHERE camera_id = $1::uuid;");
+    await using var cmd = _dataSource.CreateCommand("""
+      WITH updated AS (
+        UPDATE onvif_event_subscription
+        SET poll_timeout_seconds = $2, message_limit = $3
+        WHERE camera_id = $1::uuid
+        RETURNING camera_id
+      ),
+      bumped AS (
+        UPDATE device
+        SET config_revision = config_revision + 1
+        WHERE id IN (SELECT DISTINCT camera_id FROM updated) AND kind = 'camera'
+      )
+      SELECT count(*)::int FROM updated;
+      """);
     cmd.Parameters.AddWithValue(cameraId);
     cmd.Parameters.AddWithValue(pollTimeoutSeconds);
     cmd.Parameters.AddWithValue(messageLimit);
-    await cmd.ExecuteNonQueryAsync(ct);
+    await cmd.ExecuteScalarAsync(ct);
   }
 
   /// <summary>A camera that never had a state row has never been armed by the map — off.</summary>
@@ -1693,6 +1871,7 @@ public class CameraStorage(
   public async Task<PtzCalibration> UpsertPtzCalibrationAsync(PtzCalibration calibration, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
     var entity = await db.PtzCalibrations.FindAsync([calibration.CameraId], ct)
                  ?? db.PtzCalibrations.Add(new DbPtzCalibration { CameraId = calibration.CameraId }).Entity;
 
@@ -1710,16 +1889,21 @@ public class CameraStorage(
     };
 
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(db, [calibration.CameraId], ct);
+    await tx.CommitAsync(ct);
     return ToPtzCalibrationProto(entity);
   }
 
   public async Task<bool> RemovePtzCalibrationAsync(string cameraId, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
     var row = await db.PtzCalibrations.FindAsync([cameraId], ct);
     if (row is null) return false;
     db.PtzCalibrations.Remove(row);
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(db, [cameraId], ct);
+    await tx.CommitAsync(ct);
     return true;
   }
 
@@ -1762,6 +1946,7 @@ public class CameraStorage(
     PtzTrackingPolicy policy, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
     var entity = await db.PtzTrackingPolicies.FindAsync([policy.CameraId], ct)
                  ?? db.PtzTrackingPolicies.Add(new DbPtzTrackingPolicy { CameraId = policy.CameraId }).Entity;
 
@@ -1776,6 +1961,8 @@ public class CameraStorage(
       entity.MasterCameraId = policy.MasterCameraId.Length > 0 ? policy.MasterCameraId : null;
 
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(db, [policy.CameraId], ct);
+    await tx.CommitAsync(ct);
     return ToPtzTrackingPolicyProto(entity);
   }
 
@@ -1837,6 +2024,7 @@ public class CameraStorage(
     PtzSlaveBinding binding, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
     var entity = await db.PtzSlaveBindings
       .Include(b => b.Points)
       .FirstOrDefaultAsync(b => b.SlaveCameraId == binding.SlaveCameraId, ct);
@@ -1869,6 +2057,8 @@ public class CameraStorage(
     policy.MasterCameraId = binding.MasterCameraId;
 
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(db, [binding.SlaveCameraId], ct);
+    await tx.CommitAsync(ct);
     return ToPtzSlaveBindingProto(entity);
   }
 
@@ -1881,6 +2071,7 @@ public class CameraStorage(
   public async Task<bool> RemovePtzSlaveBindingAsync(string slaveCameraId, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
     var row = await db.PtzSlaveBindings.FindAsync([slaveCameraId], ct);
     if (row is null) return false;
     db.PtzSlaveBindings.Remove(row);
@@ -1890,6 +2081,8 @@ public class CameraStorage(
       policy.MasterCameraId = null;
 
     await db.SaveChangesAsync(ct);
+    await BumpConfigRevisionsAsync(db, [slaveCameraId], ct);
+    await tx.CommitAsync(ct);
     return true;
   }
 

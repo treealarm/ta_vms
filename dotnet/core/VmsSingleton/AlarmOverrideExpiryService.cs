@@ -33,7 +33,7 @@ public sealed class AlarmOverrideExpiryService(
   // table cannot recover a failed publish. VmsCfg also keeps a durable pending marker for every
   // cleared override and returns it on the next sweep, so a restart of this service replays the
   // announcement instead of losing it.
-  private readonly HashSet<string> _pendingNotify = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, ulong> _pendingNotify = new(StringComparer.Ordinal);
   private DateTime _lastNotifyUtc = DateTime.MinValue;
 
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -59,25 +59,45 @@ public sealed class AlarmOverrideExpiryService(
   internal async Task TickAsync(CancellationToken ct)
   {
     var expired = await cfgClient.ExpireAlarmOverridesAsync(new Empty(), cancellationToken: ct);
-    foreach (var row in expired.Expired)
-      _pendingNotify.Add(row.CameraId);
-    foreach (var cameraId in expired.PendingCameraIds)
-      _pendingNotify.Add(cameraId);
+    foreach (var pending in expired.Pending)
+      _pendingNotify[pending.CameraId] = pending.Generation;
 
     if (_pendingNotify.Count == 0 || DateTime.UtcNow - _lastNotifyUtc < MinNotifyInterval)
       return;
 
-    var status = await cfgClient.NotifyCameraRuntimeChangedAsync(
-      new NotifyCameraRuntimeChangedRequest { CameraIds = { _pendingNotify } }, cancellationToken: ct);
-
-    if (status.Success)
-    {
-      _lastNotifyUtc = DateTime.UtcNow;
-      _pendingNotify.Clear();
-    }
-    else
+    var batch = _pendingNotify.ToList();
+    var notify = new NotifyCameraRuntimeChangedRequest();
+    notify.CameraIds.AddRange(batch.Select(entry => entry.Key));
+    var status = await cfgClient.NotifyCameraRuntimeChangedAsync(notify, cancellationToken: ct);
+    if (!status.Success)
     {
       logger.LogWarning("Alarm override expiry notification failed, retrying shortly");
+      return;
+    }
+
+    var acknowledge = new AcknowledgeAlarmOverrideExpiryRequest();
+    foreach (var (cameraId, generation) in batch)
+    {
+      acknowledge.Pending.Add(new PendingAlarmOverride
+      {
+        CameraId = cameraId,
+        Generation = generation,
+      });
+    }
+    var acknowledged = await cfgClient.AcknowledgeAlarmOverrideExpiryAsync(
+      acknowledge, cancellationToken: ct);
+    if (!acknowledged.Success)
+    {
+      logger.LogWarning("Alarm override expiry acknowledgement failed, retrying shortly");
+      return;
+    }
+
+    _lastNotifyUtc = DateTime.UtcNow;
+    foreach (var (cameraId, generation) in batch)
+    {
+      // A newer expiry for the same camera advanced its generation; leave it for the next round.
+      if (_pendingNotify.TryGetValue(cameraId, out var current) && current == generation)
+        _pendingNotify.Remove(cameraId);
     }
   }
 }

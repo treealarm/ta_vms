@@ -299,15 +299,6 @@ public sealed class CameraConfigService(
   {
     try
     {
-      await storage.BumpConfigRevisionAsync([cameraId], ct);
-    }
-    catch (Exception ex)
-    {
-      logger.LogWarning(ex, "Bumping camera config_revision failed for '{CameraId}'", cameraId);
-    }
-
-    try
-    {
       await deviceNotifier.NotifyCameraConfigAsync([cameraId], null, ct);
     }
     catch (Exception ex)

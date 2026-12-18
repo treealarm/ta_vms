@@ -22,6 +22,7 @@ public class AlarmOverrideExpiryServiceTests
 
     await service.TickAsync(default);
     Assert.Equal([Camera], Assert.Single(cfg.Notifications));
+    Assert.Equal(Generation, Assert.Single(cfg.Acknowledgements));
 
     // A new process has no in-memory queue; VmsCfg's durable pending list is what replays it.
     var restarted = new AlarmOverrideExpiryService(
@@ -29,12 +30,22 @@ public class AlarmOverrideExpiryServiceTests
     await restarted.TickAsync(default);
     Assert.Equal(2, cfg.Notifications.Count);
     Assert.Equal([Camera], cfg.Notifications[^1]);
+    Assert.Equal(Generation, cfg.Acknowledgements[^1]);
   }
+
+  private const ulong Generation = 7;
 
   private static ExpireAlarmOverridesResponse Response(string[] pending)
   {
     var response = new ExpireAlarmOverridesResponse();
-    response.PendingCameraIds.AddRange(pending);
+    foreach (var cameraId in pending)
+    {
+      response.Pending.Add(new PendingAlarmOverride
+      {
+        CameraId = cameraId,
+        Generation = Generation,
+      });
+    }
     return response;
   }
 
@@ -42,6 +53,7 @@ public class AlarmOverrideExpiryServiceTests
   {
     public Queue<ExpireAlarmOverridesResponse> Sweeps { get; } = new();
     public List<IReadOnlyList<string>> Notifications { get; } = [];
+    public List<ulong> Acknowledgements { get; } = [];
 
     public override AsyncUnaryCall<ExpireAlarmOverridesResponse> ExpireAlarmOverridesAsync(
       Empty request, CallOptions options) =>
@@ -51,6 +63,13 @@ public class AlarmOverrideExpiryServiceTests
       NotifyCameraRuntimeChangedRequest request, CallOptions options)
     {
       Notifications.Add([.. request.CameraIds]);
+      return Unary(new OperationStatus { Success = true });
+    }
+
+    public override AsyncUnaryCall<OperationStatus> AcknowledgeAlarmOverrideExpiryAsync(
+      AcknowledgeAlarmOverrideExpiryRequest request, CallOptions options)
+    {
+      Acknowledgements.Add(Assert.Single(request.Pending).Generation);
       return Unary(new OperationStatus { Success = true });
     }
 
