@@ -235,6 +235,14 @@ A.3. Динамические семейства, которые нельзя у
 Проверка M3: `npm test` (vitest) в `dotnet/web/web_srv.client`; поиск оставшихся `router`,
 `Storages`, `Stands in`, `match(es)` в `en`-словаре.
 
+**Выполнен 2026-12-18**, ветка `ui-terminology-m3`: все строки таблицы обновлены в пяти
+локалях; `nodes.results` заменён плюральными формами (`en`/`de`/`es` — `_one`/`_other`,
+`ru` — `_one`/`_few`/`_many`/`_other`, `zh` — `_other`). Заодно удалены оставшиеся в `ru`
+формы мёртвого `forensic.resultCount_few/_many`. Проверка: `en`-словарь больше не содержит
+`router`, `Storages`, `Stands in`, `match(es)`; `vitest` — 48 файлов / 403 теста проходят.
+Остальные `On guard`/`Not on guard` (`control.guardOnInherited`, `onvifSettings.deviceIoGuard*`,
+`maps.alarmsUnguarded`) — предмет M4.
+
 ### M4 — Термины по решению M1 (глобальная замена)
 
 Для каждого принятого решения — отдельный коммит, чтобы откат не задевал соседние:
