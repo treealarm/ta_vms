@@ -314,7 +314,7 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
 
 - [x] Сборка: `dotnet build dotnet/ta_vms.sln` (успешно), `cmake --build video_srv/build --target vms`
       (успешно).
-- [x] Тесты: `VmsCfg.Tests` 213/213, `VmsFs.Tests` 18/18, `VmsPtzTrackingSingleton.Tests` 127/127,
+- [x] Тесты: `VmsCfg.Tests` 214/214, `VmsFs.Tests` 18/18, `VmsPtzTrackingSingleton.Tests` 127/127,
       `VmsUtils.Tests` 4/4, `VmsAnalyticsSingleton.Tests` 29/29, `VmsOnvif.Tests` 81/81,
       `VmsMap.Tests` 793/793, `VmsSingleton.Tests` 40/40, `web_srv.Tests` 113/113 (все проходят;
       Postgres-тесты VmsCfg запускались с `VMS_CFG_TEST_DSN`).
@@ -378,14 +378,27 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
       Удаляющая строка блокируется `SELECT ... FOR UPDATE` в той же транзакции до сбора зависимых
       камер; конкурентное назначение либо успевает до сбора, либо падает по FK после удаления, и
       не может остаться без bump ревизии и события.
-- [x] **Истечение alarm override переживает рестарт VmsSingleton с токеном поколения.** Новая
-      таблица `alarm_override_expiry_pending` (миграции `0008`, `0009`): `ClearAlarmOverrideAsync`
-      в одном statement очищает override, пишет pending-камеру и увеличивает её generation;
-      `ExpireAlarmOverrides` возвращает `pending` с поколениями; ack вынесен в отдельный RPC
-      `AcknowledgeAlarmOverrideExpiry` и удаляет только совпавшую пару `(camera_id, generation)`.
-      Обычный `NotifyCameraRuntimeChanged` больше не ack-ает outbox. Тесты: Postgres-сценарий
-      «очистка → рестарт → отказ публикации → повторное истечение → устаревший ack → новый ack»
-      и тест `AlarmOverrideExpiryServiceTests` на повтор pending после рестарта и отправку токена.
+- [x] **Истечение alarm override переживает рестарт VmsSingleton с монотонным поколением.**
+      Новая таблица `alarm_override_expiry_pending` (миграции `0008`, `0009`, `0010`):
+      `ClearAlarmOverrideAsync` в одном statement очищает override и пишет/обновляет
+      pending-камеру; generation выделяется последовательностью
+      `alarm_override_expiry_generation_seq`, поэтому не повторяется даже после удаления
+      pending-строки по ack (нет ABA); `ExpireAlarmOverrides` возвращает `pending` с
+      поколениями; ack вынесен в отдельный RPC `AcknowledgeAlarmOverrideExpiry` и удаляет только
+      совпавшую пару `(camera_id, generation)`. Обычный `NotifyCameraRuntimeChanged` больше не
+      ack-ает outbox. Тесты: Postgres-сценарий «очистка → рестарт → отказ публикации → повторное
+      истечение → устаревший ack → ack → новое истечение → запоздавший ack → новый ack» и тест
+      `AlarmOverrideExpiryServiceTests` на повтор pending после рестарта и отправку токена.
+- [x] **Первое назначение MediaMTX сериализовано.** `GetOrAssignMediaMtxServerAsync` читает и
+      блокирует строку `camera_setup` через `FOR UPDATE` в транзакции, затем перечитывает
+      назначенный сервер отдельным statement (обход EPQ-особенности LEFT JOIN после ожидания
+      блокировки). Конкурентные первые вызовы для одной камеры выбирают один сервер, один
+      получает `Assigned=true` и публикует событие, остальные видят уже назначенный сервер.
+      Покрыто Postgres-тестом на 8 одновременных вызовов.
+- [x] **Согласованное развёртывание VmsCfg и VmsSingleton.** Поле 2 ответа
+      `ExpireAlarmOverridesResponse` сменило форму на `PendingAlarmOverride` и добавлен RPC
+      `AcknowledgeAlarmOverrideExpiry`; смешанные старые/новые версии этих двух сервисов не
+      поддерживаются и разворачиваются вместе.
 - [x] **`video_srv`: отключённая камера не сохраняется при ошибке `GetDevice`.** `list_cameras`
       пропускает сводки `summary.enabled() == false` до `GetDevice`, поэтому отключённая камера
       удаляется по одной сводке, а RPC-ошибка по ней не попадает в `rpc_failed_ids`.
@@ -408,7 +421,8 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
   true`) через `config_revision`, который двигают все декларативные камерные записи в одной
   транзакции с записью; runtime-события восстанавливаются повтором владельца перехода
   (`RecordingScheduleService`, `AlarmOverrideExpiryService`) и durable pending-маркером с
-  generation-токеном и отдельным ack истечения alarm override.
+  монотонным sequence-поколением и отдельным ack истечения alarm override. VmsCfg и
+  VmsSingleton с новой формой proto разворачиваются согласованно.
 - **VmsUtils**: чтение версии раз в 5 секунд на реплику — один дешёвый get в state store; TTL
   60 с ограничивает устаревание при недоступном state store.
 - **Смена классификации PTZ** противоречит записи в архивном D1/D2; это сознательное решение,
