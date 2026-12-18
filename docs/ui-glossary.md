@@ -64,8 +64,9 @@ API paths, tables and logs keep their own names — this glossary does not renam
   (`nav.monitors` and `monitors.title`) stay separate keys with the same text.
 - **Plural forms follow the locale.** English, German, Spanish, Russian and Chinese get the
   forms their CLDR plural rules require (`Intl.PluralRules`); `No match(es)` is replaced with
-  real `_one`/`_other` keys. `i18n/localeParity.test.ts` checks every locale against the
-  English key set expanded by its plural categories (plus i18next's special `_zero` form when
+  real `_one`/`_other` keys. A count is never written with a `(s)`/`(n)` suffix: the count string
+  has plural keys for every locale instead. `i18n/localeParity.test.ts` checks every locale against
+  the English key set expanded by its plural categories (plus i18next's special `_zero` form when
   English defines one), and rejects duplicate JSON keys or empty values.
 - **No stream configured and No video signal are different states.** `No stream configured`
   means the camera has no stream to play; `No video signal` means a stream is configured but no
