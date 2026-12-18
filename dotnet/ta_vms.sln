@@ -75,6 +75,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "integrations", "integration
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "web", "web", "{A1000000-0000-4000-8000-000000000004}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VmsUtils.Tests", "video\VmsUtils.Tests\VmsUtils.Tests.csproj", "{14F004F6-6682-4896-8F64-45869FFA6EE4}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -467,12 +469,21 @@ Global
 		{9C866A9B-B778-42C8-A99B-B21FFC226097}.Release|x64.Build.0 = Release|Any CPU
 		{9C866A9B-B778-42C8-A99B-B21FFC226097}.Release|x86.ActiveCfg = Release|Any CPU
 		{9C866A9B-B778-42C8-A99B-B21FFC226097}.Release|x86.Build.0 = Release|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Debug|x64.Build.0 = Debug|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Debug|x86.Build.0 = Debug|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Release|x64.ActiveCfg = Release|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Release|x64.Build.0 = Release|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Release|x86.ActiveCfg = Release|Any CPU
+		{14F004F6-6682-4896-8F64-45869FFA6EE4}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
-	EndGlobalSection
-	GlobalSection(ExtensibilityGlobals) = postSolution
-		SolutionGuid = {2E3A562D-D54D-4765-B376-7EEE30852426}
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{E8BA75E2-6F13-4E3E-8C85-6242F66A7AB2} = {A1000000-0000-4000-8000-000000000004}
@@ -507,5 +518,9 @@ Global
 		{C3B2D834-AD59-4C9E-B1FC-6A8B1E567E9C} = {A1000000-0000-4000-8000-000000000003}
 		{89D09211-D455-4E6F-90A2-A1372E1DAD2B} = {A1000000-0000-4000-8000-000000000003}
 		{9C866A9B-B778-42C8-A99B-B21FFC226097} = {A1000000-0000-4000-8000-000000000003}
+		{14F004F6-6682-4896-8F64-45869FFA6EE4} = {A1000000-0000-4000-8000-000000000002}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {2E3A562D-D54D-4765-B376-7EEE30852426}
 	EndGlobalSection
 EndGlobal

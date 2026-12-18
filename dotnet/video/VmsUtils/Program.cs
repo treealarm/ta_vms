@@ -18,11 +18,17 @@ var cfgAppId = Environment.GetEnvironmentVariable("DAPR_CFG_APP_ID")
 builder.Services.AddGrpc();
 builder.Services.AddHttpClient(UtilsServiceImpl.MediaMtxHttpClientName);
 builder.Services.AddDaprPubSubClient();
+builder.Services.AddDaprClient();
 // One client for the lifetime of the process: the previous per-request construction churned a Dapr
 // invocation channel on every reader-count poll.
 builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
-builder.Services.AddSingleton<MediaMtxServerCache>();
+builder.Services.AddSingleton(sp => new MediaMtxServerCache(
+  sp.GetRequiredService<CfgService.CfgServiceClient>(),
+  sp.GetRequiredService<DaprClient>(),
+  Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")
+    ?? throw new InvalidOperationException("Required environment variable 'DAPR_STATE_STORE_NAME' is not set"),
+  sp.GetRequiredService<ILogger<MediaMtxServerCache>>()));
 builder.Services.AddSingleton<MediaMtxPathSnapshotCache>();
 builder.Services.AddHostedService<MediaMtxConfigSubscriber>();
 builder.Services.AddSingleton<UtilsServiceImpl>();
