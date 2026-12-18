@@ -36,12 +36,21 @@ struct camera_summary
   std::uint64_t config_revision = 0;
 };
 
+// The result of a full camera listing. GetDevice failures on individual cameras leave their ids
+// here instead of silently dropping them: a full reconciliation must keep those cameras running
+// rather than treating an RPC error as a removal.
+struct camera_list
+{
+  std::vector<camera_entry> entries;
+  std::vector<std::string> rpc_failed_ids;
+};
+
 class cfg_client
 {
 public:
   cfg_client();
   const std::string& server_id() const { return m_server_id; }
-  bool list_cameras(std::vector<camera_entry>& cfg);
+  bool list_cameras(camera_list& result);
   /// Reads the camera summaries on this server (no configuration payloads), for the resync that
   /// compares config_revision before calling GetDevice.
   bool list_camera_summaries(std::vector<camera_summary>& result);

@@ -136,10 +136,11 @@ grpc::Status config_subscriber::OnTopicEvent(
   return grpc::Status::OK;
 }
 
-config_subscriber::mtx_publish_map config_subscriber::build_media_mtx_publish_map()
+std::optional<config_subscriber::mtx_publish_map> config_subscriber::build_media_mtx_publish_map()
 {
   std::vector<vms::cfg::MediaMtxServer> mtx_servers;
-  m_cfg.list_media_mtx_servers(mtx_servers);
+  if (!m_cfg.list_media_mtx_servers(mtx_servers))
+    return std::nullopt;
 
   mtx_publish_map result;
   for (const auto& s : mtx_servers)
@@ -205,18 +206,25 @@ void config_subscriber::reload_cameras(std::string_view reason)
 {
   std::lock_guard lock(m_reconcile_mutex);
 
-  std::vector<camera_entry> cfg_list;
-  if (!m_cfg.list_cameras(cfg_list))
+  camera_list loaded;
+  if (!m_cfg.list_cameras(loaded))
   {
     logger::instance().warning(std::format(
       "config_subscriber: failed to list cameras from VmsCfg ({})", reason));
     return;
   }
-
+  const auto& cfg_list = loaded.entries;
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
+  if (!mtx_publish_by_id)
+  {
+    logger::instance().warning(std::format(
+      "config_subscriber: failed to list MediaMTX servers ({}) — keeping current camera config",
+      reason));
+  }
 
-  // Build set of camera IDs that should be running on this server
-  std::unordered_set<std::string> expected_ids;
+  // Build set of camera IDs that should be running on this server. Cameras whose GetDevice RPC
+  // failed stay expected, so a transient VmsCfg error cannot remove them from this node.
+  std::unordered_set<std::string> expected_ids(loaded.rpc_failed_ids.begin(), loaded.rpc_failed_ids.end());
   std::unordered_map<std::string, std::uint64_t> revisions;
   std::string error;
   int configured = 0;
@@ -230,7 +238,13 @@ void config_subscriber::reload_cameras(std::string_view reason)
 
     expected_ids.insert(c.camera_id());
 
-    if (configure_entry(entry, mtx_publish_by_id, error))
+    if (!mtx_publish_by_id)
+    {
+      ++failed;
+      continue;
+    }
+
+    if (configure_entry(entry, *mtx_publish_by_id, error))
     {
       ++configured;
       revisions[c.camera_id()] = entry.config_revision;
@@ -263,6 +277,12 @@ void config_subscriber::update_cameras(
   std::lock_guard lock(m_reconcile_mutex);
 
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
+  if (!mtx_publish_by_id)
+  {
+    logger::instance().warning(std::format(
+      "config_subscriber: failed to list MediaMTX servers ({}) — keeping current camera config",
+      reason));
+  }
   int configured = 0;
   int removed = 0;
   int failed = 0;
@@ -273,8 +293,10 @@ void config_subscriber::update_cameras(
     std::string error;
     if (!m_cfg.get_camera(camera_id, entry, error))
     {
-      // Leave the current configuration in place: an RPC failure is not a removal.
+      // Leave the current configuration in place: an RPC failure is not a removal. Forget the
+      // revision so the periodic resync retries even when the event did not move it.
       ++failed;
+      m_revisions.erase(camera_id);
       logger::instance().warning(std::format(
         "config_subscriber: {}: {}", reason, error));
       continue;
@@ -289,7 +311,14 @@ void config_subscriber::update_cameras(
       continue;
     }
 
-    if (configure_entry(entry, mtx_publish_by_id, error))
+    if (!mtx_publish_by_id)
+    {
+      ++failed;
+      m_revisions.erase(camera_id);
+      continue;
+    }
+
+    if (configure_entry(entry, *mtx_publish_by_id, error))
     {
       ++configured;
       m_revisions[camera_id] = entry.config_revision;
@@ -321,6 +350,12 @@ void config_subscriber::resync_cameras(std::string_view reason)
   }
 
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
+  if (!mtx_publish_by_id)
+  {
+    logger::instance().warning(std::format(
+      "config_subscriber: failed to list MediaMTX servers ({}) — keeping current camera config",
+      reason));
+  }
   const auto running = m_cameras.list_cameras();
   std::unordered_set<std::string> running_ids;
   for (const auto& camera_info : running)
@@ -370,7 +405,13 @@ void config_subscriber::resync_cameras(std::string_view reason)
       continue;
     }
 
-    if (configure_entry(entry, mtx_publish_by_id, error))
+    if (!mtx_publish_by_id)
+    {
+      ++failed;
+      continue;
+    }
+
+    if (configure_entry(entry, *mtx_publish_by_id, error))
     {
       ++configured;
       m_revisions[summary.id] = entry.config_revision;

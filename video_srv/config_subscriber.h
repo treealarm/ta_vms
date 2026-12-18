@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -62,7 +63,9 @@ public:
 private:
   using mtx_publish_map = std::unordered_map<std::string, webrtc_publish_config>;
 
-  mtx_publish_map build_media_mtx_publish_map();
+  // False when ListMediaMtxServers failed: callers must not apply a camera configuration with an
+  // empty publish map, because that would drop the router's push target and transcode setting.
+  std::optional<mtx_publish_map> build_media_mtx_publish_map();
   bool configure_entry(const camera_entry& entry, const mtx_publish_map& mtx_publish_by_id,
     std::string& error);
   void remove_camera_locked(const std::string& camera_id, std::string_view why, int& removed);

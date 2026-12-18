@@ -30,7 +30,7 @@ cfg_client::cfg_client()
 {
 }
 
-bool cfg_client::list_cameras(std::vector<camera_entry>& result)
+bool cfg_client::list_cameras(camera_list& result)
 {
   if (m_server_id.empty())
   {
@@ -81,15 +81,21 @@ bool cfg_client::list_cameras(std::vector<camera_entry>& result)
       device_context.AddMetadata("dapr-app-id", m_app_id);
 
       grpc::Status device_status = m_stub->GetDevice(&device_context, device_request, &device_response);
-      if (!device_status.ok() || !device_response.found() || !device_response.device().has_camera())
+      if (!device_status.ok())
       {
         logger::instance().warning(std::format(
-          "GetDevice RPC for camera '{}' failed or returned no camera setup: {}",
-          summary.id(), device_status.error_message()));
+          "GetDevice RPC for camera '{}' failed: {}", summary.id(), device_status.error_message()));
+        result.rpc_failed_ids.push_back(summary.id());
+        continue;
+      }
+      if (!device_response.found() || !device_response.device().has_camera())
+      {
+        logger::instance().warning(std::format(
+          "GetDevice RPC for camera '{}' returned no camera setup", summary.id()));
         continue;
       }
 
-      result.push_back(camera_entry{
+      result.entries.push_back(camera_entry{
         .setup = device_response.device().camera(),
         .enabled = summary.enabled(),
         .container_id = summary.container_id(),
