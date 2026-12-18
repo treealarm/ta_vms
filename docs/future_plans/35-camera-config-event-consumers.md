@@ -1,0 +1,270 @@
+# 35 — Порядок в событиях конфигурации камер и runtime
+
+**Найдено 2026-12-10** при планировании D1/D2 интеграции устройств. План восстановлен и
+переписан 2026-12-18 после разбора состояния подписок: прежняя формулировка («переключить
+четырёх оставшихся подписчиков на `device-config-changed`») была неверна — она не покрывала
+источники записей и сломала бы PTZ, video_srv и VmsUtils.
+
+`VmsAnalyticsSingleton` уже переведён на `device-config-changed` отдельным коммитом
+(`1278442a`); в этом плане он только проверяется.
+
+## Что не так сейчас
+
+1. **Две темы для камер с неясной границей.**
+   - `device-config-changed` (`{kind, integration, device_ids, container_ids}`) публикуется только
+     на `CreateDevice`/`UpdateDevice`/`SetDeviceEnabled`/`DeleteDevice`, демо-установщик и
+     `EnrollNode`/`RemoveNode` — через `DeviceLifecycle`/`CameraConfigService`. Это неполный
+     сигнал: потоки и профили, ONVIF-настройки, PTZ-калибровка/привязки/политика, назначение
+     расписаний и первое назначение MediaMTX идут отдельными RPC и не публикуют его.
+   - `server-config-changed` (`{server_id, camera_ids}`) — общая свалка: туда до сих пор идут и
+     эти конфигурационные записи (`ConfigNotifier.InvalidateFsCache`), и строки MediaMTX
+     (`NotifyAllMediaServersAsync`), и runtime (`NotifyCamerasChangedAsync`: границы расписаний,
+     активация/истечение alarm override). Отличить конфигурацию от runtime по событию нельзя.
+   - D1/D2 записал в решение 6: `InvalidateFsCache`/`NotifyCameraChanged` остаются
+     `server-config-changed`, а PTZ-политика — runtime. На практике она хранится в VmsCfg и
+     кэшируется подписчиком так же, как конфигурация.
+2. **Подписчики разъехались.**
+   - `device-config-changed`: VmsFs (конфигурация), VmsOnvif, VmsMap, web_srv (через
+     `device-config-version`), VmsAnalyticsSingleton.
+   - `server-config-changed`: VmsFs (runtime), video_srv, VmsPtzTrackingSingleton, VmsUtils.
+3. **video_srv не использует адресацию.** `config_subscriber.cpp` читает только `server_id` и на
+   любое событие перезагружает все камеры узла (`ListDevices` + `GetDevice` на каждую). При
+   адресном событии по одной камере это лишние запросы и перезапуск чужих камер.
+4. **VmsUtils реплицируется, а инвалидация у него по pub/sub.** Все реплики делят один Dapr
+   app id — событие получает одна реплика; у `MediaMtxServerCache` нет ни TTL, ни чтения версии,
+   поэтому у остальных реплик кэш «камера → MediaMTX» может оставаться устаревшим бесконечно.
+   `VmsUtils` упомянут в CLAUDE.md среди реплицируемых сервисов.
+5. **Документация описывает старую схему.** CLAUDE.md («Config-change events…»),
+   `docs/maps/states-and-alarms.md`, `docs/maps/tracks.md`, `docs/maps-and-plans.md`,
+   `docs/test-camera-from-file.md`, `docs/archive-gap-recovery-testing.md` и
+   `scripts/set-file-camera-clip.sh` ссылаются на `server-config-changed`; в
+   `docs/maps/states-and-alarms.md` даже написано, что VmsOnvif на него подписан (уже нет).
+
+## Целевая модель
+
+Два события с одной границей — **декларация против эффективного runtime**:
+
+- **`device-config-changed`** — единственное событие декларативной конфигурации и маршрутизации
+  для всех видов устройств, включая камеры. Схема прежняя:
+  `{kind, integration, device_ids, container_ids}`, snake_case, `device_ids=[]` — весь
+  вид/интеграция, пустой `kind` и `integration` — всё, `container_ids` — адресация
+  (`server_id` камеры, при переносе/удалении — старый и новый). На каждую публикацию
+  `DeviceConfigNotifier` поднимает `device-config-version` в state store.
+  Публикуется на **любую** запись, меняющую то, что подписчик перечитывает из VmsCfg: потоки и
+  профили, ONVIF-настройки, PTZ-калибровка/привязки/политика, назначение расписаний, первое
+  назначение MediaMTX, строки MediaMTX, зачисление/удаление узла.
+- **`camera-runtime-changed`** (новая тема, `server-config-changed` удаляется) — изменение
+  эффективного состояния, которое не меняет декларацию: границы окна расписания
+  (`schedule_active`), активация и истечение alarm override. Схема та же:
+  `{server_id, camera_ids}`; `camera_ids=[]` — все камеры узла, `server_id=""` — все узлы.
+  Публикуется только из runtime-путей; `device-config-version` не трогает.
+
+Решения:
+
+1. **PTZ-политика, калибровка и привязки — конфигурация.** Они хранятся в VmsCfg и кэшируются
+   VmsPtzTrackingSingleton; их запись публикует `device-config-changed`. Это уточняет решение 6
+   D1/D2 (архивный план остаётся историей, правила в CLAUDE.md обновляются).
+2. **`config_revision` не меняется.** Правила D1/D2 для `device.ConfigRevision` остаются как
+   есть; публикация `device-config-changed` для камерных таблиц (PTZ, ONVIF, потоки) не обязана
+   двигать ревизию `device`.
+3. **Смена имени runtime-темы.** Раз релиза ещё не было, `server-config-changed` переименовывается
+   в `camera-runtime-changed`, а не остаётся с новым смыслом под старым именем.
+4. **Строки MediaMTX** меняются редко (администратор), но влияют на маршрутизацию камер любого
+   узла: публикуется событие `kind=camera, integration=onvif, device_ids=[], container_ids=[]` —
+   «все камеры могут быть устаревшими», плюс поднимается версия.
+5. **RPC `NotifyCamerasChanged`** переименовывается в `NotifyCameraRuntimeChanged` (proto меняется
+   без `reserved`) — его вызывают только те два runtime-пути VmsSingleton.
+6. **Повторная инвалидация безопасна.** Все обработчики — только сброс кэшей; лишнее событие
+   стоит одного перечитывания по следующему обращению.
+
+## Кто на чём подписан в итоге
+
+| Сервис | `device-config-changed` | `camera-runtime-changed` | Прочее |
+|---|---|---|---|
+| VmsFs | да (конфигурация) | да (runtime) | — |
+| VmsOnvif | да | нет | `camera-state-changed` |
+| VmsMap | да | нет | `device-config-version` + периодический resync |
+| web_srv | нет | нет | `device-config-version` (`OnvifRouter`) |
+| VmsAnalyticsSingleton | да (уже) | нет | `analytics-watch-changed`, `camera-state-changed`, `storage-config-changed` |
+| VmsPtzTrackingSingleton | да (новое) | нет | `map-config-changed` |
+| VmsUtils | да (новое) + версия | нет | — |
+| video_srv | да (новое, с адресацией) | да (новое, с адресацией) | `storage-config-changed` |
+
+## Классификация записей VmsCfg
+
+Все места, которые сегодня зовут `ConfigNotifier.InvalidateFsCache`,
+`NotifyCameraChanged`/`PublishServerConfigChangedAsync` (камерная часть) или
+`NotifyCamerasChangedAsync`:
+
+| Запись / RPC | Событие | Адресация |
+|---|---|---|
+| `CreateDevice`/`UpdateDevice`/`SetDeviceEnabled`/`DeleteDevice` (в т. ч. камера) | `device-config-changed` (уже) | `device_ids=[id]`, `container_ids` = старый+новый узел (`DeviceConfigNotifier.Containers`) |
+| `CameraConfigService.ConfigureCameraAsync` (демо) | `device-config-changed` (уже) | `device_ids=[id]`, `container_ids` |
+| `CameraConfigService.AfterCommitAsync` | убрать публикацию в `server-config-changed`; старая нода уже в `container_ids` из `DeviceLifecycle`/демо | — |
+| `SetStreamOverride`, `ClearStreamOverride`, `SetStreamRecordingProfile`, `SetCameraContinuousRecording` | `device-config-changed` | камера |
+| `UpsertOnvifAlarmFilter`, `RemoveOnvifAlarmFilter`, `SubscribeOnvifEvents`, `UnsubscribeOnvifEvents`, `SetOnvifSubscribed`, `SetOnvifPollConfig` | `device-config-changed` | камера |
+| `UpsertPtzCalibration`, `RemovePtzCalibration` | `device-config-changed` | камера |
+| `UpsertPtzTrackingPolicy`, `UpsertPtzSlaveBinding`, `RemovePtzSlaveBinding` | `device-config-changed` | камера |
+| `GetOrAssignMediaMtxServer` при `assigned=true` | `device-config-changed` | камера |
+| `UpsertMediaMtxServer`, `RemoveMediaMtxServer` | `device-config-changed` | камера, `device_ids=[]`, `container_ids=[]` |
+| `EnrollNode`, `RemoveNode` | `device-config-changed` пустой (уже) | всё; старый `NotifyAllMediaServersAsync` больше не нужен |
+| `SetCameraSchedules` | `device-config-changed` **и** `camera-runtime-changed` | камера (назначение — декларация, активное окно могло смениться сразу) |
+| `UpsertRecordingSchedule`, `RemoveRecordingSchedule` | `camera-runtime-changed` для камер, использующих расписание | камеры, сгруппированные по `server_id` |
+| `ActivateAlarmOverride` (`Started`) | `camera-runtime-changed` | камера |
+| `ExpireAlarmOverrides` → RPC `NotifyCameraRuntimeChanged` из VmsSingleton | `camera-runtime-changed` | камеры, сгруппированные по `server_id` |
+| Граница окна расписания (VmsSingleton → RPC `NotifyCameraRuntimeChanged`) | `camera-runtime-changed` | камеры, сгруппированные по `server_id` |
+| `SetCamArmed` | `camera-state-changed` (без изменений) | — |
+| `SetDeviceSettings`, analytics watch, storage | свои темы (без изменений) | — |
+
+Публикация после commit, best-effort, как и сейчас: ошибка публикации не откатывает запись;
+`device-config-version` и периодические backstop-и подписчиков (VmsFs — 5 мин, VmsOnvif — 1 мин,
+VmsMap — resync, web_srv — версия) восстанавливают пропуск. Для `camera-runtime-changed`
+отказ публикации уже обрабатывается вызывающими: `RecordingScheduleService` и
+`AlarmOverrideExpiryService` держат переход до успешной публикации.
+
+## Этапы
+
+### M1. VmsCfg: полная публикация конфигурации и новая runtime-тема
+
+- [ ] `DeviceConfigNotifier`: добавить хелпер публикации камерной конфигурации —
+      `NotifyCameraConfigAsync(cameraIds, oldServerIdsByCamera?, ct)` — резолвит `server_id`
+      камер через `ScheduleDb.ListCameraServersAsync` (как `InvalidateFsCache`), для переноса/
+      удаления добавляет старый узел, для пакетов группирует по `container_id`.
+      Пустой/неизвестный узел — `container_ids=[]` (unscoped), чтобы событие не потерялось.
+- [ ] Новый `RuntimeConfigNotifier` (`IConfigNotifier` → `IRuntimeConfigNotifier`) с темой
+      `camera-runtime-changed` и payload `{server_id, camera_ids}` (snake_case,
+      `JsonPropertyName`), группировкой по `server_id`. Хранит только runtime-пути.
+- [ ] Перевести все записи из таблицы выше: конфигурационные — на
+      `DeviceConfigNotifier.NotifyCameraConfigAsync`, runtime — на `RuntimeConfigNotifier`.
+      Временно, до M2, старые публикации `server-config-changed` оставить, чтобы подписчики
+      работали между коммитами.
+- [ ] `NotifyCamerasChangedAsync` → `NotifyCameraRuntimeChangedAsync`; переименовать RPC в
+      `proto/vms_cfg.proto`, обновить `RecordingScheduleService` и
+      `AlarmOverrideExpiryService` в VmsSingleton.
+- [ ] Убрать `CameraConfigService.AfterCommitAsync`-публикацию старой темы; проверить, что
+      `DeviceLifecycle.NotifyAsync` покрывает создание/изменение/удаление камеры, включая старый
+      `container_id`.
+- [ ] Строки MediaMTX и `EnrollNode`/`RemoveNode`: публиковать камерное/полное событие
+      `device-config-changed`; удалить `NotifyMediaServer`/`NotifyAllMediaServersAsync` после
+      проверки, что пустого/камерного события достаточно video_srv и VmsUtils.
+- [ ] Тесты `dotnet/core/VmsCfg.Tests`:
+      - каждый конфигурационный RPC публикует `device-config-changed` с `kind=camera`,
+        `integration=onvif`, своим `device_ids` и `container_ids` узла;
+      - перенос и удаление камеры содержат старый и новый `container_id`;
+      - runtime-пути (`ActivateAlarmOverride` Started/Extended, `NotifyCameraRuntimeChanged`)
+        публикуют только `camera-runtime-changed`; Extended — ничего;
+      - `SetCameraSchedules` публикует оба события; правка расписания — только runtime;
+      - строки MediaMTX публикуют `device_ids=[]`, `camera_ids` и поднимают
+        `device-config-version` (расширить `DeviceConfigNotifierTests`);
+      - сбой notifier не откатывает запись.
+
+### M2. Переключить подписчиков (каждый сервис — отдельный коммит)
+
+- [ ] **VmsFs** (`dotnet/video/VmsFs/CameraConfigSubscriber.cs`): runtime-подписку
+      `server-config-changed` заменить на `camera-runtime-changed` (payload тот же); конфигурация
+      уже на `device-config-changed`. Обновить комментарии и тесты `VmsFs.Tests`, если обработчик
+      вынесен в тестируемую форму.
+- [ ] **VmsPtzTrackingSingleton** (`CameraConfigSubscriber.cs`): подписка
+      `server-config-changed` → `device-config-changed`; фильтр `kind` (пустой или `camera`),
+      `device_ids=[]` → инвалидировать все кэши и `reconciler.Trigger()`, иначе — по id.
+      `container_ids` не фильтруется: singleton обслуживает все узлы. `map-config-changed`
+      остаётся. Покрытие записей гарантировано M1 (PTZ-калибровка, привязки, политика).
+      Обновить комментарии в `TtlCache`, `TrackSettingsCache`, `SlaveBindingCache`,
+      `TrackingReconciler`, `TrackingSessionManager`.
+- [ ] **VmsUtils** (`MediaMtxConfigSubscriber.cs`, `MediaMtxServerCache.cs`, `Program.cs`):
+      - подписка на `device-config-changed` вместо `server-config-changed`; фильтр `kind`
+        (пустой/`camera`), `device_ids=[]` → `Clear()`, иначе `Invalidate(id)`;
+      - реплика-безопасная инвалидация по образцу `web_srv` `OnvifRouter`: в
+        `MediaMtxServerCache` добавить `DaprClient` и `StateStoreName`, чтение
+        `device-config-version` не чаще раза в 5 секунд (первое чтение запоминает версию без
+        сброса, смена версии — `Clear()`), плюс TTL записи 60 секунд как backstop при
+        недоступном state store; сбой чтения не обновляет отметку времени;
+      - pub/sub-подписка остаётся быстрым путём для той реплики, которой досталось событие;
+        дублирующий сброс безопасен.
+- [ ] **video_srv** (`video_srv/config_subscriber.{h,cpp}`, `grpc_layer/cfg_client.{h,cpp}`,
+      `video_srv/CMakeLists.txt`, `main.cpp`):
+      - подключить `nlohmann_json` (`find_package(nlohmann_json CONFIG REQUIRED)` + линковка
+        `nlohmann_json::nlohmann_json`; пакет уже есть в общем дереве vcpkg — roitrc его
+        использует; ta-deps не пересобирать);
+      - подписки: `device-config-changed`, `camera-runtime-changed`, `storage-config-changed`;
+        старую `server-config-changed` и ручной `read_json_string_field` удалить;
+      - `device-config-changed`: игнорировать `kind` не пустой и не `camera`; если
+        `container_ids` не пуст и не содержит `APP_ID` — игнорировать; `device_ids=[]` —
+        полная сверка узла (`reload_cameras()`), иначе — обновить только названные камеры;
+      - `camera-runtime-changed`: игнорировать чужой `server_id`; `camera_ids=[]` — полная сверка,
+        иначе — только названные;
+      - адресное обновление: новый `cfg_client::get_camera(id, camera_entry&, error&)` через
+        `GetDevice`; для каждой камеры: найдена, `enabled`, `container_id == server_id` —
+        `configure_camera`; не найдена/выключена/уехала на другой узел — `remove_camera`
+        (для перенесённой старой ноды это удаление). Ошибка RPC `GetDevice` не должна снимать
+        камеру — залогировать и оставить текущую конфигурацию до следующего события/полной сверки;
+      - полная сверка остаётся tolerant к ошибкам `ListDevices`/`GetDevice`, как сейчас;
+      - логи: сколько камер и по какому событию обновлено.
+- [ ] **VmsAnalyticsSingleton** — проверить, что после M1 приходят все конфигурационные события
+      (проверить инвалидацию `CameraServerCache` при переносе камеры и при смене MediaMTX-строки).
+- [ ] **VmsOnvif / VmsMap / web_srv** — кода не менять; проверить, что новые публикации
+      (ONVIF-настройки, PTZ, потоки) дают им свежие данные (version key / инвалидация).
+
+### M3. Удалить `server-config-changed`
+
+- [ ] Удалить из VmsCfg временные публикации старой темы, `ConfigNotifier` и `IConfigNotifier`;
+      DI и тесты перевести на `DeviceConfigNotifier`/`RuntimeConfigNotifier`.
+- [ ] Удалить оставшиеся подписки и константы старой темы в коде.
+- [ ] `grep -rn "server-config-changed" .` (кроме `docs/plans/archive/` и истории) не должен
+      находиться.
+
+### M4. Документация и инструменты
+
+- [ ] `CLAUDE.md`:
+      - раздел «Config-change events are addressed to a node, not to a camera» переписать под
+        `device-config-changed` (все виды, полный набор полей, версия) и
+        `camera-runtime-changed` (только runtime; адресация `server_id`/`camera_ids`);
+      - примеры в «Inter-service communication» (`InvalidateFsCache` → …) и упоминание в
+        «Square merges into ta_vms» (`server-config-changed` → `device-config-changed`).
+- [ ] `docs/maps/states-and-alarms.md` (VmsOnvif реагирует на `device-config-changed`),
+      `docs/maps/tracks.md` (`TrackSettingsCache` — `device-config-changed`),
+      `docs/maps-and-plans.md` (обоснование отдельной `map-config-changed`),
+      `docs/test-camera-from-file.md` и `docs/archive-gap-recovery-testing.md` (примеры curl →
+      `device-config-changed` с `{kind, integration, device_ids, container_ids}`).
+- [ ] `scripts/set-file-camera-clip.sh` — публиковать `device-config-changed`
+      (`kind=camera`, `integration=onvif`, `device_ids=[camera]`, `container_ids=[server]`).
+- [ ] `docs/maps/devices.md` и `docs/architecture/*` — проверить упоминания событий камер.
+
+### M5. Проверки
+
+- [ ] Сборка: `dotnet build dotnet/ta_vms.sln` (или затронутые проекты), `cmake --build` для
+      `vms`.
+- [ ] Тесты: `VmsCfg.Tests`, `VmsFs.Tests`, `VmsPtzTrackingSingleton.Tests`,
+      `VmsAnalyticsSingleton.Tests`, `VmsOnvif.Tests`, `VmsMap.Tests`, `VmsSingleton.Tests`,
+      `web_srv.Tests`.
+- [ ] Живой dev-стек (`scripts/dev-up.sh`), сценарии:
+      - правка одной камеры (поток, ONVIF poll, PTZ-политика/привязка/калибровка) — меняется
+        только эта камера; video_srv не перезапускает чужие потоки; PTZ-сессия подхватывает
+        изменение без рестарта; VmsFs видит новое;
+      - перенос камеры между узлами — старая нода отпускает камеру, новая поднимает; ONVIF
+        пересоздаёт подписку; карта обновляет узел; кэш MediaMTX сбрасывается на обеих нодах;
+      - удаление и выключение камеры — поток и запись останавливаются на всех потребителях;
+      - граница окна расписания и истечение alarm override — video_srv переключает политику
+        записи без перечитывания чужих конфигураций (VmsFs тоже видит `schedule_active`);
+      - правка строки MediaMTX — video_srv поднимает новый publish URL, VmsUtils сбрасывает кэш;
+      - реплики VmsUtils: два экземпляра с одним app id, событие получает одна реплика —
+        вторая замечает смену `device-config-version` ≤ 5 с (или TTL ≤ 60 с) и перечитывает;
+      - `tests/fire-panel/fire_panel_bench.py all` и камерная страница — зелёные.
+
+## Риски
+
+- **Пропущенный путь записи** оставит потребителя со старым кэшем. Снимается инвентаризацией
+  таблицы выше, удалением `InvalidateFsCache` (компилятор укажет все места) и сценариями M5.
+- **video_srv и частичное обновление**: ошибка `GetDevice` во время события не должна удалять
+  камеру; пропущенное событие лечится следующей полной сверкой (её триггеры — пустые события
+  узла/всего и рестарт). Если по итогам M5 окажется, что потеря события возможна чаще, добавить
+  периодическую полную сверку (например, раз в 5 минут) отдельным решением.
+- **VmsUtils**: чтение версии раз в 5 секунд на реплику — один дешёвый get в state store; TTL
+  60 с ограничивает устаревание при недоступном state store.
+- **Смена классификации PTZ** противоречит записи в архивном D1/D2; это сознательное решение,
+  зафиксированное здесь и в CLAUDE.md.
+- **MediaMTX-строка** шлёт событие на весь вид камер — редкая администраторская операция;
+  VmsOnvif/VmsMap сделают лишнюю сверку, но пропусков не будет.
+
+Когда работа начнётся, этот файл переезжает в план работ (ветка от `master`), а из
+`future_plans/` удаляется.
