@@ -653,10 +653,10 @@ public class CameraStorage(
         RETURNING camera_id
       ),
       pending AS (
-        INSERT INTO alarm_override_expiry_pending (camera_id, generation)
-        SELECT DISTINCT camera_id, 1::bigint FROM cleared
+        INSERT INTO alarm_override_expiry_pending (camera_id)
+        SELECT DISTINCT camera_id FROM cleared
         ON CONFLICT (camera_id) DO UPDATE
-          SET generation = alarm_override_expiry_pending.generation + 1
+          SET generation = nextval('alarm_override_expiry_generation_seq')
         RETURNING camera_id, generation
       )
       SELECT count(*)::int FROM cleared;
@@ -1049,19 +1049,23 @@ public class CameraStorage(
   public async Task<(MediaMtxServer? Server, bool Assigned)> GetOrAssignMediaMtxServerAsync(string cameraId, CancellationToken ct)
   {
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
 
     string? cameraServerId = null;
+    Guid? assignedServerId = null;
+    MediaMtxServer? existing = null;
 
-    // One query for both questions: which node the camera is on, and whether it already has a
-    // server. LEFT JOIN so an unassigned camera still reports its node for the pick below.
+    // Lock the camera row before checking its assignment: two concurrent first calls for the same
+    // camera must not both decide it is unassigned and overwrite each other's choice. Read the
+    // server row in a separate statement after the lock: with a LEFT JOIN in this statement, a
+    // waiter that blocked on the lock can see the updated camera_setup key but a null joined row
+    // from its pre-wait snapshot.
     await using (var cmd = new NpgsqlCommand("""
-      SELECT cs.server_id,
-             m.id, m.name, m.host, m.webrtc_host, m.rtsp_port, m.webrtc_port, m.api_port, m.stun_url,
-             m.server_id, m.publish_user, m.publish_pass, m.read_user, m.read_pass, m.transcode_hevc
-      FROM camera_setup cs
-      LEFT JOIN media_mtx_server m ON m.id = cs.media_mtx_server_id
-      WHERE cs.camera_id = $1::uuid;
-      """, connection))
+      SELECT server_id, media_mtx_server_id
+      FROM camera_setup
+      WHERE camera_id = $1::uuid
+      FOR UPDATE;
+      """, connection, tx))
     {
       cmd.Parameters.AddWithValue(cameraId);
       await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -1070,23 +1074,39 @@ public class CameraStorage(
 
       cameraServerId = reader.IsDBNull(0) ? null : reader.GetString(0);
       if (!reader.IsDBNull(1))
+        assignedServerId = reader.GetGuid(1);
+    }
+
+    if (assignedServerId is not null)
+    {
+      await using var serverCmd = new NpgsqlCommand("""
+        SELECT id, name, host, webrtc_host, rtsp_port, webrtc_port, api_port, stun_url, server_id,
+               publish_user, publish_pass, read_user, read_pass, transcode_hevc
+        FROM media_mtx_server
+        WHERE id = $1::uuid;
+        """, connection, tx);
+      serverCmd.Parameters.AddWithValue(assignedServerId.Value);
+      await using var reader = await serverCmd.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+        existing = ReadMediaMtxServer(reader, offset: 0);
+    }
+
+    if (existing is not null)
+    {
+      if (!string.IsNullOrEmpty(existing.ServerId)
+        && !string.Equals(existing.ServerId, cameraServerId, StringComparison.OrdinalIgnoreCase))
       {
-        var assigned = ReadMediaMtxServer(reader, offset: 1);
-        if (!string.IsNullOrEmpty(assigned.ServerId)
-          && !string.Equals(assigned.ServerId, cameraServerId, StringComparison.OrdinalIgnoreCase))
-        {
-          logger.LogWarning(
-            "Camera '{CameraId}' on node '{CameraNode}' publishes to MediaMTX '{Name}' of node "
-            + "'{MtxNode}' — its stream crosses the link between them; reassign it",
-            cameraId, cameraServerId, assigned.Name, assigned.ServerId);
-        }
-        return (assigned, false);
+        logger.LogWarning(
+          "Camera '{CameraId}' on node '{CameraNode}' publishes to MediaMTX '{Name}' of node "
+          + "'{MtxNode}' — its stream crosses the link between them; reassign it",
+          cameraId, cameraServerId, existing.Name, existing.ServerId);
       }
+      await tx.CommitAsync(ct);
+      return (existing, false);
     }
 
     // Pick among the servers that can serve this node: its own first, so that its video stays on
     // the node, else a shared one.
-    await using var tx = await connection.BeginTransactionAsync(ct);
     MediaMtxServer? picked = null;
 
     await using (var pickCmd = new NpgsqlCommand("""
@@ -1111,6 +1131,7 @@ public class CameraStorage(
         "No MediaMTX server available for camera '{CameraId}' on node '{CameraNode}' — configure one "
         + "for that node, or leave a server's node empty to share it",
         cameraId, cameraServerId);
+      await tx.CommitAsync(ct);
       return (null, false);
     }
 

@@ -1131,5 +1131,93 @@ public class CameraConfigEventsPostgresTests
     Assert.True(ack.Success);
     var afterAck = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     Assert.Empty(afterAck.Pending);
+
+    // After the acknowledged row is gone, the next expiry must still get a fresh generation so a
+    // delayed acknowledgement of the previous cycle cannot delete it (ABA).
+    var thirdActivation = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+      },
+      TestServerCallContext.Default);
+    Assert.True(thirdActivation.Activated);
+    var fourthSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    var thirdPending = Assert.Single(fourthSweep.Pending, row => row.CameraId == cameraId);
+    Assert.True(thirdPending.Generation > newerPending.Generation);
+
+    var delayedAck = await fixture.Cfg.AcknowledgeAlarmOverrideExpiry(
+      new AcknowledgeAlarmOverrideExpiryRequest
+      {
+        Pending =
+        {
+          new PendingAlarmOverride
+          {
+            CameraId = cameraId,
+            Generation = newerPending.Generation,
+          },
+        },
+      },
+      TestServerCallContext.Default);
+    Assert.True(delayedAck.Success);
+    var afterDelayedAck = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Equal(
+      thirdPending.Generation,
+      Assert.Single(afterDelayedAck.Pending, row => row.CameraId == cameraId).Generation);
+
+    var finalAck = await fixture.Cfg.AcknowledgeAlarmOverrideExpiry(
+      new AcknowledgeAlarmOverrideExpiryRequest
+      {
+        Pending =
+        {
+          new PendingAlarmOverride
+          {
+            CameraId = cameraId,
+            Generation = thirdPending.Generation,
+          },
+        },
+      },
+      TestServerCallContext.Default);
+    Assert.True(finalAck.Success);
+    var finalSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Empty(finalSweep.Pending);
+  }
+
+  [Fact]
+  public async Task ConcurrentFirstMediaMtxAssignmentsChooseOneServerAndAnnounceOnce()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    var mediaMtxId = Guid.NewGuid().ToString();
+    await using (var command = fixture.Source.CreateCommand("""
+      INSERT INTO media_mtx_server (id, name, host, server_id)
+      VALUES ($1::uuid, $2, 'localhost', $3);
+      """))
+    {
+      command.Parameters.AddWithValue(mediaMtxId);
+      command.Parameters.AddWithValue("mtx-" + mediaMtxId[..8]);
+      command.Parameters.AddWithValue(ServerA);
+      await command.ExecuteNonQueryAsync();
+    }
+    fixture.ClearEvents();
+
+    var callers = Enumerable.Range(0, 8)
+      .Select(_ => fixture.Cfg.GetOrAssignMediaMtxServer(
+        new SourceRequest { SourceId = cameraId }, TestServerCallContext.Default))
+      .ToArray();
+    var responses = await Task.WhenAll(callers);
+
+    Assert.All(responses, response => Assert.True(response.Found));
+    var chosen = Assert.Single(responses.Select(response => response.Server.Id).Distinct());
+    Assert.Single(fixture.DeviceNotifier.Published);
+
+    await using var check = fixture.Source.CreateCommand(
+      "SELECT media_mtx_server_id::text FROM camera_setup WHERE camera_id = $1::uuid;");
+    check.Parameters.AddWithValue(cameraId);
+    Assert.Equal(chosen, await check.ExecuteScalarAsync());
   }
 }
