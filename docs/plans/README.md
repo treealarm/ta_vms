@@ -5,7 +5,9 @@ a task.
 
 Open plans:
 
-- none.
+- [`36-ui-terminology.md`](36-ui-terminology.md) — терминология английского интерфейса и порядок
+  в словарях i18n (`dotnet/web/web_srv.client/src/i18n/locales/`): глоссарий, аудит ключей,
+  исправления и тест паритета локалей.
 
 Closed plans: the camera config and runtime events plan closed on 2026-12-18,
 [`35-camera-config-event-consumers.md`](archive/35-camera-config-event-consumers.md) — unified
