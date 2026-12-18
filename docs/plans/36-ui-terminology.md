@@ -287,17 +287,31 @@ MediaMTX-сервера в карточке камеры и палитре ка�
 
 ### M5 — Дубли и разделение значений
 
-- [ ] `cameraCard.liveStatus.noStream` / `noSignal`: сейчас оба «No video stream» при разных
+- [x] `cameraCard.liveStatus.noStream` / `noSignal`: сейчас оба «No video stream» при разных
       подсказках. Развести: «No stream configured» и «No video signal» (все локали).
-- [ ] `forensic.openPlayback` (мёртвый) и `wall.openOnMonitor` — оставить один ключ
+- [x] `forensic.openPlayback` (мёртвый) и `wall.openOnMonitor` — оставить один ключ
       (`wall.openOnMonitor` используется; либо переименовать в общий `common.openInPlayback` после
       M2). Проверить, одно ли это действие по смыслу двух компонентов.
-- [ ] `onvifSubs.noCamerasWithOnvif`, `onvifSettings.noCamerasWithOnvif`,
+- [x] `onvifSubs.noCamerasWithOnvif`, `onvifSettings.noCamerasWithOnvif`,
       `edge.noOnvifCameras`: две первые строки совпадают буквально, третья отличается артиклем.
       Решить, общий ли это текст; при объединении — один ключ (например
       `common.noCamerasWithOnvif`), если контексты не требуют разных подсказок.
-- [ ] Повторения вида `nav.X` + `X.title` (monitors, storages, analytics) — **не трогать**:
+- [x] Повторения вида `nav.X` + `X.title` (monitors, storages, analytics) — **не трогать**:
       это нормальное совпадение названия в меню и заголовке.
+
+**Выполнен 2026-12-18**, ветка `ui-terminology-m5`. Коммиты: `09a94f1e` (разделение
+`noStream` — «No stream configured» / `noSignal` — «No video signal» во всех пяти локалях),
+`ced96e63` (общий ключ `common.noCamerasWithOnvif`: три прежних ключа
+`onvifSubs.noCamerasWithOnvif`, `onvifSettings.noCamerasWithOnvif`, `edge.noOnvifCameras`
+удалены, обращения в `OnvifSubscriptionsPanel.tsx`, `OnvifCameraSettingsPanel.tsx` и
+`EdgeArchivePanel.tsx` переведены на общий ключ). По `wall.openOnMonitor`: `forensic.openPlayback`
+уже удалён в M2, а оба оставшихся потребителя (`OpenCameraInPlayback.tsx`,
+`EventOpenInPlayback.tsx`) открывают одно и то же меню назначения (новая доска расследования,
+существующая доска или монитор со стеной), поэтому ключ один и остаётся под прежним именем;
+переименование в `common.openInPlayback` не требуется. Пары `nav.X` + `X.title` оставлены как
+есть. Проверка: `vitest` — 48 файлов / 403 теста проходят; ключей: `en` 1892, `ru` 1906
+(+14 плюральных форм), `de`/`es` 1892, `zh` 1885 (−7 `_one`-форм); старых ключей в `src` не
+осталось.
 
 ### M6 — Паритет локалей и тест
 
