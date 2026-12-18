@@ -1,7 +1,7 @@
 # UI glossary
 
 The English terms the interface uses for the product's entities, and what each one means.
-Decided in [plan 36](plans/36-ui-terminology.md), M1 (2026-12-18). The model itself is described
+Decided in [plan 36](plans/archive/36-ui-terminology.md), M1 (2026-12-18). The model itself is described
 in the architecture and map documents linked below; this file is only the vocabulary the screen
 puts on those entities.
 
@@ -61,4 +61,12 @@ API paths, tables and logs keep their own names — this glossary does not renam
 - **Not every equal string is a duplicate.** A section name in the navigation and the page title
   (`nav.monitors` and `monitors.title`) stay separate keys with the same text.
 - **Plural forms follow the locale.** English, German, Spanish, Russian and Chinese get the
-  forms their plural rules require; `No match(es)` is replaced with real `_one`/`_other` keys.
+  forms their CLDR plural rules require (`Intl.PluralRules`); `No match(es)` is replaced with
+  real `_one`/`_other` keys. `i18n/localeParity.test.ts` checks every locale against the
+  English key set expanded by its plural categories, and rejects duplicate JSON keys or empty
+  values.
+- **No stream configured and No video signal are different states.** `No stream configured`
+  means the camera has no stream to play; `No video signal` means a stream is configured but no
+  frames are arriving. Do not use one phrase for both.
+- **One empty state for ONVIF panels.** The ONVIF connection, ONVIF settings and edge archive
+  panels share the message `No cameras with ONVIF connection configured`.

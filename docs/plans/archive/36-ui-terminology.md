@@ -1,6 +1,6 @@
 # 36 — Терминология английского интерфейса и порядок в словарях i18n
 
-**Начат 2026-12-18.** Ветки этапов: `ui-terminology-m1`, `-m2`, …
+**Начат 2026-12-18. Закрыт 2026-12-18.** Ветки этапов: `ui-terminology-m1`, `-m2`, …
 
 Повод — аудит английского и русского словарей `dotnet/web/web_srv.client/src/i18n/locales/`
 (русский перевод не меняется по смыслу, британский предмет — английские термины самого продукта
@@ -122,7 +122,7 @@ ta_vms). Аудит дал два класса находок: (а) англий
 8. **MediaMTX, Part, Space, Device, Alarm/Event, Integration/Instance, Investigation board**
    — приняты как в таблице выше, без изменений.
 
-Результат M1: [`docs/ui-glossary.md`](../ui-glossary.md) (по-английски) с термином,
+Результат M1: [`docs/ui-glossary.md`](../../ui-glossary.md) (по-английски) с термином,
 определением, местом в модели и списком запрещённых в UI синонимов; строка в
 `docs/README.md` добавлена. Ключи не менялись.
 
@@ -340,12 +340,21 @@ MediaMTX-сервера в карточке камеры и палитре ка�
 
 ### M7 — Проверка и закрытие
 
-- [ ] `npm test` и `npm run build` в `dotnet/web/web_srv.client`.
-- [ ] Точечная проверка экранов с затронутыми строками (админка MediaMTX, Storage, Analytics,
+- [x] `npm test` и `npm run build` в `dotnet/web/web_srv.client`.
+- [x] Точечная проверка экранов с затронутыми строками (админка MediaMTX, Storage, Analytics,
       Deployment; операторские Control/Archive/Forensic) — по необходимости, без полного
       Playwright-прогона.
-- [ ] Обновить `docs/ui-glossary.md` по итогам, отметить план закрытым, перенести в
+- [x] Обновить `docs/ui-glossary.md` по итогам, отметить план закрытым, перенести в
       `docs/plans/archive/`, обновить `docs/plans/README.md` и `docs/README.md`.
+
+**Выполнен 2026-12-18**, ветка `ui-terminology-m7`. `npm test` — 49 файлов / 418 тестов
+проходят; `npm run build` (`tsc -b && vite build`) — без ошибок. Точечная проверка на поднятом
+dev-стеке и Vite через Playwright: `/admin/mediamtx`, `/admin/storages`, `/admin/analytics`,
+`/admin/deployment`, `/operator/control`, `/operator/object-findings` во всех пяти локалях —
+заголовки соответствуют словарям, сырых ключей в тексте нет (ошибки консоли — только фоновые
+401/404 API, к i18n не относятся). `docs/ui-glossary.md` дополнен правилами о состояниях
+видеопотока, общем тексте пустого списка ONVIF-камер и проверке локалей тестом. План перенесён
+в `docs/plans/archive/36-ui-terminology.md`.
 
 ## 5. Риски и ограничения
 
