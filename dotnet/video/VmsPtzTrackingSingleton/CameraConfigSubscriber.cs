@@ -25,7 +25,10 @@ public sealed class CameraConfigSubscriber(
   TrackingReconciler reconciler,
   ILogger<CameraConfigSubscriber> logger) : IHostedService, IDisposable
 {
-  private const string ServerConfigChangedTopic = "server-config-changed";
+  // The camera's declarative configuration changed: streams, ONVIF settings, PTZ calibration,
+  // bindings or policy. Runtime changes (schedule windows, alarm overrides) are not configuration
+  // and do not affect tracking.
+  private const string DeviceConfigChangedTopic = "device-config-changed";
   // The map's configuration changed: a space, a plan, a landmark, a placement or a calibration.
   // camera_ids names the cameras whose model did; an empty list means a space or a landmark moved,
   // so any camera's cached model may be wrong.
@@ -37,10 +40,15 @@ public sealed class CameraConfigSubscriber(
 
   private readonly CancellationTokenSource _cts = new();
 
-  // Wire shape of server-config-changed; VmsCfg owns it. camera_ids is addressing, not state: it
+  // Wire shape of device-config-changed; VmsCfg owns it. device_ids is addressing, not state: it
   // narrows what to re-check, and the current configuration is then fetched rather than read out
-  // of the payload, so a late or out-of-order event cannot install a stale answer.
-  private sealed record ServerConfigChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
+  // of the payload, so a late or out-of-order event cannot install a stale answer. container_ids
+  // is not filtered: this singleton serves every node.
+  private sealed record DeviceConfigChanged(
+    string? Kind,
+    string? Integration,
+    IReadOnlyList<string>? DeviceIds,
+    IReadOnlyList<string>? ContainerIds);
 
   // Wire shape of map-config-changed; VmsMap owns it. Same addressing rule.
   private sealed record MapConfigChanged(
@@ -54,22 +62,26 @@ public sealed class CameraConfigSubscriber(
     var options = new DaprSubscriptionOptions(
       new MessageHandlingPolicy(TimeSpan.FromSeconds(10), TopicResponseAction.Retry));
     _ = StreamingSubscriptions.KeepAsync(pubSubClient, PubSubName, options,
-      [new(ServerConfigChangedTopic, HandleAsync), new(MapConfigChangedTopic, HandleMapConfigAsync)],
+      [new(DeviceConfigChangedTopic, HandleDeviceConfigAsync), new(MapConfigChangedTopic, HandleMapConfigAsync)],
       logger, _cts.Token);
     return Task.CompletedTask;
   }
 
   // Not async: every step here is a cache drop or a signal, and the reconcile it asks for
   // deliberately happens on the reconciler's own task rather than on the bus's.
-  private Task<TopicResponseAction> HandleAsync(TopicMessage message, CancellationToken ct)
+  private Task<TopicResponseAction> HandleDeviceConfigAsync(TopicMessage message, CancellationToken ct)
   {
     try
     {
-      var evt = JsonSerializer.Deserialize<ServerConfigChanged>(message.Data.Span, JsonOptions);
+      var evt = JsonSerializer.Deserialize<DeviceConfigChanged>(message.Data.Span, JsonOptions);
       if (evt is null)
         return Task.FromResult(TopicResponseAction.Drop);
 
-      var cameraIds = evt.CameraIds ?? [];
+      if (!string.IsNullOrEmpty(evt.Kind)
+          && !string.Equals(evt.Kind, "camera", StringComparison.Ordinal))
+        return Task.FromResult(TopicResponseAction.Success);
+
+      var cameraIds = evt.DeviceIds ?? [];
       router.Invalidate(cameraIds);
       calibrationCache.Invalidate(cameraIds);
       bindingCache.Invalidate(cameraIds);
@@ -87,7 +99,7 @@ public sealed class CameraConfigSubscriber(
     }
     catch (Exception ex)
     {
-      logger.LogWarning(ex, "Could not handle a server-config-changed event");
+      logger.LogWarning(ex, "Could not handle a device-config-changed event");
       return Task.FromResult(TopicResponseAction.Retry);
     }
   }

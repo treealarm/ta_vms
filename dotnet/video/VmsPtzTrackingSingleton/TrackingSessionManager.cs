@@ -448,7 +448,7 @@ public sealed class TrackingSessionManager(
       foreach (var (cameraId, policy) in wanted)
       {
         // Calibration is not captured for the life of a session: a wizard or auto run publishes
-        // server-config-changed, and the live loop must pick the new matrix up without a restart.
+        // device-config-changed, and the live loop must pick the new matrix up without a restart.
         var calibration = await calibrationCache.GetAsync(cameraId, ct);
         if (_sessions.TryGetValue(cameraId, out var running))
         {

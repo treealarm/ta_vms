@@ -16,7 +16,7 @@ public readonly record struct CachedLookup<T>(T? Value, bool Failed) where T : c
 /// <remarks>
 /// <para>
 /// Every cache in this service behaves alike, and has to: invalidated through
-/// <c>server-config-changed</c> by camera id (empty meaning all), with a TTL as the backstop for a
+/// <c>device-config-changed</c> by camera id (empty meaning all), with a TTL as the backstop for a
 /// lost event, and a failed read is never an answer -- the camera keeps aiming by what it had
 /// through a VmsCfg hiccup instead of going blind.
 /// </para>

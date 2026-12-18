@@ -48,7 +48,7 @@ public sealed record SlaveBindingModel(
 /// <remarks>
 /// Fitting is a linear solve of order N+3 plus one more per point for the leave-one-out check, and
 /// the detections arrive several times a second -- so the fit belongs here, next to the fetch, and
-/// not on the aiming path. Invalidated through the same <c>server-config-changed</c> signal as
+/// not on the aiming path. Invalidated through the same <c>device-config-changed</c> signal as
 /// routes and calibration (CLAUDE.md); see <see cref="TtlCache{T}"/> for the rest.
 /// </remarks>
 public sealed class SlaveBindingCache(

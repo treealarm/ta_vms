@@ -54,8 +54,8 @@ public sealed class CameraPtzRouter(
 
   public void Invalidate(IReadOnlyCollection<string> cameraIds)
   {
-    // An empty list is the event's way of saying "something node-wide moved" — a media server row,
-    // a pairing — so everything is dropped rather than nothing.
+    // An empty list is the event's way of saying "all cameras may have moved" — a media server
+    // row — so everything is dropped rather than nothing.
     if (cameraIds.Count == 0)
     {
       _entries.Clear();

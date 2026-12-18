@@ -13,7 +13,7 @@ namespace VmsPtzTrackingSingleton;
 /// </para>
 /// <para>
 /// It reconciles on three occasions, and needs all three. At startup, because that is where the
-/// sessions come from. On <c>server-config-changed</c>, so a change takes effect at once instead of
+/// sessions come from. On <c>device-config-changed</c>, so a change takes effect at once instead of
 /// when a cache happens to expire. And on a slow timer, because the first two can fail: VmsCfg may
 /// be starting up alongside this service and not answer yet, and a bus event can be lost. The timer
 /// is the one that makes those recoverable rather than permanent.

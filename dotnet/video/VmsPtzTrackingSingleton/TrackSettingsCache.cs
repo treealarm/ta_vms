@@ -6,7 +6,7 @@ namespace VmsPtzTrackingSingleton;
 /// Whether a camera records tracks, read from VmsCfg rather than asked on every detection.
 /// </summary>
 /// <remarks>
-/// The same cache shape as the others in this service: invalidated by <c>server-config-changed</c>,
+/// The same cache shape as the others in this service: invalidated by <c>device-config-changed</c>,
 /// with a TTL as the backstop for a lost event. An absent <c>store_tracks</c> means on — the field
 /// is optional so a caller that does not know it cannot switch recording off, and a row written
 /// before the column existed reads as on.
