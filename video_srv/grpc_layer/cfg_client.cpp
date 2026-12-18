@@ -70,6 +70,11 @@ bool cfg_client::list_cameras(camera_list& result)
 
     for (const auto& summary : response.devices())
     {
+      // The summary already carries enabled; a disabled camera must not be expected to run, and a
+      // GetDevice failure on it must never keep it alive.
+      if (!summary.enabled())
+        continue;
+
       vms::cfg::GetDeviceRequest device_request;
       vms::cfg::GetDeviceResponse device_response;
       device_request.set_id(summary.id());
