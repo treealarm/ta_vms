@@ -58,15 +58,17 @@ API paths, tables and logs keep their own names — this glossary does not renam
   follows the zone. `Guard` stays only for the mechanism or a section heading.
 - **Object and Detection are distinct.** An object is a node of the map's object tree; a
   detection is what video analytics saw. A detected thing is never an "object" in the UI.
+  **Object search** is the section's name, not an Object: what it finds and shows is detections and
+  search results.
 - **Not every equal string is a duplicate.** A section name in the navigation and the page title
   (`nav.monitors` and `monitors.title`) stay separate keys with the same text.
 - **Plural forms follow the locale.** English, German, Spanish, Russian and Chinese get the
   forms their CLDR plural rules require (`Intl.PluralRules`); `No match(es)` is replaced with
   real `_one`/`_other` keys. `i18n/localeParity.test.ts` checks every locale against the
-  English key set expanded by its plural categories, and rejects duplicate JSON keys or empty
-  values.
+  English key set expanded by its plural categories (plus i18next's special `_zero` form when
+  English defines one), and rejects duplicate JSON keys or empty values.
 - **No stream configured and No video signal are different states.** `No stream configured`
   means the camera has no stream to play; `No video signal` means a stream is configured but no
   frames are arriving. Do not use one phrase for both.
 - **One empty state for ONVIF panels.** The ONVIF connection, ONVIF settings and edge archive
-  panels share the message `No cameras with ONVIF connection configured`.
+  panels share the message `No cameras have an ONVIF connection configured.`

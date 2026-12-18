@@ -147,9 +147,9 @@ function duplicateKeys(source: string): string[] {
   return duplicates
 }
 
-function pluralBase(key: string): string | null {
+function pluralParts(key: string): { base: string; suffix: string } | null {
   const match = pluralSuffix.exec(key)
-  return match ? key.slice(0, match.index) : null
+  return match ? { base: key.slice(0, match.index), suffix: match[1] } : null
 }
 
 const englishKeys = [...flatten(locales[sourceLanguage].document).keys()]
@@ -157,17 +157,21 @@ const englishKeys = [...flatten(locales[sourceLanguage].document).keys()]
 /**
  * The keys a locale needs to render English's key set completely. A plural base has to be present
  * in every CLDR category the locale selects for cardinal numbers, so `ru` also has `_few`/`_many`,
- * `zh` only `_other`, and `es` also `_many` for counts divisible by a million.
+ * `zh` only `_other`, and `es` also `_many` for counts divisible by a million. `_zero` is not a
+ * CLDR category: it is i18next's special form for `count: 0`, so an English `_zero` key keeps that
+ * form in every locale beside the locale's ordinary plural forms.
  */
-function expectedKeys(language: Lang): Set<string> {
+function expectedKeys(language: Lang, sourceKeys: readonly string[] = englishKeys): Set<string> {
   const categories = new Intl.PluralRules(language).resolvedOptions().pluralCategories
   const keys = new Set<string>()
-  for (const key of englishKeys) {
-    const base = pluralBase(key)
-    if (base === null) {
+  for (const key of sourceKeys) {
+    const parts = pluralParts(key)
+    if (parts === null) {
+      keys.add(key)
+    } else if (parts.suffix === 'zero') {
       keys.add(key)
     } else {
-      for (const category of categories) keys.add(`${base}_${category}`)
+      for (const category of categories) keys.add(`${parts.base}_${category}`)
     }
   }
   return keys
@@ -191,5 +195,33 @@ describe('locale key parity', () => {
     const missing = [...expected].filter((key) => !actual.has(key)).sort()
     const unexpected = [...actual].filter((key) => !expected.has(key)).sort()
     expect({ missing, unexpected }).toEqual({ missing: [], unexpected: [] })
+  })
+})
+
+describe('expected plural keys', () => {
+  const base = 'notifications'
+  const oneKey = `${base}_one`
+  const otherKey = `${base}_other`
+  const zeroKey = `${base}_zero`
+  const englishKeysWithZero = [oneKey, otherKey, zeroKey]
+
+  it('keeps the special _zero form in every locale', () => {
+    for (const language of LANGUAGES) {
+      expect([...expectedKeys(language, englishKeysWithZero)]).toContain(zeroKey)
+    }
+  })
+
+  it('combines the _zero form with the locale CLDR categories', () => {
+    expect([...expectedKeys('ru', englishKeysWithZero)].sort()).toEqual([
+      `${base}_few`,
+      `${base}_many`,
+      oneKey,
+      otherKey,
+      zeroKey,
+    ].sort())
+  })
+
+  it('does not invent CLDR forms from a _zero override alone', () => {
+    expect([...expectedKeys('ru', [zeroKey])]).toEqual([zeroKey])
   })
 })

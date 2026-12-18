@@ -347,8 +347,12 @@ MediaMTX-сервера в карточке камеры и палитре ка�
 - [x] Обновить `docs/ui-glossary.md` по итогам, отметить план закрытым, перенести в
       `docs/plans/archive/`, обновить `docs/plans/README.md` и `docs/README.md`.
 
-**Выполнен 2026-12-18**, ветка `ui-terminology-m7`. `npm test` — 49 файлов / 418 тестов
-проходят; `npm run build` (`tsc -b && vite build`) — без ошибок. Точечная проверка на поднятом
+**Выполнен 2026-12-18**, ветка `ui-terminology-m7`. `npm test` — 49 файлов / 421 тест
+проходят; `npm run build` (`tsc -b && vite build`) — без ошибок. После ревью ветки исправлены
+смысловые и языковые формулировки в пяти локалях (права доступа, подсказка MediaMTX, `Archive
+track`, `Node` в размещении экземпляра, Storage location, Inherited, подсказки поиска) и в
+`localeParity.test.ts` добавлена обработка специального суффикса i18next `_zero` с тестами;
+`docs/ui-glossary.md` уточнён. Точечная проверка на поднятом
 dev-стеке и Vite через Playwright: `/admin/mediamtx`, `/admin/storages`, `/admin/analytics`,
 `/admin/deployment`, `/operator/control`, `/operator/object-findings` во всех пяти локалях —
 заголовки соответствуют словарям, сырых ключей в тексте нет (ошибки консоли — только фоновые
