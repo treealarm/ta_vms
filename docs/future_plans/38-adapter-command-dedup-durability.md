@@ -1,35 +1,22 @@
-# Durable command deduplication in adapters
+# Долговременная дедупликация команд в адаптерах
 
-Found during the D4 review (2026-12-11). The browser-side retry policy now respects the adapter's
-five-minute window, but the window itself is not durable.
+Найдено при ревью D4 (2026-12-11). Политика повторов в браузере теперь учитывает пятиминутное окно адаптера, но само окно не переживает перезапуск процесса.
 
-## What holds today
+## Что есть сейчас
 
-`DeviceIntegration.ExecuteCommand` must deduplicate by `(device_id, request_id)` for at least five
-minutes (see [control.md](../maps/control.md#device-commands) and
-`proto/device_integration.proto`). The reference adapter, `VmsTestSensor`, keeps the records in a
-`ConcurrentDictionary` in memory and prunes them after five minutes.
+`DeviceIntegration.ExecuteCommand` обязан дедуплицировать по `(device_id, request_id)` как минимум в течение пяти минут (см. [control.md](../maps/control.md#device-commands) и `proto/device_integration.proto`). Эталонный адаптер `VmsTestSensor` хранит записи в `ConcurrentDictionary` в памяти и удаляет их через пять минут.
 
-The browser (`devices/commandRetry.ts`) reuses a `request_id` for an unresolved attempt only while
-that window is open; after it, a repeat is a new command, and a non-idempotent one asks first.
+Браузер (`devices/commandRetry.ts`) повторно использует `request_id` для нерешённой попытки только пока открыто это окно; после него повтор — это новая команда, и для неидемпотентной команды браузер сначала спрашивает подтверждение.
 
-## What is left open
+## Что осталось открытым
 
-The in-memory window dies with the adapter process. If the adapter restarts between a lost response
-and the operator's retry, the repeat is accepted as a new command even though the first execution
-may have happened. The browser cannot detect the restart, and the core cannot verify the adapter's
-implementation — it only refuses an empty `request_id`.
+Окно в памяти умирает вместе с процессом адаптера. Если адаптер перезапустился между потерянным ответом и повтором оператора, повтор принимается как новая команда, хотя первое выполнение могло уже произойти. Браузер не может обнаружить перезапуск, а ядро не может проверить реализацию адаптера — оно лишь отказывает пустому `request_id`.
 
-Non-idempotent commands (`unlock_door`, `reboot`, `reset_alarm`) therefore still carry this
-residual risk. D4's plan records it under Risks and deliberately does not add an
-"adapter supports safe retry" flag.
+Поэтому неидемпотентные команды (`unlock_door`, `reboot`, `reset_alarm`) всё ещё несут этот остаточный риск. План D4 записывает его в разделе «Риски» и сознательно не добавляет флаг «адаптер поддерживает безопасный повтор».
 
-## What would close it
+## Что бы это закрыло
 
-- Persist the `(device_id, request_id)` result in each adapter that declares non-idempotent
-  commands, so the guarantee is not tied to process lifetime; the reference adapter would need a
-  small durable store (a file or the service's own database).
-- Once an adapter can state a stronger guarantee, the contract and the browser window can follow;
-  until then the UI must not promise more than five minutes.
+- Сохранять результат `(device_id, request_id)` в каждом адаптере, который объявляет неидемпотентные команды, чтобы гарантия не зависела от времени жизни процесса; эталонному адаптеру понадобится небольшое долговременное хранилище (файл или собственная база службы).
+- Когда адаптер сможет заявить более сильную гарантию, за ним смогут последовать контракт и окно в браузере; до тех пор UI не должен обещать больше пяти минут.
 
-No code is started for this: it is not part of the D4 review fixes.
+Код по этому пункту не начат: это не входит в исправления по ревью D4.
