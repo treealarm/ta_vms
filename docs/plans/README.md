@@ -5,11 +5,12 @@ a task.
 
 Open plans:
 
-- [`35-camera-config-event-consumers.md`](35-camera-config-event-consumers.md) — единое событие
-  декларативной конфигурации `device-config-changed` и отдельная runtime-тема
-  `camera-runtime-changed`, адресная перезагрузка в `video_srv`, реплика-безопасный `VmsUtils`
-  (начат 2026-12-18).
+- none.
 
-Closed plans: the realm users plan closed on 2026-12-17; the ONVIF device contract plan closed on
-2026-12-15; the integration instances plan closed on 2026-12-13; the device integration platform
-(D0–D6) closed on 2026-12-12. All the plans and their milestone plans are in [archive/](archive/).
+Closed plans: the camera config and runtime events plan closed on 2026-12-18,
+[`35-camera-config-event-consumers.md`](archive/35-camera-config-event-consumers.md) — unified
+`device-config-changed` and `camera-runtime-changed` events, addressed reloads in `video_srv`, and
+the replica-safe `VmsUtils` cache; the realm users plan closed on 2026-12-17; the ONVIF device
+contract plan closed on 2026-12-15; the integration instances plan closed on 2026-12-13; the
+device integration platform (D0–D6) closed on 2026-12-12. All the plans and their milestone plans
+are in [archive/](archive/).
