@@ -2061,7 +2061,7 @@
         "online": "Online",
         "offline": "Offline",
         "running": "Läuft",
-        "pending": "Wartet auf apply",
+        "pending": "Wartet auf Anwendung",
         "stopped": "Gestoppt",
         "external": "Extern"
       },

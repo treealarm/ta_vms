@@ -2061,7 +2061,7 @@
         "online": "Online",
         "offline": "Offline",
         "running": "Running",
-        "pending": "Waiting for apply",
+        "pending": "Waiting to be applied",
         "stopped": "Stopped",
         "external": "External"
       },
