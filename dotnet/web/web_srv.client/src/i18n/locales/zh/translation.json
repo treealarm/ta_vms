@@ -302,9 +302,9 @@
   },
   "analytics": {
     "title": "视频分析",
-    "noWatches": "暂无分析监控。",
-    "addWatch": "添加监控",
-    "newWatch": "新建监控",
+    "noWatches": "暂无分析配置。",
+    "addWatch": "添加配置",
+    "newWatch": "新建配置",
     "camera": "摄像机",
     "stream": "视频流",
     "minConfidence": "最低置信度",
@@ -318,9 +318,9 @@
     "storeEmbeddings": "存储嵌入向量以用于相似度搜索",
     "storeEmbeddingsHint": "若不启用，来自此摄像机的检测不会出现在相似度搜索命中结果中。",
     "create": "创建",
-    "deleteWatch": "删除监控",
+    "deleteWatch": "删除配置",
     "invalidWatch": "请选择摄像机、视频流和至少一个检测类别",
-    "selectHint": "选择一个监控或按 + 添加",
+    "selectHint": "选择一个配置或按 + 添加",
     "class": {
       "person": "人员",
       "face": "人脸",
@@ -332,8 +332,8 @@
       "cv": "分析",
       "onvif": "摄像机元数据"
     },
-    "confirmDeleteWatch": "删除「{{name}}」的分析监控？",
-    "confirmDeleteWatchMessage": "分析将停止监控此摄像机，其设置将被删除。此操作无法撤销。"
+    "confirmDeleteWatch": "删除「{{name}}」的分析配置？",
+    "confirmDeleteWatchMessage": "分析将停止处理此摄像机，其设置将被删除。此操作无法撤销。"
   },
   "analyticsActivity": {
     "tabLabel": "分析",
@@ -1146,7 +1146,7 @@
     "sourceCv": "服务器检测器（CV）",
     "sourceOnvifBoxes": "摄像机自带的框",
     "sourceOnvifEvents": "摄像机自身事件",
-    "cvNotConfigured": "此摄像机未配置监控",
+    "cvNotConfigured": "此摄像机未配置分析",
     "cvNoClasses": "未选择检测类别",
     "deviceEmits": "设备正在传输框",
     "deviceSilent": "设备未传输框",

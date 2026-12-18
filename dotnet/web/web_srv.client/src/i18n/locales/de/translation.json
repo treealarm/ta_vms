@@ -304,9 +304,9 @@
   },
   "analytics": {
     "title": "Videoanalytik",
-    "noWatches": "Noch keine Analytik-Überwachungen.",
-    "addWatch": "Überwachung hinzufügen",
-    "newWatch": "Neue Überwachung",
+    "noWatches": "Noch keine Analytik-Konfigurationen.",
+    "addWatch": "Konfiguration hinzufügen",
+    "newWatch": "Neue Konfiguration",
     "camera": "Kamera",
     "stream": "Stream",
     "minConfidence": "Min. Konfidenz",
@@ -320,9 +320,9 @@
     "storeEmbeddings": "Einbettungen für die Ähnlichkeitssuche speichern",
     "storeEmbeddingsHint": "Ohne dies erscheinen Erkennungen dieser Kamera nicht in den Treffern der Ähnlichkeitssuche.",
     "create": "Erstellen",
-    "deleteWatch": "Überwachung löschen",
+    "deleteWatch": "Konfiguration löschen",
     "invalidWatch": "Wählen Sie eine Kamera, einen Stream und mindestens eine Erkennungsklasse",
-    "selectHint": "Wählen Sie eine Überwachung oder drücken Sie +, um eine hinzuzufügen",
+    "selectHint": "Wählen Sie eine Konfiguration oder drücken Sie +, um eine hinzuzufügen",
     "class": {
       "person": "Person",
       "face": "Gesicht",
@@ -334,8 +334,8 @@
       "cv": "Analytik",
       "onvif": "Kamera-Metadaten"
     },
-    "confirmDeleteWatch": "Analytik-Überwachung für „{{name}}“ löschen?",
-    "confirmDeleteWatchMessage": "Die Analytik überwacht diese Kamera nicht mehr und ihre Einstellungen werden gelöscht. Dies kann nicht rückgängig gemacht werden."
+    "confirmDeleteWatch": "Analytik-Konfiguration für „{{name}}“ löschen?",
+    "confirmDeleteWatchMessage": "Die Analytik verarbeitet diese Kamera nicht mehr und ihre Einstellungen werden gelöscht. Dies kann nicht rückgängig gemacht werden."
   },
   "analyticsActivity": {
     "tabLabel": "Analytik",
@@ -1153,7 +1153,7 @@
     "sourceCv": "Server-Detektor (CV)",
     "sourceOnvifBoxes": "Eigene Rahmen der Kamera",
     "sourceOnvifEvents": "Eigene Ereignisse der Kamera",
-    "cvNotConfigured": "Keine Überwachung für diese Kamera konfiguriert",
+    "cvNotConfigured": "Keine Analytik-Konfiguration für diese Kamera",
     "cvNoClasses": "Keine Erkennungsklassen ausgewählt",
     "deviceEmits": "Gerät streamt Rahmen",
     "deviceSilent": "Gerät streamt keine Rahmen",

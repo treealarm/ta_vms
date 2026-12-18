@@ -304,9 +304,9 @@
   },
   "analytics": {
     "title": "Video analytics",
-    "noWatches": "No analytics watches yet.",
-    "addWatch": "Add watch",
-    "newWatch": "New watch",
+    "noWatches": "No analytics configurations yet.",
+    "addWatch": "Add configuration",
+    "newWatch": "New configuration",
     "camera": "Camera",
     "stream": "Stream",
     "minConfidence": "Min confidence",
@@ -320,9 +320,9 @@
     "storeEmbeddings": "Store embeddings for similarity search",
     "storeEmbeddingsHint": "Without this, detections from this camera will not appear in similarity search hits.",
     "create": "Create",
-    "deleteWatch": "Delete watch",
+    "deleteWatch": "Delete configuration",
     "invalidWatch": "Select a camera, stream, and at least one detection class",
-    "selectHint": "Select a watch or press + to add one",
+    "selectHint": "Select a configuration or press + to add one",
     "class": {
       "person": "Person",
       "face": "Face",
@@ -334,8 +334,8 @@
       "cv": "Analytics",
       "onvif": "Camera metadata"
     },
-    "confirmDeleteWatch": "Delete analytics watch for \"{{name}}\"?",
-    "confirmDeleteWatchMessage": "Analytics stops watching this camera and its settings are deleted. This cannot be undone."
+    "confirmDeleteWatch": "Delete analytics configuration for \"{{name}}\"?",
+    "confirmDeleteWatchMessage": "Analytics stops running on this camera and its settings are deleted. This cannot be undone."
   },
   "analyticsActivity": {
     "tabLabel": "Analytics",
@@ -1153,7 +1153,7 @@
     "sourceCv": "Server detector (CV)",
     "sourceOnvifBoxes": "Camera's own boxes",
     "sourceOnvifEvents": "Camera's own events",
-    "cvNotConfigured": "No watch configured for this camera",
+    "cvNotConfigured": "No analytics configuration for this camera",
     "cvNoClasses": "No detection classes selected",
     "deviceEmits": "Device is streaming boxes",
     "deviceSilent": "Device is not streaming boxes",

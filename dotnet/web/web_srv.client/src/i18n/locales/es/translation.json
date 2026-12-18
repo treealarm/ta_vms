@@ -304,9 +304,9 @@
   },
   "analytics": {
     "title": "Analítica de vídeo",
-    "noWatches": "Aún no hay watches de analítica.",
-    "addWatch": "Agregar watch",
-    "newWatch": "Nuevo watch",
+    "noWatches": "Aún no hay configuraciones de analítica.",
+    "addWatch": "Agregar configuración",
+    "newWatch": "Nueva configuración",
     "camera": "Cámara",
     "stream": "Flujo",
     "minConfidence": "Confianza mínima",
@@ -320,9 +320,9 @@
     "storeEmbeddings": "Guardar embeddings para búsqueda por similitud",
     "storeEmbeddingsHint": "Sin esto, las detecciones de esta cámara no aparecerán en los resultados de similitud.",
     "create": "Crear",
-    "deleteWatch": "Eliminar watch",
+    "deleteWatch": "Eliminar configuración",
     "invalidWatch": "Seleccione una cámara, un flujo y al menos una clase de detección",
-    "selectHint": "Seleccione un watch o pulse + para agregar uno",
+    "selectHint": "Seleccione una configuración o pulse + para agregar una",
     "class": {
       "person": "Persona",
       "face": "Rostro",
@@ -334,8 +334,8 @@
       "cv": "Analítica",
       "onvif": "Metadatos de la cámara"
     },
-    "confirmDeleteWatch": "¿Eliminar el análisis de «{{name}}»?",
-    "confirmDeleteWatchMessage": "El análisis deja de observar esta cámara y se elimina su configuración. No se puede deshacer."
+    "confirmDeleteWatch": "¿Eliminar la configuración de analítica de «{{name}}»?",
+    "confirmDeleteWatchMessage": "La analítica deja de procesar esta cámara y se elimina su configuración. No se puede deshacer."
   },
   "analyticsActivity": {
     "tabLabel": "Analítica",
@@ -1153,7 +1153,7 @@
     "sourceCv": "Detector del servidor (CV)",
     "sourceOnvifBoxes": "Recuadros de la propia cámara",
     "sourceOnvifEvents": "Eventos de la propia cámara",
-    "cvNotConfigured": "No hay vigilancia configurada para esta cámara",
+    "cvNotConfigured": "No hay configuración de analítica para esta cámara",
     "cvNoClasses": "No se ha seleccionado ninguna clase de detección",
     "deviceEmits": "El dispositivo está enviando recuadros",
     "deviceSilent": "El dispositivo no está enviando recuadros",
