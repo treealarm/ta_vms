@@ -27,6 +27,7 @@ runbooks for doing something rather than changing something.
 | [architecture/login.md](architecture/login.md) | authentication, Keycloak, roles and rights |
 | [architecture/database.md](architecture/database.md) | adding a database |
 | [architecture/debug-entity-state.md](architecture/debug-entity-state.md) | the entity-state debug registry and its tab |
+| [ui-glossary.md](ui-glossary.md) | the English terms the interface uses for the product's entities, and the words it must not use for them |
 
 ## Operating
 

@@ -89,30 +89,52 @@ ta_vms). Аудит дал два класса находок: (а) англий
 | Находки поиска | **Search results** или **Found objects** | `nav.objectFindings`, `forensic.findingsTitle`; «object findings» неестественно; зависит от решения по Object/Detection |
 | Раскладка расследования | **Investigation board** | уже в `monitors.newBoard`, `boardHint`; закрепить или заменить |
 
-Вопросы, на которые M1 ждёт ответа явно:
+Вопросы, на которые M1 ждёт ответа явно, и **решения от 2026-12-18** (после проверки модели):
 
-1. **Monitor vs Video wall** — что означает каждое слово в продукте и какое остаётся в
-   навигации администратора (`nav.monitors`) и оператора (`nav.videoWalls`)?
-2. **Guard vs Armed** — заменяем везде в тексте на Armed/Disarmed/Arm/Disarm, или «Guard»
-   остаётся названием раздела/механизма (например, `control.guard` = «Guard»)?
-3. **Watch → Analytics rule** — принимаем?
-4. **Object vs Detection** — оставляем «Object» только за узлом дерева карты?
-5. **Node** — одно слово для узла дерева и узла развёртывания или для второго используем
-   «Deployment node»?
+1. **Monitor vs Video wall.** Оператор предложил рабочую гипотезу двух сущностей; проверка
+   модели её не подтвердила: `MonitorDto` — одна сущность (`MonitorKind = 'wall' |
+   'investigation'`), оба вида — сохранённые раскладки (`MonitorsView.tsx:55-58`,
+   `docs/maps/demo.md:123`: стена `UMD DC` — это monitor вида `wall`). Отдельного «комплекса
+   из нескольких мониторов» в модели нет. Решение: **Monitor** — единственный термин для
+   сущности (общий monitor и board расследования); **Video wall** отдельной сущностью не
+   объявляется, в подписях не используется; карточка оператора — **Investigation board**.
+   Если оператор всё же захочет разделить понятия, это будет изменение модели, а не словаря.
+2. **Guard vs Armed.** Решение: в интерфейсе **Armed / Disarmed / Arm / Disarm /
+   Inherited**; `Guard` остаётся только названием механизма или заголовком раздела.
+3. **Analytics watch.** Проверена сущность: `AnalyticsWatch` (`proto/vms_cfg.proto:839`) —
+   настройка обнаружения на камеру (классы, порог, FPS, таймаут, embeddings), без условия и
+   действия, то есть не «rule». Решение: **Analytics configuration** (не `rule`, не `watch`);
+   имя в бэкенде не меняется.
+4. **Object vs Detection.** Решение: **Object** — только узел дерева карты; обнаруженное
+   аналитикой — **Detection** (трек — несколько detection'ов). `docs/maps/tracks.md` называет
+   это «moving object», в UI — Detection.
+5. **Node.** Проверка модели: пользователь действительно может спутать две вещи. **Node** —
+   машина распределённой установки (`docs/architecture/distributed.md`); в Deployment UI сейчас
+   смешаны «Servers» (заголовок) и «node» (тексты). Решение: машина развёртывания — **Node**
+   везде (Deployment — «Nodes», не «Servers», чтобы не путать с Media server). Элемент дерева
+   карты — **Object**; страница `nav.nodes` остаётся **Logical tree**. «Deployment node» не
+   вводится.
+6. **Storage.** Решение: раздел — **Storage**; конкретное хранилище — **Storage location**;
+   текст пустого списка — `No storage configured` / `No storage locations configured`.
+7. **Object findings.** Решение: раздел — **Object search**, заголовок результатов —
+   **Search results** (результаты — сгруппированные появления трекинга по камерам,
+   `ForensicSearchTab.tsx`, `groupMatches`).
+8. **MediaMTX, Part, Space, Device, Alarm/Event, Integration/Instance, Investigation board**
+   — приняты как в таблице выше, без изменений.
 
-Результат M1: `docs/ui-glossary.md` (по-английски) с термином, определением, местом в модели и
-списком запрещённых синонимов в UI; строка в `docs/README.md`. Ключи ещё не меняются.
+Результат M1: [`docs/ui-glossary.md`](../ui-glossary.md) (по-английски) с термином,
+определением, местом в модели и списком запрещённых в UI синонимов; строка в
+`docs/README.md` добавлена. Ключи не менялись.
 
 ## 4. Этапы
 
 ### M1 — Глоссарий (решение оператора)
 
-- [ ] Ответить на пять вопросов §3, утвердить таблицу.
-- [ ] Написать `docs/ui-glossary.md`; добавить его в `docs/README.md` (таблица «The system» или
-      отдельная строка — файл описывает интерфейс, а не сервис).
-- [ ] Зафиксировать в плане решения и дату.
+- [x] Ответить на пять вопросов §3, утвердить таблицу.
+- [x] Написать `docs/ui-glossary.md`; добавить его в `docs/README.md`.
+- [x] Зафиксировать в плане решения и дату.
 
-Ветка: `ui-terminology-m1` (только docs).
+Ветка: `ui-terminology-m1` (только docs). Закрыт 2026-12-18.
 
 ### M2 — Аудит использований ключей
 
@@ -170,14 +192,19 @@ ta_vms). Аудит дал два класса находок: (а) англий
   режима. Ключи можно не переименовывать в этом же коммите; переименование ключей — отдельно,
   если оператор захочет (`control.guardOn` → `control.armed`, только если это не ломает
   динамические ссылки — здесь они статические).
-- **Analytics watch → Analytics rule**: значения `analytics.*` (`noWatches`, `addWatch`,
-  `newWatch`, `deleteWatch`, `confirmDeleteWatch*`, `selectHint`, `invalidWatch`) и заголовок
-  панели; проверить `AnalyticsWatchesPanel.tsx` на подписи, не идущие через i18n.
-- **Monitor / Video wall**: привести навигацию и заголовки к решению, убрать `board`-смешение
-  («New board» рядом с «New monitor» в одной секции `monitors.*` — решить, одно ли это понятие).
-- **Object findings**: `nav.objectFindings` и `forensic.findingsTitle` — к решению M1;
-  `nav.forensic` удалить (мёртвый).
-- **Node / Space / Part / Device / Alarm / Event**: пройти словарь по секциям на смешение
+- **Analytics watch → Analytics configuration**: значения `analytics.*` (`noWatches`,
+  `addWatch`, `newWatch`, `deleteWatch`, `confirmDeleteWatch*`, `selectHint`, `invalidWatch`) и
+  заголовок панели; проверить `AnalyticsWatchesPanel.tsx` на подписи, не идущие через i18n.
+- **Monitor / Video wall**: оставить один термин **Monitor**; `nav.videoWalls` удалить
+  (мёртвый); `board` в секции `monitors.*` — только для kind `investigation`
+  (**Investigation board**); стену в demo-подписях назвать Monitor (или переформулировать без
+  «Video wall»).
+- **Object findings → Object search / Search results**: `nav.objectFindings` = Object search,
+  `forensic.findingsTitle` = Search results; `nav.forensic` удалить (мёртвый).
+- **Node / Object**: Deployment — `deployment.title` «Nodes», `selectHint`/`removeNode`/
+  `notDistributed`/`newNodeHelper` — node вместо server; `deployment.serverId` остаётся
+  «Media server». `nav.nodes` = «Logical tree» (элементы — Object).
+- **Space / Part / Device / Alarm / Event**: пройти словарь по секциям на смешение
   (`deployment`, `devices`, `maps`, `nodes`, `control`, `eventRouting`, `operator`), исправлять
   только явные расхождения с глоссарием.
 
