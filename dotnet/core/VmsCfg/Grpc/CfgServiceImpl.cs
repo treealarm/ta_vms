@@ -49,13 +49,39 @@ namespace VmsCfg
 
 
     /// <summary>
-    /// Declarative camera configuration changed: announces it on device-config-changed.
+    /// Moves the affected cameras' declarative revision. Every write announced here ends up in
+    /// CameraSetup or MediaMTX routing, so the periodic resync must see it even when the event is
+    /// lost.
+    /// </summary>
+    private async Task BumpCameraConfigRevisionAsync(
+      IReadOnlyList<string> cameraIds, CancellationToken ct)
+    {
+      if (cameraIds.Count == 0)
+        return;
+
+      try
+      {
+        await storage.BumpConfigRevisionAsync(cameraIds, ct);
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(
+          ex, "Bumping camera config_revision failed for [{CameraIds}]",
+          string.Join(", ", cameraIds));
+      }
+    }
+
+    /// <summary>
+    /// Declarative camera configuration changed: moves the cameras' revision and announces it on
+    /// device-config-changed.
     /// </summary>
     private async Task AnnounceCameraConfigAsync(
       IReadOnlyList<string> cameraIds,
       IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
       CancellationToken ct)
     {
+      await BumpCameraConfigRevisionAsync(cameraIds, ct);
+
       try
       {
         await deviceConfigNotifier.NotifyCameraConfigAsync(cameraIds, oldServerIdsByCamera, ct);
@@ -68,7 +94,6 @@ namespace VmsCfg
           ex, "Announcing camera configuration failed for [{CameraIds}]",
           string.Join(", ", cameraIds));
       }
-
     }
 
     private async Task AnnounceAllCamerasConfigAsync(CancellationToken ct)
@@ -159,9 +184,10 @@ namespace VmsCfg
       if (cameraIds.Count == 0)
         return true;
 
+      bool ok;
       try
       {
-        return await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
+        ok = await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
       }
       catch (Exception ex)
       {
@@ -170,6 +196,23 @@ namespace VmsCfg
           string.Join(", ", cameraIds));
         return false;
       }
+
+      if (ok)
+      {
+        try
+        {
+          await storage.AcknowledgeAlarmOverrideNotificationsAsync(cameraIds, ct);
+        }
+        catch (Exception ex)
+        {
+          // The publish already happened; leaving the markers makes the next sweep re-announce
+          // (idempotent) instead of losing the change.
+          logger.LogWarning(
+            ex, "Acknowledging alarm override expiry notifications failed for [{CameraIds}]",
+            string.Join(", ", cameraIds));
+        }
+      }
+      return ok;
     }
 
     /// Everything the schedule ticker in VmsSingleton needs, resolved here against the wall clock.
@@ -230,6 +273,12 @@ namespace VmsCfg
           "Alarm recording expired for camera '{CameraId}' stream='{StreamName}'", cameraId, streamName);
         response.Expired.Add(new ExpiredAlarmOverride { CameraId = cameraId, StreamName = streamName });
       }
+
+      // Also answer with cameras cleared by an earlier sweep whose runtime announcement was never
+      // confirmed: VmsSingleton keeps its retry queue only in memory, and its restart must not
+      // lose an expiry that the database has already applied.
+      response.PendingCameraIds.AddRange(
+        await storage.ListPendingAlarmOverrideNotificationsAsync(context.CancellationToken));
       return response;
     }
 
@@ -504,10 +553,12 @@ namespace VmsCfg
       await scheduleCache.ReloadAsync(ct);
       await BumpScheduleVersionAsync(ct);
       NotifyRecordingScheduleChanged();
-      // Editing a schedule only changes effective runtime state (which windows are open); the
-      // database is the truth and the event is the fast path. A failed publish is recovered by
-      // RecordingScheduleService's periodic re-evaluation (<= 60 s).
-      _ = await NotifyCameraRuntimeChangedAsync(await scheduleDb.ListCamerasUsingScheduleAsync(id, ct), ct);
+      // Editing a schedule changes which windows are open for every camera using it. The runtime
+      // event is the fast path; moving the camera revisions lets the periodic resync recover a
+      // lost event even after a VmsSingleton restart.
+      var affected = await scheduleDb.ListCamerasUsingScheduleAsync(id, ct);
+      await BumpCameraConfigRevisionAsync(affected, ct);
+      _ = await NotifyCameraRuntimeChangedAsync(affected, ct);
       return new OperationStatus { Success = true };
     }
 
@@ -594,7 +645,9 @@ namespace VmsCfg
       await BumpScheduleVersionAsync(ct);
       NotifyRecordingScheduleChanged();
       // Best effort: the DB is the truth and the periodic re-evaluation announces the closed
-      // window for cameras that lost their assignment.
+      // window for cameras that lost their assignment. Their revisions move too, so a camera
+      // removed from every schedule is still re-read by the periodic resync after a restart.
+      await BumpCameraConfigRevisionAsync(affected, ct);
       _ = await NotifyCameraRuntimeChangedAsync(affected, ct);
       return new OperationStatus { Success = true };
     }

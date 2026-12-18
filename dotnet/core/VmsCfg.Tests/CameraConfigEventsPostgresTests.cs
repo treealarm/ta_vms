@@ -296,6 +296,25 @@ public class CameraConfigEventsPostgresTests
     Assert.Equal([containerId], published.ContainerIds);
   }
 
+  private static async Task<long> RevisionAsync(Fixture fixture, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT config_revision FROM device WHERE id = $1::uuid;");
+    command.Parameters.AddWithValue(cameraId);
+    return Convert.ToInt64(await command.ExecuteScalarAsync());
+  }
+
+  private static async Task ClearAlarmOverrideExpiryAsync(Fixture fixture)
+  {
+    await using var command = fixture.Source.CreateCommand("""
+      DELETE FROM alarm_override_expiry_pending;
+      UPDATE camera_stream
+      SET override_profile_id = NULL, alarm_override_until = NULL
+      WHERE override_profile_id IS NOT NULL OR alarm_override_until IS NOT NULL;
+      """);
+    await command.ExecuteNonQueryAsync();
+  }
+
   private static RecordingSchedule WeeklySchedule(string id, string name, bool includeWindow = true)
   {
     var schedule = new RecordingSchedule
@@ -843,5 +862,223 @@ public class CameraConfigEventsPostgresTests
     var stream = await db.CameraStreams.SingleAsync(
       cs => cs.CameraId == cameraId && cs.StreamName == StreamName);
     Assert.Equal(Guid.Parse(stored.Id), stream.OverrideProfileId);
+  }
+
+  [Fact]
+  public async Task DedicatedCameraTableWritesMoveConfigRevisionForThePeriodicResync()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    var otherCamera = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    var revision = await RevisionAsync(fixture, cameraId);
+
+    var profile = UserProfile();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      profile, TestServerCallContext.Default)).Success);
+    var storedProfile = (await fixture.Cfg.ListRecordingProfiles(
+      new ListRecordingProfilesRequest(), TestServerCallContext.Default))
+      .Profiles.Single(p => p.Name == profile.Name);
+    Assert.Equal(revision, await RevisionAsync(fixture, cameraId));
+
+    Assert.True((await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+      ProfileId = storedProfile.Id,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    Assert.True((await fixture.Cfg.ClearStreamOverride(new ClearStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    Assert.True((await fixture.Cfg.SetStreamRecordingProfile(new SetStreamRecordingProfileRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+      ProfileId = storedProfile.Id,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    Assert.True((await fixture.Cfg.SetCameraContinuousRecording(
+      new SetCameraContinuousRecordingRequest { CameraId = cameraId, On = true },
+      TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    Assert.True((await fixture.Cfg.SubscribeOnvifEvents(
+      new OnvifSubscriptionRequest { CameraId = cameraId }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    Assert.True((await fixture.Cfg.UpsertPtzTrackingPolicy(
+      new UpsertPtzTrackingPolicyRequest
+      {
+        Policy = new PtzTrackingPolicy { CameraId = cameraId, Enabled = true },
+      }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    var scheduleId = Guid.NewGuid().ToString();
+    var schedule = WeeklySchedule(scheduleId, "schedule-" + scheduleId[..8]);
+    Assert.True((await fixture.Cfg.UpsertRecordingSchedule(
+      schedule, TestServerCallContext.Default)).Success);
+    Assert.True((await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
+    {
+      CameraId = cameraId,
+      ScheduleIds = { scheduleId },
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    schedule.LeadInSeconds = 5;
+    Assert.True((await fixture.Cfg.UpsertRecordingSchedule(
+      schedule, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    Assert.True((await fixture.Cfg.RemoveRecordingSchedule(
+      new RecordingScheduleRequest { Id = scheduleId }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    var mediaMtxId = Guid.NewGuid().ToString();
+    await using (var command = fixture.Source.CreateCommand("""
+      INSERT INTO media_mtx_server (id, name, host, server_id)
+      VALUES ($1::uuid, $2, 'localhost', $3);
+      """))
+    {
+      command.Parameters.AddWithValue(mediaMtxId);
+      command.Parameters.AddWithValue("mtx-" + mediaMtxId[..8]);
+      command.Parameters.AddWithValue(ServerA);
+      await command.ExecuteNonQueryAsync();
+    }
+    await using (var command = fixture.Source.CreateCommand(
+      "UPDATE camera_setup SET media_mtx_server_id = $2::uuid WHERE camera_id = $1::uuid;"))
+    {
+      command.Parameters.AddWithValue(cameraId);
+      command.Parameters.AddWithValue(mediaMtxId);
+      await command.ExecuteNonQueryAsync();
+    }
+
+    Assert.True((await fixture.Cfg.UpsertMediaMtxServer(new MediaMtxServer
+    {
+      Id = mediaMtxId,
+      Name = "mtx-" + mediaMtxId[..8],
+      Host = "media",
+      RtspPort = 8554,
+      WebrtcPort = 8889,
+      ApiPort = 9997,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+
+    var otherRevision = await RevisionAsync(fixture, otherCamera);
+    Assert.True((await fixture.Cfg.UpsertMediaMtxServer(new MediaMtxServer
+    {
+      Id = mediaMtxId,
+      Name = "mtx-" + mediaMtxId[..8],
+      Host = "media-2",
+      RtspPort = 8554,
+      WebrtcPort = 8889,
+      ApiPort = 9997,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+    Assert.Equal(otherRevision, await RevisionAsync(fixture, otherCamera));
+
+    Assert.True((await fixture.Cfg.RemoveMediaMtxServer(
+      new MediaMtxServerRequest { Id = mediaMtxId }, TestServerCallContext.Default)).Success);
+    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+  }
+
+  [Fact]
+  public async Task EditingAndRemovingAProfileMovesItsCamerasRevisions()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var profile = UserProfile();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      profile, TestServerCallContext.Default)).Success);
+    var stored = (await fixture.Cfg.ListRecordingProfiles(
+      new ListRecordingProfilesRequest(), TestServerCallContext.Default))
+      .Profiles.Single(p => p.Name == profile.Name);
+    var profileId = Guid.Parse(stored.Id);
+
+    var baseCamera = await CreateCameraAsync(fixture);
+    var overrideCamera = await CreateCameraAsync(fixture);
+    var otherCamera = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, baseCamera, recordingProfileId: profileId);
+    await AddStreamAsync(fixture, overrideCamera, overrideProfileId: profileId);
+    await AddStreamAsync(fixture, otherCamera, recordingProfileId: Guid.Parse("00000000-0000-0000-0000-000000000003"));
+
+    var baseRevision = await RevisionAsync(fixture, baseCamera);
+    var overrideRevision = await RevisionAsync(fixture, overrideCamera);
+    var otherRevision = await RevisionAsync(fixture, otherCamera);
+
+    var edited = stored.Clone();
+    edited.SegmentSeconds = 120;
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      edited, TestServerCallContext.Default)).Success);
+    Assert.Equal(baseRevision + 1, await RevisionAsync(fixture, baseCamera));
+    Assert.Equal(overrideRevision + 1, await RevisionAsync(fixture, overrideCamera));
+    Assert.Equal(otherRevision, await RevisionAsync(fixture, otherCamera));
+
+    Assert.True((await fixture.Cfg.RemoveRecordingProfile(
+      new RecordingProfileRequest { Id = stored.Id }, TestServerCallContext.Default)).Success);
+    Assert.Equal(baseRevision + 2, await RevisionAsync(fixture, baseCamera));
+    Assert.Equal(overrideRevision + 2, await RevisionAsync(fixture, overrideCamera));
+    Assert.Equal(otherRevision, await RevisionAsync(fixture, otherCamera));
+  }
+
+  [Fact]
+  public async Task AnExpiredAlarmOverrideStaysPendingUntilTheRuntimeEventIsAcknowledged()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+    await ClearAlarmOverrideExpiryAsync(fixture);
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    var started = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+      },
+      TestServerCallContext.Default);
+    Assert.True(started.Activated);
+    fixture.ClearEvents();
+
+    var firstSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Contains(firstSweep.Expired, row => row.CameraId == cameraId);
+    Assert.Contains(cameraId, firstSweep.PendingCameraIds);
+
+    // A restarted VmsSingleton sees no newly expired row, but the durable marker still asks for
+    // the announcement.
+    var secondSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Empty(secondSweep.Expired);
+    Assert.Contains(cameraId, secondSweep.PendingCameraIds);
+
+    fixture.RuntimeNotifier.FailPublish = true;
+    var failed = await fixture.Cfg.NotifyCameraRuntimeChanged(
+      new NotifyCameraRuntimeChangedRequest { CameraIds = { cameraId } },
+      TestServerCallContext.Default);
+    Assert.False(failed.Success);
+    var thirdSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Contains(cameraId, thirdSweep.PendingCameraIds);
+
+    fixture.RuntimeNotifier.FailPublish = false;
+    var published = await fixture.Cfg.NotifyCameraRuntimeChanged(
+      new NotifyCameraRuntimeChangedRequest { CameraIds = { cameraId } },
+      TestServerCallContext.Default);
+    Assert.True(published.Success);
+    var afterAck = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Empty(afterAck.PendingCameraIds);
   }
 }

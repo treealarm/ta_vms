@@ -449,6 +449,9 @@ message ExpiredAlarmOverride {
 
 message ExpireAlarmOverridesResponse {
   repeated ExpiredAlarmOverride expired = 1;
+  // Cameras cleared by an earlier sweep whose runtime notification has not been acknowledged yet
+  // (for example, VmsSingleton restarted before publishing). The caller must announce these too.
+  repeated string pending_camera_ids = 2;
 }
 
 message SetCameraSchedulesRequest {

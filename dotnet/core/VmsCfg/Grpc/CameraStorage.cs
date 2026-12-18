@@ -538,16 +538,103 @@ public class CameraStorage(
   /// is once again in the future, cutting short recording somebody deliberately asked for.
   public async Task<bool> ClearAlarmOverrideAsync(string cameraId, string streamName, CancellationToken ct)
   {
-    await using var db = await dbFactory.CreateDbContextAsync(ct);
-    var now = DateTime.UtcNow;
-    var rows = await db.CameraStreams
-      .Where(cs => cs.CameraId == cameraId && cs.StreamName == streamName
-                && cs.AlarmOverrideUntil != null && cs.AlarmOverrideUntil < now)
-      .ExecuteUpdateAsync(s => s
-        .SetProperty(cs => cs.OverrideProfileId, (Guid?)null)
-        .SetProperty(cs => cs.AlarmOverrideUntil, (DateTime?)null),
-        ct);
-    return rows > 0;
+    // Raw SQL because the clear and the durable pending marker have to commit in one statement:
+    // once the override is gone, re-reading camera_stream cannot tell that it ever expired.
+    await using var command = _dataSource.CreateCommand("""
+      WITH cleared AS (
+        UPDATE camera_stream
+        SET override_profile_id = NULL, alarm_override_until = NULL
+        WHERE camera_id = $1::uuid AND stream_name = $2
+          AND alarm_override_until IS NOT NULL AND alarm_override_until < $3
+        RETURNING camera_id
+      ),
+      pending AS (
+        INSERT INTO alarm_override_expiry_pending (camera_id)
+        SELECT DISTINCT camera_id FROM cleared
+        ON CONFLICT (camera_id) DO NOTHING
+        RETURNING camera_id
+      )
+      SELECT count(*)::int FROM cleared;
+      """);
+    command.Parameters.AddWithValue(cameraId);
+    command.Parameters.AddWithValue(streamName);
+    command.Parameters.AddWithValue(DateTime.UtcNow);
+    var cleared = Convert.ToInt32(await command.ExecuteScalarAsync(ct));
+    return cleared > 0;
+  }
+
+  /// <summary>
+  /// Cameras whose expired alarm override has been cleared but whose runtime change has not been
+  /// published yet. Survives a VmsSingleton restart, unlike an in-memory queue.
+  /// </summary>
+  public async Task<List<string>> ListPendingAlarmOverrideNotificationsAsync(CancellationToken ct)
+  {
+    await using var command = _dataSource.CreateCommand(
+      "SELECT camera_id::text FROM alarm_override_expiry_pending ORDER BY camera_id;");
+    var result = new List<string>();
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    while (await reader.ReadAsync(ct))
+      result.Add(reader.GetString(0));
+    return result;
+  }
+
+  /// <summary>
+  /// Drops pending markers once NotifyCameraRuntimeChanged has published the runtime change for
+  /// those cameras. An acknowledgement failure is harmless: the next sweep re-announces them.
+  /// </summary>
+  public async Task AcknowledgeAlarmOverrideNotificationsAsync(
+    IReadOnlyList<string> cameraIds, CancellationToken ct)
+  {
+    var ids = cameraIds
+      .Select(id => Guid.TryParse(id, out var parsed) ? parsed : (Guid?)null)
+      .Where(id => id.HasValue)
+      .Select(id => id!.Value)
+      .Distinct()
+      .ToArray();
+    if (ids.Length == 0)
+      return;
+
+    await using var command = _dataSource.CreateCommand(
+      "DELETE FROM alarm_override_expiry_pending WHERE camera_id = ANY($1::uuid[]);");
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = ids,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  /// <summary>
+  /// Moves the declarative version of the listed cameras. Every camera write whose result is part
+  /// of CameraSetup or MediaMTX routing must move it: subscribers' periodic resync compares
+  /// DeviceSummary.ConfigRevision and re-reads only the cameras whose revision moved, so a write
+  /// that leaves the revision alone is a blind spot when its event is lost.
+  /// </summary>
+  public async Task BumpConfigRevisionAsync(IReadOnlyList<string> cameraIds, CancellationToken ct)
+  {
+    if (cameraIds.Count == 0)
+      return;
+
+    var ids = cameraIds
+      .Select(id => Guid.TryParse(id, out var parsed) ? parsed : (Guid?)null)
+      .Where(id => id.HasValue)
+      .Select(id => id!.Value)
+      .Distinct()
+      .ToArray();
+    if (ids.Length == 0)
+      return;
+
+    await using var command = _dataSource.CreateCommand("""
+      UPDATE device
+      SET config_revision = config_revision + 1
+      WHERE id = ANY($1::uuid[]) AND kind = 'camera';
+      """);
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = ids,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    await command.ExecuteNonQueryAsync(ct);
   }
 
   public async Task<List<(string CameraId, string StreamName)>> ListAlarmOverrideStreamsAsync(CancellationToken ct)
@@ -725,7 +812,11 @@ public class CameraStorage(
 
   public async Task UpsertMediaMtxServerAsync(MediaMtxServer server, CancellationToken ct)
   {
-    await using var command = _dataSource.CreateCommand("""
+    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+
+    Guid id;
+    await using (var command = new NpgsqlCommand("""
       INSERT INTO media_mtx_server (
         id, name, host, webrtc_host, rtsp_port, webrtc_port, api_port, stun_url, server_id,
         publish_user, publish_pass, read_user, read_pass, transcode_hevc)
@@ -747,31 +838,71 @@ public class CameraStorage(
         read_pass    = EXCLUDED.read_pass,
         transcode_hevc = EXCLUDED.transcode_hevc
       RETURNING id;
-      """);
-    command.Parameters.AddWithValue(server.Id ?? string.Empty);
-    command.Parameters.AddWithValue(server.Name);
-    command.Parameters.AddWithValue(server.Host);
-    command.Parameters.AddWithValue(server.WebrtcHost);
-    command.Parameters.AddWithValue(server.RtspPort);
-    command.Parameters.AddWithValue(server.WebrtcPort);
-    command.Parameters.AddWithValue(server.ApiPort);
-    command.Parameters.AddWithValue(server.StunUrl ?? string.Empty);
-    command.Parameters.AddWithValue(server.ServerId ?? string.Empty);
-    command.Parameters.AddWithValue(server.PublishUser?.Trim() ?? string.Empty);
-    command.Parameters.AddWithValue(server.PublishPass ?? string.Empty);
-    command.Parameters.AddWithValue(server.ReadUser?.Trim() ?? string.Empty);
-    command.Parameters.AddWithValue(server.ReadPass ?? string.Empty);
-    command.Parameters.AddWithValue(server.TranscodeHevc);
-    var id = await command.ExecuteScalarAsync(ct);
-    server.Id = id?.ToString() ?? server.Id;
+      """, connection, tx))
+    {
+      command.Parameters.AddWithValue(server.Id ?? string.Empty);
+      command.Parameters.AddWithValue(server.Name);
+      command.Parameters.AddWithValue(server.Host);
+      command.Parameters.AddWithValue(server.WebrtcHost);
+      command.Parameters.AddWithValue(server.RtspPort);
+      command.Parameters.AddWithValue(server.WebrtcPort);
+      command.Parameters.AddWithValue(server.ApiPort);
+      command.Parameters.AddWithValue(server.StunUrl ?? string.Empty);
+      command.Parameters.AddWithValue(server.ServerId ?? string.Empty);
+      command.Parameters.AddWithValue(server.PublishUser?.Trim() ?? string.Empty);
+      command.Parameters.AddWithValue(server.PublishPass ?? string.Empty);
+      command.Parameters.AddWithValue(server.ReadUser?.Trim() ?? string.Empty);
+      command.Parameters.AddWithValue(server.ReadPass ?? string.Empty);
+      command.Parameters.AddWithValue(server.TranscodeHevc);
+      id = (Guid)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    // The row's push target, transcode flag and STUN URL are embedded in every assigned camera's
+    // configuration; moving their revisions lets the periodic resync see an edit whose event was
+    // missed.
+    await using (var bump = new NpgsqlCommand("""
+      UPDATE device d
+      SET config_revision = config_revision + 1
+      FROM camera_setup cs
+      WHERE cs.media_mtx_server_id = $1::uuid AND d.id = cs.camera_id;
+      """, connection, tx))
+    {
+      bump.Parameters.AddWithValue(id);
+      await bump.ExecuteNonQueryAsync(ct);
+    }
+
+    await tx.CommitAsync(ct);
+    server.Id = id.ToString();
   }
 
   public async Task<bool> RemoveMediaMtxServerAsync(string id, CancellationToken ct)
   {
-    await using var command = _dataSource.CreateCommand(
-      "DELETE FROM media_mtx_server WHERE id = $1::uuid;");
-    command.Parameters.AddWithValue(id);
-    return await command.ExecuteNonQueryAsync(ct) > 0;
+    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+
+    // ON DELETE SET NULL clears the cameras' assignment, so the affected set has to be read (and
+    // their revisions moved) before the delete.
+    await using (var bump = new NpgsqlCommand("""
+      UPDATE device d
+      SET config_revision = config_revision + 1
+      FROM camera_setup cs
+      WHERE cs.media_mtx_server_id = $1::uuid AND d.id = cs.camera_id;
+      """, connection, tx))
+    {
+      bump.Parameters.AddWithValue(id);
+      await bump.ExecuteNonQueryAsync(ct);
+    }
+
+    bool removed;
+    await using (var delete = new NpgsqlCommand(
+      "DELETE FROM media_mtx_server WHERE id = $1::uuid;", connection, tx))
+    {
+      delete.Parameters.AddWithValue(id);
+      removed = await delete.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    await tx.CommitAsync(ct);
+    return removed;
   }
 
   /// <summary>

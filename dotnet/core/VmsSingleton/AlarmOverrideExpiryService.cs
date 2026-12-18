@@ -30,8 +30,9 @@ public sealed class AlarmOverrideExpiryService(
 
   // Cameras already cleared in the database whose notification has not gone out yet. The clear is
   // committed before the publish, and a cleared row no longer looks expired, so re-reading the
-  // table cannot recover a failed publish — holding the ids here is what keeps video_srv from
-  // being left in continuous recording after a transient pub/sub failure.
+  // table cannot recover a failed publish. VmsCfg also keeps a durable pending marker for every
+  // cleared override and returns it on the next sweep, so a restart of this service replays the
+  // announcement instead of losing it.
   private readonly HashSet<string> _pendingNotify = new(StringComparer.Ordinal);
   private DateTime _lastNotifyUtc = DateTime.MinValue;
 
@@ -55,11 +56,13 @@ public sealed class AlarmOverrideExpiryService(
     }
   }
 
-  private async Task TickAsync(CancellationToken ct)
+  internal async Task TickAsync(CancellationToken ct)
   {
     var expired = await cfgClient.ExpireAlarmOverridesAsync(new Empty(), cancellationToken: ct);
     foreach (var row in expired.Expired)
       _pendingNotify.Add(row.CameraId);
+    foreach (var cameraId in expired.PendingCameraIds)
+      _pendingNotify.Add(cameraId);
 
     if (_pendingNotify.Count == 0 || DateTime.UtcNow - _lastNotifyUtc < MinNotifyInterval)
       return;
