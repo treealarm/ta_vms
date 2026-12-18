@@ -1008,7 +1008,7 @@ export default function OnvifCameraSettingsPanel(
   if (onvifCameras.length === 0) {
     return (
       <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
-        {t('onvifSettings.noCamerasWithOnvif')}
+        {t('common.noCamerasWithOnvif')}
       </Typography>
     )
   }

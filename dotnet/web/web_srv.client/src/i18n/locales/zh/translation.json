@@ -24,7 +24,8 @@
     "undo": "撤销",
     "remove": "移除",
     "retry": "重试",
-    "language": "语言"
+    "language": "语言",
+    "noCamerasWithOnvif": "没有配置 ONVIF 连接的摄像机"
   },
   "nodes": {
     "title": "逻辑树",
@@ -787,7 +788,6 @@
   },
   "onvifSubs": {
     "noCameras": "尚未添加摄像机。",
-    "noCamerasWithOnvif": "没有配置 ONVIF 连接的摄像机",
     "noSubscriptions": "尚无 ONVIF 事件订阅。使用 + 订阅摄像机。",
     "addSubscription": "添加订阅",
     "selectHint": "选择摄像机",
@@ -840,7 +840,6 @@
     "govLength": "GOP 长度",
     "h264Profile": "H.264 档次",
     "noConfigs": "未找到视频编码器配置",
-    "noCamerasWithOnvif": "没有配置 ONVIF 连接的摄像机",
     "sectionSaveFailed": "{{section}} 未保存：{{error}}",
     "sectionNotSaved": "{{section}} 未保存",
     "videoTab": "视频",
@@ -1016,7 +1015,6 @@
   "edge": {
     "listTitle": "摄像机",
     "selectCamera": "选择摄像机",
-    "noOnvifCameras": "未配置 ONVIF 连接的摄像机",
     "notSupported": "此摄像机不支持 ONVIF Profile G（摄像机侧录像检索与回放）",
     "tabBrowse": "浏览",
     "tabRecording": "摄像机录像",

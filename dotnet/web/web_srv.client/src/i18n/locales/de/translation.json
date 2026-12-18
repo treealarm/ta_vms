@@ -24,7 +24,8 @@
     "undo": "Rückgängig",
     "remove": "Entfernen",
     "retry": "Wiederholen",
-    "language": "Sprache"
+    "language": "Sprache",
+    "noCamerasWithOnvif": "Keine Kameras mit konfigurierter ONVIF-Verbindung"
   },
   "nodes": {
     "title": "Logischer Baum",
@@ -793,7 +794,6 @@
   },
   "onvifSubs": {
     "noCameras": "Noch keine Kameras hinzugefügt.",
-    "noCamerasWithOnvif": "Keine Kameras mit konfigurierter ONVIF-Verbindung",
     "noSubscriptions": "Noch keine ONVIF-Ereignisabonnements. Verwenden Sie +, um eine Kamera zu abonnieren.",
     "addSubscription": "Abonnement hinzufügen",
     "selectHint": "Kamera auswählen",
@@ -846,7 +846,6 @@
     "govLength": "GOP-Länge",
     "h264Profile": "H.264-Profil",
     "noConfigs": "Keine Videoencoder-Konfigurationen gefunden",
-    "noCamerasWithOnvif": "Keine Kameras mit konfigurierter ONVIF-Verbindung",
     "sectionSaveFailed": "{{section}} wurde nicht gespeichert: {{error}}",
     "sectionNotSaved": "{{section}} wurde nicht gespeichert",
     "videoTab": "Video",
@@ -1023,7 +1022,6 @@
   "edge": {
     "listTitle": "Kameras",
     "selectCamera": "Kamera auswählen",
-    "noOnvifCameras": "Keine Kameras mit konfigurierter ONVIF-Verbindung",
     "notSupported": "Diese Kamera unterstützt ONVIF Profile G nicht (kamerasseitige Aufnahmesuche und -wiedergabe)",
     "tabBrowse": "Durchsuchen",
     "tabRecording": "Kameraaufnahme",

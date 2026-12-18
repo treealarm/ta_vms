@@ -24,7 +24,8 @@
     "undo": "Отменить",
     "remove": "Убрать",
     "retry": "Повторить",
-    "language": "Язык"
+    "language": "Язык",
+    "noCamerasWithOnvif": "Нет камер с настроенным подключением ONVIF"
   },
   "nodes": {
     "title": "Логическое дерево",
@@ -805,7 +806,6 @@
   },
   "onvifSubs": {
     "noCameras": "Камеры ещё не добавлены.",
-    "noCamerasWithOnvif": "Нет камер с настроенным подключением ONVIF",
     "noSubscriptions": "Подписок на события ONVIF ещё нет. Нажмите +, чтобы подписать камеру.",
     "addSubscription": "Добавить подписку",
     "selectHint": "Выберите камеру",
@@ -858,7 +858,6 @@
     "govLength": "Длина GOP",
     "h264Profile": "Профиль H.264",
     "noConfigs": "Конфигурации видеокодера не найдены",
-    "noCamerasWithOnvif": "Нет камер с настроенным подключением ONVIF",
     "sectionSaveFailed": "Не удалось сохранить {{section}}: {{error}}",
     "sectionNotSaved": "Не удалось сохранить {{section}}",
     "videoTab": "Видео",
@@ -1037,7 +1036,6 @@
   "edge": {
     "listTitle": "Камеры",
     "selectCamera": "Выберите камеру",
-    "noOnvifCameras": "Нет камер с настроенным подключением ONVIF",
     "notSupported": "Эта камера не поддерживает ONVIF Profile G (поиск и воспроизведение записей на стороне камеры)",
     "tabBrowse": "Обзор",
     "tabRecording": "Записи камеры",

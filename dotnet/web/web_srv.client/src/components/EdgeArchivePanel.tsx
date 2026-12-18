@@ -61,7 +61,7 @@ export default function EdgeArchivePanel() {
   if (onvifCameras.length === 0) {
     return (
       <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
-        {t('edge.noOnvifCameras')}
+        {t('common.noCamerasWithOnvif')}
       </Typography>
     )
   }

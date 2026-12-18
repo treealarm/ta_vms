@@ -244,7 +244,7 @@ export default function OnvifSubscriptionsPanel({ ref }: { ref?: React.Ref<Apply
           {allCameras.length === 0
             ? t('onvifSubs.noCameras')
             : available.length === 0
-              ? t('onvifSubs.noCamerasWithOnvif')
+              ? t('common.noCamerasWithOnvif')
               : t('onvifSubs.noSubscriptions')}
         </Typography>
       )}
