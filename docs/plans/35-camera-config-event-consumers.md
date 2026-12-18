@@ -206,18 +206,18 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
 
 ### M2. Переключить подписчиков (каждый сервис — отдельный коммит)
 
-- [ ] **VmsFs** (`dotnet/video/VmsFs/CameraConfigSubscriber.cs`): runtime-подписку
+- [x] **VmsFs** (`dotnet/video/VmsFs/CameraConfigSubscriber.cs`): runtime-подписку
       `server-config-changed` заменить на `camera-runtime-changed` (payload тот же); конфигурация
       уже на `device-config-changed`. Обновить комментарии и тесты `VmsFs.Tests`, если обработчик
       вынесен в тестируемую форму.
-- [ ] **VmsPtzTrackingSingleton** (`CameraConfigSubscriber.cs`): подписка
+- [x] **VmsPtzTrackingSingleton** (`CameraConfigSubscriber.cs`): подписка
       `server-config-changed` → `device-config-changed`; фильтр `kind` (пустой или `camera`),
       `device_ids=[]` → инвалидировать все кэши и `reconciler.Trigger()`, иначе — по id.
       `container_ids` не фильтруется: singleton обслуживает все узлы. `map-config-changed`
       остаётся. Покрытие записей гарантировано M1 (PTZ-калибровка, привязки, политика).
       Обновить комментарии в `TtlCache`, `TrackSettingsCache`, `SlaveBindingCache`,
       `TrackingReconciler`, `TrackingSessionManager`.
-- [ ] **VmsUtils** (`MediaMtxConfigSubscriber.cs`, `MediaMtxServerCache.cs`, `Program.cs`):
+- [x] **VmsUtils** (`MediaMtxConfigSubscriber.cs`, `MediaMtxServerCache.cs`, `Program.cs`):
       - подписка на `device-config-changed` вместо `server-config-changed`; фильтр `kind`
         (пустой/`camera`), `device_ids=[]` → `Clear()`, иначе `Invalidate(id)`;
       - реплика-безопасная инвалидация по образцу `web_srv` `OnvifRouter`: в
@@ -236,7 +236,7 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
         (`WaitAsync(0)` как в `OnvifRouter`, проверка не чаще интервала);
       - pub/sub-подписка остаётся быстрым путём для той реплики, которой досталось событие;
         дублирующий сброс безопасен.
-- [ ] **video_srv** (`video_srv/config_subscriber.{h,cpp}`, `grpc_layer/cfg_client.{h,cpp}`,
+- [x] **video_srv** (`video_srv/config_subscriber.{h,cpp}`, `grpc_layer/cfg_client.{h,cpp}`,
       `video_srv/CMakeLists.txt`, `main.cpp`):
       - подключить `nlohmann_json` (`find_package(nlohmann_json CONFIG REQUIRED)` + линковка
         `nlohmann_json::nlohmann_json`; пакет уже есть в общем дереве vcpkg — roitrc его
@@ -254,19 +254,19 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
         (для перенесённой старой ноды это удаление). Ошибка RPC `GetDevice` не должна снимать
         камеру — залогировать и оставить текущую конфигурацию до следующего события/полной сверки;
       - полная сверка остаётся tolerant к ошибкам `ListDevices`/`GetDevice`, как сейчас;
-      - **периодическая сверка — предусмотреть архитектурно уже сейчас**, не откладывая до
+      - [x] **периодическая сверка — предусмотреть архитектурно уже сейчас**, не откладывая до
         эксплуатации: `ListDevices` отдаёт `DeviceSummary.config_revision`, поэтому сверка
         сравнивает ревизии (плюс новые/пропавшие камеры) и зовёт `GetDevice` только для
-        изменившихся; таймер с интервалом-константой (например, 5 минут) и включение по
-        итогам M5 (тест намеренно пропущенного события решает, включать ли по умолчанию);
+        изменившихся; таймер с интервалом-константой (5 минут) и включение по итогам M5
+        (`k_periodic_resync_enabled = false` до проверки пропущенного события);
       - логи: сколько камер и по какому событию обновлено.
-- [ ] **VmsAnalyticsSingleton** — переведён на `device-config-changed` коммитом `1278442a`
+- [x] **VmsAnalyticsSingleton** — переведён на `device-config-changed` коммитом `1278442a`
       (если ревью идёт по GitHub `master`, там его ещё нет до push); в M2 проверить, что
       после M1 приходят все конфигурационные события — инвалидация `CameraServerCache` при
       переносе камеры, смене MediaMTX-строки и правке профиля записи, и что событие с
       `device_ids=[]` (смена MediaMTX-строки, `EnrollNode`/`RemoveNode`) действительно
       очищает весь `CameraServerCache` (при необходимости — тест на обработчик).
-- [ ] **VmsOnvif / VmsMap / web_srv** — кода не менять; проверить, что новые публикации
+- [x] **VmsOnvif / VmsMap / web_srv** — кода не менять; проверить, что новые публикации
       (ONVIF-настройки, PTZ, потоки) дают им свежие данные (version key / инвалидация).
 
 ### M3. Удалить `server-config-changed`
