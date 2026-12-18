@@ -600,7 +600,7 @@
     "editMonitor": "编辑监视器",
     "deleteMonitor": "删除监视器",
     "deleteConfirmTitle": "删除监视器「{{name}}」？",
-    "deleteConfirmBody": "其在电视墙上的布局和摄像机位置将被移除。摄像机本身不受影响。",
+    "deleteConfirmBody": "其布局和摄像机位置将被移除。摄像机本身不受影响。",
     "restoreFailed": "看板未能恢复（{{step}}：{{error}}）。",
     "restorePartial": "看板仅部分恢复（{{step}}：{{error}}）。它仍会保留在列表中。",
     "restoreStepMonitor": "创建看板",
@@ -1776,12 +1776,12 @@
       "installed": "演示场景已安装",
       "removed": "演示场景已移除",
       "summary": "已创建：{{created}} · 已更新：{{updated}} · 已移除：{{removed}}",
-      "wall": "电视墙：{{cameras}}",
-      "noWall": "电视墙尚无摄像机。",
+      "wall": "监视器：{{cameras}}",
+      "noWall": "监视器尚无摄像机。",
       "skippedTitle": "部署中尚不存在的摄像机",
       "skippedHint": "场景将在缺少这些摄像机的情况下安装。请先配置摄像机，然后重新安装演示。",
-      "wallErrorTitle": "电视墙未更新",
-      "wallErrorHint": "VmsCfg 无响应，因此其电视墙保持原样。请启动 VmsCfg 后重试该操作。"
+      "wallErrorTitle": "监视器未更新",
+      "wallErrorHint": "VmsCfg 无响应，因此其监视器保持原样。请启动 VmsCfg 后重试该操作。"
     }
   },
   "integrations": {

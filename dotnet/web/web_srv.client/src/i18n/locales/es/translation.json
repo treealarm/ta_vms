@@ -605,7 +605,7 @@
     "editMonitor": "Editar monitor",
     "deleteMonitor": "Eliminar monitor",
     "deleteConfirmTitle": "¿Eliminar el monitor «{{name}}»?",
-    "deleteConfirmBody": "Se eliminan su diseño y la colocación de cámaras en el muro. Las cámaras no se modifican.",
+    "deleteConfirmBody": "Se eliminan su diseño y la colocación de cámaras. Las cámaras no se modifican.",
     "restoreFailed": "El panel no se restauró ({{step}}: {{error}}).",
     "restorePartial": "El panel se restauró solo en parte ({{step}}: {{error}}). Permanece en la lista.",
     "restoreStepMonitor": "crear el panel",
@@ -1783,12 +1783,12 @@
       "installed": "Mundo de demostración instalado",
       "removed": "Mundo de demostración eliminado",
       "summary": "Creados: {{created}} · actualizados: {{updated}} · eliminados: {{removed}}",
-      "wall": "Videowall: {{cameras}}",
-      "noWall": "El videowall aún no tiene cámaras.",
+      "wall": "Monitor: {{cameras}}",
+      "noWall": "El monitor aún no tiene cámaras.",
       "skippedTitle": "Cámaras que la instalación aún no tiene",
       "skippedHint": "El mundo se instala sin ellas. Dé de alta las cámaras y vuelva a instalar la demo.",
-      "wallErrorTitle": "El videowall no se actualizó",
-      "wallErrorHint": "VmsCfg no respondió, así que su videowall quedó como estaba. Inicie VmsCfg y repita la acción."
+      "wallErrorTitle": "El monitor no se actualizó",
+      "wallErrorHint": "VmsCfg no respondió, así que su monitor quedó como estaba. Inicie VmsCfg y repita la acción."
     }
   },
   "integrations": {

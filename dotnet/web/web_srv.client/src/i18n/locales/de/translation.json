@@ -605,7 +605,7 @@
     "editMonitor": "Monitor bearbeiten",
     "deleteMonitor": "Monitor löschen",
     "deleteConfirmTitle": "Monitor „{{name}}“ löschen?",
-    "deleteConfirmBody": "Sein Layout und die Kamerapositionen auf der Videowand werden entfernt. Die Kameras selbst bleiben unberührt.",
+    "deleteConfirmBody": "Sein Layout und die Kamerapositionen werden entfernt. Die Kameras selbst bleiben unberührt.",
     "restoreFailed": "Die Tafel wurde nicht wiederhergestellt ({{step}}: {{error}}).",
     "restorePartial": "Die Tafel wurde nur teilweise wiederhergestellt ({{step}}: {{error}}). Sie bleibt in der Liste.",
     "restoreStepMonitor": "Tafel wird erstellt",
@@ -1783,12 +1783,12 @@
       "installed": "Demowelt installiert",
       "removed": "Demowelt entfernt",
       "summary": "Erstellt: {{created}} · aktualisiert: {{updated}} · entfernt: {{removed}}",
-      "wall": "Videowand: {{cameras}}",
-      "noWall": "Die Videowand hat noch keine Kameras.",
+      "wall": "Monitor: {{cameras}}",
+      "noWall": "Der Monitor hat noch keine Kameras.",
       "skippedTitle": "Kameras, die die Bereitstellung noch nicht hat",
       "skippedHint": "Die Welt wird ohne sie installiert. Richten Sie die Kameras ein und installieren Sie die Demo erneut.",
-      "wallErrorTitle": "Die Videowand wurde nicht aktualisiert",
-      "wallErrorHint": "VmsCfg hat nicht geantwortet, daher wurde seine Videowand unverändert gelassen. Starten Sie VmsCfg und wiederholen Sie die Aktion."
+      "wallErrorTitle": "Der Monitor wurde nicht aktualisiert",
+      "wallErrorHint": "VmsCfg hat nicht geantwortet, daher wurde sein Monitor unverändert gelassen. Starten Sie VmsCfg und wiederholen Sie die Aktion."
     }
   },
   "integrations": {
