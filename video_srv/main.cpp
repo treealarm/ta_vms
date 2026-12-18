@@ -332,6 +332,7 @@ int main(int argc, char** argv)
   // cameras/streams are respected here too instead of being configured then immediately
   // left running until the next unrelated config change.
   cfg_sub.reload_cameras();
+  cfg_sub.start_periodic_resync();
 
   //if (argc > 3)
   //{
@@ -365,6 +366,7 @@ int main(int argc, char** argv)
   }
 
   if (monitor) monitor->stop();
+  cfg_sub.stop_periodic_resync();
   manager.stop_all();
   // After stop_all, so no reader thread is still queueing documents into a sender being torn down.
   onvif_metadata_client::instance().stop();

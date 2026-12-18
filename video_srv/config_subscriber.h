@@ -1,7 +1,13 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -12,14 +18,19 @@
 #include "dapr/proto/runtime/v1/appcallback.grpc.pb.h"
 
 // Implements Dapr AppCallback to receive pub/sub events.
-// Subscribes to "server-config-changed" and reloads camera config when the event names this
-// server. The event carries `{"server_id": "...", "camera_ids": [...]}`; the camera list is
-// addressing for subscribers that act per camera, not state — here the whole config is re-read
-// anyway, so only server_id is looked at.
+//
+// device-config-changed is the declarative configuration of cameras: {kind, integration, device_ids,
+// container_ids}. Only camera events addressed to this node (container_ids empty or containing
+// APP_ID) are applied; an empty device_ids means "everything on this node" and triggers a full
+// reload, otherwise only the named cameras are re-read.
+// camera-runtime-changed is the effective runtime state (schedule boundaries, alarm overrides):
+// {server_id, camera_ids}, applied to the named cameras or all cameras of this node.
+// storage-config-changed only drops cached storage assignments.
 class config_subscriber final : public dapr::proto::runtime::v1::AppCallback::Service
 {
 public:
   config_subscriber(camera_manager& cameras, cfg_client& cfg, std::string pubsub_name);
+  ~config_subscriber() override;
 
   grpc::Status ListTopicSubscriptions(
     grpc::ServerContext* context,
@@ -34,16 +45,48 @@ public:
   // Fetches the current camera config from VmsCfg and reconciles video_srv's in-memory
   // camera set against it (respecting `disabled`). Used both on pub/sub events and at
   // startup, so there is a single place that knows how to build a camera from config.
-  void reload_cameras();
+  void reload_cameras(std::string_view reason = "startup");
+
+  // Applies only the named cameras: configures enabled ones that belong to this node and removes
+  // missing, disabled or moved ones. An RPC error leaves a camera as it is until the next event or
+  // full resync.
+  void update_cameras(const std::vector<std::string>& camera_ids, std::string_view reason);
+
+  // Compares ListDevices summaries (config_revision) against what this service last applied and
+  // calls GetDevice only for changed, new or missing cameras.
+  void resync_cameras(std::string_view reason);
+
+  void start_periodic_resync();
+  void stop_periodic_resync();
 
 private:
+  using mtx_publish_map = std::unordered_map<std::string, webrtc_publish_config>;
+
+  mtx_publish_map build_media_mtx_publish_map();
+  bool configure_entry(const camera_entry& entry, const mtx_publish_map& mtx_publish_by_id,
+    std::string& error);
+  void remove_camera_locked(const std::string& camera_id, std::string_view why, int& removed);
+
   camera_manager& m_cameras;
   cfg_client&     m_cfg;
   std::string     m_pubsub_name;
 
-  static constexpr const char* k_topic = "server-config-changed";
-  // A storage changed: repointed, taken out of service, removed. Not server-scoped -- a storage
-  // is not owned by one node -- so unlike k_topic there is nothing in the payload to filter on,
-  // and the only reaction is to stop trusting the cached answers.
+  // Serialises full reloads, partial updates and the resync so a stale read cannot overwrite a
+  // newer event's result.
+  std::mutex m_reconcile_mutex;
+  // Last config_revision applied per camera; compared by resync_cameras.
+  std::unordered_map<std::string, std::uint64_t> m_revisions;
+
+  std::thread              m_resync_thread;
+  std::mutex               m_resync_wait_mutex;
+  std::condition_variable  m_resync_wait;
+  bool                     m_resync_stop = false;
+
+  static constexpr const char* k_device_topic = "device-config-changed";
+  static constexpr const char* k_runtime_topic = "camera-runtime-changed";
   static constexpr const char* k_storage_topic = "storage-config-changed";
+
+  static constexpr std::chrono::minutes k_resync_interval{5};
+  // The missed-event scenario in M5 of plan 35 decides whether this is on by default.
+  static constexpr bool k_periodic_resync_enabled = false;
 };

@@ -9,6 +9,7 @@ find_package(PkgConfig REQUIRED)
 find_package(Protobuf CONFIG REQUIRED)
 find_package(gRPC CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 # A prefix of our own: ta_roienc, added below, runs pkg_check_modules(FFMPEG ...) with a
 # shorter module list, and the results are cache variables, so a shared prefix would hand vms
@@ -234,6 +235,7 @@ target_link_libraries(vms
     gRPC::grpc
     gRPC::grpc++
     spdlog::spdlog
+    nlohmann_json::nlohmann_json
 )
 
 target_compile_definitions(vms PRIVATE _CRT_SECURE_NO_WARNINGS)

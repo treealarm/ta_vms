@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,6 +20,20 @@ struct camera_entry
 {
   vms::cfg::CameraSetup setup;
   bool enabled = true;
+  std::string container_id;
+  std::uint64_t config_revision = 0;
+  // Set by get_camera: false when VmsCfg answered that the device does not exist. list_cameras
+  // only ever returns found entries.
+  bool found = false;
+};
+
+// The summary fields a full resync compares without fetching each camera's configuration.
+struct camera_summary
+{
+  std::string id;
+  bool enabled = true;
+  std::string container_id;
+  std::uint64_t config_revision = 0;
 };
 
 class cfg_client
@@ -27,6 +42,13 @@ public:
   cfg_client();
   const std::string& server_id() const { return m_server_id; }
   bool list_cameras(std::vector<camera_entry>& cfg);
+  /// Reads the camera summaries on this server (no configuration payloads), for the resync that
+  /// compares config_revision before calling GetDevice.
+  bool list_camera_summaries(std::vector<camera_summary>& result);
+  /// Fetches one camera through GetDevice. Returns false on an RPC error (error set) and leaves
+  /// the caller's current configuration alone; returns true with entry.found == false when VmsCfg
+  /// says the device does not exist.
+  bool get_camera(const std::string& camera_id, camera_entry& entry, std::string& error);
   bool list_media_mtx_servers(std::vector<vms::cfg::MediaMtxServer>& result);
   /// This node's partners, as VmsCfg declares them in MEDIA_SERVER_PAIRS: the FS and the ONVIF
   /// service next to this media server. False (and logged) until VmsCfg lists this server with both.
