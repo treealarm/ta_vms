@@ -123,8 +123,9 @@ the signal VmsCfg would have sent — after which each subscriber refetches for 
 docker compose exec -T postgres psql -U postgres -d ta_cfg \
   -c "UPDATE camera_setup SET roi_transcode = true WHERE camera_id = '…';"
 
-curl -X POST localhost:3600/v1.0/publish/orderpubsub/server-config-changed \
-  -H 'Content-Type: application/json' -d '{"server_id":"vms","camera_ids":["…"]}'
+curl -X POST localhost:3600/v1.0/publish/orderpubsub/device-config-changed \
+  -H 'Content-Type: application/json' \
+  -d '{"kind":"camera","integration":"onvif","device_ids":["…"],"container_ids":["vms"]}'
 ```
 
 The same applies to the recording mode — see `docs/archive-gap-recovery-testing.md`, which covers

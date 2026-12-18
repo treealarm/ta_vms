@@ -37,8 +37,9 @@ profiles: `…0001` continuous, `…0002` prealarm, `…0003` off), then send th
 sent, and video_srv refetches the configuration itself:
 
 ```bash
-curl -X POST localhost:3600/v1.0/publish/orderpubsub/server-config-changed \
-  -H 'Content-Type: application/json' -d '{"server_id":"vms","camera_ids":[]}'
+curl -X POST localhost:3600/v1.0/publish/orderpubsub/device-config-changed \
+  -H 'Content-Type: application/json' \
+  -d '{"kind":"camera","integration":"onvif","device_ids":[],"container_ids":[]}'
 ```
 
 **Raise an alarm.** Call `FsService.RetainEvent` on VmsFs (`:5137`) — that is exactly what VmsOnvif

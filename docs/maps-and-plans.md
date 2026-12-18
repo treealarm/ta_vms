@@ -222,8 +222,9 @@ Plans never show tiles to operators. While an administrator lines up a plan in r
   spatial model did. An empty `camera_ids` means a space or a landmark moved, which may underlie
   any camera's calibration, so every cached model is dropped; removing a space names the cameras
   that stood in it or in anything nested in it. Addressing only, like every event here. It has its
-  own topic because placement edits concern no node: `server-config-changed` with an empty camera
-  list would make every media server, VmsFs and VmsOnvif reconcile for nothing.
+  own topic because placement edits change neither a camera's declarative configuration nor its
+  runtime state: `device-config-changed` with an empty device list would make every consumer of
+  every camera kind reconcile for nothing.
 
 ## The rest of this document
 

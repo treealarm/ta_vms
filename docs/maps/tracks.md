@@ -86,8 +86,8 @@ administrator turns it off in the camera's setup panel. `optional` matters: prot
 absent bool from `false`, so absence means "no opinion" — a camera created without the field gets
 `true`, and an update without it leaves the stored value alone. The column is
 `camera_setup.store_tracks boolean NOT NULL DEFAULT true`; the SQL applies the absence with
-`COALESCE`. The producer caches the camera setup for a minute and invalidates the cache on
-`server-config-changed`. A failed read is not an answer: if an invalidation is followed by an
+`COALESCE`. `TrackSettingsCache` caches the camera setup for a minute and invalidates it on
+`device-config-changed`. A failed read is not an answer: if an invalidation is followed by an
 unreadable VmsCfg, recording stops until the configuration can be read again rather than trusting
 the previous, possibly switched-off value.
 

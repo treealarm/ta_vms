@@ -32,8 +32,8 @@ psql -c "UPDATE camera_stream SET path = '$CLIP' WHERE camera_id = '$CAMERA' AND
 SERVER=$(psql -At -c "SELECT server_id FROM camera_setup WHERE camera_id = '$CAMERA';")
 
 # Every subscriber refetches for itself; the payload only says which entries to drop.
-curl -fsS -X POST "localhost:${DAPR_HTTP_PORT:-3600}/v1.0/publish/orderpubsub/server-config-changed" \
+curl -fsS -X POST "localhost:${DAPR_HTTP_PORT:-3600}/v1.0/publish/orderpubsub/device-config-changed" \
   -H 'Content-Type: application/json' \
-  -d "{\"server_id\":\"${SERVER}\",\"camera_ids\":[\"${CAMERA}\"]}" >/dev/null
+  -d "{\"kind\":\"camera\",\"integration\":\"onvif\",\"device_ids\":[\"${CAMERA}\"],\"container_ids\":[\"${SERVER}\"]}" >/dev/null
 
 echo "camera ${CAMERA} stream '${STREAM}' -> ${CLIP}"

@@ -65,7 +65,7 @@ VmsFs, VmsOnvif or VmsCfg is written for the map's sake.
   and writes no journal row, but it still advances the cursor — that is how a lost message or a
   restart is repaired.
 - **A configuration change rebuilds the subscription, not what the camera has.**
-  `server-config-changed` makes VmsOnvif drop a camera's device subscription — an address or a
+  `device-config-changed` makes VmsOnvif drop a camera's device subscription — an address or a
   credential may have moved, and the old pull point would poll the old one — but the parts it
   knows and their idle states stay, and the new subscription's replay is announced to the map.
   Both matter: with the manifest dropped, every event about an input would carry no contact and

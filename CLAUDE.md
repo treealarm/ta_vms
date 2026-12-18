@@ -166,29 +166,46 @@ When a service needs to react to a configuration change that originated in anoth
 **Exception: a logical device object's behaviour is VmsMap's.** The arming mode of a camera or a digital input (`inherit / armed / disarmed`) and an input's alarm rule (`trigger_on`, `alarm_enabled`) are not hardware configuration: the map is their only consumer — the arming resolver, the alarm rule and the operator's list read them, and the map derives the controller's decision from them. They live in `device_object_settings` in `ta_map`, and VmsCfg keeps only what services near the hardware read: the camera's **effective** `armed` flag, which the map writes. Do not add a second copy back to VmsCfg's `camera_states.arm_mode` or `device_settings`: those legacy columns were removed in release D2. The device's display name stays in `device_settings`: it is the device's identity, not its behaviour.
 
 **Pattern:**
-1. VmsCfg publishes an event to a topic (e.g. `server-config-changed`, `storage-config-changed`) after a write operation succeeds.
+1. VmsCfg publishes an event to a topic (e.g. `device-config-changed`, `camera-runtime-changed`, `storage-config-changed`) after a write operation succeeds.
 2. The subscriber receives the event and invalidates its local cache or re-fetches the relevant slice of config from VmsCfg via gRPC.
 3. The subscriber never assumes the event payload contains the full new state — it only uses the event as a signal to pull fresh data.
 
 **Existing examples in this codebase:**
-- `CfgServiceImpl.InvalidateFsCache` publishes `server-config-changed` → `VmsFs.CameraConfigSubscriber` re-fetches camera config.
+- `DeviceConfigNotifier.NotifyCameraConfigAsync` publishes `device-config-changed` → `VmsFs.CameraConfigSubscriber` re-fetches camera config; `RuntimeConfigNotifier` publishes `camera-runtime-changed` for schedule boundaries and alarm overrides.
 - `StorageServiceImpl` publishes `storage-config-changed` → `VmsFs.CameraStorageSubscriber` re-fetches storage assignments.
 
-### Config-change events are addressed to a node, not to a camera
+### Config-change events: declarative configuration vs runtime state
 
-Camera configuration changes travel on a single topic, `server-config-changed`, with the payload
-`{"server_id": "...", "camera_ids": [...]}`. One event per affected server, not per camera.
+Two topics, with one boundary between them: declaration against effective runtime.
 
-The event is delivered to every subscriber — each service has its own Dapr app id and therefore its
-own subscription — so `server_id` is what lets a node-scoped subscriber (`video_srv`, `VmsOnvif`)
-drop what is not its business *before* doing any work. Deciding that by fetching the camera from
-VmsCfg would cost one round trip on every instance in the deployment, all but one of which throws
-the answer away.
+- **`device-config-changed`** is the single topic for declarative device configuration and routing,
+  for every device kind including cameras. Payload:
+  `{"kind": "...", "integration": "...", "device_ids": [...], "container_ids": [...]}` (snake_case).
+  An empty `device_ids` means the whole kind/integration; an empty `kind` and `integration` mean
+  everything. `container_ids` is the nodes affected — a camera's `server_id`, and on a move or
+  deletion the old node too; an empty list is unscoped. Every publication also bumps the shared
+  `device-config-version` key in the state store. Camera writes covered: device create/update/
+  enable/delete, streams and recording profiles, ONVIF settings, PTZ calibration, bindings and
+  policy, schedule assignment, first MediaMTX assignment, MediaMTX server rows, node enroll/remove.
+- **`camera-runtime-changed`** carries changes of effective runtime state that leave the
+  declaration unchanged: a schedule window boundary (`schedule_active`) and alarm override
+  activation/expiry. Payload: `{"server_id": "...", "camera_ids": [...]}`; an empty `camera_ids`
+  means every camera on that node and an empty `server_id` means every node. It does not touch
+  `device-config-version`.
 
-`camera_ids` is **addressing, not state**: it narrows which cache entries to drop, and nothing more.
-The subscriber still fetches the current configuration from VmsCfg — an event that arrives late or
-out of order must not be able to install a stale value. An empty list means "something node-wide
-changed" (a MediaMTX row, a pairing) and asks for a full reconcile.
+The events are delivered to every subscriber — each service has its own Dapr app id and therefore
+its own subscription — so `container_ids` and `server_id` let a node-scoped subscriber (`video_srv`,
+`VmsOnvif`) drop what is not its business *before* doing any work. Deciding that by fetching the
+camera from VmsCfg would cost one round trip on every instance in the deployment, all but one of
+which throws the answer away.
+
+`device_ids` and `camera_ids` are **addressing, not state**: they narrow which cache entries to drop
+or re-read, and nothing more. The subscriber still fetches the current configuration from VmsCfg —
+an event that arrives late or out of order must not be able to install a stale value. An empty list
+means "everything" (of the kind/integration, or of the node/all nodes) and asks for a full
+reconcile. A missed declarative event is recovered by `device-config-version` and the subscribers'
+periodic backstops; a missed runtime event by the publisher's retry where the transition is owned
+by VmsSingleton.
 
 Do not add a per-server or per-camera suffix to the topic name. A subscriber that needs cameras
 outside its own node — a system-wide service such as `VmsSingleton` does — would then have to
@@ -207,10 +224,11 @@ stale data until their TTL runs out. That is a work queue, and cache invalidatio
 (This was equally true of the Redis Streams consumer group the bus used before, and is not a
 property of the broker: it is what one app id means.)
 
-For a service that can be scaled horizontally (today: `web_srv.Server`), use a **version key in the
+For a service that can be scaled horizontally (today: `web_srv.Server`, `VmsUtils`), use a **version key in the
 shared state store** instead:
 1. The owner writes a new value to a well-known key after the write succeeds (`rights-version` is
-   VmsMap's, see `DaprRightsVersionNotifier`; `cam-node-version` is VmsCfg's) — the value is
+   VmsMap's, see `DaprRightsVersionNotifier`; `cam-node-version` and `device-config-version` are
+   VmsCfg's) — the value is
    meaningless, only "different from last time" matters.
 2. The consumer re-reads that key at most once per short interval and drops its cache when it moved
    (`RightsService.EnsureFreshAsync`), keeping its own TTL as the backstop for a state store
@@ -333,7 +351,7 @@ and mnemonic diagrams with it. The integration was removed first (`VmsSquareSing
 states, events or permissions must not contradict it. Two of its rules already hold:
 
 - **The map is a layer; the heavy core does not know about it.** The map service learns from the
-  ordinary events (`server-config-changed`, `camera-state-changed`, `retention-event-created`) and
+  ordinary events (`device-config-changed`, `camera-state-changed`, `retention-event-created`) and
   reads the state back from its owner; nothing in `video_srv`, VmsFs, VmsOnvif or VmsCfg is written
   for the map's sake.
 - **No backward compatibility with Square** (user, 2026-10-28: neither product is in use yet).

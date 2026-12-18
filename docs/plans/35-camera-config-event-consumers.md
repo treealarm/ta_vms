@@ -282,25 +282,25 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
 - [x] Удалить из VmsCfg временные публикации старой темы, `ConfigNotifier` и `IConfigNotifier`;
       DI и тесты перевести на `DeviceConfigNotifier`/`RuntimeConfigNotifier`.
 - [x] Удалить оставшиеся подписки и константы старой темы в коде (комментарии VmsOnvif/web_srv тоже обновлены).
-- [ ] `grep -rn "server-config-changed" .` (кроме `docs/plans/archive/` и истории) не должен
-      находиться — в коде чисто; упоминания в CLAUDE.md и docs уйдут в M4.
+- [x] `grep -rn "server-config-changed" .` (кроме `docs/plans/archive/`, истории и этого плана) не
+      должен находиться — код и документация обновлены в M4.
 
 ### M4. Документация и инструменты
 
-- [ ] `CLAUDE.md`:
+- [x] `CLAUDE.md`:
       - раздел «Config-change events are addressed to a node, not to a camera» переписать под
         `device-config-changed` (все виды, полный набор полей, версия) и
         `camera-runtime-changed` (только runtime; адресация `server_id`/`camera_ids`);
       - примеры в «Inter-service communication» (`InvalidateFsCache` → …) и упоминание в
         «Square merges into ta_vms» (`server-config-changed` → `device-config-changed`).
-- [ ] `docs/maps/states-and-alarms.md` (VmsOnvif реагирует на `device-config-changed`),
+- [x] `docs/maps/states-and-alarms.md` (VmsOnvif реагирует на `device-config-changed`),
       `docs/maps/tracks.md` (`TrackSettingsCache` — `device-config-changed`),
       `docs/maps-and-plans.md` (обоснование отдельной `map-config-changed`),
       `docs/test-camera-from-file.md` и `docs/archive-gap-recovery-testing.md` (примеры curl →
       `device-config-changed` с `{kind, integration, device_ids, container_ids}`).
-- [ ] `scripts/set-file-camera-clip.sh` — публиковать `device-config-changed`
+- [x] `scripts/set-file-camera-clip.sh` — публиковать `device-config-changed`
       (`kind=camera`, `integration=onvif`, `device_ids=[camera]`, `container_ids=[server]`).
-- [ ] `docs/maps/devices.md` и `docs/architecture/*` — проверить упоминания событий камер.
+- [x] `docs/maps/devices.md` и `docs/architecture/*` — проверить упоминания событий камер.
 
 ### M5. Проверки
 
