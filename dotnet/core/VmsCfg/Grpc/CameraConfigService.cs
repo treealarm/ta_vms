@@ -19,7 +19,6 @@ public sealed class CameraConfigService(
   CameraStorage storage,
   NodeRegistry nodes,
   StorageDb storageDb,
-  IConfigNotifier notifier,
   IDbContextFactory<VmsCfgDbContext> dbFactory,
   IDeviceConfigNotifier deviceNotifier,
   ILogger<CameraConfigService> logger)
@@ -306,9 +305,6 @@ public sealed class CameraConfigService(
     {
       logger.LogWarning(ex, "Announcing camera configuration failed for '{CameraId}'", cameraId);
     }
-
-    // Legacy topic until the remaining subscribers move over.
-    notifier.InvalidateFsCache(cameraId);
   }
 }
 

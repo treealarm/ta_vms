@@ -17,7 +17,6 @@ namespace VmsCfg
     ScheduleCache scheduleCache,
     DaprClient daprClient,
     VmsCfgBusSettings busSettings,
-    IConfigNotifier notifier,
     IDeviceConfigNotifier deviceConfigNotifier,
     IRuntimeConfigNotifier runtimeConfigNotifier,
     CameraConfigService cameraConfig,
@@ -49,17 +48,8 @@ namespace VmsCfg
 
 
 
-    // The signals themselves live in ConfigNotifier, which the demo installer also uses: it
-    // writes cameras the way an administrator's save does and has to announce them the same way,
-    // and it cannot depend on this class, which depends on it.
-
-    private Task PublishServerConfigChangedAsync(
-      string serverId, IReadOnlyList<string> cameraIds, CancellationToken ct) =>
-      notifier.PublishServerConfigChangedAsync(serverId, cameraIds, ct);
-
     /// <summary>
-    /// Declarative camera configuration changed: the device-config-changed event, plus the legacy
-    /// server-config-changed signal while the remaining subscribers are still moving over.
+    /// Declarative camera configuration changed: announces it on device-config-changed.
     /// </summary>
     private async Task AnnounceCameraConfigAsync(
       IReadOnlyList<string> cameraIds,
@@ -79,8 +69,6 @@ namespace VmsCfg
           string.Join(", ", cameraIds));
       }
 
-      foreach (var cameraId in cameraIds)
-        notifier.InvalidateFsCache(cameraId);
     }
 
     private async Task AnnounceAllCamerasConfigAsync(CancellationToken ct)
@@ -163,82 +151,25 @@ namespace VmsCfg
 
     /// Tells everyone downstream that these cameras' effective runtime state may have changed:
     /// a schedule window boundary, or an alarm override starting or expiring. Awaits the
-    /// camera-runtime-changed event (and the legacy topic while old subscribers listen) and reports
-    /// failure, so the schedule ticker can retry a boundary instead of losing it.
+    /// camera-runtime-changed event and reports failure, so the schedule ticker can retry a
+    /// boundary instead of losing it.
     internal async Task<bool> NotifyCameraRuntimeChangedAsync(
       IReadOnlyList<string> cameraIds, CancellationToken ct)
     {
       if (cameraIds.Count == 0)
         return true;
 
-      bool runtimeOk;
       try
       {
-        runtimeOk = await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
+        return await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
       }
       catch (Exception ex)
       {
         logger.LogWarning(
           ex, "Announcing a camera runtime change failed for [{CameraIds}]",
           string.Join(", ", cameraIds));
-        runtimeOk = false;
-      }
-
-      var legacyOk = await PublishLegacyServerConfigChangedAsync(cameraIds, ct);
-      return runtimeOk && legacyOk;
-    }
-
-    // Legacy server-config-changed publish, grouped by node, until the old topic is removed.
-    private async Task<bool> PublishLegacyServerConfigChangedAsync(
-      IReadOnlyList<string> cameraIds, CancellationToken ct)
-    {
-      try
-      {
-        var servers = await scheduleDb.ListCameraServersAsync(cameraIds, ct);
-
-        // Grouped by node, so a boundary that flips every camera in the system costs one message per
-        // node rather than one per camera — which is also what keeps this loop from turning into
-        // thousands of sequential publishes to the sidecar.
-        var byServer = cameraIds
-          .Where(id => servers.TryGetValue(id, out var s) && !string.IsNullOrWhiteSpace(s))
-          .GroupBy(id => servers[id], StringComparer.Ordinal);
-
-        foreach (var group in byServer)
-          await PublishServerConfigChangedAsync(group.Key, group.ToList(), ct);
-
-        return true;
-      }
-      catch (Exception ex)
-      {
-        logger.LogWarning(ex, "Legacy server-config-changed notification failed: [{CameraIds}]",
-          string.Join(", ", cameraIds));
         return false;
       }
-    }
-
-    /// Everything on this node may have changed — an empty camera list says so.
-    private void NotifyMediaServer(string serverId)
-    {
-      if (string.IsNullOrWhiteSpace(serverId)) return;
-      _ = Task.Run(async () =>
-      {
-        try
-        {
-          await PublishServerConfigChangedAsync(serverId, [], CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-          logger.LogWarning(ex, "Media server config notification failed for '{ServerId}'", serverId);
-        }
-      });
-    }
-
-    // A MediaMTX server's connection info (rtsp_url etc.) can be referenced by cameras on
-    // any recording server, so notify all of them to re-resolve the WebRTC push URL.
-    private async Task NotifyAllMediaServersAsync(CancellationToken ct)
-    {
-      foreach (var node in await nodes.ListAsync(ct))
-        NotifyMediaServer(node.ServerId);
     }
 
     /// Everything the schedule ticker in VmsSingleton needs, resolved here against the wall clock.
@@ -361,7 +292,6 @@ namespace VmsCfg
       await deviceConfigNotifier.NotifyAsync(
         string.Empty, string.Empty, [], [], context.CancellationToken);
       // A node enrolled again from a new address took its MediaMTX with it.
-      await NotifyAllMediaServersAsync(context.CancellationToken);
       return new EnrollNodeResponse { Node = ToProto(node), Package = Google.Protobuf.ByteString.CopyFrom(package) };
     }
 
@@ -373,7 +303,6 @@ namespace VmsCfg
       await deviceConfigNotifier.NotifyAsync(
         string.Empty, string.Empty, [], [], context.CancellationToken);
       // Its MediaMTX went with it, and a camera elsewhere may have been assigned that one.
-      await NotifyAllMediaServersAsync(context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -769,7 +698,6 @@ namespace VmsCfg
       logger.LogInformation("MediaMTX server '{Name}' upserted (id={Id})", request.Name, request.Id);
       // Routing for every camera may have changed: all cameras can be stale.
       await AnnounceAllCamerasConfigAsync(context.CancellationToken);
-      await NotifyAllMediaServersAsync(context.CancellationToken); // legacy topic until M3
       return new OperationStatus { Success = true };
     }
 
@@ -785,7 +713,6 @@ namespace VmsCfg
       {
         logger.LogInformation("MediaMTX server '{Id}' removed", request.Id);
         await AnnounceAllCamerasConfigAsync(context.CancellationToken);
-        await NotifyAllMediaServersAsync(context.CancellationToken); // legacy topic until M3
       }
       return new OperationStatus { Success = removed };
     }

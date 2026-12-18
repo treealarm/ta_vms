@@ -38,14 +38,12 @@ public class CameraConfigEventsPostgresTests
     public required CfgServiceImpl Cfg { get; init; }
     public required RecordingDeviceConfigNotifier DeviceNotifier { get; init; }
     public required RecordingRuntimeConfigNotifier RuntimeNotifier { get; init; }
-    public required RecordingLegacyNotifier LegacyNotifier { get; init; }
     public required CameraStorage Storage { get; init; }
 
     public void ClearEvents()
     {
       DeviceNotifier.Clear();
       RuntimeNotifier.Clear();
-      LegacyNotifier.Clear();
     }
 
     public async ValueTask DisposeAsync() => await Source.DisposeAsync();
@@ -119,30 +117,6 @@ public class CameraConfigEventsPostgresTests
     }
   }
 
-  private sealed class RecordingLegacyNotifier : IConfigNotifier
-  {
-    public string PubSubName => "pubsub";
-    public List<string> Invalidated { get; } = [];
-    public List<(string ServerId, IReadOnlyList<string> CameraIds)> Published { get; } = [];
-
-    public void Clear()
-    {
-      Invalidated.Clear();
-      Published.Clear();
-    }
-
-    public void InvalidateFsCache(string cameraId) => Invalidated.Add(cameraId);
-
-    public void NotifyCameraChanged(string serverId, string cameraId) { }
-
-    public Task PublishServerConfigChangedAsync(
-      string serverId, IReadOnlyList<string> cameraIds, CancellationToken ct)
-    {
-      Published.Add((serverId, cameraIds));
-      return Task.CompletedTask;
-    }
-  }
-
   private sealed class TestServerCallContext : ServerCallContext
   {
     public static TestServerCallContext Default { get; } = new();
@@ -195,9 +169,8 @@ public class CameraConfigEventsPostgresTests
 
     var deviceNotifier = new RecordingDeviceConfigNotifier(scheduleDb, settings);
     var runtimeNotifier = new RecordingRuntimeConfigNotifier(scheduleDb, settings);
-    var legacyNotifier = new RecordingLegacyNotifier();
     var cameraConfig = new CameraConfigService(
-      storage, nodes, storageDb, legacyNotifier, factory, deviceNotifier,
+      storage, nodes, storageDb, factory, deviceNotifier,
       NullLogger<CameraConfigService>.Instance);
     var registry = new DeviceRegistryStorage(source, factory);
     var devices = new DeviceLifecycleService(
@@ -223,7 +196,6 @@ public class CameraConfigEventsPostgresTests
       scheduleCache,
       dapr,
       settings,
-      legacyNotifier,
       deviceNotifier,
       runtimeNotifier,
       cameraConfig,
@@ -240,7 +212,6 @@ public class CameraConfigEventsPostgresTests
       Cfg = cfg,
       DeviceNotifier = deviceNotifier,
       RuntimeNotifier = runtimeNotifier,
-      LegacyNotifier = legacyNotifier,
       Storage = storage,
     };
   }
@@ -632,7 +603,6 @@ public class CameraConfigEventsPostgresTests
     Assert.False(extended.Activated);
     Assert.Empty(fixture.DeviceNotifier.Published);
     Assert.Empty(fixture.RuntimeNotifier.Published);
-    Assert.Empty(fixture.LegacyNotifier.Published);
   }
 
   [Fact]

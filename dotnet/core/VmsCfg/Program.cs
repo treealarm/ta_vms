@@ -29,8 +29,6 @@ builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();
 builder.Services.AddSingleton(VmsCfgBusSettings.FromEnvironment());
 builder.Services.AddSingleton<DeviceSettingsNotifier>();
-builder.Services.AddSingleton<ConfigNotifier>();
-builder.Services.AddSingleton<IConfigNotifier>(sp => sp.GetRequiredService<ConfigNotifier>());
 builder.Services.AddSingleton<DeviceConfigNotifier>();
 builder.Services.AddSingleton<IDeviceConfigNotifier>(sp => sp.GetRequiredService<DeviceConfigNotifier>());
 builder.Services.AddSingleton<RuntimeConfigNotifier>();

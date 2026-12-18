@@ -271,7 +271,7 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
 
 ### M3. Удалить `server-config-changed`
 
-- [ ] До удаления `ConfigNotifier` вынести общую инфраструктуру: `PUBSUB_NAME` и
+- [x] До удаления `ConfigNotifier` вынести общую инфраструктуру (сделано в M1 — `VmsCfgBusSettings`): `PUBSUB_NAME` и
       `DAPR_STATE_STORE_NAME` сейчас берутся из `ConfigNotifier.PubSubName`/
       `ConfigNotifier.StateStoreName`, а ими пользуется `CfgServiceImpl` для
       `camera-state-changed`, `analytics-watch-changed`, `recording-schedule-changed`,
@@ -279,11 +279,11 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
       (или брать env там же, как это уже делают `DeviceSettingsNotifier`/`StorageServiceImpl`)
       и не смешивать его с `RuntimeConfigNotifier`; перевести на него `CfgServiceImpl`,
       `RuntimeConfigNotifier`, DI и тесты.
-- [ ] Удалить из VmsCfg временные публикации старой темы, `ConfigNotifier` и `IConfigNotifier`;
+- [x] Удалить из VmsCfg временные публикации старой темы, `ConfigNotifier` и `IConfigNotifier`;
       DI и тесты перевести на `DeviceConfigNotifier`/`RuntimeConfigNotifier`.
-- [ ] Удалить оставшиеся подписки и константы старой темы в коде.
+- [x] Удалить оставшиеся подписки и константы старой темы в коде (комментарии VmsOnvif/web_srv тоже обновлены).
 - [ ] `grep -rn "server-config-changed" .` (кроме `docs/plans/archive/` и истории) не должен
-      находиться.
+      находиться — в коде чисто; упоминания в CLAUDE.md и docs уйдут в M4.
 
 ### M4. Документация и инструменты
 

@@ -35,7 +35,6 @@ public class DeviceRegistryPostgresTests
     public required CameraStorage Camera { get; init; }
     public required IntegrationRegistry Integrations { get; init; }
     public required RecordingDeviceNotifier DeviceEvents { get; init; }
-    public required RecordingConfigNotifier ConfigEvents { get; init; }
 
     public async ValueTask DisposeAsync() => await Source.DisposeAsync();
   }
@@ -62,22 +61,6 @@ public class DeviceRegistryPostgresTests
       CameraCalls.Add((cameraIds, oldServerIdsByCamera));
       return Task.CompletedTask;
     }
-  }
-
-  private sealed class RecordingConfigNotifier : IConfigNotifier
-  {
-    public string PubSubName => "test";
-    public List<string> Invalidated { get; } = [];
-    public List<(string ServerId, string CameraId)> Notified { get; } = [];
-
-    public void InvalidateFsCache(string cameraId) => Invalidated.Add(cameraId);
-
-    public void NotifyCameraChanged(string serverId, string cameraId) =>
-      Notified.Add((serverId, cameraId));
-
-    public Task PublishServerConfigChangedAsync(
-      string serverId, IReadOnlyList<string> cameraIds, CancellationToken ct) =>
-      Task.CompletedTask;
   }
 
   private static async Task<Fixture?> OpenAsync()
@@ -107,12 +90,10 @@ public class DeviceRegistryPostgresTests
     await RegisterSensorAsync(integrations);
 
     var deviceEvents = new RecordingDeviceNotifier();
-    var configEvents = new RecordingConfigNotifier();
     var cameraConfig = new CameraConfigService(
       storage,
       new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance),
       new StorageDb(source),
-      configEvents,
       factory,
       deviceEvents,
       NullLogger<CameraConfigService>.Instance);
@@ -135,7 +116,6 @@ public class DeviceRegistryPostgresTests
       Camera = storage,
       Integrations = integrations,
       DeviceEvents = deviceEvents,
-      ConfigEvents = configEvents,
     };
   }
 

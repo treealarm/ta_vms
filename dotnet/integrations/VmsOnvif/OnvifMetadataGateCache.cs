@@ -11,7 +11,7 @@ namespace VmsOnvif;
 /// Same shape as <see cref="CameraArmedCache"/> and <see cref="OnvifFilterCache"/>, and for the
 /// same reason: this is read once per metadata document — several times a second per camera —
 /// and a gRPC call on that path would cost more than the parse it is meant to avoid.
-/// Invalidated by <see cref="CameraConfigSubscriber"/> on server-config-changed.
+/// Invalidated by <see cref="CameraConfigSubscriber"/> on device-config-changed.
 ///
 /// Fails open. A VmsCfg hiccup must not silently stop metadata a deployment depends on: the
 /// setting is an opt-in to dropping data, so not knowing its value means behaving as before.
