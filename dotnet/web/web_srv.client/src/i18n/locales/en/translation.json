@@ -1379,10 +1379,10 @@
     "modeOpen": "Open access",
     "modeEnforced": "Enforced",
     "enforce": "Enforce rights",
-    "enforceOnHelper": "Only users and roles with a right can access an object.",
-    "enforceOffHelper": "Every signed-in user can access every object unless rights say otherwise.",
+    "enforceOnHelper": "Only users and roles granted the relevant permission can access an object.",
+    "enforceOffHelper": "Every signed-in user can access all objects unless access permissions restrict them.",
     "enforceConfirm": "Enforce rights?",
-    "enforceOnWarning": "Objects without rights will be visible only to administrators. Check the assigned rights before turning this on.",
+    "enforceOnWarning": "Objects without assigned access permissions will be visible only to administrators. Review the assigned permissions before enabling this setting.",
     "action": {
       "view": "View",
       "edit": "Edit",

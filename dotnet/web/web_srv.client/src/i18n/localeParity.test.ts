@@ -205,7 +205,7 @@ describe('expected plural keys', () => {
   const zeroKey = `${base}_zero`
   const englishKeysWithZero = [oneKey, otherKey, zeroKey]
 
-  it('keeps the special _zero form in every locale', () => {
+  it("includes an English _zero override in each locale's expected key set", () => {
     for (const language of LANGUAGES) {
       expect([...expectedKeys(language, englishKeysWithZero)]).toContain(zeroKey)
     }
