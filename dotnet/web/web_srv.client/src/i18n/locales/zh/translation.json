@@ -147,7 +147,7 @@
     "deleteCamera": "删除摄像机",
     "deleteConfirmTitle": "删除摄像机「{{name}}」？",
     "deleteConfirmBody": "其视频流、录像计划和存储分配将一并移除。",
-    "storageAssignFailed": "摄像机已创建，但存储未分配：{{error}}",
+    "storageAssignFailed": "摄像机已创建，但存储位置未分配：{{error}}",
     "schedulesAssignFailed": "摄像机已创建，但录像计划未分配：{{error}}",
     "disabled": "禁用摄像机",
     "hasTelemetry": "具有遥测（PTZ）",
@@ -2037,7 +2037,7 @@
     },
     "instance": {
       "label": "集成实例",
-      "none": "适配器注册后将分配实例。",
+      "none": "集成注册后将分配实例。",
       "single": "VmsCfg 将分配唯一已注册的实例。",
       "required": "请选择实例",
       "stale": "无响应",
@@ -2102,7 +2102,7 @@
       "none": "此类型未声明命令。",
       "repeat": "该命令不是幂等的：再次执行会重复该操作。",
       "repeatChanged": "上一次尝试的结果未知，且参数已更改。再次执行将是一条新命令，可能会重复该操作。",
-      "repeatExpired": "上一次尝试的结果未知，适配器的去重窗口已过期。再次执行将是一条新命令，可能会重复该操作。",
+      "repeatExpired": "上一次尝试的结果未知，集成的去重窗口已过期。再次执行将是一条新命令，可能会重复该操作。",
       "result": "结果"
     },
     "tree": {

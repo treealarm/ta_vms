@@ -148,7 +148,7 @@
     "deleteCamera": "Kamera löschen",
     "deleteConfirmTitle": "Kamera „{{name}}“ löschen?",
     "deleteConfirmBody": "Ihre Streams, Aufnahmezeitpläne und Speicherzuweisungen werden mit ihr entfernt.",
-    "storageAssignFailed": "Die Kamera wurde erstellt, aber ihre Speicher wurden nicht zugewiesen: {{error}}",
+    "storageAssignFailed": "Die Kamera wurde erstellt, aber ihre Speicherorte wurden nicht zugewiesen: {{error}}",
     "schedulesAssignFailed": "Die Kamera wurde erstellt, aber ihre Aufnahmezeitpläne wurden nicht zugewiesen: {{error}}",
     "disabled": "Kamera deaktivieren",
     "hasTelemetry": "Hat Telemetrie (PTZ)",
@@ -2044,7 +2044,7 @@
     },
     "instance": {
       "label": "Integrationsinstanz",
-      "none": "Die Instanz wird bei der Registrierung eines Adapters zugewiesen.",
+      "none": "Die Instanz wird bei der Registrierung einer Integration zugewiesen.",
       "single": "VmsCfg weist die einzige registrierte Instanz zu.",
       "required": "Wählen Sie eine Instanz",
       "stale": "antwortet nicht",
@@ -2109,7 +2109,7 @@
       "none": "Diese Art deklariert keine Befehle.",
       "repeat": "Der Befehl ist nicht idempotent: Erneutes Ausführen wiederholt die Aktion.",
       "repeatChanged": "Das Ergebnis des vorherigen Versuchs ist unbekannt und die Parameter haben sich geändert. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
-      "repeatExpired": "Das Ergebnis des vorherigen Versuchs ist unbekannt und das Deduplizierungsfenster des Adapters ist abgelaufen. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
+      "repeatExpired": "Das Ergebnis des vorherigen Versuchs ist unbekannt und das Deduplizierungsfenster der Integration ist abgelaufen. Erneutes Ausführen ist ein neuer Befehl und kann die Aktion wiederholen.",
       "result": "Ergebnis"
     },
     "tree": {

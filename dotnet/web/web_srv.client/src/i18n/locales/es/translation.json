@@ -148,7 +148,7 @@
     "deleteCamera": "Eliminar cámara",
     "deleteConfirmTitle": "¿Eliminar la cámara «{{name}}»?",
     "deleteConfirmBody": "Sus flujos, horarios de grabación y asignaciones de almacenamiento se eliminan con ella.",
-    "storageAssignFailed": "La cámara se creó, pero sus almacenamientos no se asignaron: {{error}}",
+    "storageAssignFailed": "La cámara se creó, pero sus ubicaciones de almacenamiento no se asignaron: {{error}}",
     "schedulesAssignFailed": "La cámara se creó, pero sus horarios de grabación no se asignaron: {{error}}",
     "disabled": "Deshabilitar cámara",
     "hasTelemetry": "Tiene telemetría (PTZ)",
@@ -2044,7 +2044,7 @@
     },
     "instance": {
       "label": "Instancia de integración",
-      "none": "La instancia se asignará cuando se registre un adaptador.",
+      "none": "La instancia se asignará cuando se registre una integración.",
       "single": "VmsCfg asignará la única instancia registrada.",
       "required": "Elija una instancia",
       "stale": "no responde",
@@ -2109,7 +2109,7 @@
       "none": "Este tipo no declara comandos.",
       "repeat": "El comando no es idempotente: ejecutarlo de nuevo repetirá la acción.",
       "repeatChanged": "Se desconoce el resultado del intento anterior y los parámetros han cambiado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
-      "repeatExpired": "Se desconoce el resultado del intento anterior y la ventana de deduplicación del adaptador ha expirado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
+      "repeatExpired": "Se desconoce el resultado del intento anterior y la ventana de deduplicación de la integración ha expirado. Ejecutarlo de nuevo es un comando nuevo y puede repetir la acción.",
       "result": "Resultado"
     },
     "tree": {
