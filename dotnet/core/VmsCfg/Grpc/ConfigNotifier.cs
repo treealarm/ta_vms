@@ -12,7 +12,11 @@ namespace VmsCfg;
 /// demo installer writes cameras the same way an administrator does and has to announce them the
 /// same way — and the installer cannot depend on the gRPC service, which depends on it.
 /// </remarks>
-public sealed class ConfigNotifier(ScheduleDb scheduleDb, DaprClient daprClient, ILogger<ConfigNotifier> logger)
+public sealed class ConfigNotifier(
+  ScheduleDb scheduleDb,
+  DaprClient daprClient,
+  VmsCfgBusSettings settings,
+  ILogger<ConfigNotifier> logger)
   : IConfigNotifier
 {
   // One event for "something changed on this node, here is what". Replaces the old pair of
@@ -37,13 +41,7 @@ public sealed class ConfigNotifier(ScheduleDb scheduleDb, DaprClient daprClient,
     [property: JsonPropertyName("server_id")] string ServerId,
     [property: JsonPropertyName("camera_ids")] IReadOnlyList<string> CameraIds);
 
-  public string PubSubName { get; } =
-    Environment.GetEnvironmentVariable("PUBSUB_NAME")
-      ?? throw new InvalidOperationException("Required environment variable 'PUBSUB_NAME' is not set");
-
-  public static string StateStoreName { get; } =
-    Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")
-      ?? throw new InvalidOperationException("Required environment variable 'DAPR_STATE_STORE_NAME' is not set");
+  public string PubSubName => settings.PubSubName;
 
   /// <summary>
   /// One camera changed. The owning node is resolved here rather than threaded through every

@@ -64,8 +64,8 @@ public sealed class AlarmOverrideExpiryService(
     if (_pendingNotify.Count == 0 || DateTime.UtcNow - _lastNotifyUtc < MinNotifyInterval)
       return;
 
-    var status = await cfgClient.NotifyCamerasChangedAsync(
-      new NotifyCamerasChangedRequest { CameraIds = { _pendingNotify } }, cancellationToken: ct);
+    var status = await cfgClient.NotifyCameraRuntimeChangedAsync(
+      new NotifyCameraRuntimeChangedRequest { CameraIds = { _pendingNotify } }, cancellationToken: ct);
 
     if (status.Success)
     {

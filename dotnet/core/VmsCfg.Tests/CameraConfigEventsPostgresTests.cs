@@ -1,0 +1,877 @@
+using Dapr.Client;
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using Vms.Cfg;
+using VmsDb;
+
+namespace VmsCfg.Tests;
+
+/// <summary>
+/// M1 of plan 35: declarative camera writes publish device-config-changed (with their node), runtime
+/// paths publish camera-runtime-changed, recording-profile edits announce their users, and a failed
+/// publication never rolls back the committed write. Needs PostgreSQL; runs when VMS_CFG_TEST_DSN
+/// points at a scratch database.
+/// </summary>
+[Collection("VmsCfgPostgres")]
+public class CameraConfigEventsPostgresTests
+{
+  private const string ServerA = "events-srv-a";
+  private const string ServerB = "events-srv-b";
+  private const string PubSubName = "pubsub";
+  private const string StateStoreName = "statestore";
+  private const string StreamName = "main";
+  private const string StreamNameSecondary = "sub";
+  private const string ScheduleTimezone = "UTC";
+  private const string CameraKind = DeviceKinds.Camera;
+  private const string OnvifIntegration = DeviceKinds.Onvif;
+
+  private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
+
+  private sealed class Fixture : IAsyncDisposable
+  {
+    public required NpgsqlDataSource Source { get; init; }
+    public required IDbContextFactory<VmsCfgDbContext> DbFactory { get; init; }
+    public required CfgServiceImpl Cfg { get; init; }
+    public required RecordingDeviceConfigNotifier DeviceNotifier { get; init; }
+    public required RecordingRuntimeConfigNotifier RuntimeNotifier { get; init; }
+    public required RecordingLegacyNotifier LegacyNotifier { get; init; }
+    public required CameraStorage Storage { get; init; }
+
+    public void ClearEvents()
+    {
+      DeviceNotifier.Clear();
+      RuntimeNotifier.Clear();
+      LegacyNotifier.Clear();
+    }
+
+    public async ValueTask DisposeAsync() => await Source.DisposeAsync();
+  }
+
+  private sealed class RecordingDeviceConfigNotifier : DeviceConfigNotifier
+  {
+    public List<DeviceConfigChanged> Published { get; } = [];
+    public int VersionWrites { get; private set; }
+    public int VersionAttempts { get; private set; }
+    public int PublishAttempts { get; private set; }
+    public bool FailPublish { get; set; }
+    public bool FailVersion { get; set; }
+
+    public RecordingDeviceConfigNotifier(ScheduleDb scheduleDb, VmsCfgBusSettings settings)
+      : base(scheduleDb, null!, settings, NullLogger<DeviceConfigNotifier>.Instance)
+    {
+    }
+
+    public void Clear()
+    {
+      Published.Clear();
+      VersionWrites = 0;
+      VersionAttempts = 0;
+      PublishAttempts = 0;
+    }
+
+    protected override Task WriteVersionAsync(CancellationToken ct)
+    {
+      VersionAttempts++;
+      if (FailVersion)
+        throw new InvalidOperationException("state store down");
+      VersionWrites++;
+      return Task.CompletedTask;
+    }
+
+    protected override Task PublishEventAsync(DeviceConfigChanged payload, CancellationToken ct)
+    {
+      PublishAttempts++;
+      if (FailPublish)
+        throw new InvalidOperationException("bus down");
+      Published.Add(payload);
+      return Task.CompletedTask;
+    }
+  }
+
+  private sealed class RecordingRuntimeConfigNotifier : RuntimeConfigNotifier
+  {
+    public List<CameraRuntimeChanged> Published { get; } = [];
+    public int Attempts { get; private set; }
+    public bool FailPublish { get; set; }
+
+    public RecordingRuntimeConfigNotifier(ScheduleDb scheduleDb, VmsCfgBusSettings settings)
+      : base(scheduleDb, null!, settings, NullLogger<RuntimeConfigNotifier>.Instance)
+    {
+    }
+
+    public void Clear()
+    {
+      Published.Clear();
+      Attempts = 0;
+    }
+
+    protected override Task PublishEventAsync(CameraRuntimeChanged payload, CancellationToken ct)
+    {
+      Attempts++;
+      if (FailPublish)
+        throw new InvalidOperationException("bus down");
+      Published.Add(payload);
+      return Task.CompletedTask;
+    }
+  }
+
+  private sealed class RecordingLegacyNotifier : IConfigNotifier
+  {
+    public string PubSubName => "pubsub";
+    public List<string> Invalidated { get; } = [];
+    public List<(string ServerId, IReadOnlyList<string> CameraIds)> Published { get; } = [];
+
+    public void Clear()
+    {
+      Invalidated.Clear();
+      Published.Clear();
+    }
+
+    public void InvalidateFsCache(string cameraId) => Invalidated.Add(cameraId);
+
+    public void NotifyCameraChanged(string serverId, string cameraId) { }
+
+    public Task PublishServerConfigChangedAsync(
+      string serverId, IReadOnlyList<string> cameraIds, CancellationToken ct)
+    {
+      Published.Add((serverId, cameraIds));
+      return Task.CompletedTask;
+    }
+  }
+
+  private sealed class TestServerCallContext : ServerCallContext
+  {
+    public static TestServerCallContext Default { get; } = new();
+
+    protected override string MethodCore => "test";
+    protected override string HostCore => "localhost";
+    protected override string PeerCore => "ipv4:127.0.0.1:1";
+    protected override DateTime DeadlineCore => DateTime.MaxValue;
+    protected override Metadata RequestHeadersCore { get; } = [];
+    protected override CancellationToken CancellationTokenCore => default;
+    protected override Metadata ResponseTrailersCore { get; } = [];
+    protected override Status StatusCore { get; set; }
+    protected override WriteOptions? WriteOptionsCore { get; set; }
+    protected override AuthContext AuthContextCore => null!;
+
+    protected override ContextPropagationToken CreatePropagationTokenCore(
+      ContextPropagationOptions? options) => null!;
+
+    protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) =>
+      Task.CompletedTask;
+  }
+
+  private static async Task<Fixture?> OpenAsync()
+  {
+    if (string.IsNullOrWhiteSpace(Dsn))
+      return null;
+
+    await using (var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build())
+    {
+      await new VmsDbMigrator(
+        migrationSource, "VmsCfgTest", AppContext.BaseDirectory,
+        "hashtext('ta_vms_schema_migrations')").MigrateAsync();
+    }
+
+    var source = new NpgsqlDataSourceBuilder(Dsn).Build();
+    var options = new DbContextOptionsBuilder<VmsCfgDbContext>().UseNpgsql(source).Options;
+    var factory = new PooledDbContextFactory<VmsCfgDbContext>(options);
+
+    await EnsureServerAsync(source, ServerA);
+    await EnsureServerAsync(source, ServerB);
+
+    var settings = new VmsCfgBusSettings(PubSubName, StateStoreName);
+    var storage = new CameraStorage(
+      source, factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
+    var scheduleDb = new ScheduleDb(factory);
+    var storageDb = new StorageDb(source);
+    var integrations = new IntegrationRegistry(source, factory, NullLogger<IntegrationRegistry>.Instance);
+    await integrations.EnsureBuiltinAsync(default);
+
+    var deviceNotifier = new RecordingDeviceConfigNotifier(scheduleDb, settings);
+    var runtimeNotifier = new RecordingRuntimeConfigNotifier(scheduleDb, settings);
+    var legacyNotifier = new RecordingLegacyNotifier();
+    var cameraConfig = new CameraConfigService(
+      storage, nodes, storageDb, legacyNotifier, factory, deviceNotifier,
+      NullLogger<CameraConfigService>.Instance);
+    var registry = new DeviceRegistryStorage(source, factory);
+    var devices = new DeviceLifecycleService(
+      registry,
+      factory,
+      integrations,
+      [
+        new CameraLifecycleHandler(cameraConfig, storage),
+        new ManifestDeviceLifecycleHandler(registry),
+      ],
+      deviceNotifier,
+      NullLogger<DeviceLifecycleService>.Instance);
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
+
+    var cfg = new CfgServiceImpl(
+      storage,
+      nodes,
+      new CameraDeviceSettingsStorage(factory),
+      new AlarmDefinitionStorage(factory),
+      new EventSubscriptionStorage(factory),
+      scheduleDb,
+      scheduleCache,
+      dapr,
+      settings,
+      legacyNotifier,
+      deviceNotifier,
+      runtimeNotifier,
+      cameraConfig,
+      null!,
+      null!,
+      integrations,
+      devices,
+      NullLogger<CfgServiceImpl>.Instance);
+
+    return new Fixture
+    {
+      Source = source,
+      DbFactory = factory,
+      Cfg = cfg,
+      DeviceNotifier = deviceNotifier,
+      RuntimeNotifier = runtimeNotifier,
+      LegacyNotifier = legacyNotifier,
+      Storage = storage,
+    };
+  }
+
+  private static async Task EnsureServerAsync(NpgsqlDataSource source, string serverId)
+  {
+    await using var command = source.CreateCommand("""
+      INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, name)
+      VALUES ($1, $2 || '-fs', $2 || '-onvif', $2 || '-logger', $1)
+      ON CONFLICT (server_id) DO NOTHING;
+      """);
+    command.Parameters.AddWithValue(serverId);
+    command.Parameters.AddWithValue(serverId);
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static string NewCameraId() => Guid.NewGuid().ToString();
+
+  private static async Task<string> CreateCameraAsync(
+    Fixture fixture, string serverId = ServerA)
+  {
+    var cameraId = NewCameraId();
+    await CameraFixtures.InsertCameraAsync(fixture.Source, cameraId, serverId);
+    return cameraId;
+  }
+
+  private static async Task AddStreamAsync(
+    Fixture fixture,
+    string cameraId,
+    string streamName = StreamName,
+    Guid? recordingProfileId = null,
+    Guid? overrideProfileId = null,
+    bool recordable = true)
+  {
+    await using var command = fixture.Source.CreateCommand("""
+      INSERT INTO camera_stream
+        (camera_id, stream_name, profile_token, path, web_rtc, recording_profile_id,
+         override_profile_id, recordable)
+      VALUES ($1::uuid, $2, $2, $2, true, $3, $4, $5);
+      """);
+    command.Parameters.AddWithValue(cameraId);
+    command.Parameters.AddWithValue(streamName);
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = (object?)recordingProfileId ?? DBNull.Value,
+      NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid,
+    });
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = (object?)overrideProfileId ?? DBNull.Value,
+      NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid,
+    });
+    command.Parameters.AddWithValue(recordable);
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static RecordingProfile UserProfile(
+    string? id = null,
+    string? name = null,
+    RecordingMode mode = RecordingMode.RecordingContinuous,
+    uint segmentSeconds = 60,
+    bool isOverridePreset = false) => new()
+  {
+    Id = id ?? string.Empty,
+    Name = name ?? "profile-" + Guid.NewGuid().ToString("N")[..8],
+    Mode = mode,
+    SegmentSeconds = segmentSeconds,
+    IsOverridePreset = isOverridePreset,
+  };
+
+  private static void AssertSingleCameraEvent(
+    Fixture fixture,
+    string cameraId,
+    string containerId,
+    string? kind = CameraKind,
+    string? integration = OnvifIntegration)
+  {
+    var published = Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Equal(kind, published.Kind);
+    Assert.Equal(integration, published.Integration);
+    Assert.Equal([cameraId], published.DeviceIds);
+    Assert.Equal([containerId], published.ContainerIds);
+  }
+
+  private static RecordingSchedule WeeklySchedule(string id, string name, bool includeWindow = true)
+  {
+    var schedule = new RecordingSchedule
+    {
+      Id = id,
+      Name = name,
+      Timezone = ScheduleTimezone,
+    };
+    if (includeWindow)
+    {
+      schedule.Windows.Add(new ScheduleWindow
+      {
+        Kind = ScheduleWindowKind.ScheduleWindowWeekly,
+        DayOfWeek = 1,
+        StartSecond = 0,
+        EndSecond = 3600,
+      });
+    }
+    return schedule;
+  }
+
+  [Fact]
+  public async Task EveryCameraConfigurationRpcPublishesDeviceConfigChangedForItsNode()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    var masterId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    var profile = UserProfile(id: Guid.NewGuid().ToString());
+    var createdProfile = await fixture.Cfg.UpsertRecordingProfile(
+      profile, TestServerCallContext.Default);
+    Assert.True(createdProfile.Success);
+
+    fixture.ClearEvents();
+
+    var setOverride = await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+      ProfileId = profile.Id,
+    }, TestServerCallContext.Default);
+    Assert.True(setOverride.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var clearOverride = await fixture.Cfg.ClearStreamOverride(new ClearStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+    }, TestServerCallContext.Default);
+    Assert.True(clearOverride.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var setProfile = await fixture.Cfg.SetStreamRecordingProfile(new SetStreamRecordingProfileRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+      ProfileId = profile.Id,
+    }, TestServerCallContext.Default);
+    Assert.True(setProfile.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var continuous = await fixture.Cfg.SetCameraContinuousRecording(
+      new SetCameraContinuousRecordingRequest { CameraId = cameraId, On = true },
+      TestServerCallContext.Default);
+    Assert.True(continuous.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var filter = await fixture.Cfg.UpsertOnvifAlarmFilter(new OnvifAlarmFilter
+    {
+      CameraId = cameraId,
+      FilterText = "tns1:RuleEngine/CellMotionDetector/Motion",
+    }, TestServerCallContext.Default);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var removedFilter = await fixture.Cfg.RemoveOnvifAlarmFilter(
+      new OnvifAlarmFilterRequest { Id = filter.Id }, TestServerCallContext.Default);
+    Assert.True(removedFilter.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    await fixture.Cfg.SubscribeOnvifEvents(
+      new OnvifSubscriptionRequest { CameraId = cameraId }, TestServerCallContext.Default);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    await fixture.Cfg.UnsubscribeOnvifEvents(
+      new OnvifSubscriptionRequest { CameraId = cameraId }, TestServerCallContext.Default);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    await fixture.Cfg.SetOnvifSubscribed(
+      new SetOnvifSubscribedRequest { CameraId = cameraId, Subscribed = true },
+      TestServerCallContext.Default);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    await fixture.Cfg.SetOnvifPollConfig(new SetOnvifPollConfigRequest
+    {
+      CameraId = cameraId,
+      PollTimeoutSeconds = 5,
+      MessageLimit = 100,
+    }, TestServerCallContext.Default);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    await fixture.Cfg.UpsertPtzCalibration(new UpsertPtzCalibrationRequest
+    {
+      Calibration = new PtzCalibration
+      {
+        CameraId = cameraId,
+        PanDx = 1,
+        PanDy = 0,
+        TiltDx = 0,
+        TiltDy = 1,
+        Confidence = 0.9f,
+        Method = PtzCalibrationMethod.PtzCalibrationAuto,
+      },
+    }, TestServerCallContext.Default);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var removedCalibration = await fixture.Cfg.RemovePtzCalibration(
+      new RemovePtzCalibrationRequest { CameraId = cameraId }, TestServerCallContext.Default);
+    Assert.True(removedCalibration.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var policy = await fixture.Cfg.UpsertPtzTrackingPolicy(
+      new UpsertPtzTrackingPolicyRequest
+      {
+        Policy = new PtzTrackingPolicy { CameraId = cameraId, Enabled = true },
+      },
+      TestServerCallContext.Default);
+    Assert.True(policy.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var binding = await fixture.Cfg.UpsertPtzSlaveBinding(
+      new UpsertPtzSlaveBindingRequest
+      {
+        Binding = new PtzSlaveBinding
+        {
+          SlaveCameraId = cameraId,
+          MasterCameraId = masterId,
+          Method = PtzSlaveBindingMethod.PtzSlaveBindingAbsolute,
+        },
+      },
+      TestServerCallContext.Default);
+    Assert.True(binding.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var removedBinding = await fixture.Cfg.RemovePtzSlaveBinding(
+      new RemovePtzSlaveBindingRequest { SlaveCameraId = cameraId },
+      TestServerCallContext.Default);
+    Assert.True(removedBinding.Success);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    // The first MediaMTX assignment is a configuration write like any other; the second is not.
+    var mediaMtxId = Guid.NewGuid().ToString();
+    await using (var cmd = fixture.Source.CreateCommand("""
+      INSERT INTO media_mtx_server (id, name, host, server_id)
+      VALUES ($1::uuid, $2, 'localhost', $3);
+      """))
+    {
+      cmd.Parameters.AddWithValue(mediaMtxId);
+      cmd.Parameters.AddWithValue("mtx-" + mediaMtxId[..8]);
+      cmd.Parameters.AddWithValue(ServerA);
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    fixture.ClearEvents();
+    var assigned = await fixture.Cfg.GetOrAssignMediaMtxServer(
+      new SourceRequest { SourceId = cameraId }, TestServerCallContext.Default);
+    Assert.True(assigned.Found);
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+
+    fixture.ClearEvents();
+    var again = await fixture.Cfg.GetOrAssignMediaMtxServer(
+      new SourceRequest { SourceId = cameraId }, TestServerCallContext.Default);
+    Assert.True(again.Found);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+  }
+
+  [Fact]
+  public async Task MediaMtxRowsAnnounceAllCamerasAndRaiseTheVersion()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+    fixture.ClearEvents();
+
+    var mediaMtxId = Guid.NewGuid().ToString();
+    var upsert = await fixture.Cfg.UpsertMediaMtxServer(new MediaMtxServer
+    {
+      Id = mediaMtxId,
+      Name = "mtx-" + mediaMtxId[..8],
+      Host = "localhost",
+      RtspPort = 8554,
+      WebrtcPort = 8889,
+      ApiPort = 9997,
+    }, TestServerCallContext.Default);
+    Assert.True(upsert.Success);
+
+    var published = Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Equal(CameraKind, published.Kind);
+    Assert.Equal(OnvifIntegration, published.Integration);
+    Assert.Empty(published.DeviceIds);
+    Assert.Empty(published.ContainerIds);
+    Assert.Equal(1, fixture.DeviceNotifier.VersionWrites);
+
+    fixture.ClearEvents();
+    var removed = await fixture.Cfg.RemoveMediaMtxServer(
+      new MediaMtxServerRequest { Id = mediaMtxId }, TestServerCallContext.Default);
+    Assert.True(removed.Success);
+
+    var removedEvent = Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Empty(removedEvent.DeviceIds);
+    Assert.Empty(removedEvent.ContainerIds);
+    Assert.Equal(1, fixture.DeviceNotifier.VersionWrites);
+  }
+
+  [Fact]
+  public async Task CameraConfigNotificationCarriesTheOldNodeWhenTheCurrentLookupIsGoneOrMoved()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture, ServerA);
+    fixture.ClearEvents();
+
+    // Moved: the row already says server-b, the caller knows it was on server-a.
+    await using (var cmd = fixture.Source.CreateCommand(
+      "UPDATE camera_setup SET server_id = $2 WHERE camera_id = $1::uuid;"))
+    {
+      cmd.Parameters.AddWithValue(cameraId);
+      cmd.Parameters.AddWithValue(ServerB);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    await fixture.DeviceNotifier.NotifyCameraConfigAsync(
+      [cameraId],
+      new Dictionary<string, string> { [cameraId] = ServerA },
+      default);
+
+    var moved = Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Equal([cameraId], moved.DeviceIds);
+    Assert.Equal([ServerA, ServerB], moved.ContainerIds);
+
+    // Deleted: current lookup returns nothing, the old node still has to hear.
+    fixture.ClearEvents();
+    await CameraFixtures.DeleteCameraAsync(fixture.Source, cameraId);
+    await fixture.DeviceNotifier.NotifyCameraConfigAsync(
+      [cameraId],
+      new Dictionary<string, string> { [cameraId] = ServerA },
+      default);
+
+    var deleted = Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Equal([cameraId], deleted.DeviceIds);
+    Assert.Equal([ServerA], deleted.ContainerIds);
+  }
+
+  [Fact]
+  public async Task ARuntimeAlarmOverridePublishesOnlyTheRuntimeTopicAndAnExtensionPublishesNothing()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    fixture.ClearEvents();
+
+    var until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(5));
+    var started = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = cameraId, Until = until },
+      TestServerCallContext.Default);
+    Assert.True(started.Activated);
+
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    var runtime = Assert.Single(fixture.RuntimeNotifier.Published);
+    Assert.Equal(ServerA, runtime.ServerId);
+    Assert.Equal([cameraId], runtime.CameraIds);
+
+    fixture.ClearEvents();
+    var extended = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(10)),
+      },
+      TestServerCallContext.Default);
+    Assert.False(extended.Activated);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    Assert.Empty(fixture.RuntimeNotifier.Published);
+    Assert.Empty(fixture.LegacyNotifier.Published);
+  }
+
+  [Fact]
+  public async Task RuntimeRpcPublishesGroupedRuntimeEventsAndReportsFailure()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraA = await CreateCameraAsync(fixture, ServerA);
+    var cameraB = await CreateCameraAsync(fixture, ServerB);
+    fixture.ClearEvents();
+
+    var ok = await fixture.Cfg.NotifyCameraRuntimeChanged(
+      new NotifyCameraRuntimeChangedRequest { CameraIds = { cameraA, cameraB } },
+      TestServerCallContext.Default);
+    Assert.True(ok.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    Assert.Equal(2, fixture.RuntimeNotifier.Published.Count);
+    Assert.Contains(fixture.RuntimeNotifier.Published, p => p.ServerId == ServerA && p.CameraIds.SequenceEqual([cameraA]));
+    Assert.Contains(fixture.RuntimeNotifier.Published, p => p.ServerId == ServerB && p.CameraIds.SequenceEqual([cameraB]));
+
+    fixture.ClearEvents();
+    fixture.RuntimeNotifier.FailPublish = true;
+    var runtimeOk = await fixture.RuntimeNotifier.NotifyCamerasAsync([cameraA], default);
+    Assert.False(runtimeOk);
+
+    var failed = await fixture.Cfg.NotifyCameraRuntimeChanged(
+      new NotifyCameraRuntimeChangedRequest { CameraIds = { cameraA } },
+      TestServerCallContext.Default);
+    Assert.False(failed.Success);
+  }
+
+  [Fact]
+  public async Task ScheduleAssignmentPublishesBothEventsAndEditingASchedulePublishesOnlyRuntime()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    var scheduleName = "schedule-" + Guid.NewGuid().ToString("N")[..8];
+    var scheduleId = Guid.NewGuid().ToString();
+    var created = await fixture.Cfg.UpsertRecordingSchedule(
+      WeeklySchedule(scheduleId, scheduleName), TestServerCallContext.Default);
+    Assert.True(created.Success);
+
+    fixture.ClearEvents();
+    var setSchedules = await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
+    {
+      CameraId = cameraId,
+      ScheduleIds = { scheduleId },
+    }, TestServerCallContext.Default);
+    Assert.True(setSchedules.Success);
+
+    AssertSingleCameraEvent(fixture, cameraId, ServerA);
+    var runtime = Assert.Single(fixture.RuntimeNotifier.Published);
+    Assert.Equal(ServerA, runtime.ServerId);
+    Assert.Equal([cameraId], runtime.CameraIds);
+
+    fixture.ClearEvents();
+    var edited = await fixture.Cfg.UpsertRecordingSchedule(
+      WeeklySchedule(scheduleId, scheduleName, includeWindow: false), TestServerCallContext.Default);
+    Assert.True(edited.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    var editedRuntime = Assert.Single(fixture.RuntimeNotifier.Published);
+    Assert.Equal([cameraId], editedRuntime.CameraIds);
+
+    fixture.ClearEvents();
+    var removed = await fixture.Cfg.RemoveRecordingSchedule(
+      new RecordingScheduleRequest { Id = scheduleId }, TestServerCallContext.Default);
+    Assert.True(removed.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    var removedRuntime = Assert.Single(fixture.RuntimeNotifier.Published);
+    Assert.Equal([cameraId], removedRuntime.CameraIds);
+  }
+
+  [Fact]
+  public async Task ScheduleRpcsSurviveAFailedRuntimePublication()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    var scheduleId = Guid.NewGuid().ToString();
+    var scheduleName = "schedule-" + Guid.NewGuid().ToString("N")[..8];
+    var created = await fixture.Cfg.UpsertRecordingSchedule(
+      WeeklySchedule(scheduleId, scheduleName), TestServerCallContext.Default);
+    Assert.True(created.Success);
+
+    fixture.ClearEvents();
+    fixture.RuntimeNotifier.FailPublish = true;
+    var setSchedules = await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
+    {
+      CameraId = cameraId,
+      ScheduleIds = { scheduleId },
+    }, TestServerCallContext.Default);
+    Assert.True(setSchedules.Success);
+    Assert.Equal(1, fixture.RuntimeNotifier.Attempts);
+
+    fixture.ClearEvents();
+    var edited = await fixture.Cfg.UpsertRecordingSchedule(
+      WeeklySchedule(scheduleId, scheduleName, includeWindow: false), TestServerCallContext.Default);
+    Assert.True(edited.Success);
+    Assert.Equal(1, fixture.RuntimeNotifier.Attempts);
+
+    fixture.ClearEvents();
+    var removed = await fixture.Cfg.RemoveRecordingSchedule(
+      new RecordingScheduleRequest { Id = scheduleId }, TestServerCallContext.Default);
+    Assert.True(removed.Success);
+    Assert.Equal(1, fixture.RuntimeNotifier.Attempts);
+  }
+
+  [Fact]
+  public async Task EditingARecordingProfileAnnouncesItsBaseAndOverrideCamerasOnce()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var profileName = "profile-" + Guid.NewGuid().ToString("N")[..8];
+    var profile = UserProfile(name: profileName, segmentSeconds: 60);
+    var created = await fixture.Cfg.UpsertRecordingProfile(profile, TestServerCallContext.Default);
+    Assert.True(created.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+
+    // A new explicit id is known to the test; pick it up through the listed profiles.
+    var stored = (await fixture.Cfg.ListRecordingProfiles(
+      new ListRecordingProfilesRequest(), TestServerCallContext.Default))
+      .Profiles.Single(p => p.Name == profileName);
+    var profileId = Guid.Parse(stored.Id);
+
+    var baseCamera = await CreateCameraAsync(fixture);
+    var overrideCamera = await CreateCameraAsync(fixture);
+    var otherCamera = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, baseCamera, recordingProfileId: profileId);
+    await AddStreamAsync(fixture, overrideCamera, overrideProfileId: profileId);
+    await AddStreamAsync(fixture, otherCamera, recordingProfileId: Guid.Parse("00000000-0000-0000-0000-000000000003"));
+
+    fixture.ClearEvents();
+    var unchanged = await fixture.Cfg.UpsertRecordingProfile(
+      stored, TestServerCallContext.Default);
+    Assert.True(unchanged.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+
+    fixture.ClearEvents();
+    var edited = stored.Clone();
+    edited.SegmentSeconds = 120;
+    var changed = await fixture.Cfg.UpsertRecordingProfile(edited, TestServerCallContext.Default);
+    Assert.True(changed.Success);
+
+    var announced = Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Equal(CameraKind, announced.Kind);
+    Assert.Equal(OnvifIntegration, announced.Integration);
+    Assert.Equal(
+      new[] { baseCamera, overrideCamera }.OrderBy(id => id, StringComparer.Ordinal),
+      announced.DeviceIds.OrderBy(id => id, StringComparer.Ordinal));
+    Assert.Equal([ServerA], announced.ContainerIds);
+
+    fixture.ClearEvents();
+    var removed = await fixture.Cfg.RemoveRecordingProfile(
+      new RecordingProfileRequest { Id = stored.Id }, TestServerCallContext.Default);
+    Assert.True(removed.Success);
+
+    var removedAnnouncement = Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Equal(
+      new[] { baseCamera, overrideCamera }.OrderBy(id => id, StringComparer.Ordinal),
+      removedAnnouncement.DeviceIds.OrderBy(id => id, StringComparer.Ordinal));
+
+    // Removing an already-removed profile announces nothing.
+    fixture.ClearEvents();
+    var again = await fixture.Cfg.RemoveRecordingProfile(
+      new RecordingProfileRequest { Id = stored.Id }, TestServerCallContext.Default);
+    Assert.False(again.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+  }
+
+  [Fact]
+  public async Task EditingABuiltinRecordingProfileIsRefusedWithoutAnEvent()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    fixture.ClearEvents();
+    var builtin = new RecordingProfile
+    {
+      Id = "00000000-0000-0000-0000-000000000001",
+      Name = "Continuous",
+      Mode = RecordingMode.RecordingOff,
+      SegmentSeconds = 60,
+    };
+    var result = await fixture.Cfg.UpsertRecordingProfile(builtin, TestServerCallContext.Default);
+    Assert.True(result.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+  }
+
+  [Fact]
+  public async Task AFailedNotifierDoesNotRollBackTheCommittedConfiguration()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    var profile = UserProfile();
+    var created = await fixture.Cfg.UpsertRecordingProfile(profile, TestServerCallContext.Default);
+    Assert.True(created.Success);
+    var stored = (await fixture.Cfg.ListRecordingProfiles(
+      new ListRecordingProfilesRequest(), TestServerCallContext.Default))
+      .Profiles.Single(p => p.Name == profile.Name);
+
+    fixture.ClearEvents();
+    fixture.DeviceNotifier.FailPublish = true;
+    fixture.DeviceNotifier.FailVersion = true;
+    var setOverride = await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+      ProfileId = stored.Id,
+    }, TestServerCallContext.Default);
+
+    Assert.True(setOverride.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    Assert.True(fixture.DeviceNotifier.VersionAttempts > 0);
+    Assert.True(fixture.DeviceNotifier.PublishAttempts > 0);
+
+    await using var db = await fixture.DbFactory.CreateDbContextAsync();
+    var stream = await db.CameraStreams.SingleAsync(
+      cs => cs.CameraId == cameraId && cs.StreamName == StreamName);
+    Assert.Equal(Guid.Parse(stored.Id), stream.OverrideProfileId);
+  }
+}

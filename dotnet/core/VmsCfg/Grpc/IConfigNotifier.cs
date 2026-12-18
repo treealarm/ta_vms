@@ -29,4 +29,22 @@ public interface IDeviceConfigNotifier
     IReadOnlyList<string> deviceIds,
     IReadOnlyList<string> containerIds,
     CancellationToken ct);
+
+  /// <summary>
+  /// Camera configuration changed. Resolves each camera's node, adds the node it left when the
+  /// caller knows one, and addresses the event to those containers; an unknown node stays
+  /// unscoped so the event is not lost.
+  /// </summary>
+  Task NotifyCameraConfigAsync(
+    IReadOnlyList<string> cameraIds,
+    IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
+    CancellationToken ct);
+}
+
+// Runtime state changes that do not alter declarative configuration: schedule window boundaries
+// and alarm override activation/expiry. Every publication returns whether it went out, so a caller
+// that owns a transition can retry instead of losing it.
+public interface IRuntimeConfigNotifier
+{
+  Task<bool> NotifyCamerasAsync(IReadOnlyList<string> cameraIds, CancellationToken ct);
 }

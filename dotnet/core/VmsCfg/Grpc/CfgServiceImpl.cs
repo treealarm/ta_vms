@@ -16,8 +16,10 @@ namespace VmsCfg
     ScheduleDb scheduleDb,
     ScheduleCache scheduleCache,
     DaprClient daprClient,
-    ConfigNotifier notifier,
+    VmsCfgBusSettings busSettings,
+    IConfigNotifier notifier,
     IDeviceConfigNotifier deviceConfigNotifier,
+    IRuntimeConfigNotifier runtimeConfigNotifier,
     CameraConfigService cameraConfig,
     VmsCfg.Demo.DemoInstaller demoInstaller,
     DeviceSettingsNotifier deviceSettingsNotifier,
@@ -51,11 +53,52 @@ namespace VmsCfg
     // writes cameras the way an administrator's save does and has to announce them the same way,
     // and it cannot depend on this class, which depends on it.
 
-    private void InvalidateFsCache(string cameraId) => notifier.InvalidateFsCache(cameraId);
-
     private Task PublishServerConfigChangedAsync(
       string serverId, IReadOnlyList<string> cameraIds, CancellationToken ct) =>
       notifier.PublishServerConfigChangedAsync(serverId, cameraIds, ct);
+
+    /// <summary>
+    /// Declarative camera configuration changed: the device-config-changed event, plus the legacy
+    /// server-config-changed signal while the remaining subscribers are still moving over.
+    /// </summary>
+    private async Task AnnounceCameraConfigAsync(
+      IReadOnlyList<string> cameraIds,
+      IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
+      CancellationToken ct)
+    {
+      try
+      {
+        await deviceConfigNotifier.NotifyCameraConfigAsync(cameraIds, oldServerIdsByCamera, ct);
+      }
+      catch (Exception ex)
+      {
+        // The write is committed; a failed announcement is recovered by the version key and the
+        // subscribers' periodic resync.
+        logger.LogWarning(
+          ex, "Announcing camera configuration failed for [{CameraIds}]",
+          string.Join(", ", cameraIds));
+      }
+
+      foreach (var cameraId in cameraIds)
+        notifier.InvalidateFsCache(cameraId);
+    }
+
+    private async Task AnnounceAllCamerasConfigAsync(CancellationToken ct)
+    {
+      try
+      {
+        await deviceConfigNotifier.NotifyAsync(DeviceKinds.Camera, DeviceKinds.Onvif, [], [], ct);
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(ex, "Announcing a camera-wide configuration change failed");
+      }
+    }
+
+    private Task AnnounceCameraConfigAsync(string cameraId, CancellationToken ct) =>
+      string.IsNullOrWhiteSpace(cameraId)
+        ? Task.CompletedTask
+        : AnnounceCameraConfigAsync([cameraId], null, ct);
 
     private void NotifyCameraStateChanged(string cameraId)
     {
@@ -63,7 +106,7 @@ namespace VmsCfg
       {
         try
         {
-          await daprClient.PublishEventAsync(notifier.PubSubName, CameraStateChangedTopic, cameraId);
+          await daprClient.PublishEventAsync(busSettings.PubSubName, CameraStateChangedTopic, cameraId);
         }
         catch (Exception ex)
         {
@@ -78,7 +121,7 @@ namespace VmsCfg
       {
         try
         {
-          await daprClient.PublishEventAsync(notifier.PubSubName, AnalyticsWatchChangedTopic, watchId);
+          await daprClient.PublishEventAsync(busSettings.PubSubName, AnalyticsWatchChangedTopic, watchId);
         }
         catch (Exception ex)
         {
@@ -95,7 +138,7 @@ namespace VmsCfg
       try
       {
         await daprClient.SaveStateAsync(
-          StateStoreName, ScheduleCache.VersionKey, Guid.NewGuid().ToString("N"), cancellationToken: ct);
+          busSettings.StateStoreName, ScheduleCache.VersionKey, Guid.NewGuid().ToString("N"), cancellationToken: ct);
       }
       catch (Exception ex)
       {
@@ -109,7 +152,7 @@ namespace VmsCfg
       {
         try
         {
-          await daprClient.PublishEventAsync(notifier.PubSubName, RecordingScheduleChangedTopic, string.Empty);
+          await daprClient.PublishEventAsync(busSettings.PubSubName, RecordingScheduleChangedTopic, string.Empty);
         }
         catch (Exception ex)
         {
@@ -118,38 +161,37 @@ namespace VmsCfg
       });
     }
 
-    private void NotifyCameraChanged(string serverId, string cameraId) =>
-      notifier.NotifyCameraChanged(serverId, cameraId);
-
-    /// Everything on this node may have changed — an empty camera list says so.
-    private void NotifyMediaServer(string serverId)
-    {
-      if (string.IsNullOrWhiteSpace(serverId)) return;
-      _ = Task.Run(async () =>
-      {
-        try
-        {
-          await PublishServerConfigChangedAsync(serverId, [], CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-          logger.LogWarning(ex, "Media server config notification failed for '{ServerId}'", serverId);
-        }
-      });
-    }
-
-    /// Tells everyone downstream that these cameras' effective recording state may have changed:
-    /// VmsFs drops its config caches, and each camera's media server reloads its configuration.
-    /// Used by the schedule paths, where nothing in the camera's own config row changed.
-    ///
-    /// Unlike the fire-and-forget helpers above this awaits the publishes and reports failure, so
-    /// the schedule ticker can retry a window boundary instead of losing it: video_srv only
-    /// learns about the new policy from these events.
-    internal async Task<bool> NotifyCamerasChangedAsync(IReadOnlyList<string> cameraIds, CancellationToken ct)
+    /// Tells everyone downstream that these cameras' effective runtime state may have changed:
+    /// a schedule window boundary, or an alarm override starting or expiring. Awaits the
+    /// camera-runtime-changed event (and the legacy topic while old subscribers listen) and reports
+    /// failure, so the schedule ticker can retry a boundary instead of losing it.
+    internal async Task<bool> NotifyCameraRuntimeChangedAsync(
+      IReadOnlyList<string> cameraIds, CancellationToken ct)
     {
       if (cameraIds.Count == 0)
         return true;
 
+      bool runtimeOk;
+      try
+      {
+        runtimeOk = await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(
+          ex, "Announcing a camera runtime change failed for [{CameraIds}]",
+          string.Join(", ", cameraIds));
+        runtimeOk = false;
+      }
+
+      var legacyOk = await PublishLegacyServerConfigChangedAsync(cameraIds, ct);
+      return runtimeOk && legacyOk;
+    }
+
+    // Legacy server-config-changed publish, grouped by node, until the old topic is removed.
+    private async Task<bool> PublishLegacyServerConfigChangedAsync(
+      IReadOnlyList<string> cameraIds, CancellationToken ct)
+    {
       try
       {
         var servers = await scheduleDb.ListCameraServersAsync(cameraIds, ct);
@@ -168,10 +210,27 @@ namespace VmsCfg
       }
       catch (Exception ex)
       {
-        logger.LogWarning(ex, "Notifying cameras of a recording-schedule change failed: [{CameraIds}]",
+        logger.LogWarning(ex, "Legacy server-config-changed notification failed: [{CameraIds}]",
           string.Join(", ", cameraIds));
         return false;
       }
+    }
+
+    /// Everything on this node may have changed — an empty camera list says so.
+    private void NotifyMediaServer(string serverId)
+    {
+      if (string.IsNullOrWhiteSpace(serverId)) return;
+      _ = Task.Run(async () =>
+      {
+        try
+        {
+          await PublishServerConfigChangedAsync(serverId, [], CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+          logger.LogWarning(ex, "Media server config notification failed for '{ServerId}'", serverId);
+        }
+      });
     }
 
     // A MediaMTX server's connection info (rtsp_url etc.) can be referenced by cameras on
@@ -181,11 +240,6 @@ namespace VmsCfg
       foreach (var node in await nodes.ListAsync(ct))
         NotifyMediaServer(node.ServerId);
     }
-
-
-
-
-    private static string StateStoreName => ConfigNotifier.StateStoreName;
 
     /// Everything the schedule ticker in VmsSingleton needs, resolved here against the wall clock.
     /// The evaluator and the schedule cache stay in this service — the ticker only spots transitions
@@ -214,11 +268,11 @@ namespace VmsCfg
       return response;
     }
 
-    public override async Task<OperationStatus> NotifyCamerasChanged(
-      NotifyCamerasChangedRequest request,
+    public override async Task<OperationStatus> NotifyCameraRuntimeChanged(
+      NotifyCameraRuntimeChangedRequest request,
       ServerCallContext context)
     {
-      var ok = await NotifyCamerasChangedAsync(request.CameraIds, context.CancellationToken);
+      var ok = await NotifyCameraRuntimeChangedAsync(request.CameraIds, context.CancellationToken);
       return new OperationStatus { Success = ok, Message = ok ? string.Empty : "publish failed" };
     }
 
@@ -263,7 +317,7 @@ namespace VmsCfg
         string status;
         try
         {
-          status = await daprClient.GetStateAsync<string>(StateStoreName, $"ms-status-{serverId}", cancellationToken: context.CancellationToken) ?? "offline";
+          status = await daprClient.GetStateAsync<string>(busSettings.StateStoreName, $"ms-status-{serverId}", cancellationToken: context.CancellationToken) ?? "offline";
         }
         catch (Exception ex)
         {
@@ -352,8 +406,18 @@ namespace VmsCfg
       if (string.IsNullOrWhiteSpace(request.Name))
         return new OperationStatus { Success = false, Message = "name must not be empty" };
 
-      await storage.UpsertRecordingProfileAsync(request, context.CancellationToken);
+      var ct = context.CancellationToken;
+      var outcome = await storage.UpsertRecordingProfileAsync(request, ct);
       logger.LogInformation("Recording profile '{Name}' upserted (id={Id}, mode={Mode})", request.Name, request.Id, request.Mode);
+      // CameraSetup embeds the profile's parameters, so editing an existing profile changes the
+      // configuration of every camera that uses it — as base or as an override. Creating a profile
+      // has no users yet, and a no-op or a refused builtin edit changed nothing.
+      if (outcome.Changed && outcome.Id is not null && Guid.TryParse(outcome.Id, out var profileId))
+      {
+        var affected = await storage.ListCamerasUsingProfileAsync(profileId, ct);
+        if (affected.Count > 0)
+          await AnnounceCameraConfigAsync(affected, null, ct);
+      }
       return new OperationStatus { Success = true };
     }
 
@@ -363,10 +427,19 @@ namespace VmsCfg
     {
       if (string.IsNullOrWhiteSpace(request.Id))
         return new OperationStatus { Success = false, Message = "id must not be empty" };
+      if (!Guid.TryParse(request.Id, out var profileId))
+        return new OperationStatus { Success = false, Message = "id must be a valid UUID" };
 
-      var removed = await storage.RemoveRecordingProfileAsync(request.Id, context.CancellationToken);
+      var ct = context.CancellationToken;
+      // The foreign keys clear the reference on delete, so the list has to be collected before it.
+      var affected = await storage.ListCamerasUsingProfileAsync(profileId, ct);
+      var removed = await storage.RemoveRecordingProfileAsync(request.Id, ct);
       if (removed)
+      {
         logger.LogInformation("Recording profile '{Id}' removed", request.Id);
+        if (affected.Count > 0)
+          await AnnounceCameraConfigAsync(affected, null, ct);
+      }
       return new OperationStatus { Success = removed };
     }
 
@@ -393,7 +466,7 @@ namespace VmsCfg
 
       await storage.SetStreamOverrideAsync(request.CameraId, request.StreamName, request.ProfileId, context.CancellationToken);
       logger.LogInformation("Stream override set: camera='{CameraId}' stream='{StreamName}' profile='{ProfileId}'", request.CameraId, request.StreamName, request.ProfileId);
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -406,7 +479,7 @@ namespace VmsCfg
 
       await storage.ClearStreamOverrideAsync(request.CameraId, request.StreamName, context.CancellationToken);
       logger.LogInformation("Stream override cleared: camera='{CameraId}' stream='{StreamName}'", request.CameraId, request.StreamName);
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -433,7 +506,7 @@ namespace VmsCfg
 
       await storage.SetStreamRecordingProfileAsync(request.CameraId, request.StreamName, request.ProfileId, context.CancellationToken);
       logger.LogInformation("Stream recording profile set: camera='{CameraId}' stream='{StreamName}' profile='{ProfileId}'", request.CameraId, request.StreamName, request.ProfileId);
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -455,7 +528,7 @@ namespace VmsCfg
       logger.LogInformation(
         "Camera continuous recording {State}: camera='{CameraId}' streams=[{Streams}]",
         request.On ? "on" : "off", request.CameraId, string.Join(", ", changed));
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
 
       var response = new SetCameraContinuousRecordingResponse { Success = true };
       response.ChangedStreams.AddRange(changed);
@@ -502,7 +575,10 @@ namespace VmsCfg
       await scheduleCache.ReloadAsync(ct);
       await BumpScheduleVersionAsync(ct);
       NotifyRecordingScheduleChanged();
-      await NotifyCamerasChangedAsync(await scheduleDb.ListCamerasUsingScheduleAsync(id, ct), ct);
+      // Editing a schedule only changes effective runtime state (which windows are open); the
+      // database is the truth and the event is the fast path. A failed publish is recovered by
+      // RecordingScheduleService's periodic re-evaluation (<= 60 s).
+      _ = await NotifyCameraRuntimeChangedAsync(await scheduleDb.ListCamerasUsingScheduleAsync(id, ct), ct);
       return new OperationStatus { Success = true };
     }
 
@@ -588,7 +664,9 @@ namespace VmsCfg
       await scheduleCache.ReloadAsync(ct);
       await BumpScheduleVersionAsync(ct);
       NotifyRecordingScheduleChanged();
-      await NotifyCamerasChangedAsync(affected, ct);
+      // Best effort: the DB is the truth and the periodic re-evaluation announces the closed
+      // window for cameras that lost their assignment.
+      _ = await NotifyCameraRuntimeChangedAsync(affected, ct);
       return new OperationStatus { Success = true };
     }
 
@@ -627,7 +705,10 @@ namespace VmsCfg
       await scheduleCache.ReloadAsync(ct);
       await BumpScheduleVersionAsync(ct);
       NotifyRecordingScheduleChanged();
-      await NotifyCamerasChangedAsync([request.CameraId], ct);
+      // Assignment is declarative (device-config-changed), and the active window can flip at once
+      // (camera-runtime-changed). Both are best effort; the periodic re-evaluation converges.
+      await AnnounceCameraConfigAsync(request.CameraId, ct);
+      _ = await NotifyCameraRuntimeChangedAsync([request.CameraId], ct);
       return new OperationStatus { Success = true };
     }
 
@@ -647,12 +728,14 @@ namespace VmsCfg
       if (outcome.Started)
       {
         logger.LogInformation("Alarm override activated: camera='{CameraId}' stream='{StreamName}' until={Until}", request.CameraId, streamName, until);
-        InvalidateFsCache(request.CameraId);
+        // Runtime state, not declarative configuration: the override changes what records now.
+        // Best effort, as before; expiry is announced with retry by VmsSingleton.
+        _ = await NotifyCameraRuntimeChangedAsync([request.CameraId], context.CancellationToken);
       }
       else if (outcome.Extended)
       {
-        // Deliberately quiet, and deliberately without InvalidateFsCache: the stream is already
-        // recording, so a config change here would make every re-fire of a motion detector reload
+        // Deliberately quiet, and deliberately without any event: the stream is already
+        // recording, so a change here would make every re-fire of a motion detector reload
         // every camera on the node for no visible effect. The new deadline matters only to
         // AlarmOverrideExpiryService, which reads the table directly.
         logger.LogDebug("Alarm override extended: camera='{CameraId}' stream='{StreamName}' until={Until}", request.CameraId, streamName, until);
@@ -684,7 +767,9 @@ namespace VmsCfg
 
       await storage.UpsertMediaMtxServerAsync(request, context.CancellationToken);
       logger.LogInformation("MediaMTX server '{Name}' upserted (id={Id})", request.Name, request.Id);
-      await NotifyAllMediaServersAsync(context.CancellationToken);
+      // Routing for every camera may have changed: all cameras can be stale.
+      await AnnounceAllCamerasConfigAsync(context.CancellationToken);
+      await NotifyAllMediaServersAsync(context.CancellationToken); // legacy topic until M3
       return new OperationStatus { Success = true };
     }
 
@@ -699,7 +784,8 @@ namespace VmsCfg
       if (removed)
       {
         logger.LogInformation("MediaMTX server '{Id}' removed", request.Id);
-        await NotifyAllMediaServersAsync(context.CancellationToken);
+        await AnnounceAllCamerasConfigAsync(context.CancellationToken);
+        await NotifyAllMediaServersAsync(context.CancellationToken); // legacy topic until M3
       }
       return new OperationStatus { Success = removed };
     }
@@ -719,7 +805,7 @@ namespace VmsCfg
       // camera's push target from before it had a server -- the environment's default, without the
       // server's publish credentials -- and live video failed with 401 until it restarted.
       if (assigned)
-        InvalidateFsCache(request.SourceId);
+        await AnnounceCameraConfigAsync(request.SourceId, context.CancellationToken);
 
       return new GetOrAssignMediaMtxServerResponse { Found = true, Server = server };
     }
@@ -932,7 +1018,7 @@ namespace VmsCfg
 
       var result = await storage.UpsertOnvifAlarmFilterAsync(request, context.CancellationToken);
       logger.LogInformation("ONVIF alarm filter '{Id}' upserted for camera '{CameraId}'", result.Id, result.CameraId);
-      InvalidateFsCache(result.CameraId);
+      await AnnounceCameraConfigAsync(result.CameraId, context.CancellationToken);
       return result;
     }
 
@@ -947,7 +1033,7 @@ namespace VmsCfg
       if (removed && cameraId is not null)
       {
         logger.LogInformation("ONVIF alarm filter '{Id}' removed (camera='{CameraId}')", request.Id, cameraId);
-        InvalidateFsCache(cameraId);
+        await AnnounceCameraConfigAsync(cameraId, context.CancellationToken);
       }
       return new OperationStatus { Success = removed };
     }
@@ -959,7 +1045,7 @@ namespace VmsCfg
         return new OperationStatus { Success = false, Message = "camera_id is required" };
       await storage.SubscribeOnvifEventsAsync(request.CameraId, context.CancellationToken);
       logger.LogInformation("ONVIF event subscription enabled for camera '{CameraId}'", request.CameraId);
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -970,7 +1056,7 @@ namespace VmsCfg
         return new OperationStatus { Success = false, Message = "camera_id is required" };
       await storage.UnsubscribeOnvifEventsAsync(request.CameraId, context.CancellationToken);
       logger.LogInformation("ONVIF event subscription disabled for camera '{CameraId}'", request.CameraId);
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -994,7 +1080,7 @@ namespace VmsCfg
     {
       await storage.SetOnvifSubscribedAsync(request.CameraId, request.Subscribed, context.CancellationToken);
       logger.LogInformation("Camera '{CameraId}' ONVIF event subscription set to {Subscribed}", request.CameraId, request.Subscribed);
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -1006,7 +1092,7 @@ namespace VmsCfg
 
       await storage.SetOnvifPollConfigAsync(request.CameraId, request.PollTimeoutSeconds, request.MessageLimit, context.CancellationToken);
       logger.LogInformation("Camera '{CameraId}' ONVIF poll config set: timeout={Timeout}s limit={Limit}", request.CameraId, request.PollTimeoutSeconds, request.MessageLimit);
-      InvalidateFsCache(request.CameraId);
+      await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -1155,7 +1241,7 @@ namespace VmsCfg
       try
       {
         await daprClient.SaveStateAsync(
-          StateStoreName, SubscriptionsVersionKey, Guid.NewGuid().ToString("N"),
+          busSettings.StateStoreName, SubscriptionsVersionKey, Guid.NewGuid().ToString("N"),
           cancellationToken: ct);
       }
       catch (Exception ex)
@@ -1169,7 +1255,7 @@ namespace VmsCfg
       try
       {
         await daprClient.PublishEventAsync(
-          notifier.PubSubName, EventSubscriptionsChangedTopic, string.Empty, ct);
+          busSettings.PubSubName, EventSubscriptionsChangedTopic, string.Empty, ct);
       }
       catch (Exception ex)
       {
@@ -1246,7 +1332,7 @@ namespace VmsCfg
 
       var result = await storage.UpsertPtzCalibrationAsync(request.Calibration, context.CancellationToken);
       logger.LogInformation("PTZ calibration for camera '{CameraId}' upserted", result.CameraId);
-      InvalidateFsCache(result.CameraId);
+      await AnnounceCameraConfigAsync(result.CameraId, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -1260,7 +1346,7 @@ namespace VmsCfg
       if (removed)
       {
         logger.LogInformation("PTZ calibration for camera '{CameraId}' removed", request.CameraId);
-        InvalidateFsCache(request.CameraId);
+        await AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
       }
       return new OperationStatus { Success = removed };
     }

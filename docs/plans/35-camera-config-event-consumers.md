@@ -130,12 +130,12 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
 
 ### M1. VmsCfg: полная публикация конфигурации и новая runtime-тема
 
-- [ ] `DeviceConfigNotifier`: добавить хелпер публикации камерной конфигурации —
+- [x] `DeviceConfigNotifier`: добавить хелпер публикации камерной конфигурации —
       `NotifyCameraConfigAsync(cameraIds, oldServerIdsByCamera?, ct)` — резолвит `server_id`
       камер через `ScheduleDb.ListCameraServersAsync` (как `InvalidateFsCache`), для переноса/
       удаления добавляет старый узел, для пакетов группирует по `container_id`.
       Пустой/неизвестный узел — `container_ids=[]` (unscoped), чтобы событие не потерялось.
-- [ ] Новый `RuntimeConfigNotifier` (`IConfigNotifier` → `IRuntimeConfigNotifier`) с темой
+- [x] Новый `RuntimeConfigNotifier` (`IConfigNotifier` → `IRuntimeConfigNotifier`) с темой
       `camera-runtime-changed` и payload `{server_id, camera_ids}` (snake_case,
       `JsonPropertyName`), группировкой по `server_id`. Хранит только runtime-пути.
       Метод публикации возвращает `Task<bool>` и не скрывает ошибку (логирует и возвращает
@@ -151,20 +151,20 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
       перехода в `false` — добавить переход и публикацию с повтором, как для обычных границ.
       Активация alarm override (`ActivateAlarmOverride` Started) остаётся best-effort, как и
       сегодня; истечение объявляет `AlarmOverrideExpiryService` с повтором.
-- [ ] Перевести все записи из таблицы выше: конфигурационные — на
+- [x] Перевести все записи из таблицы выше: конфигурационные — на
       `DeviceConfigNotifier.NotifyCameraConfigAsync`, runtime — на `RuntimeConfigNotifier`.
       Временно, до M2, старые публикации `server-config-changed` оставить, чтобы подписчики
       работали между коммитами.
-- [ ] `NotifyCamerasChangedAsync` → `NotifyCameraRuntimeChangedAsync`; переименовать RPC в
+- [x] `NotifyCamerasChangedAsync` → `NotifyCameraRuntimeChangedAsync`; переименовать RPC в
       `proto/vms_cfg.proto`, обновить `RecordingScheduleService` и
       `AlarmOverrideExpiryService` в VmsSingleton.
-- [ ] Убрать `CameraConfigService.AfterCommitAsync`-публикацию старой темы; проверить, что
+- [x] Убрать `CameraConfigService.AfterCommitAsync`-публикацию старой темы; проверить, что
       `DeviceLifecycle.NotifyAsync` покрывает создание/изменение/удаление камеры, включая старый
       `container_id`.
 - [ ] Строки MediaMTX и `EnrollNode`/`RemoveNode`: публиковать камерное/полное событие
-      `device-config-changed`; удалить `NotifyMediaServer`/`NotifyAllMediaServersAsync` после
-      проверки, что пустого/камерного события достаточно video_srv и VmsUtils.
-- [ ] **Профили записи.** `CameraSetup` содержит не только id профиля, но и его параметры
+      `device-config-changed` — сделано; удаление `NotifyMediaServer`/`NotifyAllMediaServersAsync`
+      отложено в M3 вместе с удалением старой темы.
+- [x] **Профили записи.** `CameraSetup` содержит не только id профиля, но и его параметры
       (`CameraStream.recording_profile`/`override_profile` подставляются из `recording_profile`
       в `CameraStorage.LoadStreamsAsync`), поэтому правка профиля меняет конфигурацию всех
       камер, которые на него ссылаются:
@@ -180,11 +180,11 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
       - `RemoveRecordingProfile`: собрать камеры до `DELETE`, выполнить `DELETE` и только если он
         действительно удалил строку (rows affected > 0) опубликовать `device-config-changed` для
         собранных камер (FK обнуляет ссылки).
-- [ ] Проверить `DeviceConfigNotifier.Containers`: при пустом новом `container_id` он возвращает
+- [x] Проверить `DeviceConfigNotifier.Containers`: при пустом новом `container_id` он возвращает
       `[]`, поэтому удаление и камерные записи без контейнера обязаны явно передавать старый
       `server_id`; покрыть это тестом (удаление камеры на `server-a` → событие с
       `container_ids=[server-a]`).
-- [ ] Тесты `dotnet/core/VmsCfg.Tests`:
+- [x] Тесты `dotnet/core/VmsCfg.Tests`:
       - каждый конфигурационный RPC публикует `device-config-changed` с `kind=camera`,
         `integration=onvif`, своим `device_ids` и `container_ids` узла;
       - перенос и удаление камеры содержат старый и новый `container_id`; удаление с пустым

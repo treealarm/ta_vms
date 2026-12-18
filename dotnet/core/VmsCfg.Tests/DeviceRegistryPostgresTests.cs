@@ -43,6 +43,7 @@ public class DeviceRegistryPostgresTests
   private sealed class RecordingDeviceNotifier : IDeviceConfigNotifier
   {
     public List<(string Kind, string Integration, IReadOnlyList<string> Ids, IReadOnlyList<string> Containers)> Calls { get; } = [];
+    public List<(IReadOnlyList<string> CameraIds, IReadOnlyDictionary<string, string>? OldServers)> CameraCalls { get; } = [];
 
     public Task NotifyAsync(
       string kind, string integration,
@@ -50,6 +51,15 @@ public class DeviceRegistryPostgresTests
       CancellationToken ct)
     {
       Calls.Add((kind, integration, deviceIds, containerIds));
+      return Task.CompletedTask;
+    }
+
+    public Task NotifyCameraConfigAsync(
+      IReadOnlyList<string> cameraIds,
+      IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
+      CancellationToken ct)
+    {
+      CameraCalls.Add((cameraIds, oldServerIdsByCamera));
       return Task.CompletedTask;
     }
   }
@@ -449,12 +459,16 @@ public class DeviceRegistryPostgresTests
     var disabled = await SummaryAsync(fixture, cameraId);
     Assert.False(disabled.Enabled);
 
+    fixture.DeviceEvents.Calls.Clear();
     await fixture.Devices.DeleteAsync(cameraId, default);
 
     await using var db = await fixture.DbFactory.CreateDbContextAsync();
     Assert.False(await db.Devices.AnyAsync(d => d.Id == cameraId));
     Assert.False(await db.CameraSetups.AnyAsync(c => c.CameraId == cameraId));
-    Assert.Contains(fixture.ConfigEvents.Notified, n => n.CameraId == cameraId);
+    // Deleting a camera on a node still names that node, even though no new container is left.
+    var deleted = Assert.Single(fixture.DeviceEvents.Calls);
+    Assert.Equal([cameraId], deleted.Ids);
+    Assert.Equal([ServerId], deleted.Containers);
   }
 
   [Fact]

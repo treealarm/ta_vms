@@ -9,7 +9,7 @@ namespace VmsSingleton;
 ///
 /// Holds no authoritative state: schedule_active is always recomputed from the wall clock by whoever
 /// reads a CameraSetup. This loop only exists so that nobody has to poll — at a boundary VmsCfg
-/// publishes the existing server-config-changed event, video_srv
+/// publishes camera-runtime-changed, video_srv
 /// reloads and applies the new policy, and VmsFs drops its caches.
 ///
 /// It lives here rather than in VmsCfg because VmsCfg is replicated: every replica would keep its own
@@ -61,7 +61,7 @@ public sealed class RecordingScheduleService(
     }
   }
 
-  private async Task TickAsync(CancellationToken ct)
+  internal async Task TickAsync(CancellationToken ct)
   {
     var opts = new CallOptions(deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct);
     var state = await cfgClient.GetRecordingScheduleStateAsync(new Empty(), opts);
@@ -69,7 +69,8 @@ public sealed class RecordingScheduleService(
     _nextTransitionUtc = state.NextTransition?.ToDateTime();
 
     var active = new HashSet<string>(state.ActiveCameraIds, StringComparer.Ordinal);
-    var transitions = new List<string>();
+    var scheduled = new HashSet<string>(state.ScheduledCameraIds, StringComparer.Ordinal);
+    var transitions = new List<(string CameraId, bool IsActive)>();
 
     foreach (var cameraId in state.ScheduledCameraIds)
     {
@@ -77,16 +78,28 @@ public sealed class RecordingScheduleService(
       if (_lastActive.TryGetValue(cameraId, out var previous) && previous == isActive)
         continue;
 
-      transitions.Add(cameraId);
+      transitions.Add((cameraId, isActive));
       logger.LogInformation(
         "Recording schedule window {State} for camera '{CameraId}'", isActive ? "opened" : "closed", cameraId);
     }
 
-    // Cameras that lost their last schedule assignment: forget them so a re-assignment is treated
-    // as a fresh transition.
-    var scheduled = new HashSet<string>(state.ScheduledCameraIds, StringComparer.Ordinal);
+    // Cameras that lost their last schedule assignment are no longer recording unless someone
+    // else turned recording on — their window is closed and the node has to hear about it, with
+    // the same retry as an ordinary boundary. A camera already inactive has nothing to announce;
+    // forget it so a re-assignment reads as a fresh transition.
     foreach (var cameraId in _lastActive.Keys.Where(id => !scheduled.Contains(id)).ToList())
-      _lastActive.Remove(cameraId);
+    {
+      if (_lastActive[cameraId])
+      {
+        transitions.Add((cameraId, false));
+        logger.LogInformation(
+          "Recording schedule window closed for camera '{CameraId}' (assignment removed)", cameraId);
+      }
+      else
+      {
+        _lastActive.Remove(cameraId);
+      }
+    }
 
     if (transitions.Count == 0)
       return;
@@ -94,9 +107,9 @@ public sealed class RecordingScheduleService(
     // The new state is recorded only once the notification is out. video_srv learns about a
     // boundary from that event alone, so treating a failed publish as done would lose the whole
     // window; leaving _lastActive untouched makes the next tick retry.
-    var request = new NotifyCamerasChangedRequest();
-    request.CameraIds.AddRange(transitions);
-    var status = await cfgClient.NotifyCamerasChangedAsync(
+    var request = new NotifyCameraRuntimeChangedRequest();
+    request.CameraIds.AddRange(transitions.Select(t => t.CameraId));
+    var status = await cfgClient.NotifyCameraRuntimeChangedAsync(
       request, new CallOptions(deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct));
 
     if (!status.Success)
@@ -107,8 +120,13 @@ public sealed class RecordingScheduleService(
     }
 
     _retryPending = false;
-    foreach (var cameraId in transitions)
-      _lastActive[cameraId] = active.Contains(cameraId);
+    foreach (var (cameraId, isActive) in transitions)
+    {
+      if (scheduled.Contains(cameraId))
+        _lastActive[cameraId] = isActive;
+      else
+        _lastActive.Remove(cameraId);
+    }
   }
 
   private TimeSpan NextSleep()

@@ -33,6 +33,15 @@ public class DeviceConfigPublicationFailureTests
       Calls++;
       throw new InvalidOperationException("the bus is down");
     }
+
+    public Task NotifyCameraConfigAsync(
+      IReadOnlyList<string> cameraIds,
+      IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
+      CancellationToken ct)
+    {
+      Calls++;
+      throw new InvalidOperationException("the bus is down");
+    }
   }
 
   private sealed class Fixture : IAsyncDisposable

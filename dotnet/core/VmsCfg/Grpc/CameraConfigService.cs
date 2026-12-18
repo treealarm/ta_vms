@@ -175,21 +175,6 @@ public sealed class CameraConfigService(
   {
     if (result.Created)
       await EnsureCameraHasStorageAsync(result.Device.Id, ct);
-
-    if (result.Deleted)
-    {
-      if (!string.IsNullOrWhiteSpace(result.OldServer))
-        notifier.NotifyCameraChanged(result.OldServer!, result.Device.Id);
-      return;
-    }
-
-    notifier.InvalidateFsCache(result.Device.Id);
-
-    if (!string.IsNullOrWhiteSpace(result.OldServer)
-        && !string.Equals(result.OldServer, result.ContainerId, StringComparison.Ordinal))
-    {
-      notifier.NotifyCameraChanged(result.OldServer!, result.Device.Id);
-    }
   }
 
   /// <summary>
@@ -265,10 +250,10 @@ public sealed class CameraConfigService(
     logger.LogInformation(
       "Self-guidance for camera '{CameraId}' is now {State}",
       result.CameraId, result.Enabled ? "on" : "off");
-    // The same signal every other camera write sends. VmsPtzTrackingSingleton is subscribed to it
-    // and reconciles its sessions against the new configuration -- which is what makes switching
-    // the mode on start a camera tracking without anything else being pressed.
-    notifier.InvalidateFsCache(result.CameraId);
+    // The same declarative signal every other camera write sends. VmsPtzTrackingSingleton is
+    // subscribed to it and reconciles its sessions against the new configuration -- which is what
+    // makes switching the mode on start a camera tracking without anything else being pressed.
+    await AnnounceCameraConfigAsync(result.CameraId, ct);
     return new OperationStatus { Success = true };
   }
 
@@ -292,7 +277,7 @@ public sealed class CameraConfigService(
     logger.LogInformation(
       "Slave binding for camera '{Slave}' -> master '{Master}' upserted: {Points} point(s), method {Method}",
       result.SlaveCameraId, result.MasterCameraId, result.Points.Count, result.Method);
-    notifier.InvalidateFsCache(result.SlaveCameraId);
+    await AnnounceCameraConfigAsync(result.SlaveCameraId, ct);
     return new OperationStatus { Success = true };
   }
 
@@ -306,9 +291,24 @@ public sealed class CameraConfigService(
     if (removed)
     {
       logger.LogInformation("Slave binding for camera '{Slave}' removed", slaveCameraId);
-      notifier.InvalidateFsCache(slaveCameraId);
+      await AnnounceCameraConfigAsync(slaveCameraId, ct);
     }
     return new OperationStatus { Success = removed };
+  }
+
+  private async Task AnnounceCameraConfigAsync(string cameraId, CancellationToken ct)
+  {
+    try
+    {
+      await deviceNotifier.NotifyCameraConfigAsync([cameraId], null, ct);
+    }
+    catch (Exception ex)
+    {
+      logger.LogWarning(ex, "Announcing camera configuration failed for '{CameraId}'", cameraId);
+    }
+
+    // Legacy topic until the remaining subscribers move over.
+    notifier.InvalidateFsCache(cameraId);
   }
 }
 

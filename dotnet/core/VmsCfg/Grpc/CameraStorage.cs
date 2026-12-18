@@ -279,7 +279,15 @@ public class CameraStorage(
     return profiles;
   }
 
-  public async Task UpsertRecordingProfileAsync(RecordingProfile profile, CancellationToken ct)
+  /// <summary>
+  /// Outcome of a profile write. A creation and a no-op both leave the stored columns unchanged,
+  /// but only a changed existing profile changes what cameras using it read back.
+  /// </summary>
+  public readonly record struct RecordingProfileUpsertOutcome(
+    string? Id, bool Created, bool Changed);
+
+  public async Task<RecordingProfileUpsertOutcome> UpsertRecordingProfileAsync(
+    RecordingProfile profile, CancellationToken ct)
   {
     await using var command = _dataSource.CreateCommand("""
       INSERT INTO recording_profile (id, name, mode, pre_record_seconds, post_record_seconds, segment_seconds, is_override_preset)
@@ -291,7 +299,15 @@ public class CameraStorage(
         post_record_seconds = EXCLUDED.post_record_seconds,
         segment_seconds     = EXCLUDED.segment_seconds,
         is_override_preset  = EXCLUDED.is_override_preset
-      WHERE recording_profile.is_builtin = false;
+      WHERE recording_profile.is_builtin = false
+        AND (recording_profile.name, recording_profile.mode, recording_profile.pre_record_seconds,
+             recording_profile.post_record_seconds, recording_profile.segment_seconds,
+             recording_profile.is_override_preset)
+            IS DISTINCT FROM
+            (EXCLUDED.name, EXCLUDED.mode, EXCLUDED.pre_record_seconds,
+             EXCLUDED.post_record_seconds, EXCLUDED.segment_seconds,
+             EXCLUDED.is_override_preset)
+      RETURNING id::text, (xmax = 0) AS created;
       """);
     command.Parameters.AddWithValue(profile.Id ?? string.Empty);
     command.Parameters.AddWithValue(profile.Name);
@@ -300,7 +316,29 @@ public class CameraStorage(
     command.Parameters.AddWithValue((int)profile.PostRecordSeconds);
     command.Parameters.AddWithValue((int)Math.Max(1u, profile.SegmentSeconds));
     command.Parameters.AddWithValue(profile.IsOverridePreset);
-    await command.ExecuteNonQueryAsync(ct);
+
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    if (!await reader.ReadAsync(ct))
+      return new RecordingProfileUpsertOutcome(null, Created: false, Changed: false);
+
+    var created = reader.GetBoolean(1);
+    return new RecordingProfileUpsertOutcome(reader.GetString(0), created, Changed: !created);
+  }
+
+  /// <summary>
+  /// The cameras whose configuration includes this profile: as their base recording profile or as
+  /// an override profile. Their CameraSetup embeds the profile's parameters, so editing or removing
+  /// it changes what those cameras report.
+  /// </summary>
+  public async Task<List<string>> ListCamerasUsingProfileAsync(Guid profileId, CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    return await db.CameraStreams
+      .AsNoTracking()
+      .Where(cs => cs.RecordingProfileId == profileId || cs.OverrideProfileId == profileId)
+      .Select(cs => cs.CameraId)
+      .Distinct()
+      .ToListAsync(ct);
   }
 
   public async Task SetStreamOverrideAsync(string cameraId, string streamName, string profileId, CancellationToken ct)

@@ -42,9 +42,10 @@ service CfgService {
   // and the evaluator live: the ticker only detects transitions and announces them, so it needs no
   // copy of the rules and no second cache.
   rpc GetRecordingScheduleState(google.protobuf.Empty) returns (RecordingScheduleStateResponse);
-  // Announces that these cameras' effective recording state may have changed. Publishing stays here
-  // so topic names and the camera→server lookup do not get duplicated in a second service.
-  rpc NotifyCamerasChanged(NotifyCamerasChangedRequest) returns (OperationStatus);
+  // Announces that these cameras' effective runtime state may have changed (schedule window
+  // boundaries, alarm override expiry). Publishing stays here so topic names and the camera→server
+  // lookup do not get duplicated in a second service.
+  rpc NotifyCameraRuntimeChanged(NotifyCameraRuntimeChangedRequest) returns (OperationStatus);
   // Clears every alarm recording override whose window has elapsed and answers with the ones it
   // actually cleared. The sweep is driven from VmsSingleton — it is periodic global work — but the
   // clearing itself stays here, over VmsCfg's own table, and is a compare-and-swap, so a caller
@@ -437,7 +438,7 @@ message RecordingScheduleStateResponse {
   optional google.protobuf.Timestamp next_transition = 3;
 }
 
-message NotifyCamerasChangedRequest {
+message NotifyCameraRuntimeChangedRequest {
   repeated string camera_ids = 1;
 }
 

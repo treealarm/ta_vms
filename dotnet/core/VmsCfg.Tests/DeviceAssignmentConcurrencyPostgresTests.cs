@@ -46,6 +46,11 @@ public class DeviceAssignmentConcurrencyPostgresTests
       string kind, string integration,
       IReadOnlyList<string> deviceIds, IReadOnlyList<string> containerIds,
       CancellationToken ct) => Task.CompletedTask;
+
+    public Task NotifyCameraConfigAsync(
+      IReadOnlyList<string> cameraIds,
+      IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
+      CancellationToken ct) => Task.CompletedTask;
   }
 
   private const string Manifest = """
