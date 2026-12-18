@@ -5,7 +5,7 @@ namespace VmsAnalyticsSingleton;
 
 /// <summary>
 /// Which media server (and therefore which VmsFs) owns a camera. TTL cache plus explicit
-/// invalidation from the server-config-changed subscription in <see cref="AnalyticsWatchSubscriber"/>.
+/// invalidation from the device-config-changed subscription in <see cref="AnalyticsWatchSubscriber"/>.
 /// </summary>
 /// <remarks>
 /// Exists because both callers sit on paths that are far too hot for a per-item gRPC round trip to
@@ -47,8 +47,8 @@ public sealed class CameraServerCache(
   }
 
   /// <summary>
-  /// Drops the named cameras, or everything when the list is empty — an empty camera_ids on
-  /// server-config-changed means "something node-wide moved" and asks for a full reconcile.
+  /// Drops the named cameras, or everything when the list is empty — an empty device_ids on
+  /// device-config-changed means the whole kind (or everything) moved and asks for a full reconcile.
   /// </summary>
   public void Invalidate(IReadOnlyCollection<string> cameraIds)
   {

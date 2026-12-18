@@ -18,7 +18,7 @@ public sealed class AnalyticsWatchSubscriber(
   private const string AnalyticsWatchChangedTopic = "analytics-watch-changed";
   private const string CameraStateChangedTopic    = "camera-state-changed";
   private const string StorageConfigChangedTopic  = "storage-config-changed";
-  private const string ServerConfigChangedTopic   = "server-config-changed";
+  private const string DeviceConfigChangedTopic   = "device-config-changed";
   private static readonly string PubSubName =
     Environment.GetEnvironmentVariable("PUBSUB_NAME")
       ?? throw new InvalidOperationException("Required environment variable 'PUBSUB_NAME' is not set");
@@ -54,7 +54,7 @@ public sealed class AnalyticsWatchSubscriber(
             new(AnalyticsWatchChangedTopic, HandleAsync),
             new(CameraStateChangedTopic, HandleAsync),
             new(StorageConfigChangedTopic, HandleStorageChangedAsync),
-            new(ServerConfigChangedTopic, HandleServerChangedAsync),
+            new(DeviceConfigChangedTopic, HandleDeviceChangedAsync),
           ], logger, ct),
         FallbackResyncLoopAsync(ct));
     }
@@ -82,26 +82,34 @@ public sealed class AnalyticsWatchSubscriber(
     return Task.FromResult(TopicResponseAction.Success);
   }
 
-  // Wire shape of server-config-changed; VmsCfg owns it. Empty CameraIds means "something node-wide
-  // moved". Not filtered by server_id: this service is the one instance for the whole deployment,
-  // so every node's cameras are its business.
-  private sealed record ServerConfigChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
+  // Wire shape of device-config-changed; VmsCfg owns it. Empty DeviceIds means the whole
+  // kind/integration, and an empty kind means everything. Not filtered by container_ids: this
+  // service is the one instance for the whole deployment, so every node's cameras are its business.
+  private sealed record DeviceConfigChanged(
+    string? Kind,
+    string? Integration,
+    IReadOnlyList<string>? DeviceIds,
+    IReadOnlyList<string>? ContainerIds);
 
   private static readonly JsonSerializerOptions JsonOptions =
     new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
-  private Task<TopicResponseAction> HandleServerChangedAsync(TopicMessage message, CancellationToken _)
+  private Task<TopicResponseAction> HandleDeviceChangedAsync(TopicMessage message, CancellationToken _)
   {
     // A camera moving to another node changes which VmsFs its detections and metadata belong to.
     // The event is only a signal to re-pull (CLAUDE.md pub/sub rule) — drop the entries and let the
     // next detection resolve the current owner.
     try
     {
-      var evt = JsonSerializer.Deserialize<ServerConfigChanged>(message.Data.Span, JsonOptions);
+      var evt = JsonSerializer.Deserialize<DeviceConfigChanged>(message.Data.Span, JsonOptions);
       if (evt is null)
         return Task.FromResult(TopicResponseAction.Drop);
 
-      serverCache.Invalidate(evt.CameraIds ?? []);
+      if (!string.IsNullOrEmpty(evt.Kind)
+          && !string.Equals(evt.Kind, "camera", StringComparison.Ordinal))
+        return Task.FromResult(TopicResponseAction.Success);
+
+      serverCache.Invalidate(evt.DeviceIds ?? []);
       return Task.FromResult(TopicResponseAction.Success);
     }
     catch
