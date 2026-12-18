@@ -87,6 +87,7 @@ private:
   static constexpr const char* k_storage_topic = "storage-config-changed";
 
   static constexpr std::chrono::minutes k_resync_interval{5};
-  // The missed-event scenario in M5 of plan 35 decides whether this is on by default.
-  static constexpr bool k_periodic_resync_enabled = false;
+  // On by default: a missed event leaves video_srv with the old camera set until the next full
+  // resync, and the revision walk costs one ListDevices pass per node every five minutes.
+  static constexpr bool k_periodic_resync_enabled = true;
 };

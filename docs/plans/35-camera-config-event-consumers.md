@@ -161,9 +161,9 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
 - [x] Убрать `CameraConfigService.AfterCommitAsync`-публикацию старой темы; проверить, что
       `DeviceLifecycle.NotifyAsync` покрывает создание/изменение/удаление камеры, включая старый
       `container_id`.
-- [ ] Строки MediaMTX и `EnrollNode`/`RemoveNode`: публиковать камерное/полное событие
-      `device-config-changed` — сделано; удаление `NotifyMediaServer`/`NotifyAllMediaServersAsync`
-      отложено в M3 вместе с удалением старой темы.
+- [x] Строки MediaMTX и `EnrollNode`/`RemoveNode`: публиковать камерное/полное событие
+      `device-config-changed` — сделано; `NotifyMediaServer`/`NotifyAllMediaServersAsync` удалены в M3
+      вместе со старой темой.
 - [x] **Профили записи.** `CameraSetup` содержит не только id профиля, но и его параметры
       (`CameraStream.recording_profile`/`override_profile` подставляются из `recording_profile`
       в `CameraStorage.LoadStreamsAsync`), поэтому правка профиля меняет конфигурацию всех
@@ -304,32 +304,49 @@ VmsMap — resync, web_srv — версия) восстанавливают пр
 
 ### M5. Проверки
 
-- [ ] Сборка: `dotnet build dotnet/ta_vms.sln` (или затронутые проекты), `cmake --build` для
-      `vms`.
-- [ ] Тесты: `VmsCfg.Tests`, `VmsFs.Tests`, `VmsPtzTrackingSingleton.Tests`,
-      `VmsAnalyticsSingleton.Tests`, `VmsOnvif.Tests`, `VmsMap.Tests`, `VmsSingleton.Tests`,
-      `web_srv.Tests`.
-- [ ] Живой dev-стек (`scripts/dev-up.sh`), сценарии:
-      - правка одной камеры (поток, ONVIF poll, PTZ-политика/привязка/калибровка) — меняется
-        только эта камера; video_srv не перезапускает чужие потоки; PTZ-сессия подхватывает
-        изменение без рестарта; VmsFs видит новое;
-      - перенос камеры между узлами — старая нода отпускает камеру, новая поднимает; ONVIF
-        пересоздаёт подписку; карта обновляет узел; кэш MediaMTX сбрасывается на обеих нодах;
-      - удаление и выключение камеры — поток и запись останавливаются на всех потребителях;
-      - граница окна расписания и истечение alarm override — video_srv переключает политику
-        записи без перечитывания чужих конфигураций (VmsFs тоже видит `schedule_active`);
-      - правка строки MediaMTX — video_srv поднимает новый publish URL, VmsUtils сбрасывает кэш;
-      - реплики VmsUtils: два экземпляра с одним app id, событие получает одна реплика —
-        вторая замечает смену `device-config-version` ≤ 5 с (или TTL ≤ 60 с) и перечитывает;
-        параллельный залп запросов после сброса кэша — один `GetOrAssign` на камеру; гонка
-        первого чтения версии с инвалидацией/загрузкой не кэширует устаревший ответ;
-      - правка и удаление `RecordingProfile` — video_srv, VmsFs и остальные видят новые
-        параметры у камер, использующих профиль, без правки самих камер;
-      - **намеренно пропущенное событие** video_srv (правка камеры/перенос без публикации):
-        проверить, восстанавливается ли состояние; при отсутствии самовосстановления добавить
-        периодическую полную сверку с учётом масштаба (не чаще, чем позволяет бюджет
-        `ListDevices`, и только для изменившихся `config_revision`/новых/пропавших камер);
-      - `tests/fire-panel/fire_panel_bench.py all` и камерная страница — зелёные.
+- [x] Сборка: `dotnet build dotnet/ta_vms.sln` (успешно), `cmake --build video_srv/build --target vms`
+      (успешно).
+- [x] Тесты: `VmsCfg.Tests` 210/210, `VmsFs.Tests` 18/18, `VmsPtzTrackingSingleton.Tests` 127/127,
+      `VmsUtils.Tests` 4/4, `VmsAnalyticsSingleton.Tests` 29/29, `VmsOnvif.Tests` 81/81,
+      `VmsMap.Tests` 793/793, `VmsSingleton.Tests` 39/39, `web_srv.Tests` 113/113 (все проходят;
+      Postgres-тесты VmsCfg запускались с `VMS_CFG_TEST_DSN`).
+- [x] Живой dev-стек (`scripts/dev-up.sh`), сценарии:
+      - правка одной камеры (поток, ONVIF poll, PTZ-политика/привязка) — video_srv применил ровно
+        1 камеру по адресному событию, перезапустил только её поток; VmsPtzTrackingSingleton
+        подхватил политику без рестарта; VmsFs/VmsOnvif подписаны и инвалидируют кэши (VmsOnvif
+        логирует `ONVIF caches invalidated for 1 camera(s)`). Калибровка на живом железе не
+        проверялась — PTZ-камеры на стенде нет (покрыто `VmsCfg.Tests` и `VmsPtzTrackingSingleton.Tests`);
+      - перенос камеры `vms` → `vms-2` → обратно — старая нода сняла камеру (`moved to another
+        server`), при возврате подняла; VmsOnvif инвалидировал 1 камеру; VmsMap пересинхронизировал
+        8 устройств; вторая нода `vms-2` не поднимается (`scripts/dev_stack.py`: её launch-конфигов
+        нет), поэтому подъём на новой ноде проверен адресацией события и unit-тестами;
+      - удаление и выключение камеры — video_srv снял камеру, VmsOnvif инвалидировал кэш; включение
+        подняло поток обратно;
+      - граница окна расписания и активация/истечение alarm override — VmsSingleton объявил
+        переходы, video_srv получил `camera-runtime-changed` и перечитал 1 камеру (плюс
+        `device-config-changed` при назначении расписания); `schedule_active`/override в БД
+        переключаются;
+      - правка строки MediaMTX — video_srv выполнил полную сверку, все 8 камер;
+      - реплики VmsUtils: второй экземпляр `vmsutils` запущен вручную на 5159; после смены
+        `api_port` строки Default (`9997` → `9996` → `9997`) обе реплики в течение 7 с увидели
+        смену (одна по pub/sub, другая по `device-config-version`) и вернули `success=false`/`true`
+        с MediaMTX API; параллельный залп и гонка первого чтения версии с инвалидацией/загрузкой
+        покрыты `VmsUtils.Tests`;
+      - правка и удаление `RecordingProfile` — video_srv получил адресные события для камеры,
+        использующей профиль (1 камера), без правки самой камеры;
+      - **намеренно пропущенное событие** video_srv (правка потока + сдвиг `config_revision` в БД
+        без публикации) — периодическая сверка (5 мин, `k_periodic_resync_enabled = true`)
+        восстановила камеру: `resync (periodic): ...`, поток перезапущен на новый URL;
+      - `fire_panel_bench.py all --skip cold` (dev-стековый адаптер — `cold` требует compose-пару
+        по README) — зелёный; на этом стенде BACnet-симулятор пришлось запустить с публикацией
+        UDP только на `127.0.0.1`, иначе `127.0.0.2` в сценарии `reconfigure` достигает
+        `0.0.0.0:47808`. Камерная страница админки (Playwright: login → `/admin/devices` →
+        Cameras → vms) показывает `cam1…cam5`, ошибок страницы нет.
+- [x] **Периодическая сверка включена по умолчанию** (`k_periodic_resync_enabled = true`): тест
+      пропущенного события показал, что без неё состояние восстанавливалось бы только рестартом.
+- [x] Устранена находка живого запуска: `DAPR_STATE_STORE_NAME` отсутствовал в launch-конфигурации
+      VmsUtils в `.vscode/launch.json` (в `.env` и `../ta_install/.env` он уже был) — добавлен,
+      иначе сервис падал на старте из-за обязательной переменной.
 
 ## Риски
 

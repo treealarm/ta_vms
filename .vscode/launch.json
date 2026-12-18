@@ -340,6 +340,7 @@
                 "DAPR_GRPC_PORT": "19037",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "PUBSUB_NAME": "orderpubsub",
+                "DAPR_STATE_STORE_NAME": "statestore",
                 "APP_ID": "vmsutils",
                 "VMS_LOG_PATH": "${workspaceFolder}/../logs"
             }
