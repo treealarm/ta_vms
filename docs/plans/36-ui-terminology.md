@@ -247,28 +247,43 @@ A.3. Динамические семейства, которые нельзя у
 
 Для каждого принятого решения — отдельный коммит, чтобы откат не задевал соседние:
 
-- **Arming/Guard**: все `guard`-значения (`control.guard*`, `cameraCard.guard*`,
-  `onvifSettings.deviceIoGuard*`, `maps.alarmsUnguarded*`, `control.spaceGuardHint`,
-  `control.guardNotArmable`) привести к Armed/Disarmed/Arm/Disarm/Inherited; проверить, что
-  `objectSettings` и `eventRouting` уже называют то же самое и не появилось двух слов для одного
-  режима. Ключи можно не переименовывать в этом же коммите; переименование ключей — отдельно,
-  если оператор захочет (`control.guardOn` → `control.armed`, только если это не ломает
-  динамические ссылки — здесь они статические).
-- **Analytics watch → Analytics configuration**: значения `analytics.*` (`noWatches`,
-  `addWatch`, `newWatch`, `deleteWatch`, `confirmDeleteWatch*`, `selectHint`, `invalidWatch`) и
-  заголовок панели; проверить `AnalyticsWatchesPanel.tsx` на подписи, не идущие через i18n.
-- **Monitor / Video wall**: оставить один термин **Monitor**; `nav.videoWalls` удалить
-  (мёртвый); `board` в секции `monitors.*` — только для kind `investigation`
-  (**Investigation board**); стену в demo-подписях назвать Monitor (или переформулировать без
-  «Video wall»).
-- **Object findings → Object search / Search results**: `nav.objectFindings` = Object search,
-  `forensic.findingsTitle` = Search results; `nav.forensic` удалить (мёртвый).
-- **Node / Object**: Deployment — `deployment.title` «Nodes», `selectHint`/`removeNode`/
-  `notDistributed`/`newNodeHelper` — node вместо server; `deployment.serverId` остаётся
-  «Media server». `nav.nodes` = «Logical tree» (элементы — Object).
-- **Space / Part / Device / Alarm / Event**: пройти словарь по секциям на смешение
-  (`deployment`, `devices`, `maps`, `nodes`, `control`, `eventRouting`, `operator`), исправлять
-  только явные расхождения с глоссарием.
+- [x] **Arming/Guard**: все `guard`-значения (`control.guard*`, `cameraCard.guard*`,
+      `onvifSettings.deviceIoGuard*`, `maps.alarmsUnguarded*`, `control.spaceGuardHint`,
+      `control.guardNotArmable`) привести к Armed/Disarmed/Arm/Disarm/Inherited; проверить, что
+      `objectSettings` и `eventRouting` уже называют то же самое и не появилось двух слов для одного
+      режима. Ключи можно не переименовывать в этом же коммите; переименование ключей — отдельно,
+      если оператор захочет (`control.guardOn` → `control.armed`, только если это не ломает
+      динамические ссылки — здесь они статические).
+- [x] **Analytics watch → Analytics configuration**: значения `analytics.*` (`noWatches`,
+      `addWatch`, `newWatch`, `deleteWatch`, `confirmDeleteWatch*`, `selectHint`, `invalidWatch`) и
+      заголовок панели; проверить `AnalyticsWatchesPanel.tsx` на подписи, не идущие через i18n.
+- [x] **Monitor / Video wall**: оставить один термин **Monitor**; `nav.videoWalls` удалить
+      (мёртвый); `board` в секции `monitors.*` — только для kind `investigation`
+      (**Investigation board**); стену в demo-подписях назвать Monitor (или переформулировать без
+      «Video wall»).
+- [x] **Object findings → Object search / Search results**: `nav.objectFindings` = Object search,
+      `forensic.findingsTitle` = Search results; `nav.forensic` удалить (мёртвый).
+- [x] **Node / Object**: Deployment — `deployment.title` «Nodes», `selectHint`/`removeNode`/
+      `notDistributed`/`newNodeHelper` — node вместо server; `deployment.serverId` остаётся
+      «Media server». `nav.nodes` = «Logical tree» (элементы — Object).
+- [x] **Space / Part / Device / Alarm / Event**: пройти словарь по секциям на смешение
+      (`deployment`, `devices`, `maps`, `nodes`, `control`, `eventRouting`, `operator`), исправлять
+      только явные расхождения с глоссарием.
+
+**Выполнен 2026-12-18**, ветка `ui-terminology-m4`. Коммиты: `271bc0a7` (Arming/Guard),
+`f4646d53` (Analytics configuration), `93d9f7f1` (Monitor вместо Video wall), `22590da8`
+(Object search / Search results, Detection в Object search), `38667f14` (Node для машин
+развёртывания, Object для элементов дерева карты, Media server в подписях), `1f8f6429` (Storage
+locations, Integration вместо adapter, located вместо stands in), `c77bfad5` (испанские
+формулировки arming). `nav.forensic` и `nav.videoWalls` уже удалены в M2. Дополнительно в
+Logic tree и map-editor элементам дерева возвращено слово Object (`nodes.pick`,
+`nodes.partHint`, `maps.objectOnItsTab`, `maps.editor.tabNodes/nodesHint/zoomNeedsShape/
+moveToHint`, `maps.dictionaries.levelsHint`, `rights.*`, `alarms.blocked.noRight`,
+`events.cameraHasNoNodes`, `devices.commands.noNode`), `cameras.server` → Node, а подписи
+MediaMTX-сервера в карточке камеры и палитре карты — Media server. Проверка: `vitest` — 48
+файлов / 403 теста проходят; в `en` нет `guard`, `router`, `storages`, `stands in`, `match(es)`,
+`video wall`, `adapter`; паритет локалей сохранён (`en` 1894, `ru` 1908, `de`/`es` 1894,
+`zh` 1887).
 
 ### M5 — Дубли и разделение значений
 
