@@ -339,33 +339,130 @@ B — номинальный `VideoSourceConfiguration` без видеотре�
   локально), клиент ONVIF — `OnvifLib` 1.3.2 в `VmsOnvif`, видео и metadata читает `video_srv`,
   просмотр — `web_srv`. Сторонняя независимая VMS остаётся опциональной проверкой M6, а не
   условием M0.
-- [ ] Ветка `virtual-radar/m0-spike`: минимальное временное устройство (без переноса в MVP),
+- [x] Ветка `virtual-radar/m0-spike`: минимальное временное устройство (без переноса в MVP),
   поднимающее Media2-профиль D: синтетический 2D-видеопоток (ортогональная проекция, север
   сверху, например 1280×720, 10–15 кадров/с) плюс metadata-трек.
-- [ ] Прогнать D целевой VMS (главный результат), а `OnvifLib.Probe` и `ffprobe`/`ffplay` —
+- [x] Прогнать D целевой VMS (главный результат), а `OnvifLib.Probe` и `ffprobe`/`ffplay` —
   как вспомогательные инструменты. Проверить RTP/UDP и RTP/RTSP/TCP, а также
   `SetSynchronizationPoint` (устройство принимает запрос и отдаёт полное состояние в
   следующем документе).
-- [ ] Проверить по D: тип устройства (`tds:Device` или `dn:NetworkVideoTransmitter`) и фильтры
+- [x] Проверить по D: тип устройства (`tds:Device` или `dn:NetworkVideoTransmitter`) и фильтры
   WS-Discovery целевой VMS; принимает ли VMS два трека `track1` видео и `track2` метаданные;
   `GetSnapshotUri`/`/onvif/snapshot.jpg`; кодек (JPEG/MJPEG через существующий `JpegEncoder`
   или H.264 через существующий ffmpeg-путь); разрешение, частоту и минимальный размер маркера;
   принимает ли VMS `Shape/BoundingBox`; совпадает ли нарисованный маркер с `BoundingBox` и
   мировыми координатами; достаточно ли VMS разрешения 1280×720 и штатного цифрового зума
   плеера; сохраняются ли видео и метаданные после переподключения VMS.
-- [ ] Зафиксировать: нормативный статус D по Media2/Profile M; какой тип устройства принимает
+- [x] Зафиксировать: нормативный статус D по Media2/Profile M; какой тип устройства принимает
   VMS; какие сервисы/capabilities она запрашивает; ищет ли scope `Profile/M` (если да — это
   довод за M8, scope не добавлять); принимает ли объекты с `Shape/BoundingBox`; сохраняет ли
   координаты/классификацию.
-- [ ] Составить список операций обязательного набора Profile M, которые VMS реально вызывает
+- [x] Составить список операций обязательного набора Profile M, которые VMS реально вызывает
   (`GetVideoSources`, `AddConfiguration/RemoveConfiguration`, `GetAnalyticsConfigurations`,
   CRUD модулей, `SystemReboot`, discovery setters, события, RTP/RTSP/HTTP(S)/TCP) и нужен ли
   ей RTP/RTSP/HTTP/TCP; перенести нужное из M8 в MVP, остальное оставить пробелом.
-- [ ] Проверить XML `SampleFrame` и потока по официальной схеме (`xmllint --schema`), а не
+- [x] Проверить XML `SampleFrame` и потока по официальной схеме (`xmllint --schema`), а не
   только на глаз.
-- [ ] Записать решение M0 в план: параметры D (тип устройства, кодек/разрешение/частота),
+- [x] Записать решение M0 в план: параметры D (тип устройства, кодек/разрешение/частота),
   требования целевой VMS, какие операции переехали из M8, и что именно реализуется в M3–M4.
   Ветку спайка не вливать; полезные куски перенести в M3/M4 отдельными коммитами.
+
+**Итоги M0 (2026-12-19).** Спайк выполнен на ветке `virtual-radar/m0-spike` в `../OnvifSim`
+(не вливается; полезные куски ниже перечислены для переноса в M3–M4).
+
+- **Целевая VMS.** Наша `ta_vms`, `master` commit `52e4b257`, локальный dev-стенд (`scripts/dev-up.sh`,
+  Postgres/RabbitMQ/MediaMTX в Docker, сервисы локально). ONVIF-клиент — `OnvifLib` 1.3.2 в
+  `VmsOnvif`; видео и metadata читает `video_srv` (libavformat/ffmpeg, `rtsp_transport=tcp`);
+  просмотр и настройки — `web_srv`. `OnvifLib.Probe` и `ffprobe`/`ffmpeg` — вспомогательные
+  клиенты. Сторонняя VMS в M0 не проверялась (остаётся опциональной в M6).
+- **Вариант D принят.** Временное устройство — `CameraModel` с флагом `SpikeRadar` (ид `radar`,
+  ONVIF-порт 8204, RTSP-путь `radar` на общем `--rtsp-port`), профиль Media2 `Profile_1`
+  с именем **Radar View**: `VideoSource_1`, `VideoSourceConfig_1`, `VideoEncoder_1` (JPEG) и
+  `Metadata_1` (`Analytics=true`, без PTZStatus) плюс `VideoAnalytics_1`; один RTSP-поток с
+  `track1` (видео) и `track2` (`application`, `vnd.onvif.metadata/90000`).
+  **Нормативный статус D:** композиция Media2-профиля с `VideoSourceConfiguration`,
+  `VideoEncoderConfiguration`, `MetadataConfiguration` и `VideoAnalyticsConfiguration` —
+  стандартная (metadata зависит от VideoSourceConfiguration, а не требует metadata-only
+  профиля); `SetSynchronizationPoint` при `RTSPStreaming=true` реализован. Запасные A/B/C не
+  понадобились.
+- **Кодек, разрешение, частота.** MJPEG (baseline JPEG, существующий `JpegEncoder`, RTP PT 26,
+  RFC 2435), **1280×720, 10 кадров/с**; метаданные формируются на том же тике 10 Гц, документ
+  одного тика и видео-кадр имеют общий capture timestamp и `UtcTime`. `ta_vms` принял MJPEG:
+  `video_srv` распознал `track2`, а видео перекодировал MJPEG→H.264 (`h264_vaapi`, 1280×720) для
+  WebRTC/MediaMTX; отдельный H.264-вариант устройства для целевой VMS не требуется. Минимальный
+  размер маркера — **12 px**; человек рисуется кружком, машина — ориентированным прямоугольником;
+  `BoundingBox` и `CenterOfGravity` считаются по фактически нарисованным пикселям, поэтому рамка
+  совпадает с маркером (центр маркера расходится с проекцией мировой позиции не более чем на
+  0,4 px). `Detectable=false` и объекты вне видимости камер включаются; `Direction/yaw` по
+  скорости проверен на контрольной таблице (север 90°, восток 0°, юг −90°, запад 180°; у
+  стоящего `Direction` отсутствует), `Position`/`Velocity`/`Dimensions`/`Orientation`/`GeoLocation`
+  соответствуют `WalkerMotion`/`VehicleMotion` и `WorldGeo.ToGeo` в тот же `UtcTime`.
+- **Тип устройства и WS-Discovery.** Baseline (как в решении 8): `Types=tds:Device`, scopes
+  `type/analytics`, hardware, name, location, без `Profile/M` и без `Network_Video_Transmitter`.
+  `POST /api/onvif/discover` `ta_vms` (OnvifLib 1.3.2) радар **не нашёл**: `OnvifLib.WsDiscovery`
+  всегда шлёт Probe с `Types=dn:NetworkVideoTransmitter`, а строгий responder на такой Probe
+  Device-only радар не отвечает. С `--spike-radar-nvt` (`Types=dn:NetworkVideoTransmitter tds:Device`
+  в `ProbeMatch`) discovery нашёл радар (`OnvifSim-Radar`, «Virtual radar», порт 8204), при этом
+  scopes остались без `Profile/M` и без `Network_Video_Transmitter`. **Решение M0:** в M3 radar
+  публикует в WS-Discovery `ProbeMatch/Types` `dn:NetworkVideoTransmitter tds:Device` (иначе
+  текущая `ta_vms` его не обнаружит), scopes — по решению 8, без `Profile/M`; `OnvifLib`/`ta_vms`
+  для этого менять не нужно. Scope `Profile/M` `ta_vms` не ищет; scope не добавлять.
+- **Операции, которые `ta_vms` реально вызывает у радара.** Поток и запись (нормальный путь):
+  Device — `GetSystemDateAndTime`, `GetServices`; Media2 — `GetProfiles` (`Type=All`),
+  `GetStreamUri` (`Protocol=RtspUnicast`); RTSP DESCRIBE/SETUP/PLAY по `track1`/`track2` поверх
+  RTP/RTSP/TCP. При просмотре свойств/настроек в админке (`/api/onvif/cameras/{id}/...`):
+  Device — `GetDeviceInformation`, `GetServiceCapabilities`, `GetHostname`, `GetRelayOutputs`;
+  Media2 — `GetProfiles`, `GetVideoEncoderConfigurations`, `GetVideoEncoderConfigurationOptions`,
+  `GetAudioEncoderConfigurations`, `GetMetadataConfigurations`,
+  `GetMetadataConfigurationOptions`, `GetAnalyticsConfigurations`. Сервис Analytics `ta_vms`
+  не вызывает (он не анонсирован; `GetSupportedMetadata` в `OnvifLib` 1.3.2 отсутствует вообще),
+  поэтому в спайке Analytics-сервис не реализован; M3 всё равно добавляет его с
+  `GetSupportedMetadata` по плану. `AddConfiguration`/`RemoveConfiguration`, CRUD
+  аналитических модулей/правил, `SystemReboot`, discovery setters, события
+  `ProfileChanged`/`ConfigurationChanged`, RTP/RTSP/HTTP(S)/TCP `ta_vms` не вызывает — из M8 в
+  MVP ничего не переехало. RTP/RTSP/TCP обязателен для `video_srv`; RTP/UDP тоже проверен
+  (`ffprobe`/`ffmpeg` принимают видео и XML по обоим транспортам).
+- **Shape/BoundingBox в `ta_vms`.** `OnvifSceneParser` принял `BoundingBox` в нормализованных
+  координатах и `Class`: `Human`→`person`, `ClassCandidate Vehical` (и `tt:Type Vehicle`)→`vehicle`;
+  `/api/analytics/live` отдаёт детекции радара с типами `person`/`vehicle`, `confidence=1` и
+  рамками около 0,009×0,0165 нормированной рамки (12×12 px), позиции обновляются с частотой
+  тиков. VMS сохраняет классификацию и bbox; `UUID`, `tt:Appearance/Extension/ons:GroundTruth`,
+  `GeoLocation` и `Behaviour` `ta_vms` не читает (они в документе для тестов/инструментов).
+  `Shape/BoundingBox` совпадает с нарисованным маркером и мировой позицией (проверено
+  геометрическим тестом на кадре 1280×720, letterbox 400×400 мира: 1,8 px/м, север сверху).
+- **XSD.** `xmllint` (libxml2 2.9.14) по официальной `ver10/schema/metadatastream.xsd` (с
+  локально разрешёнными импортами `common`/`onvif`/`humanface`/`humanbody`/wsn `b-2`/`bf-2`/`t-1`/
+  `xml.xsd`): `SampleFrame` валиден, все 30 пойманных документов потока по TCP (включая
+  `ObjectTree/Delete` и повторное появление `UUID` с новым `ObjectId`) валидны; заведомо
+  невалидный документ отклонён (контроль). Находка для M4: `tt:Class/ClassCandidate/Type` в
+  XSD — перечисление `Human`/`Vehical` (с опечаткой ONVIF), а не `Vehicle`; существующий камерный
+  `MetadataDocument` пишет `Vehicle` в `ClassCandidate` и строгий XSD не проходит. В документе
+  радара писать `ClassCandidate Type=Vehical` и `tt:Type` (StringLikelihood) = `Vehicle`.
+- **`SetSynchronizationPoint`.** Media2 `SetSynchronizationPoint(Profile_1)` принят (200);
+  следующий документ (в пределах тика) отправляется всем подписчикам метаданных сессии полным
+  состоянием (4 объекта), `ObjectId` не меняются; Media2 `GetServiceCapabilities` сообщает
+  `RTSPStreaming=true`, `RTP_RTSP_TCP=true`.
+- **Snapshot.** `GetSnapshotUri` → `http://<host>:<port>/onvif/snapshot.jpg`; GET с Digest/Basic
+  возвращает `image/jpeg` 1280×720 (синтетический верхний кадр), `OnvifLib.Probe.GetImage`
+  получил 29657 байт; `GetSnapshotUri`/snapshot совпадают с видеокадром по размеру и виду.
+- **Переподключение.** Перезапуск симулятора: `video_srv` watchdog переподключился к
+  `rtsp://127.0.0.1:18554/radar`, `track2` определён заново, детекции возобновились. Перезапуск
+  `video_srv`: камера перенастроена, детекции снова приходят (person×3, vehicle×1). Сессия
+  производителя запускается первым подписчиком любого трека и останавливается последним; id
+  сбрасываются с новой сессией.
+- **Разрешение и зум.** 1280×720 `ta_vms` принял без изменений (`video_srv` перекодирует в H.264
+  для WebRTC). Собственного цифрового зума в live-мониторе `ta_vms` нет (доступен зум браузера/
+  плеера); отдельного требования к масштабу радара VMS не предъявила.
+- **Что переносится в M3–M4.** Форма профиля «Radar View» (`Profile_1`, `VideoSource_1`/
+  `VideoSourceConfig_1`/`VideoEncoder_1`/`Metadata_1`/`VideoAnalytics_1`, JPEG 1280×720 10 fps),
+  `SetSynchronizationPoint` с флагом сессии, писатель `MetadataDocument` с `UUID`/`BoundingBox`/
+  `Extension`/`GeoLocation`/`Behaviour`/`ObjectTree/Delete` (с `ClassCandidate Vehical`), рендер
+  вида сверху с маркером ≥12 px и точным центром, общий тик видео/метаданных, ответ на
+  WS-Discovery с `dn:NetworkVideoTransmitter tds:Device`. Ветка спайка не вливается; код
+  спайка — `Spike/SpikeRadar.cs`, `Spike/SpikeRadarFeed.cs` и временные ветки по флагу
+  `SpikeRadar` в `CameraIdentity`, `WsDiscoveryResponder`, `OnvifRequestContext`,
+  `DeviceHandlers`, `Media2Handlers`, `CameraStreams`, `FeedManager`, `Program`/`SimOptions`.
+
 
 **Выход M0:** зафиксированное решение по D; M3–M4 начинаются без догадок о форме профиля.
 Пока решения нет, M1–M2 можно вести параллельно: они от формы Media2-профиля не зависят.
@@ -742,9 +839,8 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
    на локальном dev-стенде, клиент `OnvifLib` 1.3.2 в `VmsOnvif`). Сторонняя VMS в M0 не
    обязательна; если появится — проверяется в M6. `OnvifLib.Probe` и `ffprobe` — дополнительные
    клиенты.
-2. **Форма RTSP-пути и треков радара:** в плане зафиксирован путь `{radar.Id}` (одна
-   строка, как `cam1`), `track1` видео и `track2` metadata (как у камер). Если M0/целевая
-   VMS требует другой формы — зафиксировать решение в M0 и поправить M1/M4.
+2. **Форма RTSP-пути и треков радара:** решено в M0 — путь `{radar.Id}` (в спайке `radar`),
+   `track1` видео и `track2` metadata; `ta_vms` принял эту форму через `video_srv`/libavformat.
 3. **Vendor-тип `GetSupportedMetadata`:** тест и начало M3 начинаются с `urn:onvifsim` /
    `ons:GroundTruth`; если целевая VMS ожидает иной QName или перечисление — решение M0
    фиксирует его.
