@@ -278,7 +278,10 @@ class Lab:
             # The demo world OnvifSim builds from ta_vms's demo constants; it is loaded as it ships,
             # and checked against the demo placements before anything talks to its cameras.
             world = W.load_maryland(Path(self.args.sim_dir).resolve() / "data" / "worlds" / "maryland.json")
-            self.sim.put_world(world)
+            if "maryland" in self.sim.worlds().get("worlds", []):
+                self.sim.activate_world("maryland")
+            else:
+                self.sim.put_world(world)
             expected = {camera["id"]: self.onvif_base + i for i, camera in enumerate(world["cameras"])}
             name = "Maryland"
         else:

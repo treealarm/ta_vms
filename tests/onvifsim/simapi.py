@@ -22,6 +22,12 @@ class Sim:
     def put_world(self, world):
         request("PUT", self._url("/api/world"), world, timeout=30)
 
+    def worlds(self):
+        return request("GET", self._url("/api/worlds"))
+
+    def activate_world(self, name, clear_recordings=True):
+        request("POST", self._url(f"/api/worlds/{name}/activate"), {"clearRecordings": clear_recordings})
+
     def status(self, seconds=5.0):
         """The `status` event: RTSP port, whether H.264 is on offer, ONVIF port per camera."""
         for event, data in sse(self._url("/api/events"), seconds=seconds):
