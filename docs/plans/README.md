@@ -3,16 +3,17 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: the virtual radar M7 plan —
-[`37-onvifsim-virtual-radar-aircraft.md`](37-onvifsim-virtual-radar-aircraft.md) — БПЛА
-самолётного типа и квадрокоптер в виртуальном радаре OnvifSim: 3D-маршрут с абсолютной высотой,
-движение, ground truth и метаданные, рендер, детектор камер, камеры на борту и редактор.
+Open plans: none.
 
-Closed plans: the virtual radar plan closed on 2026-12-19,
+Closed plans: the virtual radar aircraft plan closed on 2026-12-19,
+[`37-onvifsim-virtual-radar-aircraft.md`](archive/37-onvifsim-virtual-radar-aircraft.md) — БПЛА
+самолётного типа и квадрокоптер в виртуальном радаре OnvifSim: 3D-маршрут с абсолютной высотой,
+движение, ground truth и метаданные, рендер, детектор камер, камеры на борту и редактор; the
+virtual radar plan closed on 2026-12-19,
 [`30-onvifsim-virtual-radar.md`](archive/30-onvifsim-virtual-radar.md) — виртуальный ONVIF-радар
 в соседнем репозитории OnvifSim: отдельное устройство с метаданными в форме Profile M, синтетическое
 2D-видео с metadata-треком (D), модель, ground truth, ONVIF-устройство, поток, редактор,
-документация и живой стенд (M0–M6; M7 — БПЛА — остаётся следующим этапом в том же файле); the UI
+документация и живой стенд (M0–M6; M7 — БПЛА — закрыт отдельным планом); the UI
 terminology and i18n dictionary plan closed on 2026-12-18,
 [`36-ui-terminology.md`](archive/36-ui-terminology.md) — English UI glossary and term fixes,
 dead-key cleanup, and the locale parity test; the camera config and runtime events plan closed on

@@ -1,11 +1,11 @@
 # Виртуальный ONVIF-радар: M7 — БПЛА (самолётного типа и квадрокоптер)
 
-**Начат 2026-12-19.** Ветка `virtual-radar/m7-aircraft` в `../OnvifSim` от `main`
+**Начат 2026-12-19. Закрыт 2026-12-19.** Ветка `virtual-radar/m7-aircraft` в `../OnvifSim` от `main`
 (`virtual-radar/m6-client-docs` влита в `main` и запушена) и такая же ветка в этом репозитории.
 
 **Где делается.** Код — в соседнем репозитории `../OnvifSim`; здесь — план и его отметки.
 Пути к коду ниже — относительно OnvifSim. Исходный раздел M7 — в
-[`archive/30-onvifsim-virtual-radar.md`](archive/30-onvifsim-virtual-radar.md).
+[`30-onvifsim-virtual-radar.md`](30-onvifsim-virtual-radar.md).
 
 **Зачем.** MVP радара доказал транспорт, Profile M и эталон на людях и машинах. M7 добавляет в мир
 БПЛА двух видов — самолётного типа и квадрокоптер, в том числе с камерами на борту: модель мира,
@@ -13,77 +13,77 @@
 
 ## Модель и движение
 
-- [ ] `AircraftModel` в `World/WorldModel.cs`: `Id`, `Kind` (`FixedWing` / `Quadcopter`),
+- [x] `AircraftModel` в `World/WorldModel.cs`: `Id`, `Kind` (`FixedWing` / `Quadcopter`),
   3D-маршрут `List<Vec3>` (X восток, Y вверх — **абсолютная** высота в мировых метрах, Z юг),
   `Speed`, `Return`, габариты `Width`/`Height`/`Length`, `Color`, `Detectable`, `Heading` (необязательный
   курс корпуса квадрокоптера; `null` — корпус смотрит по маршруту). `WorldModel.Aircraft`; старые
   файлы без поля читаются как мир без БПЛА, новые содержат `aircraft: []`. Уникальность `Id` среди
   людей, машин и БПЛА (общий `UUID`-неймспейс).
-- [ ] `AircraftMotion.PoseAt` в `World/WalkerMotion.cs` (или рядом): детерминированно по тому же
+- [x] `AircraftMotion.PoseAt` в `World/WalkerMotion.cs` (или рядом): детерминированно по тому же
   принципу, что `RouteMotion` (тот же отсчёт времени, loop/reverse, одна точка — зависание).
   Курс — по сегменту (в 3D, длина сегмента учитывает набор высоты); самолётный тип — ещё тангаж по
   вертикальной составляющей сегмента и крен по повороту к следующему сегменту; квадрокоптер — курс
   корпуса (`Heading` или по маршруту) и наклон при движении. Общий разбор маршрута с `RouteMotion`
   вынести в общий помощник, чтобы loop/reverse не раздваивались.
-- [ ] `WorldValidation`: проверка `AircraftModel` (id, непустой маршрут, конечные точки, скорость,
+- [x] `WorldValidation`: проверка `AircraftModel` (id, непустой маршрут, конечные точки, скорость,
   габариты, уникальность id), плюс проверки крепления камеры ниже.
 
 ## Ground truth и метаданные
 
-- [ ] `GroundTruthClass` получает `Aircraft` и `Drone` (самолётный тип и квадрокоптер), согласованно
+- [x] `GroundTruthClass` получает `Aircraft` и `Drone` (самолётный тип и квадрокоптер), согласованно
   с камерой. `GroundTruthProvider` обходит `world.Aircraft` в том же проходе: абсолютная высота,
   полный 3D-вектор скорости, `Orientation` yaw/pitch/roll, габариты, `Geo` из `WorldGeo.ToGeo`.
-- [ ] `GroundTruthDirection`: для БПЛА — `yaw` по горизонтальной проекции скорости и `pitch` по
+- [x] `GroundTruthDirection`: для БПЛА — `yaw` по горизонтальной проекции скорости и `pitch` по
   вертикальной (`asin(Velocity.Y / |Velocity|)`, положительный при наборе высоты); при почти нулевой
   горизонтальной составляющей `yaw` не пишется, при нулевой скорости `Direction` отсутствует
   целиком. У наземных по-прежнему только `yaw`.
-- [ ] `MetadataDocument.WriteRadarObject`: `Direction` с `yaw` и/или `pitch`; классы БПЛА —
+- [x] `MetadataDocument.WriteRadarObject`: `Direction` с `yaw` и/или `pitch`; классы БПЛА —
   `ClassCandidate/Type = Other` (перечисление схемы ONVIF свободных классов не содержит),
   `tt:Type = Aircraft` / `Drone`. Камерный `WriteObject` использует ту же таблицу классов.
-- [ ] `RadarViewRenderer`: маркер БПЛА в синтетическом виде сверху (ориентированный по
+- [x] `RadarViewRenderer`: маркер БПЛА в синтетическом виде сверху (ориентированный по
   `Orientation.Yaw` маркер минимального видимого размера, стрелка направления по `Direction/Yaw`,
   свой цвет), `BoundingBox` совпадает с нарисованным маркером.
 
 ## Рендер и детектор камер
 
-- [ ] `Geometry/AircraftMesh.cs`: фюзеляж, крылья, хвост у самолётного типа; корпус, лучи и роторы
+- [x] `Geometry/AircraftMesh.cs`: фюзеляж, крылья, хвост у самолётного типа; корпус, лучи и роторы
   у квадрокоптера; начало координат — центр основания, нос — к −Z, размеры из модели.
-- [ ] `SceneBuilder.AircraftChunk(aircraft, pose)`: меш в абсолютных координатах с полной
+- [x] `SceneBuilder.AircraftChunk(aircraft, pose)`: меш в абсолютных координатах с полной
   ориентацией (yaw/pitch/roll). `CachingFrameRenderer` включает воздушные объекты в кадр, если
   они в поле зрения, и не рисует носитель собственной камеры. Камера видит БПЛА, пока его не
   закрывают рельеф или дом.
-- [ ] `DetectionKind` получает `Aircraft` и `Drone`; `ObjectDetector` обходит `world.Aircraft`:
+- [x] `DetectionKind` получает `Aircraft` и `Drone`; `ObjectDetector` обходит `world.Aircraft`:
   класс совпадает с радаром, `MinBoxHeight` как у наземных, укрытие проверяется по фактическому
   3D-положению, `Detectable=false` и носитель камеры исключаются как у машин.
 
 ## Камера на БПЛА
 
-- [ ] `CameraModel.MountedOnAircraftId` рядом с `MountedOnVehicleId` (его имя не меняется); заполнен
+- [x] `CameraModel.MountedOnAircraftId` рядом с `MountedOnVehicleId` (его имя не меняется); заполнен
   ровно один из двух, `WorldValidation` проверяет, что носитель существует.
-- [ ] `CameraPose`: общий `HostPose` (позиция и ориентация носителя — машины или БПЛА); для БПЛА
+- [x] `CameraPose`: общий `HostPose` (позиция и ориентация носителя — машины или БПЛА); для БПЛА
   берётся полная ориентация (yaw/pitch/roll), смещение и крепление камеры считаются в системе
   координат носителя; PTZ-голова компонуется с ней. `CameraMarkers` рисует такую камеру на носителе
   с той же ориентацией. Камера без существующего носителя не теряет картину.
-- [ ] `CameraDeviceHandlers`: `GetGeoLocation` отвечает положением и ориентацией носителя (включая
+- [x] `CameraDeviceHandlers`: `GetGeoLocation` отвечает положением и ориентацией носителя (включая
   БПЛА), `SetGeoLocation` для камеры на БПЛА отказывает, `Fixed=false`; `DeviceIo.IsMounted` знает
   оба вида носителя.
 
 ## Редактор
 
-- [ ] Editor API: `PUT/DELETE /api/aircraft/{id}`, `GET /api/aircraft/{id}/pose`,
+- [x] Editor API: `PUT/DELETE /api/aircraft/{id}`, `GET /api/aircraft/{id}/pose`,
   `POST /api/aircraft/meshes` (для редактора), тип в SSE аналитики.
-- [ ] Web: модель и `aircraftPoseAt` (зеркало `AircraftMotion`), `AircraftView` в 3D-вьюпорте
+- [x] Web: модель и `aircraftPoseAt` (зеркало `AircraftMotion`), `AircraftView` в 3D-вьюпорте
   (самолёт/квадрокоптер на 3D-маршруте, точки маршрута на высоте), `AircraftInspector` (вид, скорость,
   loop/reverse, габариты, цвет, `Detectable`, курс корпуса квадрокоптера, точки X/Z/высота),
   группа **Aircraft** в дереве, Draw-инструменты **Aircraft** и **Drone**, выбор носителя камеры
   (машина или БПЛА) в панели камеры.
-- [ ] E2E-тест редактора: создание/редактирование/удаление БПЛА, 3D-высота, камера на БПЛА.
+- [x] E2E-тест редактора: создание/редактирование/удаление БПЛА, 3D-высота, камера на БПЛА.
 
 ## Документация и проверки
 
-- [ ] README (`Features`, `Worlds`, `Metadata`) и `CHANGELOG.md` (`## Unreleased`): БПЛА, их классы,
+- [x] README (`Features`, `Worlds`, `Metadata`) и `CHANGELOG.md` (`## Unreleased`): БПЛА, их классы,
   `Direction/pitch`, камеры на борту и маршрут с абсолютной высотой.
-- [ ] Тесты M7: детерминированное 3D-положение; высота не из рельефа; камера видит БПЛА в кадре;
+- [x] Тесты M7: детерминированное 3D-положение; высота не из рельефа; камера видит БПЛА в кадре;
   радар отдаёт тот же `UUID`, 3D-позицию, скорость и габариты; объект за домом не виден камере, но
   виден радару; класс совпадает у камеры и радара; редактор создаёт/удаляет БПЛА; камера на
   квадрокоптере и самолётном типе следует за носителем (положение и ориентация, включая тангаж и
@@ -93,7 +93,21 @@
   летящий боком, даёт `Orientation.Yaw` и `Direction` в разных направлениях, `Orientation` заполняет
   pitch/roll, вертикальная скорость отражается в `Direction/pitch`; `yaw` не пишется при почти
   нулевой горизонтальной составляющей.
-- [ ] Проверки: `dotnet build OnvifSim.slnx`, `dotnet test tests/OnvifSim.Tests --no-build`, в
+- [x] Проверки: `dotnet build OnvifSim.slnx`, `dotnet test tests/OnvifSim.Tests --no-build`, в
   `src/OnvifSim.Web` — `npm run build` и `npm run e2e`.
-- [ ] Закрыть план: отметить пункты, перенести в `archive/`, обновить `docs/plans/README.md` и
+- [x] Закрыть план: отметить пункты, перенести в `archive/`, обновить `docs/plans/README.md` и
   историю в `docs/README.md`; обновить ссылку на M7 в архивном плане радара.
+
+**Итоги M7 (2026-12-19).** Реализовано в `../OnvifSim` на ветке `virtual-radar/m7-aircraft`
+(`virtual-radar/m6-client-docs` влита в `main` и запушена). Модель мира получила `aircraft`
+(`AircraftModel`: `fixedWing`/`quadcopter`, 3D-маршрут с абсолютной высотой, скорость, габариты,
+цвет, `detectable`, необязательный курс корпуса квадрокоптера); `AircraftMotion` детерминированно
+считает 3D-позицию и ориентацию, деля разбор loop/reverse с `RouteMotion`. Радар и камера отдают
+БПЛА с классами `Aircraft`/`Drone` (`ClassCandidate = Other`), полным 3D-велосити и
+`Direction/@pitch`; `AircraftMesh`, `SceneBuilder.AircraftChunk` и `CachingFrameRenderer` рисуют их
+в кадрах, `ObjectDetector` видит их с проверкой укрытия по 3D-позиции. Камера крепится к БПЛА через
+`MountedOnAircraftId`, следует полной ориентации носителя (включая PTZ-голову), не видит носитель в
+своей картине и аналитике, а `GetGeoLocation`/`SetGeoLocation` ведут себя как с машиной. Редактор
+рисует БПЛА в 3D, редактирует маршрут/высоту/вид/габариты/курс корпуса и выбирает машину или БПЛА
+носителем камеры. Проверки: `dotnet build OnvifSim.slnx`; `dotnet test tests/OnvifSim.Tests
+--no-build` — 470 тестов; `npm run build`; `npm run e2e` — 42 теста.
