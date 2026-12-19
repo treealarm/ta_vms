@@ -471,19 +471,19 @@ B — номинальный `VideoSourceConfiguration` без видеотре�
 
 ### M1. Модель, валидация, API радара
 
-- [ ] `World/WorldModel.cs`: `RadarModel` (`Id`, `Name = "Virtual radar"`, `OnvifPort`,
+- [x] `World/WorldModel.cs`: `RadarModel` (`Id`, `Name = "Virtual radar"`, `OnvifPort`,
   `[JsonIgnore(WhenWritingNull)] BindAddress`, `RtspPort`, `Users`) и
   `WorldModel.Radars = []`. Старые файлы без поля читаются через инициализатор; новые при
   сохранении содержат `radars: []`.
-- [ ] `World/SceneState.cs`: `FindRadar(string id)` рядом с `FindCamera`.
-- [ ] Вынести общие правила эндпоинтов наружу, чтобы камера и радар пользовались одним:
+- [x] `World/SceneState.cs`: `FindRadar(string id)` рядом с `FindCamera`.
+- [x] Вынести общие правила эндпоинтов наружу, чтобы камера и радар пользовались одним:
   `OnvifHost.RequestedPort`/`RequestedAddress` получают вариант для устройства (или общий
   хелпер в `World/`), а `CameraStreamsModel.EffectiveRtspPort` — перегрузку для `RadarModel`.
   Автопорт ONVIF радара: `basePort + world.Cameras.Count + world.Radars.IndexOf(radar)`
   (после камер); `0` при `basePort == 0`. RTSP-путь радара: `{radar.Id}` (одна сегментная
   строка, как у камеры по умолчанию); он занимает общий словарь путей вместе с потоками и
   replay камер.
-- [ ] `Editor/WorldValidation.cs`: `CheckRadar` — `Id` по `TokenPattern` и уникальный среди
+- [x] `Editor/WorldValidation.cs`: `CheckRadar` — `Id` по `TokenPattern` и уникальный среди
   камер и радаров вместе; `Name` (как у камеры, не длиннее 64); порты 0..65535;
   `BindAddress` — конкретный IP, не `0.0.0.0`/`::`, при нём обязателен `RtspPort != 0`;
   пользователи непустые и уникальные. `CheckStreams`/`ClaimPath` регистрирует путь радара;
@@ -494,13 +494,13 @@ B — номинальный `VideoSourceConfiguration` без видеотре�
   повторяется, wildcard и конкретный адрес на одном порту несовместимы для обоих протоколов,
   ONVIF-порт не пересекается с RTSP-портом (в обе стороны; RTSP-порт могут делить несколько
   устройств по путям), эффективный автоматический ONVIF-порт не выходит за 65535.
-- [ ] `WorldValidation.Check`: общая уникальность ID отслеживаемых сущностей — `Walkers` и
+- [x] `WorldValidation.Check`: общая уникальность ID отслеживаемых сущностей — `Walkers` и
   `Vehicles` вместе; человек и машина с одним `id` недопустимы, потому что мировой `id` идёт в
   `UUID`. Тест на конфликт Walker↔Vehicle.
-- [ ] `Editor/EditorApi.cs`: `PUT /api/radars/{id}` и `DELETE /api/radars/{id}` через существующие
+- [x] `Editor/EditorApi.cs`: `PUT /api/radars/{id}` и `DELETE /api/radars/{id}` через существующие
   `Change`/`Upsert`/`Remove`; при DELETE отсутствующего — 404. В SSE `status` добавить
   `radarPorts` и `radarRtspPorts` (по аналогии с `onvifPorts`/`rtspPorts`).
-- [ ] Тесты (`EditorApiTests`/`WorldValidationTests` + новый `RadarModelTests.cs`):
+- [x] Тесты (`EditorApiTests`/`WorldValidationTests` + новый `RadarModelTests.cs`):
   сериализация старого мира без `radars` и чтение нового с `radars: []`; уникальность id
   камера↔радар; уникальность id человек↔машина; автопорт после камер и стабильность явно
   заданных портов при удалении; конфликт ONVIF-порта с камерой и с другим радаром; конфликт
