@@ -3,14 +3,14 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans:
+Open plans: none.
 
-- [`30-onvifsim-virtual-radar.md`](30-onvifsim-virtual-radar.md) — виртуальный ONVIF-радар в
-  соседнем репозитории OnvifSim: отдельное устройство с метаданными в форме Profile M, спайк
-  синтетического 2D-видео с metadata-треком (D), модель, ground truth, ONVIF-устройство, поток,
-  редактор и документация; после MVP — БПЛА.
-
-Closed plans: the UI terminology and i18n dictionary plan closed on 2026-12-18,
+Closed plans: the virtual radar plan closed on 2026-12-19,
+[`30-onvifsim-virtual-radar.md`](archive/30-onvifsim-virtual-radar.md) — виртуальный ONVIF-радар
+в соседнем репозитории OnvifSim: отдельное устройство с метаданными в форме Profile M, синтетическое
+2D-видео с metadata-треком (D), модель, ground truth, ONVIF-устройство, поток, редактор,
+документация и живой стенд (M0–M6; M7 — БПЛА — остаётся следующим этапом в том же файле); the UI
+terminology and i18n dictionary plan closed on 2026-12-18,
 [`36-ui-terminology.md`](archive/36-ui-terminology.md) — English UI glossary and term fixes,
 dead-key cleanup, and the locale parity test; the camera config and runtime events plan closed on
 2026-12-18, [`35-camera-config-event-consumers.md`](archive/35-camera-config-event-consumers.md) — unified

@@ -1,5 +1,10 @@
 # Виртуальный ONVIF-радар в OnvifSim
 
+**Начат 2026-12-19. Закрыт 2026-12-19.** Ветки этапов в `../OnvifSim`:
+`virtual-radar/m1-model` … `virtual-radar/m5-editor` влиты в `main`; `virtual-radar/m6-client-docs`
+подготовлена и запушена (PR/merge не делались по условию задачи). M7 (БПЛА) — следующий этап
+после MVP, не входит в закрытый объём.
+
 **Где делается.** Это работа в соседнем репозитории `../OnvifSim`, не в ta_vms; здесь она записана
 как найденная тема. Все пути ниже — относительно OnvifSim.
 
@@ -618,8 +623,8 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   габарит тела и не зависят от `stridePhase`/размаха рук; склон даёт правильную `Y` и
   `GeoLocation`; контрольная таблица направлений; `Direction` строится по скорости; одинаковое
   время даёт одинаковый кадр; два радара получают одинаковый набор.
-- [ ] Тесты на `ObjectId` (непереиспользование, повторное появление) переносятся в M4 —
-  выдаёт его `RadarSession`, а не провайдер.
+- [x] Тесты на `ObjectId` (непереиспользование, повторное появление) перенесены в M4 и выполнены
+  там (`RadarSessionTests`, `RadarStreamsTests`): выдаёт его `RadarSession`, а не провайдер.
 
 ### M3. ONVIF-устройство радара
 
@@ -814,24 +819,80 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
 
 ### M6. Клиенты, документация, живой стенд
 
-- [ ] `OnvifLib.Probe --discovery`: убедиться, что радар виден отдельно от камер (если
+- [x] `OnvifLib.Probe --discovery`: убедиться, что радар виден отдельно от камер (если
   Probe фильтрует `NetworkVideoTransmitter` и радар не показывает — поправить Probe в
   `../OnvifLib` и выпустить/обновить пакет отдельной задачей, не подменяя фильтр в
   симуляторе).
-- [ ] `ffprobe`/`ffplay` на видеопотоке и metadata-потоке; целевая независимая VMS видит
+- [x] `ffprobe`/`ffplay` на видеопотоке и metadata-потоке; целевая независимая VMS видит
   «Radar View» как обычное видео и читает объекты радара (полный цикл регистрации из M0).
-- [ ] Мультиклиентская проверка: несколько одновременно подключённых клиентов получают одну
+- [x] Мультиклиентская проверка: несколько одновременно подключённых клиентов получают одну
   сессию радара и согласованные видео/метаданные; повторное подключение VMS сохраняет
   конфигурацию радара и восстанавливает поток.
-- [ ] README (`Features`, `RTSP`/`Metadata`, `ONVIF`, `Ports`): радар, его профиль
+- [x] README (`Features`, `RTSP`/`Metadata`, `ONVIF`, `Ports`): радар, его профиль
   «Radar View», синтетическое 2D-видео как визуализация, extension `urn:onvifsim`,
   ограничения и честная формулировка «подмножество интерфейсов Profile M, не
   Profile M-устройство», какие операции остались на M8; CHANGELOG (`## Unreleased`).
-- [ ] Живой стенд: мир без камер (только радар) и смена мира — проверить вручную/через
+- [x] Живой стенд: мир без камер (только радар) и смена мира — проверить вручную/через
   e2e: листенеры поднимаются, старые сессии закрываются, новые объекты с новым временем,
   видео и метаданные приходят вместе.
-- [ ] Обновить этот план: отметить M0–M6, записать итоги M0 и решение по целевому VMS;
+- [x] Обновить этот план: отметить M0–M6, записать итоги M0 и решение по целевому VMS;
   при закрытии перенести в архив по правилам ta_vms.
+
+**Итоги M6 (2026-12-19).** Проверки выполнены на живом стенде `../OnvifSim` (Debug-сборка,
+отдельные порты 18380/18560/8210+, `--data /tmp/m6-onvifsim`).
+
+- **`OnvifLib.Probe --discovery` (OnvifLib 1.3.2 из `../OnvifLib`, `main`).** Радар виден
+  отдельно от камер: в таблице рядом с `Village fixed` (`OnvifSim-Fixed`, 8210),
+  `Tower PTZ` (`OnvifSim-PTZ`, 8211) и `Chase camera` (`OnvifSim-Fixed`, 8212) стоит
+  `Virtual radar`, `OnvifSim-Radar`, 8213; `ProbeMatch/Types` — `dn:NetworkVideoTransmitter
+  tds:Device`, scopes `type/analytics`, hardware, name, location без `Profile/M` и
+  `Network_Video_Transmitter`. Правка Probe/OnvifLib не потребовалась (видимость даёт решение
+  M0 о типе устройства), фильтр в симуляторе не подменялся. Подключение Probe к радару:
+  `Camera.Create`/`GetServices` (Device, Media2, Analytics), `GetDeviceInformation`
+  (`Simulated virtual radar`, `OnvifSim-Radar`), `GetProfiles` (`Profile_1`, «Radar View»,
+  1280×720 JPEG), `GetStreamUri`, `GetImage` (27321 байт), `GetVideoEncoderConfigs`,
+  `GetMetadataConfigs`, `GetAnalyticsConfigs`, `GetVideoSources`/`GetVideoSourceConfigurations`
+  отвечают; `GetSupportedMetadata` в Probe 1.3.2 не вызывается; камерные шаги Probe (OSD,
+  analytics modules/rules, `GetRelayOutputs`) получают `ActionNotSupported` — это
+  документированные пробелы MVP.
+- **`ffprobe`/`ffplay`/`ffmpeg`.** На `rtsp://127.0.0.1:18560/radar1` (TCP и UDP) ffprobe
+  показывает `video mjpeg 1280×720 10/1` и `data`-трек; `ffmpeg -map 0:v` декодирует кадры,
+  `-map 0:d -c copy -f data` отдаёт XML `tt:MetadataStream` с `UUID`/`ObjectId`/`GroundTruth`;
+  `ffplay` (SDL dummy в headless) запускает и полный поток, и URL `/track2` без ошибок.
+  `snapshot.jpg` — JPEG 1280×720.
+- **Целевая VMS — наша `ta_vms`** (`master`, стенд `scripts/dev-up.sh --no-demo`, инфраструктура
+  Docker): радар добавлен как камера через `POST /api/live/cameras` (`Profile_1`,
+  `http://127.0.0.1:8210/onvif/device_service`); `video_srv` нашёл ONVIF metadata track
+  (`stream_index=1`), подключился к `rtsp://127.0.0.1:18560/radar-only`, опубликовал H.264
+  1280×720 в MediaMTX (поток читается через `vms_read`); `/api/analytics/live` отдаёт детекции
+  радара (`person`, `confidence=1`, bbox 0,009×0,0165 ≈ 12×12 px, ~10 Гц). Сторонняя
+  независимая VMS не проверялась (в M0 оставлена опциональной).
+- **Мультиклиентская проверка и переподключение VMS.** Три одновременных RTSP-клиента
+  (два metadata + один video) дали в логе одну строку `Radar radar1: session started`; все
+  получили одни и те же тики `UtcTime` и одинаковое соответствие `ObjectId↔UUID` (29 общих
+  тиков, совпадение полное). Перезапуск `video_srv` (`dev_stack.py restart vms`) сохранил
+  конфигурацию радара в ta_vms и восстановил поток и детекции; перезапуск OnvifSim на том же
+  каталоге данных поднял активный мир с радаром, watchdog `video_srv` переподключился, поток и
+  H.264 в MediaMTX восстановились.
+- **README и CHANGELOG.** README дополнен в `Features` (виртуальный радар и редактор),
+  `Editor`, `RTSP`/`Metadata`, `ONVIF` и `Ports`: профиль «Radar View», синтетическое 2D-видео
+  как визуализация, extension `urn:onvifsim`, честная формулировка «publishes metadata in the
+  shape of ONVIF Profile M … subset of its interfaces … not a Profile M device», перечень
+  операций на M8 и позиционность авто-портов. В CHANGELOG добавлены записи `## Unreleased`.
+- **Живой стенд: мир без камер и смена мира.** Создан мир `radar-only` без камер, проводов,
+  ламп и объектов — только радар `radar-only` и `walker-a`/`car-a`: SSE `status` отдаёт
+  `onvifPorts={}`, `radarPorts={radar-only: 8210}`, `radarRtspPorts={radar-only: 18560}`;
+  ONVIF-листенер на 8210 отвечает (`snapshot.jpg` 200, JPEG 1280×720); RTSP-поток в одной
+  сессии отдаёт видео (декодируется) и metadata (`walker-a`, `car-a`). После переключения на
+  `radar-next` (тот же id радара, в мире только `walker-b`): старая RTSP-сессия закрыта в момент
+  смены (в логе `session stopped`/`closed`, клиент новых кадров не получил; в старом документе
+  только `walker-a`/`car-a` со временем до 15:57:49.012Z при смене в 15:57:49.930Z); листенеры
+  поднялись снова на тех же портах; новый поток отдаёт только `walker-b` с `ObjectId=1` и
+  временем после смены (15:57:52.224Z+), видео снова декодируется. То же покрыто тестами
+  `RadarOnlyStreamsTests` и `RadarWorldSwitchTests`; живая проверка подтвердила поведение
+  бинарника.
+- **Проверки репозитория.** `dotnet build OnvifSim.slnx` — 0 ошибок; `dotnet test
+  tests/OnvifSim.Tests --no-build` — 446 тестов пройдено; веб-часть в M6 не менялась.
 
 ### Открытые вопросы до старта кода
 

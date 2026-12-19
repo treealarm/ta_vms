@@ -189,7 +189,7 @@ range_m      double precision NOT NULL DEFAULT 30
 обычной точкой через `geo_objects` — без камерной геометрии и без общей `device_placement`: срез
 проверяет путь до карты, не вводя общую таблицу. Эксперимент записан в
 [13-fire-alarm-integration.md](13-fire-alarm-integration.md) («Первый эксперимент»). Радар
-([30-onvifsim-virtual-radar.md](../../plans/30-onvifsim-virtual-radar.md)) остаётся вторым примером: у него
+([30-onvifsim-virtual-radar.md](../../plans/archive/30-onvifsim-virtual-radar.md)) остаётся вторым примером: у него
 размещение и геометрия как раз самое информативное, и его очередь после панели.
 
 **Результат среза (2026-12-08).** Панель прошла путь целиком: `VmsBacnet` читает зоны по BACnet/IP
