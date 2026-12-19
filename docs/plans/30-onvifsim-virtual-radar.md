@@ -699,7 +699,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
 
 ### M4. RadarSession: видео, метаданные и RTSP
 
-- [ ] `Analytics/RadarSession.cs` и `Analytics/RadarSessionManager.cs`: **один производитель
+- [x] `Analytics/RadarSession.cs` и `Analytics/RadarSessionManager.cs`: **один производитель
   кадров** на радар. Менеджер хранит сессию по id радара и только управляет её жизненным
   циклом; отдельные `RadarAnalytics`/`RadarViewFeed` не создаются. Сессия запускается первым
   подписчиком (любого трека), останавливается последним; все подписчики получают одни и те же
@@ -713,7 +713,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   сессию. Гонка «последний отписался / новый подписался» не должна запускать два цикла одного
   радара. При правке мира (`Changed`, но не `Switched`) сессия живёт: исчезнувший объект
   получает `Delete`, вернувшийся `UUID` — новый `ObjectId`.
-- [ ] Тик `RadarSession`: один `SceneState.Snapshot` и одно `TimeProvider.GetUtcNow()`;
+- [x] Тик `RadarSession`: один `SceneState.Snapshot` и одно `TimeProvider.GetUtcNow()`;
   `GroundTruthProvider.Capture(world, now)`; выдача/удаление `ObjectId`; один
   `RadarViewRenderer.Render`; кодирование видео (JPEG через `JpegEncoder`, при требовании
   VMS — H.264 существующим ffmpeg-путём и RTP-пакетизацией, без собственного видеокодека);
@@ -721,7 +721,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   `CaptureTimestamp`, видео, XML) всем подписчикам. Первый кадр отдаётся сразу при подписке.
   Видео рендерится/кодируется, только если есть подписчик видео; метаданные — если есть
   подписчик метаданных (снимок мира всё равно один).
-- [ ] `GroundTruth/RadarViewRenderer.cs`: чистая функция
+- [x] `GroundTruth/RadarViewRenderer.cs`: чистая функция
   `Render(WorldModel world, GroundTruthFrame frame, int width, int height)` → `Frame` (RGBA).
   Минимальная схема: нейтральный фон, координатная сетка и маркеры объектов; дороги, контуры
   зданий и рельеф в MVP не рисуются (при необходимости добавляются позже). Ортогональная
@@ -734,7 +734,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   но контракт разный, и смешивать их нельзя. Масштаб фиксирован, собственного зума нет.
   Разрешение/частота/кодек — из M0 (ориентир 1280×720, 10–15 кадров/с; 1080p не нужен). Это
   визуализация: в метаданные пиксели не возвращаются.
-- [ ] `Onvif/MetadataDocument.cs`: вынести общие XML-помощники и второй писатель для
+- [x] `Onvif/MetadataDocument.cs`: вынести общие XML-помощники и второй писатель для
   `GroundTruthFrame` (`WriteRadar`/перегрузка `Write`): `tt:MetadataStream/tt:VideoAnalytics/
   tt:Frame/tt:Object` с `ObjectId` и `UUID` (UUID = мировой id, например `walker-1`);
   `Appearance/Class` (`Human`/`Vehicle`, как у камеры); `Appearance/Shape/BoundingBox` в
@@ -748,7 +748,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   XSD/спецификации Analytics). Один писатель используется и для потока, и для `SampleFrame`.
   В камерном `WriteObject` добавить `UUID` = `TrackedObject.ObjectKey` (мировой id); целые
   `ObjectId` камер не менять.
-- [ ] RTSP: не переименовывать `CameraStreams` ради переименования и не переписывать
+- [x] RTSP: не переименовывать `CameraStreams` ради переименования и не переписывать
   видеотранспорт. Минимально расширить существующее разрешение путей/источник (или добавить
   рядом `RadarStreams` и делегировать ему радарные пути, если так диф меньше): путь радара
   `{id}` на его RTSP-порту; `RtspMedia` с `track1` — синтетическое видео (JPEG/H.264 по M0) и
@@ -757,7 +757,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   знают радаров. Отправка: каждый тик, пока есть объекты или удаления; пустой кадр при
   исчезновении последнего, затем heartbeat раз в секунду; флаг `SetSynchronizationPoint`
   заставляет немедленно отправить полный документ всем подписчикам сессии.
-- [ ] `Streaming/RtspHost.cs` и `RtspEndpoints.cs`: в `wanted` входят и радары (радарный
+- [x] `Streaming/RtspHost.cs` и `RtspEndpoints.cs`: в `wanted` входят и радары (радарный
   путь `{id}`, порт `EffectiveRtspPort(radar, options.RtspPort)`); мир без камер всё равно
   поднимает RTSP-листенер; `CloseSessionsAsync` закрывает сессии исчезнувшего радара.
   **Порядок смены мира:** `WorldStore.Switched` вызывается раньше `Changed`, а
@@ -766,7 +766,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   id/путь совпали в новом мире); затем `Changed` поднимает новые листенеры и сцену. `Program.cs`:
   регистрация `GroundTruthProvider`, `RadarSessionManager`; подписка на `Switched` — в
   менеджере/`RtspHost` или в `Program.cs` рядом с replay-очисткой.
-- [ ] Тесты `RadarStreamsTests.cs` (и расширение `CameraStreamsTests`/`AnalyticsTests`):
+- [x] Тесты `RadarStreamsTests.cs` (и расширение `CameraStreamsTests`/`AnalyticsTests`):
   DESCRIBE — два трека `track1` видео и `track2` metadata (`m=application`,
   `vnd.onvif.metadata/90000`); PLAY по RTP/UDP и RTP/RTSP/TCP отдаёт видео и XML; склейка RTP
   по маркеру; кадр видео и метаданные одного тика имеют один capture timestamp и `UtcTime`;
