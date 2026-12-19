@@ -623,22 +623,22 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
 
 ### M3. ONVIF-устройство радара
 
-- [ ] Абстракция устройства: `Onvif/OnvifDevice.cs` (`OnvifDevice`: `Id`, `Name`, `Users`,
+- [x] Абстракция устройства: `Onvif/OnvifDevice.cs` (`OnvifDevice`: `Id`, `Name`, `Users`,
   `Kind`) и `OnvifDeviceKind { Camera, Radar }`. `OnvifRequestContext` получает `Device` и
   типизированные `Camera`/`Radar` (бросок при неверном виде), `CurrentCamera` /
   `CurrentRadar`; `HasPtz` остаётся камерным свойством; `Uri`-хелперы (`StreamUriOf`,
   `XAddr`) работают для обоих видов, камерные `SnapshotUri`/`ReplayUri` — с проверкой вида.
-- [ ] `Onvif/CameraIdentity.cs` обобщить до `DeviceIdentity`: `Model` («Simulated virtual
+- [x] `Onvif/CameraIdentity.cs` обобщить до `DeviceIdentity`: `Model` («Simulated virtual
   radar»), `HardwareId` (`OnvifSim-Radar`), `Hostname`, `EndpointReference`,
   `HardwareAddress`, `Scopes`. Scopes радара: `type/analytics`, hardware, name, location;
   **без** `Profile/M` и без `Network_Video_Transmitter`. Адрес endpoint reference остаётся
   производным от id.
-- [ ] `Onvif/OnvifDispatcher.cs`: `[OnvifService]` получает набор видов устройства (по
+- [x] `Onvif/OnvifDispatcher.cs`: `[OnvifService]` получает набор видов устройства (по
   умолчанию `Camera`; флаги/массив), привязки хранятся по `(request XName, kind)`, `Services`
   фильтруются по виду контекста, `ServiceCapabilities` ищется по
   `(namespace, kind)`. Одинаковый SOAP-элемент для камеры и радара больше не конфликтует.
   Логи и `IsAuthorized` переходят на `context.Device.Id`/`context.Device.Users`.
-- [ ] `Onvif/Services/DeviceHandlers.cs`: зафиксировать матрицу операций Device для камеры и
+- [x] `Onvif/Services/DeviceHandlers.cs`: зафиксировать матрицу операций Device для камеры и
   радара: общие (`GetDeviceInformation`, `GetSystemDateAndTime`, `GetServices`,
   `GetServiceCapabilities`, `GetCapabilities`, `GetScopes`, `GetEndpointReference`, hostname,
   users, network, DNS/NTP, storage) обслуживают оба вида; камерные (`GetGeoLocation`/
@@ -648,7 +648,7 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   не заявляет Media1, Events, Imaging, PTZ, DeviceIO, Recording/Search/Replay;
   `GetServices` отдаёт только сервисы этого вида; `GetNetworkProtocols` использует RTSP-порт
   радара. Тест фиксирует неизменность ответов камер после переноса.
-- [ ] `Onvif/Services/RadarMedia2Handlers.cs` (`[OnvifService(typeof(Media2),
+- [x] `Onvif/Services/RadarMedia2Handlers.cs` (`[OnvifService(typeof(Media2),
   "media2_service", …, Kinds = Radar)]`): один фиксированный профиль «Radar View» с
   токенами `Profile_1`/`VideoSource_1`/`VideoSourceConfig_1`/`VideoEncoder_1`/`Metadata_1`/
   `VideoAnalytics_1`. Реализовать `GetProfiles`/`GetProfile`, `GetVideoSources`,
@@ -659,10 +659,10 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   фиксированная), `GetServiceCapabilities`, `SetSynchronizationPoint`. Форма профиля и
   тип устройства — строго по решению M0; запасной вариант (если D не прошёл) уточняется
   отдельно, универсальный fallback заранее не проектируется.
-- [ ] `Media2Handlers` камеры тоже получает `SetSynchronizationPoint` (закрыть общий пробел):
+- [x] `Media2Handlers` камеры тоже получает `SetSynchronizationPoint` (закрыть общий пробел):
   общий хелпер запроса синхронизации, камера просит ключевой кадр/повтор текущего состояния,
   радар — полный документ. Оба обработчика вызывают один хелпер.
-- [ ] Analytics-сервис: добавить `ver20/analytics/wsdl/analytics.wsdl` в
+- [x] Analytics-сервис: добавить `ver20/analytics/wsdl/analytics.wsdl` в
   `Wsdl/onvifsim.wsdl`, namespace-маппинг `http://www.onvif.org/ver20/analytics/wsdl` в
   `generate.sh`, перегенерировать `OnvifContracts.cs` (нужна сеть, тэг `26.06`). Новый
   `Services/AnalyticsHandlers.cs` (`[OnvifService(typeof(Analytics), …)]` для радара):
@@ -671,21 +671,21 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   `Human` и одним `Vehicle`; неизвестный `Type` — пустой ответ. `SampleFrame` строится тем же
   писателем, что и поток (общий `MetadataDocument`, см. M4), не отдельной копией XML.
   Зарегистрировать обработчик в списке `Program.cs`.
-- [ ] `Onvif/OnvifHost.cs`: единый словарь листенеров по id камер и радаров;
+- [x] `Onvif/OnvifHost.cs`: единый словарь листенеров по id камер и радаров;
   `RequestedPort`/`RequestedAddress` для обоих; `HandleAsync` находит устройство, для
   радара не проверяет `CameraNetwork` и отдаёт `snapshot.jpg` из синтетического 2D-вида;
   `PortOf`/`AddressOf` работают для радаров (нужны редактору и discovery). Мир без камер
   поднимает ONVIF-листенер радара.
-- [ ] `Onvif/WsDiscoveryResponder.cs`: перебирает камеры и радаров; `Description` для
+- [x] `Onvif/WsDiscoveryResponder.cs`: перебирает камеры и радаров; `Description` для
   радара с типом из решения M0 (базово `Types = tds:Device` без
   `dn:NetworkVideoTransmitter`; если M0 выберет NVT — с ним), XAddr device_service;
   Probe с пустым `Types` или `Device` отвечает обоим видам, Probe только с
   `NetworkVideoTransmitter` — камерам и, если M0 выбрал NVT, радарам; фильтр scopes общий;
   Hello/Bye на каждое устройство; `network.IsOnline` только для камер.
-- [ ] Аутентификация: `context.Device.Users` в диспетчере и snapshot; RTSP начнёт
+- [x] Аутентификация: `context.Device.Users` в диспетчере и snapshot; RTSP начнёт
   использовать `RadarModel.Users` в M4. Тест с заданными пользователями: Digest и на ONVIF,
   и на RTSP; пустые `users` — открытый режим симулятора.
-- [ ] Тесты `RadarOnvifTests.cs`: `GetServices` (Device, Media2, Analytics; нет камерных);
+- [x] Тесты `RadarOnvifTests.cs`: `GetServices` (Device, Media2, Analytics; нет камерных);
   `GetDeviceInformation`; `GetCapabilities`/`GetServiceCapabilities`; scopes (есть
   `type/analytics`, нет `Profile/M`); WS-Discovery по `Types` (и выбранный в M0 тип
   устройства); мир без камер; порты; `GetSupportedMetadata` и совпадение структуры с потоком;
