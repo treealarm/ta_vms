@@ -791,23 +791,23 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
 
 ### M5. Редактор
 
-- [ ] `src/OnvifSim.Web/src/model.ts`: интерфейс `Radar`, поле `World.radars`,
+- [x] `src/OnvifSim.Web/src/model.ts`: интерфейс `Radar`, поле `World.radars`,
   `ServerStatus.radarPorts`/`radarRtspPorts`; `api.ts`: `putRadar`, `deleteRadar`.
-- [ ] `store.ts`: `Selection` с `kind: 'radar'`, создание радара (id `radarN`, имя «Virtual
+- [x] `store.ts`: `Selection` с `kind: 'radar'`, создание радара (id `radarN`, имя «Virtual
   radar N», порты 0, пользователи как у камеры или открытый режим — зафиксировать в UI),
   `updateRadar` через `edit`/`PUT /api/radars/{id}`, удаление в `removeSelected`; правка
   порта/имени/пользователей не ломает оптимистичный undo/redo.
-- [ ] `Toolbar.tsx`/`App.tsx`: пункт добавления «Virtual radar» в палитре Add (создаёт
+- [x] `Toolbar.tsx`/`App.tsx`: пункт добавления «Virtual radar» в палитре Add (создаёт
   радар сразу, без клика по земле — у радара нет позиции в 3D и маркера).
-- [ ] `panels/ObjectTree.tsx`: группа «Radars» рядом с «Cameras» (имя/id, выбор
+- [x] `panels/ObjectTree.tsx`: группа «Radars» рядом с «Cameras» (имя/id, выбор
   `{kind:'radar', id}`); пустая группа показывает «None».
-- [ ] `panels/RadarInspector.tsx`: id, имя, ONVIF-порт (0 — авто), bind address, RTSP-порт
+- [x] `panels/RadarInspector.tsx`: id, имя, ONVIF-порт (0 — авто), bind address, RTSP-порт
   (0 — общий), пользователи (общий компонент с `CameraInspector`/`UsersDialog`); блок
   адресов: ONVIF URL `http://host:<radarPort>/onvif/device_service` и RTSP URI
   `rtsp://host:<radarRtspPort>/<id>` (без логина/пароля в URI — авторизация через Digest,
   учётные данные вводятся отдельно); описание фиксированного профиля «Radar View»
   (разрешение/частота/кодек из M0, только для чтения); без 3D-маркера и без управления зумом.
-- [ ] E2E (`e2e/editor.spec.ts`): создать радар через палитру, переименовать, сменить
+- [x] E2E (`e2e/editor.spec.ts`): создать радар через палитру, переименовать, сменить
   ONVIF-порт и пользователя, увидеть endpoint/RTSP URI, удалить; отдельный сценарий
   undo/redo: создать радар, изменить настройки, удалить, Undo, изменить снова, Redo;
   проверить `/api/world` (`radars`) и `status.radarPorts`.
