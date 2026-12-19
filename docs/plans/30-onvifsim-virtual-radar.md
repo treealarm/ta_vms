@@ -587,12 +587,12 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
 Для БПЛА (M7) направления могут и не совпадать, и тест обязан это поймать. В M7 к `Orientation`
 добавляются pitch и roll, поэтому контракт `GroundTruthObject` не меняется.
 
-- [ ] `GroundTruthFrame`: `UtcTime`, список `GroundTruthObject`, список удалений (`Deleted`
+- [x] `GroundTruthFrame`: `UtcTime`, список `GroundTruthObject`, список удалений (`Deleted`
   с `UUID`/`ObjectId` — выдаёт их `RadarSession`, провайдер только отдаёт текущий набор).
-- [ ] В `World/WalkerMotion.cs` добавить в `RouteMotion` явный признак движения (или
+- [x] В `World/WalkerMotion.cs` добавить в `RouteMotion` явный признак движения (или
   `HasMotion(route, speed, returnMode)`), чтобы провайдер не выводил «стоит/идёт» из
   `Walked`; `Heading` стоящего объекта оставить прежним (`Standing`).
-- [ ] `GroundTruthProvider` — чистая функция `Capture(WorldModel world, DateTimeOffset
+- [x] `GroundTruthProvider` — чистая функция `Capture(WorldModel world, DateTimeOffset
   now)` (или от `SceneState.Snapshot`): один `now` на кадр; обходит `world.Walkers` и
   `world.Vehicles` без фильтров `Detectable`/фрустума/укрытий; `Position.Y =
   new Terrain(world.Terrain).HeightAt(x, z)`; `Velocity` — `(sin h·speed, 0, −cos h·speed)`
@@ -601,17 +601,17 @@ yaw, у БПЛА ещё pitch). Для наземных объектов ори�
   `VehicleModel.Width/Height/Length`, человек — из общего с `PersonMesh` помощника; `Geo` —
   `WorldGeo.ToGeo(world, Position)`. Зарегистрировать в DI (`Program.cs`) синглтоном без
   кэша.
-- [ ] `Geometry/PersonMesh.cs`: вынести пропорции человека в общий публичный помощник
+- [x] `Geometry/PersonMesh.cs`: вынести пропорции человека в общий публичный помощник
   (`PersonDimensions(height)` или константы долей), который используют и `PersonMesh.Build`,
   и провайдер — числа не дублировать. Помощник отдаёт статический габарит тела (ширина плеч,
   глубина, высота) по пропорциям `Build`, не зависящий от фазы шага и размаха рук; тест
   фиксирует, что `stridePhase` не меняет `Dimensions`. `Position.Y` наземных — высота
   рельефа в точке, а не абсолютная высота.
-- [ ] Производные для документа (используются в M4, можно иметь готовый помощник уже здесь):
+- [x] Производные для документа (используются в M4, можно иметь готовый помощник уже здесь):
   `Direction` по вектору скорости — `yaw = normalize(90° − headingOf(vx, vz))` с
   `heading = atan2(vx, −vz)` (таблица контрольных направлений выше), `Speed = |v|`
   (горизонтальная у наземных), `Direction` отсутствует при нулевой скорости.
-- [ ] Тесты `GroundTruthTests.cs`: позиция и `Orientation` совпадают с
+- [x] Тесты `GroundTruthTests.cs`: позиция и `Orientation` совпадают с
   `WalkerMotion`/`VehicleMotion` в тот же момент; `Orientation.FromAngles(Yaw, Pitch, Roll)`
   даёт тот же базис; `Detectable=false` не исключает; одноточечный маршрут — нулевая
   скорость, отсутствующий `Direction`; габариты машины точные; габариты человека — статический
