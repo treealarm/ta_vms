@@ -123,70 +123,70 @@ MQTT, правила, доп. метаданные лиц/номеров и т. 
 
 ### Модель, валидация и persistence
 
-- [ ] `World/WorldModel.cs`: поля `RadarModel` (`Scopes`, `DiscoveryMode`, `ProfileConfigurations`,
+- [x] `World/WorldModel.cs`: поля `RadarModel` (`Scopes`, `DiscoveryMode`, `ProfileConfigurations`,
   `ProfileName`, `Metadata` с `RadarMetadataModel`, `AnalyticsModuleName`), enum
   `RadarDiscoveryMode`; старые миры читаются с прежними значениями по умолчанию.
-- [ ] `Editor/WorldValidation.cs`: `CheckRadar` проверяет scope (абсолютный URI, длина ≤ 255,
+- [x] `Editor/WorldValidation.cs`: `CheckRadar` проверяет scope (абсолютный URI, длина ≤ 255,
   уникальность, ≤ 32 настраиваемых), `ProfileConfigurations` (только допустимые типы,
   уникальность), `ProfileName`/`Metadata.Name` (1..64), `EventTopicExpression`/`Dialect`
   (непустые, длина), `AnalyticsModuleName` (1..64).
-- [ ] Тесты `RadarModelTests`/`EditorApiTests`: round-trip новых полей, значения по умолчанию
+- [x] Тесты `RadarModelTests`/`EditorApiTests`: round-trip новых полей, значения по умолчанию
   старого мира, отказ невалидных scope/конфигураций/имён.
 
 ### Scope, discovery, `SystemReboot`
 
-- [ ] `Onvif/DeviceIdentity.cs`: фиксированные и настраиваемые scope радара, `Profile/M`,
+- [x] `Onvif/DeviceIdentity.cs`: фиксированные и настраиваемые scope радара, `Profile/M`,
   `ConfigurableScopes`; `GetScopes` в `DeviceHandlers` отдаёт `Fixed`/`Configurable` (у камер
   поведение прежнее).
-- [ ] Новый `Onvif/Services/RadarDeviceHandlers.cs` (`Kinds = Radar`, `Listed = false`):
+- [x] Новый `Onvif/Services/RadarDeviceHandlers.cs` (`Kinds = Radar`, `Listed = false`):
   `GetDiscoveryMode`, `SetDiscoveryMode`, `SetScopes`, `AddScopes`, `RemoveScopes`,
   `SystemReboot`; нужные `OnvifFault` (в т. ч. `FixedScope`, `NoScope`, `TooManyScopes`).
   Зарегистрировать в `Program.cs`.
-- [ ] `Onvif/WsDiscoveryResponder.cs`: учитывать discovery mode радара, include scope в
+- [x] `Onvif/WsDiscoveryResponder.cs`: учитывать discovery mode радара, include scope в
   сравнении объявлений (Hello при смене scope), Bye при уходе в `NonDiscoverable`/Hello при
   возврате, фильтр Probe по актуальным scope.
-- [ ] `Onvif/OnvifHost.cs`: `RebootDeviceAsync` — пересоздание листенера устройства с
+- [x] `Onvif/OnvifHost.cs`: `RebootDeviceAsync` — пересоздание листенера устройства с
   `ListenersChanged` (Bye/Hello), закрытие RTSP-сессий радара; `OnvifRequestContext`: хук
   `AfterResponse` и вызов перезапуска; `OnvifDispatcher` регистрирует `OnCompleted` для
   post-response действия. `RadarSessionManager.ShutdownRadar`; `PullPoints.RemoveAll`.
-- [ ] Тесты: scope fixed/configurable, Set/Add/Remove и ошибки, лимит, `Profile/M` и фильтр
+- [x] Тесты: scope fixed/configurable, Set/Add/Remove и ошибки, лимит, `Profile/M` и фильтр
   Probe, discovery mode (Probe не отвечает, Bye/Hello), persistence, SystemReboot (ответ до
   перезапуска, сессии RTSP закрыты и ObjectId сброшены, листенер поднят снова, другой радар и
   камера работают, конфигурация сохранена).
 
 ### Event-сервис и события Media
 
-- [ ] `Onvif/Events/PullPoints.cs`, `PullPoint.cs`: ключ по устройству (камера/радар), analytics
+- [x] `Onvif/Events/PullPoints.cs`, `PullPoint.cs`: ключ по устройству (камера/радар), analytics
   опционален, начальные/синхронизирующие события только для камеры, `Publish(topic, notification)`,
   фильтр тем общий; `RemoveAll(deviceId)`.
-- [ ] Новый `Onvif/Events/MediaEvents.cs`: `ProfileChanged`/`ConfigurationChanged` уведомления и
+- [x] Новый `Onvif/Events/MediaEvents.cs`: `ProfileChanged`/`ConfigurationChanged` уведомления и
   описание дерева тем; `EventXml` умеет сообщение без обязательного `PropertyOperation` при
   необходимости.
-- [ ] `Onvif/Services/EventHandlers.cs` (+ PullPoint/SubscriptionManager): `Kinds = Camera,Radar`;
+- [x] `Onvif/Services/EventHandlers.cs` (+ PullPoint/SubscriptionManager): `Kinds = Camera,Radar`;
   `GetEventProperties` радара отдаёт Media-темы; `GetCapabilities`/`GetServices` радара
   включают Event-сервис.
-- [ ] Тесты: capabilities Event (`MaxPullPoints` ≥ 2), properties радара, pull point с фильтром
+- [x] Тесты: capabilities Event (`MaxPullPoints` ≥ 2), properties радара, pull point с фильтром
   `tns1:Media/ProfileChanged` и `ConfigurationChanged` получает уведомление, без фильтра/с
   другим фильтром не получает; камерные события не изменились.
 
 ### Media2: профиль, конфигурации, метаданные
 
-- [ ] `Onvif/Services/RadarMedia.cs`: эффективные `ProfileName`, `Configurations`, `Metadata`,
+- [x] `Onvif/Services/RadarMedia.cs`: эффективные `ProfileName`, `Configurations`, `Metadata`,
   `AnalyticsConfiguration(radar)` с модулем; `MetadataConfiguration(radar)` с сохранёнными
   полями; helper событий профиля/конфигурации; `IncompleteConfiguration` fault.
-- [ ] `Onvif/Services/RadarMedia2Handlers.cs`: `AddConfiguration`, `RemoveConfiguration`,
+- [x] `Onvif/Services/RadarMedia2Handlers.cs`: `AddConfiguration`, `RemoveConfiguration`,
   `SetMetadataConfiguration` с сохранением и событием; get-операции с учётом состава профиля;
   `GetStreamUri`: `RtspUnicast`/`RTSP`/`RtspOverHttp` (http/https, порт ONVIF-листенера),
   проверка полноты профиля; capabilities не изменились по смыслу.
-- [ ] `Onvif/Services/AnalyticsHandlers.cs`: `AnalyticsModuleSupport`,
+- [x] `Onvif/Services/AnalyticsHandlers.cs`: `AnalyticsModuleSupport`,
   `AnalyticsModuleOptionsSupported`, `GetSupportedAnalyticsModules`, `GetAnalyticsModules`,
   `CreateAnalyticsModules`, `ModifyAnalyticsModules`, `DeleteAnalyticsModules`,
   `GetAnalyticsModuleOptions`; события `ConfigurationChanged`.
-- [ ] `Onvif/Services/DeviceHandlers.cs`: `GetNetworkProtocols` радара с HTTPS; при
+- [x] `Onvif/Services/DeviceHandlers.cs`: `GetNetworkProtocols` радара с HTTPS; при
   необходимости scheme в `XAddr`/`SnapshotUri` по запросу.
-- [ ] `Onvif/Services/RadarMedia2Handlers.cs`/`CameraStreams.cs`: metadata-трек радара не
+- [x] `Onvif/Services/RadarMedia2Handlers.cs`/`CameraStreams.cs`: metadata-трек радара не
   отправляет документы при `Analytics=false`.
-- [ ] Тесты: Add/Remove конфигураций (включая All, неизвестные токены, Name), ProfileChanged,
+- [x] Тесты: Add/Remove конфигураций (включая All, неизвестные токены, Name), ProfileChanged,
   фильтрация Get-операций и `GetStreamUri`, `IncompleteConfiguration`, SetMetadataConfiguration
   (Name/Analytics/Events/PTZ отказ) и ConfigurationChanged, включение/выключение метаданных в
   потоке, модули CRUD и ошибки, Analytics-конфигурация и профиль отражают модуль,
@@ -194,18 +194,18 @@ MQTT, правила, доп. метаданные лиц/номеров и т. 
 
 ### RTSP over HTTP и HTTPS
 
-- [ ] `OnvifSim.Rtsp/RtspConnection.cs`: конструктор/запуск на произвольном дуплексном
+- [x] `OnvifSim.Rtsp/RtspConnection.cs`: конструктор/запуск на произвольном дуплексном
   `Stream`, флаг туннеля (только `RTP/AVP/TCP`); `RtspServer`: точка запуска туннельного
   соединения с заданным локальным портом (RTSP-порт радара) и логгером.
-- [ ] TLS-сниффинг в `Onvif/OnvifHost.cs`: connection middleware Kestrel, `SslStream` с
+- [x] TLS-сниффинг в `Onvif/OnvifHost.cs`: connection middleware Kestrel, `SslStream` с
   эфемерным самоподписанным сертификатом и `ITlsConnectionFeature`; хелпер адаптера
   `IDuplexPipe`/`Stream` (вынести в `Onvif/` или `Streaming/`).
-- [ ] `Onvif/HttpTunnel.cs` (или рядом в `Onvif/`): менеджер туннелей радара — pairing
+- [x] `Onvif/HttpTunnel.cs` (или рядом в `Onvif/`): менеджер туннелей радара — pairing
   GET/POST по cookie/пути, GET-ответ с `Transfer-Encoding: identity`, POST с потоковым
   base64-декодером, остановка RTSP-соединения при закрытии GET; обработка пути `<radar path>`
   в `OnvifHost.HandleAsync` до `/onvif/`; Digest RTSP внутри туннеля.
-- [ ] `GetNetworkProtocols` радара с HTTPS; `GetStreamUri` с `RtspOverHttp`.
-- [ ] Тесты: `GetStreamUri(RtspOverHttp)` возвращает http/https URI на порту ONVIF;
+- [x] `GetNetworkProtocols` радара с HTTPS; `GetStreamUri` с `RtspOverHttp`.
+- [x] Тесты: `GetStreamUri(RtspOverHttp)` возвращает http/https URI на порту ONVIF;
   HTTP-туннель: GET+base64 POST, DESCRIBE/SETUP/PLAY/TEARDOWN, видео и metadata interleaved,
   Digest при `users`; HTTPS-туннель по TLS на том же порту, `GetStreamUri` по HTTPS даёт
   https-URI; обычный HTTP и HTTPS SOAP работают на одном порту; camera/radar TCP и UDP
@@ -213,14 +213,64 @@ MQTT, правила, доп. метаданные лиц/номеров и т. 
 
 ### Документация и проверки
 
-- [ ] README и CHANGELOG (`## Unreleased`): Profile M теперь заявлен (scope, операции,
+- [x] README и CHANGELOG (`## Unreleased`): Profile M теперь заявлен (scope, операции,
   discovery setters, SystemReboot, Add/RemoveConfiguration, модули, события, HTTP/HTTPS);
   открытый режим — послабление симулятора; самоподписанный HTTPS-сертификат; описание
   транспортов и URI.
-- [ ] При изменении текста `RadarInspector.tsx`/веба — `npm run build` и `npm run e2e` в
+- [x] При изменении текста `RadarInspector.tsx`/веба — `npm run build` и `npm run e2e` в
   `src/OnvifSim.Web`.
-- [ ] Проверки: `dotnet build OnvifSim.slnx`; `dotnet test tests/OnvifSim.Tests --no-build`;
+- [x] Проверки: `dotnet build OnvifSim.slnx`; `dotnet test tests/OnvifSim.Tests --no-build`;
   при изменении веба — `npm run build`, `npm run e2e`.
-- [ ] Закрыть план: отметить пункты, записать итоги, перенести в `archive/`, обновить
+- [x] Закрыть план: отметить пункты, записать итоги, перенести в `archive/`, обновить
   `docs/plans/README.md` и историю в `docs/README.md`; обновить ссылку на M8 в архивном плане
   радара.
+
+**Итоги M8 (2026-12-19).** Реализовано в `../OnvifSim` на ветке `virtual-radar/m8-profile-m`
+(`main` перед ней: `virtual-radar/m6-client-docs` и `virtual-radar/m7-aircraft` влиты и запушены).
+
+- **Модель и валидация.** `RadarModel` получил `Scopes`, `DiscoveryMode`,
+  `ProfileConfigurations`, `ProfileName`, `Metadata` (`RadarMetadataModel` с именем, флагом
+  `Analytics` и фильтром событий) и `AnalyticsModuleName`; старые миры читаются с прежним
+  поведением, новые поля сохраняются в файле мира и проверяются `WorldValidation`.
+- **Discovery и Profile M.** Радар объявляет `onvif://www.onvif.org/Profile/M`; фиксированные
+  scope (`Profile/M`, `type/analytics`, hardware, name) неизменны, настраиваемые хранятся в
+  мире и меняются `SetScopes`/`AddScopes`/`RemoveScopes` (лимит 32, ошибки `FixedScope`,
+  `NoScope`, `TooManyScopes`). `GetDiscoveryMode`/`SetDiscoveryMode` умеют `NonDiscoverable`:
+  радар не отвечает на Probe и получает Bye/Hello при смене режима; при смене scope
+  WS-Discovery рассылает Hello.
+- **SystemReboot.** Ответ с сообщением отправляется до перезапуска; после ответа закрываются
+  RTSP-сессии радара, завершается радиосессия (счётчик `ObjectId` сбрасывается), удаляются
+  pull-point подписки радара, ONVIF-листенер пересоздаётся (с повтором при занятом порте), а
+  настройки восстанавливаются из мира; остальные устройства не затрагиваются.
+- **Events.** Event-сервис обобщён на устройство: у радара `GetServiceCapabilities`
+  (`MaxPullPoints` ≥ 2), `GetEventProperties` с `tns1:Media/ProfileChanged` и
+  `tns1:Media/ConfigurationChanged`, pull points и фильтры; события профиля поднимаются после
+  `AddConfiguration`/`RemoveConfiguration`, события конфигурации — после
+  `SetMetadataConfiguration` и CRUD аналитических модулей. `GetServices`/`GetCapabilities`
+  радара включают Event-сервис.
+- **Media2 и аналитика.** Профиль «Radar View» принимает `AddConfiguration`/`RemoveConfiguration`
+  по типам `VideoSource`, `VideoEncoder`, `Analytics`, `Metadata` (включая `All`, переименование
+  профиля, фильтрацию get-операций по составу профиля и `IncompleteConfiguration` в
+  `GetStreamUri`). `SetMetadataConfiguration` сохраняет имя, `Analytics` (при `false`
+  metadata-трек молчит) и фильтр событий, отклоняя `PTZStatus`. Analytics-сервис объявляет
+  `AnalyticsModuleSupport` и `AnalyticsModuleOptionsSupported`, поддерживает модуль
+  `ons:GroundTruth` (`fixed=false`, `maxInstances=1`) и операции
+  `GetSupportedAnalyticsModules`, `GetAnalyticsModules`, `CreateAnalyticsModules`,
+  `ModifyAnalyticsModules`, `DeleteAnalyticsModules`, `GetAnalyticsModuleOptions` с
+  конформантными ошибками.
+- **RTSP over HTTP/HTTPS.** `GetStreamUri` радара принимает `RtspOverHttp` и отдаёт
+  `http(s)://<authority>/<путь радара>` на порту ONVIF-листенера; `GetNetworkProtocols`
+  сообщает HTTPS. На листенере работает TLS-сниффинг (самоподписанный эфемерный сертификат,
+  `IsHttps=true`) и HTTP-туннель: GET отдаёт `application/x-rtsp-tunnelled` с
+  `Transfer-Encoding: identity` и потоком RTSP-ответов/interleaved RTP, POST принимает
+  base64-encoded RTSP-запросы; `RtspConnection` работает поверх потокового транспорта с
+  RTSP-портом радара для разрешения пути и разрешает только `RTP/AVP/TCP`. Digest-аутентификация
+  RTSP выполняется внутри туннеля. Проверены HTTP и HTTPS туннели, Digest при `users`, открытый
+  режим, видео/метаданные и TEARDOWN.
+- **Документация.** README и CHANGELOG (`## Unreleased`) описывают Profile M-соответствие,
+  scope `Profile/M`, новые операции, туннель и самоподписанный HTTPS; открытый режим без
+  `users` остаётся задокументированным послаблением симулятора. Веб-часть не менялась, поэтому
+  `npm run build`/`npm run e2e` не запускались.
+- **Проверки.** `dotnet build OnvifSim.slnx` — успешно; `dotnet test tests/OnvifSim.Tests
+  --no-build` — 489 тестов пройдено (добавлены `RadarProfileMTests`, `HttpTunnelTests` и
+  обновлены ожидания существующих тестов радара).

@@ -3,12 +3,13 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: the virtual radar M8 plan —
-[`38-onvifsim-virtual-radar-profile-m.md`](38-onvifsim-virtual-radar-profile-m.md) — соответствие
-Profile M виртуального ONVIF-радара в OnvifSim: scope и discovery, SystemReboot, Add/RemoveConfiguration,
-модули аналитики, события профиля/конфигурации, RTSP over HTTP/HTTPS.
+Open plans: none.
 
-Closed plans: the virtual radar aircraft plan closed on 2026-12-19,
+Closed plans: the virtual radar Profile M plan closed on 2026-12-19,
+[`38-onvifsim-virtual-radar-profile-m.md`](archive/38-onvifsim-virtual-radar-profile-m.md) —
+соответствие Profile M виртуального ONVIF-радара в OnvifSim: scope и discovery, SystemReboot,
+Add/RemoveConfiguration, модули аналитики, события профиля/конфигурации, RTSP over HTTP/HTTPS; the
+virtual radar aircraft plan closed on 2026-12-19,
 [`37-onvifsim-virtual-radar-aircraft.md`](archive/37-onvifsim-virtual-radar-aircraft.md) — БПЛА
 самолётного типа и квадрокоптер в виртуальном радаре OnvifSim: 3D-маршрут с абсолютной высотой,
 движение, ground truth и метаданные, рендер, детектор камер, камеры на борту и редактор; the
