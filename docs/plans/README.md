@@ -3,7 +3,12 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: none.
+Open plans:
+
+- [`30-onvifsim-virtual-radar.md`](30-onvifsim-virtual-radar.md) — виртуальный ONVIF-радар в
+  соседнем репозитории OnvifSim: отдельное устройство с метаданными в форме Profile M, спайк
+  синтетического 2D-видео с metadata-треком (D), модель, ground truth, ONVIF-устройство, поток,
+  редактор и документация; после MVP — БПЛА.
 
 Closed plans: the UI terminology and i18n dictionary plan closed on 2026-12-18,
 [`36-ui-terminology.md`](archive/36-ui-terminology.md) — English UI glossary and term fixes,
