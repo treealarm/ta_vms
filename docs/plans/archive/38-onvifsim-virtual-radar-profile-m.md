@@ -274,3 +274,33 @@ MQTT, правила, доп. метаданные лиц/номеров и т. 
 - **Проверки.** `dotnet build OnvifSim.slnx` — успешно; `dotnet test tests/OnvifSim.Tests
   --no-build` — 489 тестов пройдено (добавлены `RadarProfileMTests`, `HttpTunnelTests` и
   обновлены ожидания существующих тестов радара).
+
+**Доработка по ревью M8 (2026-12-19).** Замечания ревью закрыты в `../OnvifSim` на ветке
+`virtual-radar/m8-review-fixes`:
+
+- состав Media2-профиля управляет RTSP: без `VideoEncoder` (или `VideoSource`) нет видеотрека, без
+  `Metadata` нет metadata-трека, без `Analytics` не отправляется GroundTruth; восстановление
+  конфигураций возвращает треки и документы;
+- жизненный цикл HTTP-туннелей: `SystemReboot`, удаление устройства и смена листенера закрывают
+  туннели устройства до остановки Kestrel (плюс ограниченное время остановки), закрытие туннеля
+  идемпотентно, создание атомарно (один GET на туннель, второй получает 409), непарные туннели
+  истекают по таймауту, некорректный base64 закрывает туннель, а POST, тело которого приходит
+  после ответа, получает ранний `200`;
+- `Events` в `Metadata_1` различает отсутствие, «все события» и фильтр по `TopicExpression`;
+  события `ProfileChanged`/`ConfigurationChanged` доставляются в metadata-поток как `tt:Event` и не
+  подавляются флагом `Analytics=false`;
+- `RemoveConfiguration` проверяет токен по типу; read-modify-write операции Media2, Device и
+  Analytics выполняются внутри атомарного `WorldStore.Update`; события Media не поднимаются при
+  отсутствии фактического изменения; аналитические модули требуют `Type` и `Parameters`;
+  `GetVideoEncoderConfigurationOptions`/`GetMetadataConfigurationOptions` фильтруются по составу
+  профиля;
+- HTTPS-сертификат по умолчанию содержит SAN для `localhost`, имени машины и адреса, к которому
+  подключился клиент; добавлен настраиваемый PFX (`--https-certificate`/`ONVIFSIM_HTTPS_CERTIFICATE`);
+  открытый радар без `users` больше не объявляет scope `Profile/M` (он зарезервирован и не может
+  быть добавлен как настраиваемый); `WorldValidation` отвергает настраиваемый scope, совпадающий с
+  фиксированным.
+- **Проверки.** `dotnet build OnvifSim.slnx` — успешно; `dotnet test tests/OnvifSim.Tests
+  --no-build` — 511 тестов пройдено (добавлены тесты на состав профиля и RTSP, SystemReboot с
+  активным туннелем, конкурентное создание туннеля и конкурентные изменения мира, семантику
+  `Events` в metadata-потоке, `RemoveConfiguration`, необязательный ответ POST, сертификат HTTPS и
+  валидацию scope).
