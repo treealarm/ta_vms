@@ -302,7 +302,7 @@ class Lab:
                    # The cameras ta_vms talks to; the yard's plan camera, and anything beyond the
                    # demo world's five, stay inside the container.
                    ONVIFSIM_ONVIF_LAST_PORT=str(a.onvif_base_port + (
-                       len(W.DEMO_PLACEMENTS) + 1 if a.world == "maryland" else len(W.STREAMING_CAMERAS)) - 1))
+                       len(W.DEMO_PLACEMENTS) + 2 if a.world == "maryland" else len(W.STREAMING_CAMERAS)) - 1))
         result = subprocess.run(["docker", "compose", "-f", str(COMPOSE_FILE), *command], env=env)
         require(not check or result.returncode == 0, f"docker compose {' '.join(command)} failed")
 

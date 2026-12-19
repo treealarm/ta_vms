@@ -849,6 +849,11 @@ def check_maryland(world):
     assert geo.get("north", 0.0) == 0, f"the world's north is {geo.get('north')}, not 0"
 
     cameras = {camera["id"]: camera for camera in world.get("cameras", [])}
+    radar = next((item for item in world.get("radars", []) if item.get("id") == "radar1"), None)
+    assert radar is not None, "the world has no radar1"
+    assert radar.get("users"), "radar1 has no users, so it would not advertise Profile M"
+    drones = [item for item in world.get("aircraft", []) if item.get("kind") == "quadcopter"]
+    assert len(drones) == 2, f"the world has {len(drones)} drones, expected 2"
     for placement in DEMO_PLACEMENTS:
         camera = cameras.get(placement.id)
         assert camera is not None, f"the world has no '{placement.id}' camera"

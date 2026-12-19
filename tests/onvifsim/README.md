@@ -65,7 +65,8 @@ without it.
 
 Its cameras are `master`, `ptz`, `master2` and `ptz2`, standing on the demo's placements — the
 hall pair on the first floor, the yard pair out by the doorway and the ground between it and the ring
-road — and the fifth, `vehicle`, rides the car. The building's north wall has a doorway on the
+road — and the fifth, `vehicle`, rides the car. A campus radar, `radar1`, reports the walker, the car
+and a pair of quadcopters (`drone-1`, `drone-2`) flying above the campus. The building's north wall has a doorway on the
 walker's way out: the person circles the hall, walks through it and out of the doorway, out
 into the yard toward the ring road — where the slave hanging over the doorway follows them — and
 comes back through the same doorway. ta_vms knows them as
@@ -191,8 +192,8 @@ person again without any of the steps before it.
 OnvifSim runs in the container `onvifsim-lab-onvifsim-1`, its ports mapped one to one and clear of
 the dev stack: 8090 for the editor and API, 8560 for RTSP, 6980 for RTP, and 8101–8104 for ONVIF
 (`master`, `ptz`, `master2`, `ptz2`; `topdown` gets 8105, which is not mapped out). With
-`--world maryland` the mapped range is 8101–8105 instead: `master`, `ptz`, `master2`, `ptz2` and
-the car's `vehicle` camera. Open
+`--world maryland` the mapped range is 8101–8106 instead: `master`, `ptz`, `master2`, `ptz2`, the
+car's `vehicle` camera and the radar `radar1`. Open
 http://localhost:8090 to watch the world while a step runs; its log is
 `docker compose -f tests/onvifsim/docker-compose.yml logs`. The steps keep what they created in
 `/tmp/onvifsim-lab/state.json`, by pair. The ta_vms camera ids are `sim-master`, `sim-ptz`,
