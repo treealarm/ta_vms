@@ -70,6 +70,7 @@ $VcpkgPorts = @(
     'grpc',
     'spdlog',
     'pkgconf',
+    'nlohmann-json',
     'ffmpeg[gpl,x264,x265,opus,vpx,aom,openssl,nvcodec,qsv]'
 )
 
