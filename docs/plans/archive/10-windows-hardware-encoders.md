@@ -1,11 +1,12 @@
 # 10 — Аппаратное кодирование на Windows без NVIDIA
 
-Перенесено из `docs/future_plans/10-windows-hardware-encoders.md` 2026-12-21. Ветка
-`media-foundation-encoder` в `ta_vms`, в сабмодуле `roitrc/ta_roienc` и в `../ta_install`
-(запись замеров в `windows/FINDINGS.md`). Все три ветки смержены в `master`/`main` 2026-12-21.
+**Начат 2026-12-21. Закрыт 2026-12-21.** Перенесено из
+`docs/future_plans/10-windows-hardware-encoders.md` 2026-12-21. Ветки `media-foundation-encoder`
+и `media-foundation-intel-mft` в `ta_vms`, в сабмодуле `roitrc/ta_roienc` и в `../ta_install`
+(запись замеров в `windows/FINDINGS.md`); обе смержены в `master`/`main` 2026-12-21.
 
-Состояние на 2026-12-21: движок, тесты, Windows CI и стенд 192.168.1.100 сделаны, ветки
-смержены. Осталось: проверка 192.168.1.82 (Ivy Bridge, HD 2500).
+Состояние на 2026-12-21: движок, тесты, Windows CI, стенд 192.168.1.100 и стенд 192.168.1.82
+сделаны; ветки смержены.
 
 QSV через D3D11 для Intel уже сделан и проверен на UHD 770 (один и восемь потоков, 1080p25 HEVC →
 H.264; на 192.168.1.82 Ivy Bridge он корректно отказывается). Осталось два направления: Media
@@ -65,9 +66,23 @@ Foundation как универсальный бэкенд и AMF для AMD. AMF
     MFT точно аппаратный (`NVIDIA H.264 Encoder MFT`), `VMS_VIDEO_ENCODER=mediafoundation`
     даёт `decoding on d3d11va, encoding on 'h264_mf (Media Foundation, no regions)'`.
     Подробности — в `../ta_install/windows/FINDINGS.md`.
-  - [ ] 192.168.1.82 (Ivy Bridge, HD 2500): может ли MF дойти до legacy Intel MFT, где libvpl не
-    нашёл runtime у QSV; проверить корректный отказ, если нет. В этой сессии пароль от .82 не
-    давался (стенд не проверялся).
+  - [x] 192.168.1.82 (Ivy Bridge, HD 2500): MF доходит до legacy Intel MFT
+    `Intel® Quick Sync Video H.264 Encoder MFT` (Intel Media SDK 6.15.6.2): H.264 → H.264
+    декодируется на `d3d11va` и кодируется с 0 uploaded / 0 converted, 30 из 30 картинок
+    (100 прогонов `transcode_device_test` подряд без сбоя). HEVC Main → H.264: у HD 2500 нет
+    аппаратного HEVC-декодера, декодер уходит на CPU, 30 uploaded / 30 converted, 30 из 30
+    картинок; тест теперь показывает эту строку как skip с причиной, а не FAIL (zero-copy пути
+    без аппаратного декодера нет, но кодировщик работает). По дороге найдены и исправлены две
+    ошибки в `ta_roienc` (ветка `media-foundation-intel-mft`): асинхронный MFT читал текстуру
+    после того, как `mfenc` отпускал AVFrame (кадр теперь держится до его пакета), и чтение MFT
+    не было упорядочено с асинхронной записью декодера в D3D11 — на переиспользованной
+    поверхности MFT иногда кодировал кадр, который был в ней 4 кадра назад (перед подачей в MFT
+    теперь ждётся event query на общем D3D11-контексте). Исправлен и отчёт декодера: при откате
+    с `d3d11va` на CPU он больше не называет себя аппаратным. `vms` с этой сборки выбирает
+    `h264_mf` на порядке по умолчанию (`vaapi -> nvenc -> qsv -> mediafoundation`): на живом
+    1080p25 HEVC 4 Мбит/с с `transcode_hevc` в логе
+    `decoding on the CPU, encoding on 'h264_mf (Media Foundation, no regions)'`, MediaMTX отдаёт
+    H.264 1920x1080 25 fps. Подробности — в `../ta_install/windows/FINDINGS.md`.
 - [x] **Документация:** `docs/architecture/roi-encoder-boundary.md` (порядок движков и
       Windows-путь), `../ta_install/windows/FINDINGS.md` по итогам замеров; AMF остался в
       `docs/future_plans/10-amf-encoder.md`, `future_plans/README.md` уже указывает туда.

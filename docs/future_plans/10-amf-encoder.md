@@ -1,7 +1,7 @@
 # AMF — аппаратный кодировщик AMD на Windows
 
 Найдено 2026-10-26 в `docs/future_plans/10-windows-hardware-encoders.md`; работа по Media
-Foundation перенесена в [`docs/plans/10-windows-hardware-encoders.md`](../plans/10-windows-hardware-encoders.md),
+Foundation перенесена в [`docs/plans/archive/10-windows-hardware-encoders.md`](../plans/archive/10-windows-hardware-encoders.md),
 а AMF остаётся здесь: **AMD-железа для проверки нет вовсе**, а писать непроверяемый аппаратный
 бэкенд незачем.
 

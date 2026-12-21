@@ -43,7 +43,12 @@ surfaces it did not allocate — and the mapping goes through a pool derived fro
 the only kind QSV can unmap. Media Foundation is the `mediafoundation` engine: libavcodec's
 `h264_mf`/`hevc_mf` on a Direct3D 11 device of its own (no vendor id — the MFT is whichever
 hardware MFT the system enumerates), the decoder handed the same device, and hardware frames
-passed straight through to the MFT. It sets `hw_encoding=1` explicitly, because libavcodec's
+passed straight through to the MFT. A hardware frame is held until its packet comes out (mfenc
+drops its own AVFrame as soon as an asynchronous MFT's ProcessInput returns, and the decoder's
+pool would reuse the surface) and fenced with a D3D11 event query first, because the MFT reads
+the texture on a context of its own, unordered against the decoder's asynchronous writes: the
+legacy Intel Quick Sync MFT on Ivy Bridge otherwise encoded the surface's previous occupant (a
+frame four back) in some runs. It sets `hw_encoding=1` explicitly, because libavcodec's
 default asks for a synchronous software MFT and encodes on the CPU; with it only hardware MFTs
 are enumerated and one that opens but cannot encode a probe frame is declined. Like NVENC it takes
 no regions and holds the target with the MFT's own rate control (peak-constrained VBR at the
@@ -54,9 +59,14 @@ NVIDIA hardware MFT, `NVIDIA H.264 Encoder MFT`): one 1080p25 stream vms 4.0% of
 NVENC's 5.5%, GPU encoder/decoder 10%/7% against 10%/8%, 3.87–3.95 Mbit/s against 3.98–4.12
 against a 3.888 target, WebRTC jitter 11–14 ms against 12–13; four streams vms 22.5% against
 21.0%, GPU 39%/31% against 36%/30%, without loss on either. `transcode_device_test` on the same
-machine decodes on `d3d11va` and uploads nothing for both engines, H.264 and HEVC Main. Which
-adapter the MFT uses on a machine with more than one GPU is not verified yet; an Ivy Bridge
-(192.168.1.82) is not either (`docs/plans/10-windows-hardware-encoders.md`).
+machine decodes on `d3d11va` and uploads nothing for both engines, H.264 and HEVC Main. On the
+Ivy Bridge i5-3450 with HD 2500 (192.168.1.82) the legacy Intel MFT (`Intel® Quick Sync Video
+H.264 Encoder MFT`) opens and encodes H.264 from a `d3d11va` decode with nothing uploaded or
+converted; HEVC has no hardware decoder there, so it decodes on the CPU and uploads, which
+`transcode_device_test` reports as a skip with the reason (the encoder itself works), and vms
+picks `h264_mf` for a 1080p25 HEVC→H.264 stream (`docs/plans/archive/10-windows-hardware-encoders.md`,
+`../ta_install/windows/FINDINGS.md`). Which adapter the MFT uses on a machine with more than one
+GPU is not verified yet.
 Do not build Windows `vms.exe` without the library — the engines arrive through it.
 The third is the separate `video_a` repository, which has its own `ta_roienc` submodule and links
 only the decoder (`ta_roienc_decode`) for the analytics worker; a rename in the library's public
