@@ -169,6 +169,32 @@ jobs:
       - name: Test
         run: dotnet test dotnet\ta_vms.sln -c Release --no-build --nologo
 
+      # The library's own C++ tests, in a build directory of their own -- video_srv turns
+      # TA_ROIENC_BUILD_TESTS off because they are the library's and not the service's. The
+      # hardware ones skip on a runner without a GPU, so what runs here is the software part
+      # and the sample-stream path they all share; the exe travels beside vms's DLLs for a
+      # manual run on a real GPU machine.
+      - name: Build ta_roienc tests
+        run: |
+          $build = Join-Path $env:RUNNER_TEMP 'ta_roienc-tests-build'
+          cmake -S roitrc\ta_roienc -B $build `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_MANIFEST_MODE=OFF `
+            -DTA_ROIENC_BUILD_ENGINE_FFMPEG=ON `
+            -DTA_ROIENC_BUILD_ENGINE_X264=ON `
+            -DTA_ROIENC_BUILD_ENGINE_X265=ON `
+            -DTA_ROIENC_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { throw "ta_roienc configure failed ($LASTEXITCODE)" }
+          cmake --build $build --config Release --target transcode_device_test
+          if ($LASTEXITCODE -ne 0) { throw "ta_roienc test build failed ($LASTEXITCODE)" }
+
+          $out = Join-Path $env:RUNNER_TEMP 'ta_roienc-tests'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item (Join-Path $build 'Release\transcode_device_test.exe') $out
+          Copy-Item video_srv\build\*.dll $out
+          & (Join-Path $out 'transcode_device_test.exe')
+          if ($LASTEXITCODE -ne 0) { throw "transcode_device_test failed ($LASTEXITCODE)" }
+
       # Staged as it ships, and started from there below, so a DLL missing from what ships fails
       # this run. vcpkg's applocal step puts every DLL vms.exe needs beside it in the build tree.
       #
@@ -267,6 +293,14 @@ jobs:
         with:
           name: ta_vms-windows-x64
           path: ${{ runner.temp }}/ta_vms
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ github.ref != 'refs/heads/master' }}
+        with:
+          name: ta_roienc-windows-tests
+          path: ${{ runner.temp }}/ta_roienc-tests
           if-no-files-found: error
           retention-days: 14
 
