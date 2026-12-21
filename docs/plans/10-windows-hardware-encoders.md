@@ -10,10 +10,11 @@ Foundation как универсальный бэкенд и AMF для AMD. AMF
 
 ## Что делаем: бэкенд Media Foundation (`h264_mf`)
 
-- [ ] **Проверить, что `h264_mf` действительно есть в поставляемой Windows-сборке FFmpeg.**
+- [x] **Проверить, что `h264_mf` действительно есть в поставляемой Windows-сборке FFmpeg.**
       vcpkg-порт ffmpeg на закреплённом коммите всегда включает `--enable-mediafoundation` на
       Windows (отдельной фичи у порта нет), но кодировщик должен оказаться в `avcodec` DLL, а
-      не только в configure. Проверить на 192.168.1.100.
+      не только в configure. Проверено 2026-12-21 на 192.168.1.100: в
+      `C:\Program Files\TreeAlarm VMS\vms\avcodec-63.dll` есть `h264_mf` и `hevc_mf`.
 - [ ] **Новый движок `MediaFoundation` в `ta_roienc`** рядом с `nvenc_engine.cpp` /
       `vaapi_engine.cpp`:
   - `Engine::MediaFoundation` в `include/ta_roienc/engine_order.h`;
