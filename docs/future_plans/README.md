@@ -18,7 +18,6 @@ active-планов и `legacy/` не пересекаются:** закрыты
 
 | Файл | Тема | Объём |
 |---|---|---|
-| [10-amf-encoder.md](10-amf-encoder.md) | AMF — аппаратный кодировщик AMD на Windows; нужна AMD-карта для проверки (Media Foundation ушёл в [`docs/plans/archive/10-windows-hardware-encoders.md`](../plans/archive/10-windows-hardware-encoders.md)) | средне-крупный, нужен стенд |
 | [15-distributed-analytics.md](15-distributed-analytics.md) | Re-id и поиск по архиву в базе (pgvector), затем аналитика на узел | крупный |
 | [17-scale-bench-100k.md](17-scale-bench-100k.md) | Полный стенд на 100 000 камер — распределённое развёртывание; что проверено локально и что осталось | очень крупный, несколько машин |
 | [25-ptz-mounts-and-self-guidance.md](25-ptz-mounts-and-self-guidance.md) | Наведение PTZ на наклонном, боковом или перевёрнутом креплении (модель с полным поворотом вместо двух прямых) и самоведение без калибровки, которое сейчас может уходить в разнос (добавлено позже, номер не по порядку) | средне-крупный, нужен стенд |

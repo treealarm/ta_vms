@@ -84,12 +84,14 @@ Foundation как универсальный бэкенд и AMF для AMD. AMF
     `decoding on the CPU, encoding on 'h264_mf (Media Foundation, no regions)'`, MediaMTX отдаёт
     H.264 1920x1080 25 fps. Подробности — в `../ta_install/windows/FINDINGS.md`.
 - [x] **Документация:** `docs/architecture/roi-encoder-boundary.md` (порядок движков и
-      Windows-путь), `../ta_install/windows/FINDINGS.md` по итогам замеров; AMF остался в
-      `docs/future_plans/10-amf-encoder.md`, `future_plans/README.md` уже указывает туда.
+      Windows-путь), `../ta_install/windows/FINDINGS.md` по итогам замеров; AMF не делался
+      (AMD-железа нет; Media Foundation покрывает карты AMD своим MFT).
 
 ## Вне этой работы
 
-- **AMF (AMD)** — в `docs/future_plans/`, пока нет AMD-железа для проверки. Когда возьмутся:
+- **AMF (AMD)** — не планируется: AMD-железа для проверки нет, а карты AMD покрывает
+  Media Foundation через их собственный аппаратный MFT. Файл `future_plans/10-amf-encoder.md`
+  удалён 2026-12-21 по решению оператора. Если когда-нибудь понадобится AMF-специфичный путь:
   к `Setup-WindowsBuild.ps1` нужна фича `amf` у `ffmpeg` (сейчас
   `ffmpeg[gpl,x264,x265,opus,vpx,aom,openssl,nvcodec,qsv]`) и пересборка порта;
   `Engine::Amf`, D3D11 на адаптере `0x1002` (по образцу `nvenc_engine.cpp`), порядок после

@@ -9,8 +9,7 @@ Closed plans: the Windows hardware encoders plan closed on 2026-12-21,
 [`10-windows-hardware-encoders.md`](archive/10-windows-hardware-encoders.md) — аппаратное
 кодирование на Windows без NVIDIA: бэкенд Media Foundation (`h264_mf` с `hw_encoding=1`), порядок
 и `is_hardware` в `video_srv`, тесты HEVC → H.264, стенды на 192.168.1.100 и 192.168.1.82,
-исправления для legacy Intel MFT (время жизни кадра и D3D11-fence; AMF остался в
-`docs/future_plans/10-amf-encoder.md`); the Windows service boot race plan closed on 2026-12-21,
+исправления для legacy Intel MFT (время жизни кадра и D3D11-fence); the Windows service boot race plan closed on 2026-12-21,
 [`39-windows-service-boot-race.md`](archive/39-windows-service-boot-race.md) — Windows: службы ядра
 стартуют раньше сети (RabbitMQ не биндится на ещё не выданный DHCP-адрес и остаётся остановленным;
 PostgreSQL ядра при том же отсутствии адреса остаётся на loopback): восстановление RabbitMQ
