@@ -49,6 +49,16 @@ Wi-Fi-адаптер ещё не получил адрес по DHCP, а `rabbit
   daprd и приложения только после того, как ответил RabbitMQ, то есть когда адрес уже есть.
   На узле адрес нужен Consul и другим дочерним процессам, но `SupervisedProcess` перезапускает
   упавшие процессы с растущей паузой до 30 с, и они поднимаются вместе с адресом.
+- **Проверка изменённого скрипта на том же ядре.** `Install-TaVms.ps1` разбирается парсером
+  PowerShell 5.1 без ошибок; `sc qfailure TaVms.RabbitMQ` и `TaVmsHost` показывают
+  5/10/30 с и `failureflag`; `listen_addresses = '*'` даёт PostgreSQL слушать `0.0.0.0` и `::`
+  по порту 5434 (LAN открыт), RabbitMQ — loopback и адрес машины. После перезагрузки машины
+  (SSH снова доступен через 80 с, загрузка Windows 15:57:28) все три службы Running,
+  `All 28 processes started` в 15:58:58, web отвечает 200 по LAN.
+- **Найдено при этой проверке:** `Install-Postgres` перезапускал изменённый PostgreSQL через
+  `Restart-Service` без `-Force`, а на работающем ядре `TaVmsHost` зависит от этой службы —
+  `Restart-Service` падал с «has dependent services». Теперь перед перезапуском PostgreSQL
+  `TaVmsHost` останавливается, а в конце установки его снова запускает `Install-HostService`.
 
 ## Решения
 
@@ -63,7 +73,9 @@ Wi-Fi-адаптер ещё не получил адрес по DHCP, а `rabbit
 2. **PostgreSQL на ядре слушает все интерфейсы** (`listen_addresses = '*'`): так его TCP-сокет
    существует независимо от того, присвоен ли адрес машине, а трафик и без того ограничен
    правилом брандмауэра `LocalSubnet` и `pg_hba.conf` (`samenet` + `scram-sha-256`). На
-   standalone и node — по-прежнему `'localhost'`.
+   standalone и node — по-прежнему `'localhost'`. Если конфигурация изменилась на работающей
+   установке, скрипт останавливает `TaVmsHost` перед `Restart-Service TaVms.Postgres` (иначе
+   SCM отказывает: от PostgreSQL зависит `TaVmsHost`).
 3. **Документация.** `windows/README.md` — почему у RabbitMQ есть восстановление и почему
    PostgreSQL ядра слушает все интерфейсы; `windows/FINDINGS.md` — запись о проверке
    2026-12-21.
@@ -73,9 +85,9 @@ Wi-Fi-адаптер ещё не получил адрес по DHCP, а `rabbit
 - [x] Воспроизвести остановку RabbitMQ при отсутствующем адресе и проверить восстановление
       через SCM на 192.168.1.100 (2026-12-21, см. выше).
 - [x] Проверить поведение PostgreSQL с отсутствующим адресом в `listen_addresses`.
-- [ ] `../ta_install`: `Set-RestartOnFailure` в `Install-TaVms.ps1`, recovery для RabbitMQ,
-      `listen_addresses = '*'` на ядре.
-- [ ] `../ta_install`: `windows/README.md`, `windows/FINDINGS.md`.
-- [ ] Проверить на 192.168.1.100 изменённый скрипт: `sc qfailure` и `listen_addresses = '*'` на
+- [x] `../ta_install`: `Set-RestartOnFailure` в `Install-TaVms.ps1`, recovery для RabbitMQ,
+      `listen_addresses = '*'` на ядре, остановка `TaVmsHost` перед перезапуском PostgreSQL.
+- [x] `../ta_install`: `windows/README.md`, `windows/FINDINGS.md`.
+- [x] Проверить на 192.168.1.100 изменённый скрипт: `sc qfailure` и `listen_addresses = '*'` на
       рабочей установке; перезагрузка машины — стек поднимается сам.
 - [ ] Закрыть план: архив, `docs/plans/README.md`, `docs/README.md`.
