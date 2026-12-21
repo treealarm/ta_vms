@@ -3,7 +3,8 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: none.
+Open plans: [`39-windows-service-boot-race.md`](39-windows-service-boot-race.md) — Windows: службы ядра
+стартуют раньше сети (RabbitMQ падает с `eaddrnotavail`; PostgreSQL ядра слушает только loopback).
 
 Closed plans: the virtual radar Profile M plan closed on 2026-12-19,
 [`38-onvifsim-virtual-radar-profile-m.md`](archive/38-onvifsim-virtual-radar-profile-m.md) —
