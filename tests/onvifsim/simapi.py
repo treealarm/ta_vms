@@ -25,7 +25,12 @@ class Sim:
     def worlds(self):
         return request("GET", self._url("/api/worlds"))
 
-    def activate_world(self, name, clear_recordings=True):
+    def world(self):
+        """The active world, as OnvifSim serves it."""
+        return request("GET", self._url("/api/world"))
+
+    def activate_world(self, name, clear_recordings=False):
+        """Opens a saved world; its cameras keep their recordings unless clear_recordings is asked."""
         request("POST", self._url(f"/api/worlds/{name}/activate"), {"clearRecordings": clear_recordings})
 
     def status(self, seconds=5.0):

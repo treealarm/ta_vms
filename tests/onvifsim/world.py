@@ -852,8 +852,13 @@ def check_maryland(world):
     radar = next((item for item in world.get("radars", []) if item.get("id") == "radar1"), None)
     assert radar is not None, "the world has no radar1"
     assert radar.get("users"), "radar1 has no users, so it would not advertise Profile M"
-    drones = [item for item in world.get("aircraft", []) if item.get("kind") == "quadcopter"]
-    assert len(drones) == 2, f"the world has {len(drones)} drones, expected 2"
+    aircraft = {item.get("id"): item for item in world.get("aircraft", [])}
+    assert set(aircraft) == {"drone-1", "drone-2"}, \
+        f"the world has aircraft {sorted(aircraft)}, expected drone-1 and drone-2"
+    assert aircraft["drone-1"].get("kind") == "fixedWing", \
+        f"drone-1 is a {aircraft['drone-1'].get('kind')}, expected a fixed-wing aircraft"
+    assert aircraft["drone-2"].get("kind") == "quadcopter", \
+        f"drone-2 is a {aircraft['drone-2'].get('kind')}, expected a quadcopter"
     for placement in DEMO_PLACEMENTS:
         camera = cameras.get(placement.id)
         assert camera is not None, f"the world has no '{placement.id}' camera"

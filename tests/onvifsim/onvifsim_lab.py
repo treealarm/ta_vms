@@ -274,15 +274,28 @@ class Lab:
             log("OnvifSim already running")
         else:
             self._start_sim()
+        expected_radars = None
+        expected_radar_rtsp = None
         if self.args.world == "maryland":
             # The demo world OnvifSim builds from ta_vms's demo constants; it is loaded as it ships,
             # and checked against the demo placements before anything talks to its cameras.
-            world = W.load_maryland(Path(self.args.sim_dir).resolve() / "data" / "worlds" / "maryland.json")
+            path = Path(self.args.sim_dir).resolve() / "data" / "worlds" / "maryland.json"
+            world = W.load_maryland(path)
             if "maryland" in self.sim.worlds().get("worlds", []):
-                self.sim.activate_world("maryland")
+                self.sim.activate_world("maryland", clear_recordings=False)
             else:
                 self.sim.put_world(world)
+            # What the bench measures is the active world, not the file: a saved copy may be older
+            # or edited in the editor. Reload the shipped world when the two differ.
+            if self.sim.world() != world:
+                log(f"the active world differs from {path}; loading the shipped world")
+                self.sim.put_world(world)
+            require(self.sim.world() == world, f"the active world is not {path}")
             expected = {camera["id"]: self.onvif_base + i for i, camera in enumerate(world["cameras"])}
+            expected_radars = {
+                radar["id"]: self.onvif_base + len(world["cameras"]) + i
+                for i, radar in enumerate(world.get("radars", []))}
+            expected_radar_rtsp = {radar["id"]: self.args.rtsp_port for radar in world.get("radars", [])}
             name = "Maryland"
         else:
             self.sim.put_world(W.build_world(self.onvif_base, self.all_pairs))
@@ -293,6 +306,13 @@ class Lab:
         require(status.get("h264"), "OnvifSim offers no H.264 (ffmpeg not found): video_srv needs Profile_2")
         ports = status.get("onvifPorts", {})
         require(ports == expected, f"OnvifSim ONVIF ports are {ports}, expected {expected}")
+        if expected_radars is not None:
+            radar_ports = status.get("radarPorts", {})
+            require(radar_ports == expected_radars,
+                    f"OnvifSim radar ONVIF ports are {radar_ports}, expected {expected_radars}")
+            radar_rtsp = status.get("radarRtspPorts", {})
+            require(radar_rtsp == expected_radar_rtsp,
+                    f"OnvifSim radar RTSP ports are {radar_rtsp}, expected {expected_radar_rtsp}")
         log(f"OnvifSim world loaded: {name}; ONVIF {expected}, RTSP {status.get('rtspPort')}")
 
     def _compose(self, *command, check=True):

@@ -66,7 +66,8 @@ without it.
 Its cameras are `master`, `ptz`, `master2` and `ptz2`, standing on the demo's placements — the
 hall pair on the first floor, the yard pair out by the doorway and the ground between it and the ring
 road — and the fifth, `vehicle`, rides the car. A campus radar, `radar1`, reports the walker, the car
-and a pair of quadcopters (`drone-1`, `drone-2`) flying above the campus. The building's north wall has a doorway on the
+and two aircraft flying above the campus: a fixed-wing aircraft (`drone-1`) and a quadcopter
+(`drone-2`). The building's north wall has a doorway on the
 walker's way out: the person circles the hall, walks through it and out of the doorway, out
 into the yard toward the ring road — where the slave hanging over the doorway follows them — and
 comes back through the same doorway. ta_vms knows them as
