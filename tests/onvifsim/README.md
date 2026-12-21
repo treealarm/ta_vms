@@ -94,6 +94,10 @@ with the demo placements (half a metre and half a degree) and require the relay,
 wire; `world.py`'s `DEMO_PLACEMENTS` mirror `DemoWorlds.cs`, so the map, the simulator and this
 bench are kept from drifting apart.
 
+`up --world maryland` activates the simulator's saved `maryland` world when it has one, then compares
+the active world with the shipped file and loads the shipped one when they differ. Edits made to
+Maryland in OnvifSim's editor are therefore overwritten by a bench run.
+
 ### Aiming in the demo world
 
 The demo world has two pairs, and both follow the same walking person. The **hall pair** is
