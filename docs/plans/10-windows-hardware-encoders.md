@@ -1,7 +1,11 @@
 # 10 — Аппаратное кодирование на Windows без NVIDIA
 
 Перенесено из `docs/future_plans/10-windows-hardware-encoders.md` 2026-12-21. Ветка
-`media-foundation-encoder` в `ta_vms` и в сабмодуле `roitrc/ta_roienc`.
+`media-foundation-encoder` в `ta_vms`, в сабмодуле `roitrc/ta_roienc` и в `../ta_install`
+(запись замеров в `windows/FINDINGS.md`). Все три ветки смержены в `master`/`main` 2026-12-21.
+
+Состояние на 2026-12-21: движок, тесты, Windows CI и стенд 192.168.1.100 сделаны, ветки
+смержены. Осталось: проверка 192.168.1.82 (Ivy Bridge, HD 2500).
 
 QSV через D3D11 для Intel уже сделан и проверен на UHD 770 (один и восемь потоков, 1080p25 HEVC →
 H.264; на 192.168.1.82 Ivy Bridge он корректно отказывается). Осталось два направления: Media
@@ -79,6 +83,6 @@ Foundation как универсальный бэкенд и AMF для AMD. AMF
   Bridge без oneVPL runtime, 192.168.1.100 — без Intel GPU. Оставить как известный непроверенный
   пункт.
 - **HEVC на QSV** открывается, но ничего не кодирует на Linux; `vms` кодирует только H.264.
-- **Windows CI для C++-тестов `ta_roienc`:** `video_srv/CMakeLists.txt` выключает
-  `TA_ROIENC_BUILD_TESTS`, а `windows.yml` C++-тесты не запускает; на раннере без GPU
-  аппаратные тесты всё равно пропускаются, поэтому не обязательно.
+- **Выбор адаптера Media Foundation при нескольких GPU** — не проверен: на стендах по одной
+  карте (.100 — GTX 1050 Ti, .82 — одна iGPU). MFT выбирает система; явного выбора адаптера в
+  движке нет.
