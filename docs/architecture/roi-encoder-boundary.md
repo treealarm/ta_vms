@@ -40,7 +40,7 @@ That pool has to be a dynamic one — a fixed pool refuses surfaces it did not a
 mapping goes through a pool derived from the decoder's, the only kind QSV can unmap. NVENC comes
 first, so a machine with both uses the card. vms decodes on the encoder's device or not at all, so
 a Windows machine with neither — AMD — has no hardware engine, and the stream goes to
-`video_transcode_processor`, decode included (`docs/future_plans/10-windows-hardware-encoders.md`).
+`video_transcode_processor`, decode included (`docs/plans/10-windows-hardware-encoders.md`).
 Do not build Windows `vms.exe` without the library — the engines arrive through it.
 The third is the separate `video_a` repository, which has its own `ta_roienc` submodule and links
 only the decoder (`ta_roienc_decode`) for the analytics worker; a rename in the library's public
