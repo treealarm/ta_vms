@@ -1,6 +1,6 @@
 # 39 — Windows: службы ядра стартуют раньше сети
 
-**Начат 2026-12-21.** Ветки `windows-boot-race`: здесь (план и его отметки) и в `../ta_install`
+**Начат 2026-12-21. Закрыт 2026-12-21.** Ветки `windows-boot-race`: здесь (план и его отметки) и в `../ta_install`
 (код установщика и документация). Задача из
 [`future_plans/18-windows-service-boot-race.md`](../future_plans/18-windows-service-boot-race.md)
 (файл удалён при открытии плана).
@@ -90,4 +90,4 @@ Wi-Fi-адаптер ещё не получил адрес по DHCP, а `rabbit
 - [x] `../ta_install`: `windows/README.md`, `windows/FINDINGS.md`.
 - [x] Проверить на 192.168.1.100 изменённый скрипт: `sc qfailure` и `listen_addresses = '*'` на
       рабочей установке; перезагрузка машины — стек поднимается сам.
-- [ ] Закрыть план: архив, `docs/plans/README.md`, `docs/README.md`.
+- [x] Закрыть план: архив, `docs/plans/README.md`, `docs/README.md`.

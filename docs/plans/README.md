@@ -3,10 +3,13 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: [`39-windows-service-boot-race.md`](39-windows-service-boot-race.md) — Windows: службы ядра
-стартуют раньше сети (RabbitMQ падает с `eaddrnotavail`; PostgreSQL ядра слушает только loopback).
+Open plans: none.
 
-Closed plans: the virtual radar Profile M plan closed on 2026-12-19,
+Closed plans: the Windows service boot race plan closed on 2026-12-21,
+[`39-windows-service-boot-race.md`](archive/39-windows-service-boot-race.md) — Windows: службы ядра
+стартуют раньше сети (RabbitMQ не биндится на ещё не выданный DHCP-адрес и остаётся остановленным;
+PostgreSQL ядра при том же отсутствии адреса остаётся на loopback): восстановление RabbitMQ
+действиями SCM и прослушивание всех интерфейсов PostgreSQL на ядре; the virtual radar Profile M plan closed on 2026-12-19,
 [`38-onvifsim-virtual-radar-profile-m.md`](archive/38-onvifsim-virtual-radar-profile-m.md) —
 соответствие Profile M виртуального ONVIF-радара в OnvifSim: scope и discovery, SystemReboot,
 Add/RemoveConfiguration, модули аналитики, события профиля/конфигурации, RTSP over HTTP/HTTPS; the
