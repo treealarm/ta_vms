@@ -79,6 +79,11 @@ export async function restoreDevice(id: string): Promise<void> {
   await requestJson(`/api/devices/${enc(id)}/restore`, { method: 'POST' })
 }
 
+/** Removes a trashed device for good; its history is purged in the background. */
+export async function purgeDevice(id: string): Promise<void> {
+  await requestJson(`/api/devices/${enc(id)}/purge`, { method: 'POST' })
+}
+
 /** One page of the trash, newest first. */
 export async function listTrashedDevices(
   pageSize = 100,

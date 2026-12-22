@@ -67,7 +67,7 @@ internal static class MapPostgres
       // that no foreign key hangs off, and the journal and alarms outlive their objects since 0003,
       // so all three are emptied by name.
       await db.Database.ExecuteSqlRawAsync(
-        "TRUNCATE events, alarms, objects, diagram_types, device_info CASCADE;");
+        "TRUNCATE events, alarms, objects, diagram_types, device_info, device_history_subject CASCADE;");
     }
 
     return new Connection(dataSource, db);

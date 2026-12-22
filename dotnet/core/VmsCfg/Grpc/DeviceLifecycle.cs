@@ -63,6 +63,7 @@ public sealed class DeviceLifecycleService(
   IntegrationRegistry integrations,
   IEnumerable<IDeviceLifecycleHandler> handlers,
   IDeviceConfigNotifier notifier,
+  IDevicePurgeNotifier purgeNotifier,
   ILogger<DeviceLifecycleService> logger)
 {
   public async Task<ListDevicesResponse> ListAsync(
@@ -268,6 +269,91 @@ public sealed class DeviceLifecycleService(
 
     await NotifyStatusChangeAsync(current, kind.Descriptor, ct);
     return new OperationStatus { Success = true };
+  }
+
+  public async Task<OperationStatus> BeginPurgeAsync(string id, CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
+
+    if (string.Equals(current.Status, DeviceStatuses.Deleting, StringComparison.Ordinal))
+      return new OperationStatus { Success = true };
+
+    RequireStatus(current, DeviceStatuses.Trashed, "delete it permanently");
+    current.Status = DeviceStatuses.Deleting;
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
+
+    await NotifyPurgeRequestedAsync(current, ct);
+    return new OperationStatus { Success = true };
+  }
+
+  public async Task<ListDevicesPendingPurgeResponse> ListPendingPurgeAsync(
+    CancellationToken ct)
+  {
+    var rows = await storage.ListPendingPurgeAsync(ct);
+    var response = new ListDevicesPendingPurgeResponse();
+    response.Devices.AddRange(rows.Select(row => new PendingPurgeDevice
+    {
+      Id = row.Id,
+      Kind = row.Kind,
+    }));
+    return response;
+  }
+
+  public async Task<OperationStatus> CompletePurgeAsync(
+    CompleteDevicePurgeRequest request, CancellationToken ct)
+  {
+    if (!Guid.TryParse(request.Id, out _))
+      return new OperationStatus { Success = true };
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var current = await storage.GetForUpdateAsync(db, request.Id, ct);
+    if (current is null)
+      return new OperationStatus { Success = true };
+
+    if (!string.IsNullOrEmpty(request.Kind)
+        && !string.Equals(request.Kind, current.Kind, StringComparison.Ordinal))
+    {
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        $"device '{current.Id}' is of kind '{current.Kind}', not '{request.Kind}'"));
+    }
+
+    RequireStatus(current, DeviceStatuses.Deleting, "finish deleting it");
+    var kind = await integrations.GetKindAsync(current.Kind, current.Integration, ct);
+    if (kind is null)
+    {
+      // The integration was unregistered after the device entered the trash; the registry row is
+      // still VmsCfg's and its foreign keys cascade the kind's detail tables.
+      db.Devices.Remove(current);
+      await db.SaveChangesAsync(ct);
+      await tx.CommitAsync(ct);
+      return new OperationStatus { Success = true };
+    }
+
+    var handler = Handler(kind.Value.Descriptor);
+    var result = await handler.DeleteAsync(db, current, ct);
+    await tx.CommitAsync(ct);
+    await AfterCommitAsync(result, ct);
+    return new OperationStatus { Success = true };
+  }
+
+  private async Task NotifyPurgeRequestedAsync(DbDevice row, CancellationToken ct)
+  {
+    try
+    {
+      await purgeNotifier.NotifyAsync(row.Kind, row.Id, ct);
+    }
+    catch (Exception ex)
+    {
+      // The status is committed; the pending-device poll recovers a missed event.
+      logger.LogWarning(
+        ex, "Announcing the purge of device '{DeviceId}' failed; polling will be the backstop",
+        row.Id);
+    }
   }
 
   public async Task<ListTrashedDevicesResponse> ListTrashedAsync(

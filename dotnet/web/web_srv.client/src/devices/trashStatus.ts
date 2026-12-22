@@ -8,3 +8,8 @@ export function trashStatusKey(status: string): string {
 export function canRestoreFromTrash(status: string): boolean {
   return status === 'trashed'
 }
+
+/** Only a device still in the trash can be permanently deleted. */
+export function canPurgeFromTrash(status: string): boolean {
+  return status === 'trashed'
+}

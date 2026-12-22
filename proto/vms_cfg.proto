@@ -172,6 +172,10 @@ service CfgService {
   rpc TrashDevice(TrashDeviceRequest) returns (OperationStatus);
   rpc RestoreDevice(RestoreDeviceRequest) returns (OperationStatus);
   rpc ListTrashedDevices(ListTrashedDevicesRequest) returns (ListTrashedDevicesResponse);
+  rpc BeginDevicePurge(BeginDevicePurgeRequest) returns (OperationStatus);
+  rpc ListDevicesPendingPurge(ListDevicesPendingPurgeRequest)
+      returns (ListDevicesPendingPurgeResponse);
+  rpc CompleteDevicePurge(CompleteDevicePurgeRequest) returns (OperationStatus);
 
 }
 
@@ -1552,4 +1556,25 @@ message TrashedDevice {
 message ListTrashedDevicesResponse {
   repeated TrashedDevice devices = 1;
   string next_page_token = 2;
+}
+
+message BeginDevicePurgeRequest {
+  string id = 1;
+}
+
+message ListDevicesPendingPurgeRequest {}
+
+message PendingPurgeDevice {
+  string id = 1;
+  string kind = 2;
+}
+
+message ListDevicesPendingPurgeResponse {
+  repeated PendingPurgeDevice devices = 1;
+}
+
+message CompleteDevicePurgeRequest {
+  string id = 1;
+  // Optional cross-check: VmsCfg refuses a kind that does not match the stored row.
+  string kind = 2;
 }

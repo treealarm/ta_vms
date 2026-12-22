@@ -183,6 +183,15 @@ public class DevicesController(
     return NoContent();
   }
 
+  // Permanently deletes a trashed device: its status becomes deleting, history owners purge in the
+  // background, and the row disappears from the trash once nothing is left.
+  [HttpPost("{id}/purge")]
+  public async Task<IActionResult> Purge(string id, CancellationToken ct)
+  {
+    await cfg.BeginDevicePurgeAsync(new BeginDevicePurgeRequest { Id = id }, Options(ct));
+    return NoContent();
+  }
+
   [HttpGet("{id}/history")]
   public async Task<IActionResult> History(
     string id,

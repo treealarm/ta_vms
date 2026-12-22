@@ -182,6 +182,7 @@ public class CameraConfigEventsPostgresTests
         new ManifestDeviceLifecycleHandler(registry),
       ],
       deviceNotifier,
+      new NoPurgeNotifier(),
       NullLogger<DeviceLifecycleService>.Instance);
     var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
     var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);

@@ -405,6 +405,10 @@ Dapr app id `VmsAnalyticsSingleton`.
    `device-purge-requested`, `DeviceHistoryPurgeService` с keyed-семафором по устройству,
    батчевая очистка VmsMap (события, тревоги, `device_info`, subject), статус «Удаляется» в
    корзине; тесты батчей, рестарта, идемпотентности, отказа владельца и циклов восстановления.
+   > Статус 2026-12-22: этап 2 сделан на ветке `device-trash-m2` — `deleting` и RPC очистки в
+   > VmsCfg, `device-purge-requested`, `DeviceHistoryPurgeService` с VmsMap-владельцем и
+   > keyed-гейтом, батчевая очистка VmsMap, `POST /api/devices/{id}/purge` и «Удалить навсегда»
+   > в корзине; тесты VmsCfg, VmsMap, VmsSingleton, web_srv и vitest зелёные.
 3. **История камер в аналитике (VmsAnalyticsSingleton).** `PurgeDeviceHistoryBatch` у аналитики:
    проверка остановленного watch, ожидание завершения активных `HandleAsync` через
    `CameraProcessingGate`, удаление файлов кропов до строк БД, повтор ошибок хранилища, батчевое

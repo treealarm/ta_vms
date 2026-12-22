@@ -198,6 +198,10 @@ service MapService {
   // so this reads the accumulated device_history_subject instead of node rights; the gateway
   // exposes it to the administrator only.
   rpc GetDeviceHistory(GetDeviceHistoryRequest) returns (GetDeviceHistoryResponse);
+  // Purges one batch of a permanently deleted device's history: its journal, closed alarms,
+  // device_info and history subject. Idempotent; remaining=true while anything is left.
+  rpc PurgeDeviceHistoryBatch(PurgeDeviceHistoryBatchRequest)
+      returns (PurgeDeviceHistoryBatchResponse);
   // One event by id. The event router trusts the journal, not the bus: map-event-created carries
   // an id and nothing else, and GetEventsByFilter has no "by id" filter — start_id is a cursor.
   rpc GetEvent(GetEventRequest) returns (Event);
@@ -1424,6 +1428,17 @@ message GetDeviceHistoryResponse {
   repeated Alarm closed_alarms = 2;
   bool events_has_more = 3;
   bool alarms_has_more = 4;
+}
+
+message PurgeDeviceHistoryBatchRequest {
+  string source_kind = 1;
+  string source_id = 2;
+  // Rows removed per call; 0 means 500, at most 5000.
+  int32 batch_size = 3;
+}
+
+message PurgeDeviceHistoryBatchResponse {
+  bool remaining = 1;
 }
 
 // ── Values and tracks ─────────────────────────────────────────────────────────

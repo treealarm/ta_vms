@@ -172,6 +172,42 @@ public class DeviceApiTests
   }
 
   [Fact]
+  public void TheTrashActionsAreAdministratorsOnly()
+  {
+    var controller = typeof(DevicesController);
+
+    Assert.Equal(
+      AuthPolicies.AdminOnly,
+      controller.GetCustomAttribute<AuthorizeAttribute>()?.Policy);
+
+    var actions = controller
+      .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+      .Where(method => method.Name is "Trash" or "Restore" or "Purge" or "History" or "TrashList");
+
+    Assert.Equal(5, actions.Count());
+    Assert.All(actions, action => Assert.Null(
+      action.GetCustomAttribute<AllowAnonymousAttribute>()));
+  }
+
+  [Fact]
+  public void AnInvalidLifecycleTransitionIsAnHttpConflict()
+  {
+    var context = new ExceptionContext(
+      new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor()),
+      [])
+    {
+      Exception = new RpcException(new Status(
+        StatusCode.FailedPrecondition, "device is 'active'; cannot delete it permanently")),
+    };
+
+    new RpcExceptionFilter().OnException(context);
+
+    var result = Assert.IsType<ObjectResult>(context.Result);
+    Assert.Equal(StatusCodes.Status409Conflict, result.StatusCode);
+    Assert.True(context.ExceptionHandled);
+  }
+
+  [Fact]
   public void AConcurrencyConflictIsAnHttpConflict()
   {
     var context = new ExceptionContext(

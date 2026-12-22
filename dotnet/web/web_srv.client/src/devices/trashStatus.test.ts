@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { canRestoreFromTrash, trashStatusKey } from './trashStatus'
+import { canPurgeFromTrash, canRestoreFromTrash, trashStatusKey } from './trashStatus'
 
 describe('trash rows', () => {
   it('offers restore only while the device is still in the trash', () => {
     expect(canRestoreFromTrash('trashed')).toBe(true)
     expect(canRestoreFromTrash('deleting')).toBe(false)
+  })
+
+  it('offers permanent deletion only while the device is still in the trash', () => {
+    expect(canPurgeFromTrash('trashed')).toBe(true)
+    expect(canPurgeFromTrash('deleting')).toBe(false)
   })
 
   it('names each status for the row label', () => {

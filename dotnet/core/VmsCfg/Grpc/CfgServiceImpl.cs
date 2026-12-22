@@ -1442,5 +1442,17 @@ namespace VmsCfg
       ListTrashedDevicesRequest request, ServerCallContext context) =>
       devices.ListTrashedAsync(request, context.CancellationToken);
 
+    public override Task<OperationStatus> BeginDevicePurge(
+      BeginDevicePurgeRequest request, ServerCallContext context) =>
+      devices.BeginPurgeAsync(request.Id, context.CancellationToken);
+
+    public override Task<ListDevicesPendingPurgeResponse> ListDevicesPendingPurge(
+      ListDevicesPendingPurgeRequest request, ServerCallContext context) =>
+      devices.ListPendingPurgeAsync(context.CancellationToken);
+
+    public override Task<OperationStatus> CompleteDevicePurge(
+      CompleteDevicePurgeRequest request, ServerCallContext context) =>
+      devices.CompletePurgeAsync(request, context.CancellationToken);
+
   }
 }

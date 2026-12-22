@@ -31,6 +31,8 @@ builder.Services.AddSingleton(VmsCfgBusSettings.FromEnvironment());
 builder.Services.AddSingleton<DeviceSettingsNotifier>();
 builder.Services.AddSingleton<DeviceConfigNotifier>();
 builder.Services.AddSingleton<IDeviceConfigNotifier>(sp => sp.GetRequiredService<DeviceConfigNotifier>());
+builder.Services.AddSingleton<DevicePurgeNotifier>();
+builder.Services.AddSingleton<IDevicePurgeNotifier>(sp => sp.GetRequiredService<DevicePurgeNotifier>());
 builder.Services.AddSingleton<RuntimeConfigNotifier>();
 builder.Services.AddSingleton<IRuntimeConfigNotifier>(sp => sp.GetRequiredService<RuntimeConfigNotifier>());
 builder.Services.AddSingleton<DeviceRegistryStorage>();

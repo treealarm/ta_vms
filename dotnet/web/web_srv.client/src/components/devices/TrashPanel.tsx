@@ -4,13 +4,17 @@ import {
 } from '@mui/material'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import RestoreIcon from '@mui/icons-material/Restore'
+import DeleteForeverIcon from '@mui/icons-material/DeleteForever'
 import { useTranslation } from 'react-i18next'
 import {
-  getDeviceHistory, listTrashedDevices, restoreDevice, type DeviceHistoryDto,
+  getDeviceHistory, listTrashedDevices, purgeDevice, restoreDevice, type DeviceHistoryDto,
 } from '../../api/devicesApi'
 import { errorText } from '../../api/requestJson'
 import type { TrashedDeviceDto } from '../../dto/dtos'
-import { canRestoreFromTrash, trashStatusKey } from '../../devices/trashStatus'
+import {
+  canPurgeFromTrash, canRestoreFromTrash, trashStatusKey,
+} from '../../devices/trashStatus'
+import { useConfirm } from '../settings/confirmContext'
 import MasterDetailLayout from '../settings/MasterDetailLayout'
 import SettingsListItem from '../settings/SettingsListItem'
 
@@ -30,6 +34,7 @@ const PollIntervalMs = 10_000
  */
 export default function TrashPanel({ footer, onRestored }: Props) {
   const { t } = useTranslation()
+  const confirm = useConfirm()
   const [devices, setDevices] = useState<TrashedDeviceDto[]>([])
   const [nextToken, setNextToken] = useState('')
   const [loading, setLoading] = useState(true)
@@ -37,7 +42,9 @@ export default function TrashPanel({ footer, onRestored }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
+  const [purging, setPurging] = useState(false)
   const [history, setHistory] = useState<DeviceHistoryDto | null>(null)
+  const [historyVersion, setHistoryVersion] = useState(0)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
 
@@ -51,6 +58,8 @@ export default function TrashPanel({ footer, onRestored }: Props) {
       setError(errorText(e))
     } finally {
       setLoading(false)
+      // While a device is being purged its remaining history shrinks; every poll refreshes it.
+      setHistoryVersion((version) => version + 1)
     }
   }, [])
 
@@ -95,7 +104,7 @@ export default function TrashPanel({ footer, onRestored }: Props) {
       .catch((e) => { if (!cancelled) setHistoryError(errorText(e)) })
       .finally(() => { if (!cancelled) setHistoryLoading(false) })
     return () => { cancelled = true }
-  }, [selectedId])
+  }, [selectedId, historyVersion])
 
   // A row purged in the background disappears from the next poll; do not keep showing a detail
   // for a device that is no longer in the trash.
@@ -117,6 +126,27 @@ export default function TrashPanel({ footer, onRestored }: Props) {
       setError(errorText(e))
     } finally {
       setRestoring(false)
+    }
+  }
+
+  const purge = async () => {
+    if (!selected || !canPurgeFromTrash(selected.status)) return
+    const confirmed = await confirm({
+      title: t('devices.trash.purgeConfirmTitle', { name: selected.name || selected.id }),
+      message: t('devices.trash.purgeConfirmBody'),
+      confirmLabel: t('devices.trash.purge'),
+      danger: true,
+    })
+    if (!confirmed) return
+    setPurging(true)
+    setError(null)
+    try {
+      await purgeDevice(selected.id)
+      await reload()
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setPurging(false)
     }
   }
 
@@ -174,18 +204,31 @@ export default function TrashPanel({ footer, onRestored }: Props) {
             <Typography variant="caption" color="text.secondary">
               {t('devices.trash.trashedAt', { at: formatTime(selected.trashedAt) })}
             </Typography>
-            {canRestoreFromTrash(selected.status) && (
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<RestoreIcon fontSize="small" />}
-                disabled={restoring}
-                onClick={() => void restore()}
-                sx={{ ml: 'auto' }}
-              >
-                {t('devices.trash.restore')}
-              </Button>
-            )}
+            <Stack direction="row" spacing={1} sx={{ ml: 'auto' }}>
+              {canRestoreFromTrash(selected.status) && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<RestoreIcon fontSize="small" />}
+                  disabled={restoring || purging}
+                  onClick={() => void restore()}
+                >
+                  {t('devices.trash.restore')}
+                </Button>
+              )}
+              {canPurgeFromTrash(selected.status) && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="error"
+                  startIcon={<DeleteForeverIcon fontSize="small" />}
+                  disabled={purging || restoring}
+                  onClick={() => void purge()}
+                >
+                  {t('devices.trash.purge')}
+                </Button>
+              )}
+            </Stack>
           </Stack>
         </Box>
 

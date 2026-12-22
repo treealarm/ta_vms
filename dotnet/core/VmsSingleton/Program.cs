@@ -75,6 +75,13 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleChangeSign
 builder.Services.AddHostedService<RecordingScheduleService>();
 builder.Services.AddHostedService<AlarmOverrideExpiryService>();
 
+// Permanent device deletion: the durable queue is VmsCfg's deleting status; every history owner
+// cleans its own slice in small idempotent batches before VmsCfg removes the registry row.
+builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
+builder.Services.AddSingleton<DeviceHistoryPurgeService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHistoryPurgeService>());
+builder.Services.AddHostedService<DevicePurgeSubscriber>();
+
 builder.WebHost.ConfigureKestrel(options =>
 {
   options.ListenLocalhost(grpcPort, lo => lo.Protocols = HttpProtocols.Http2);

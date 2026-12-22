@@ -281,6 +281,17 @@ public sealed class DeviceRegistryStorage(
     return new TrashPage(rows, nextToken);
   }
 
+  /// <summary>Every device whose history is still being purged, oldest trash entry first.</summary>
+  public async Task<List<DbDevice>> ListPendingPurgeAsync(CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    return await db.Devices.AsNoTracking()
+      .Where(d => d.Status == DeviceStatuses.Deleting)
+      .OrderBy(d => d.TrashedAt)
+      .ThenBy(d => d.Id)
+      .ToListAsync(ct);
+  }
+
   private async Task<Dictionary<string, string>> ContainerIdsAsync(
     IReadOnlyList<DbDevice> devices, CancellationToken ct)
   {
