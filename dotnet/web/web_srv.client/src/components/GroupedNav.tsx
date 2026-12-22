@@ -6,6 +6,7 @@ import AltRouteIcon from '@mui/icons-material/AltRoute'
 import AnalyticsIcon from '@mui/icons-material/Analytics'
 import ArchiveIcon from '@mui/icons-material/Archive'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
+import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong'
 import CloudUploadIcon from '@mui/icons-material/CloudUpload'
 import DashboardIcon from '@mui/icons-material/Dashboard'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
@@ -32,6 +33,7 @@ import StorageIcon from '@mui/icons-material/Storage'
 import TravelExploreIcon from '@mui/icons-material/TravelExplore'
 import TuneIcon from '@mui/icons-material/Tune'
 import VideocamIcon from '@mui/icons-material/Videocam'
+import VideoLibraryIcon from '@mui/icons-material/VideoLibrary'
 import { useTranslation } from 'react-i18next'
 
 import { ancestorsOf, slugKey } from './navGroups'
@@ -52,6 +54,7 @@ const EMPTY_OVERRIDES: ReadonlyMap<string, boolean> = new Map()
 
 const NAV_ICONS: Record<NavIconKey, SvgIconComponent> = {
   devices: DevicesOtherIcon,
+  'device-list': VideocamIcon,
   trash: DeleteOutlineIcon,
   'onvif-settings': SettingsInputAntennaIcon,
   mediamtx: RouterIcon,
@@ -59,7 +62,7 @@ const NAV_ICONS: Record<NavIconKey, SvgIconComponent> = {
   maps: MapIcon,
   nodes: AccountTreeIcon,
   monitors: MonitorIcon,
-  'recording-storage': StorageIcon,
+  'recording-storage': VideoLibraryIcon,
   storages: StorageIcon,
   recording: TuneIcon,
   schedules: ScheduleIcon,
@@ -72,7 +75,7 @@ const NAV_ICONS: Record<NavIconKey, SvgIconComponent> = {
   deployment: RocketLaunchIcon,
   users: PeopleIcon,
   integrations: ExtensionIcon,
-  situation: ExploreIcon,
+  situation: CenterFocusStrongIcon,
   overview: DashboardIcon,
   map: MapIcon,
   states: ListAltIcon,

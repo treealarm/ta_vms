@@ -13,7 +13,7 @@ import {
  */
 
 export type NavIconKey =
-  | 'devices' | 'trash' | 'onvif-settings' | 'mediamtx'
+  | 'devices' | 'device-list' | 'trash' | 'onvif-settings' | 'mediamtx'
   | 'space' | 'maps' | 'nodes'
   | 'monitors'
   | 'recording-storage' | 'storages' | 'recording' | 'schedules' | 'edge-archive'
@@ -94,7 +94,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     titleKey: 'nav.groups.devices',
     icon: 'devices',
     items: [
-      leaf('devices', 'nav.devices', '/admin', 'devices'),
+      leaf('devices', 'nav.devices', '/admin', 'device-list'),
       leaf('trash', 'nav.trash', '/admin', 'trash'),
       leaf('onvif-settings', 'nav.onvifConfiguration', '/admin', 'onvif-settings'),
       leaf('mediamtx', 'nav.mediaMtx', '/admin', 'mediamtx'),
