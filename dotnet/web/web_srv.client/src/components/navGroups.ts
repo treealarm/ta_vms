@@ -12,6 +12,17 @@ import {
  * and therefore deep links — grouping, labels and children change, these do not.
  */
 
+export type NavIconKey =
+  | 'devices' | 'trash' | 'onvif-settings' | 'mediamtx'
+  | 'space' | 'maps' | 'nodes'
+  | 'monitors'
+  | 'recording-storage' | 'storages' | 'recording' | 'schedules' | 'edge-archive'
+  | 'events-analytics' | 'onvif' | 'event-routing' | 'analytics'
+  | 'system' | 'deployment' | 'users' | 'integrations'
+  | 'situation' | 'overview' | 'map' | 'states' | 'alarms' | 'control'
+  | 'video' | 'investigations'
+  | 'events-archive' | 'events' | 'object-findings' | 'gaps'
+
 export type NavLeaf = {
   type: 'leaf'
   /** Selection identity: `slug:<slug>` for static pages, `monitor:<id>` for walls and boards. */
@@ -23,6 +34,7 @@ export type NavLeaf = {
   label?: string
   /** Full router target, query included. */
   target: string
+  icon?: NavIconKey
 }
 
 export type NavBranch = {
@@ -33,6 +45,7 @@ export type NavBranch = {
   children: NavNode[]
   /** A branch that is also a page: clicking the row opens it, the chevron only toggles. */
   target?: string
+  icon?: NavIconKey
 }
 
 export type NavPlaceholder = { type: 'placeholder'; key: string; labelKey: string }
@@ -46,25 +59,32 @@ export type NavGroup = {
   /** A group whose only child is a page: its header is that page, with no chevron and no children. */
   slug?: string
   target?: string
+  icon?: NavIconKey
 }
 
 export const slugKey = (slug: string) => `slug:${slug}`
 export const monitorKey = (id: string) => `monitor:${id}`
 
-const leaf = (slug: string, labelKey: string, base: string): NavLeaf => ({
+const leaf = (
+  slug: string, labelKey: string, base: string, icon?: NavIconKey,
+): NavLeaf => ({
   type: 'leaf',
   key: slugKey(slug),
   slug,
   labelKey,
   target: `${base}/${slug}`,
+  ...(icon ? { icon } : {}),
 })
 
 /** A group that holds a single page: keeping a lone child under a header would only add a level. */
-const pageGroup = (key: string, slug: string, labelKey: string, base: string): NavGroup => ({
+const pageGroup = (
+  key: string, slug: string, labelKey: string, base: string, icon?: NavIconKey,
+): NavGroup => ({
   key,
   titleKey: labelKey,
   slug,
   target: `${base}/${slug}`,
+  ...(icon ? { icon } : {}),
   items: [],
 })
 
@@ -72,47 +92,53 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
   {
     key: 'devices',
     titleKey: 'nav.groups.devices',
+    icon: 'devices',
     items: [
-      leaf('devices', 'nav.devices', '/admin'),
-      leaf('onvif-settings', 'nav.onvifConfiguration', '/admin'),
-      leaf('mediamtx', 'nav.mediaMtx', '/admin'),
+      leaf('devices', 'nav.devices', '/admin', 'devices'),
+      leaf('trash', 'nav.trash', '/admin', 'trash'),
+      leaf('onvif-settings', 'nav.onvifConfiguration', '/admin', 'onvif-settings'),
+      leaf('mediamtx', 'nav.mediaMtx', '/admin', 'mediamtx'),
     ],
   },
   {
     key: 'space',
     titleKey: 'nav.groups.space',
+    icon: 'space',
     items: [
-      leaf('maps', 'nav.maps', '/admin'),
-      leaf('nodes', 'nav.nodes', '/admin'),
+      leaf('maps', 'nav.maps', '/admin', 'maps'),
+      leaf('nodes', 'nav.nodes', '/admin', 'nodes'),
     ],
   },
-  pageGroup('video', 'monitors', 'nav.monitors', '/admin'),
+  pageGroup('video', 'monitors', 'nav.monitors', '/admin', 'monitors'),
   {
     key: 'recording-storage',
     titleKey: 'nav.groups.recordingStorage',
+    icon: 'recording-storage',
     items: [
-      leaf('storages', 'nav.storages', '/admin'),
-      leaf('recording', 'nav.recordingProfiles', '/admin'),
-      leaf('schedules', 'nav.recordingSchedules', '/admin'),
-      leaf('edge-archive', 'nav.edgeArchive', '/admin'),
+      leaf('storages', 'nav.storages', '/admin', 'storages'),
+      leaf('recording', 'nav.recordingProfiles', '/admin', 'recording'),
+      leaf('schedules', 'nav.recordingSchedules', '/admin', 'schedules'),
+      leaf('edge-archive', 'nav.edgeArchive', '/admin', 'edge-archive'),
     ],
   },
   {
     key: 'events-analytics',
     titleKey: 'nav.groups.eventsAnalytics',
+    icon: 'events-analytics',
     items: [
-      leaf('onvif', 'nav.onvif', '/admin'),
-      leaf('event-routing', 'nav.eventRouting', '/admin'),
-      leaf('analytics', 'nav.analytics', '/admin'),
+      leaf('onvif', 'nav.onvif', '/admin', 'onvif'),
+      leaf('event-routing', 'nav.eventRouting', '/admin', 'event-routing'),
+      leaf('analytics', 'nav.analytics', '/admin', 'analytics'),
     ],
   },
   {
     key: 'system',
     titleKey: 'nav.groups.system',
+    icon: 'system',
     items: [
-      leaf('deployment', 'nav.deployment', '/admin'),
-      leaf('users', 'nav.users', '/admin'),
-      leaf('integrations', 'nav.integrations', '/admin'),
+      leaf('deployment', 'nav.deployment', '/admin', 'deployment'),
+      leaf('users', 'nav.users', '/admin', 'users'),
+      leaf('integrations', 'nav.integrations', '/admin', 'integrations'),
     ],
   },
 ]
@@ -135,6 +161,7 @@ export const operatorTabKey = (tab: OperatorTab) => `operator-tab:${tab}`
 const situationGroup = (options: OperatorSituationOptions): NavGroup => ({
   key: 'situation',
   titleKey: 'nav.groups.situation',
+  icon: 'situation',
   items: options.tabs.map((tab) => ({
     type: 'leaf' as const,
     key: operatorTabKey(tab.key),
@@ -144,16 +171,18 @@ const situationGroup = (options: OperatorSituationOptions): NavGroup => ({
       tab: tab.key,
       scope: options.scope,
     }).toString()}`,
+    icon: tab.key,
   })),
 })
 
 const archiveGroup: NavGroup = {
   key: 'events-archive',
   titleKey: 'nav.groups.eventsArchive',
+  icon: 'events-archive',
   items: [
-    leaf('events', 'nav.events', '/operator'),
-    leaf('object-findings', 'nav.objectFindings', '/operator'),
-    leaf('gaps', 'nav.gaps', '/operator'),
+    leaf('events', 'nav.events', '/operator', 'events'),
+    leaf('object-findings', 'nav.objectFindings', '/operator', 'object-findings'),
+    leaf('gaps', 'nav.gaps', '/operator', 'gaps'),
   ],
 }
 
@@ -194,12 +223,13 @@ export function operatorNavGroups(
     key: 'investigations',
     labelKey: 'nav.investigations',
     target: '/operator/investigations',
+    icon: 'investigations',
     children: boardItems,
   })
 
   return [
     situationGroup(options),
-    { key: 'video', titleKey: 'nav.groups.video', items: liveItems },
+    { key: 'video', titleKey: 'nav.groups.video', icon: 'video', items: liveItems },
     archiveGroup,
   ]
 }

@@ -8,6 +8,7 @@ import { ADMIN_NAV_GROUPS, slugKey } from './navGroups'
 
 import MonitorListPanel from './MonitorListPanel'
 import DevicesAdminPanel from './DevicesAdminPanel'
+import TrashPanel from './devices/TrashPanel'
 import StorageSetupPanel from './StorageSetupPanel'
 import RecordingProfilesPanel from './RecordingProfilesPanel'
 import RecordingSchedulesPanel from './RecordingSchedulesPanel'
@@ -67,6 +68,7 @@ export default function AdminView() {
         <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', px: { xs: 2, md: 4 }, pb: { xs: 2, md: 4 }, pt: 1, display: 'flex', flexDirection: 'column' }}>
           <Routes>
             <Route path="devices" element={<DevicesAdminPanel ref={panelRef} />} />
+            <Route path="trash" element={<TrashPanel />} />
             {/* Cameras are a group of the device tree now; an old link keeps its query. */}
             <Route path="cameras" element={<CamerasRedirect />} />
             <Route path="maps" element={<MapsAdminPanel ref={panelRef} />} />

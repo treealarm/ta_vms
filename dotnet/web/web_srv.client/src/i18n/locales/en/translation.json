@@ -96,6 +96,7 @@
     "deployment": "Deployment",
     "integrations": "Integrations",
     "users": "Users",
+    "trash": "Trash",
     "groups": {
       "devices": "Devices",
       "space": "Space",
