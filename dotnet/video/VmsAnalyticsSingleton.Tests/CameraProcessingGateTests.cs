@@ -49,16 +49,36 @@ public class CameraProcessingGateTests
     Assert.True(gate.IsOpen("cam-3"));
   }
 
+  private const ulong InitialGeneration = 100;
+
   [Fact]
   public void EachStartIncrementsTheGenerationAndTheOldOneIsNoLongerCurrent()
   {
-    var tracker = new WatchGenerationTracker();
+    var tracker = new WatchGenerationTracker(() => InitialGeneration);
     var first = tracker.Next(CameraId);
     var second = tracker.Next(CameraId);
 
-    Assert.Equal(1UL, first);
-    Assert.Equal(2UL, second);
+    Assert.Equal(InitialGeneration, first);
+    Assert.Equal(InitialGeneration + 1, second);
     Assert.False(tracker.IsCurrent(CameraId, first));
     Assert.True(tracker.IsCurrent(CameraId, second));
+  }
+
+  [Fact]
+  public void ARestartedProcessDoesNotReuseThePreviousInitialGeneration()
+  {
+    const ulong restartedSeed = 900;
+    var firstProcess = new WatchGenerationTracker(() => InitialGeneration);
+    var restarted = new WatchGenerationTracker(() => restartedSeed);
+
+    Assert.NotEqual(firstProcess.Next(CameraId), restarted.Next(CameraId));
+  }
+
+  [Fact]
+  public void TheDefaultGenerationIsNeverZeroBecauseOldWorkersDoNotEchoTheField()
+  {
+    var tracker = new WatchGenerationTracker();
+
+    Assert.NotEqual(0UL, tracker.Next(CameraId));
   }
 }

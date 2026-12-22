@@ -167,6 +167,11 @@ namespace VmsMap.Grpc
       if (objectIds.Count == 0)
         return false;
 
+      // Keep a tombstone for the purged object ids in the same transaction: once the subject rows
+      // are gone, it is what keeps a late event/alarm from writing history for a device that is
+      // disappearing, until a live node with the same id exists again.
+      await new DeviceHistoryGate(_db).RecordPurgedAsync(kind, sourceGuid, objectIds, ct);
+
       if (_db.Database.IsRelational())
       {
         await _db.DeviceHistorySubjects

@@ -128,6 +128,15 @@ public class DeviceHistoryPurgePostgresTests
         BatchSize = BatchSize,
       }, new TestContext());
     Assert.False(repeat.Remaining);
+
+    // The subject is gone, but the purge left a tombstone: a late writer for any of these object
+    // ids is still rejected until a live node with the id exists again.
+    await using (var tx = await db.Database.BeginTransactionAsync())
+    {
+      Assert.False(await gate.AllowAsync(canonical));
+      Assert.False(await gate.AllowAsync(part));
+      await tx.CommitAsync();
+    }
   }
 
   [Fact]

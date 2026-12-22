@@ -542,6 +542,78 @@ public class DeviceNodeTests
   }
 
   [Fact]
+  public async Task PurgedHistoryLeavesATombstoneThatRejectsLateWritesUntilANodeIsLiveAgain()
+  {
+    var s = Create();
+    var device = await SeedDeviceAsync(s);
+    var canonical = Guid.Parse(device.CameraNode.id!);
+    var part = Guid.Parse(device.DigitalInput);
+    var events = new EventsService(s.Db, s.Map);
+    await events.InsertManyAsync([
+      new EventDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        object_id = canonical.ToString(),
+        event_name = "device_state",
+        timestamp = DateTime.UtcNow,
+        param0 = "OFFLINE",
+      },
+    ]);
+
+    await s.Nodes.RemoveCameraAsync(device.CameraId, CancellationToken.None);
+
+    const int batchSize = 100;
+    const int maxPurgeCalls = 10;
+    MapProto.PurgeDeviceHistoryBatchResponse purge;
+    var calls = 0;
+    do
+    {
+      purge = await s.Grpc.PurgeDeviceHistoryBatch(
+        new MapProto.PurgeDeviceHistoryBatchRequest
+        {
+          SourceKind = DeviceObjectId.CameraSource,
+          SourceId = device.CameraId,
+          BatchSize = batchSize,
+        }, new TestContext());
+      calls += 1;
+    }
+    while (purge.Remaining && calls < maxPurgeCalls);
+    Assert.False(purge.Remaining);
+    Assert.Empty(await new DeviceHistoryGate(s.Db)
+      .SubjectObjectIdsAsync(DeviceObjectId.CameraSource, device.CameraId, CancellationToken.None));
+
+    var writer = new EventsWriter(s.Db, events);
+    Assert.Empty(await writer.WriteAsync([
+      new EventDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        object_id = canonical.ToString(),
+        event_name = "late",
+        timestamp = DateTime.UtcNow,
+      },
+    ]));
+    var alarm = await TestWiring.Alarms(s.Db, s.Map, s.States).RaiseAsync(
+      new RaiseAlarmSpec(part, "sensor", "part:1"), CancellationToken.None);
+    Assert.Equal(AlarmMove.NotFound, alarm.Move);
+
+    // A restored or newly created device with the same id recreates a live node; the tombstone
+    // no longer rejects its writes.
+    await s.Nodes.Devices.EnsureDeviceAsync(
+      new DeviceNodeSpec(DeviceObjectId.CameraSource, device.CameraId, CameraNodeName, ServerId),
+      null, null, CancellationToken.None);
+    var inserted = await writer.WriteAsync([
+      new EventDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        object_id = canonical.ToString(),
+        event_name = "restored",
+        timestamp = DateTime.UtcNow,
+      },
+    ]);
+    Assert.Single(inserted);
+  }
+
+  [Fact]
   public async Task TheHistoryOfATrashedDeviceIsReadByItsRegistryIdentity()
   {
     var s = Create();

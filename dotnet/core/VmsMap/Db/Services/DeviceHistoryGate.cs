@@ -18,8 +18,9 @@ namespace VmsMap.Db
   /// the device's object ids in <c>device_history_subject</c> and deletes the nodes, so a writer
   /// that arrives first commits and is later purged, while one that arrives after sees the node
   /// gone and drops its row. A node always has a <c>device_node</c> row while it is alive; an
-  /// object id known only from the subject table belonged to a device that is in the trash.
-  /// Ordinary map nodes are not in either table and are never gated.
+  /// object id known from the subject table belonged to a device in the trash, and one known from
+  /// the tombstone table belonged to a device whose history was already purged. Ordinary map
+  /// nodes are not in any of these tables and are never gated.
   /// </remarks>
   public sealed class DeviceHistoryGate
   {
@@ -142,6 +143,50 @@ namespace VmsMap.Db
         await _db.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// Records object ids as purged: from now on the gate keeps rejecting writes for them even
+    /// after their subject rows are deleted, until a live device_node exists again (a restored or
+    /// newly created device with the same id). Called inside the purge transaction.
+    /// </summary>
+    public async Task RecordPurgedAsync(
+      string kind, Guid sourceId, IEnumerable<Guid> objectIds, CancellationToken ct = default)
+    {
+      var ids = objectIds.Distinct().ToList();
+      if (ids.Count == 0)
+        return;
+
+      if (_db.Database.IsRelational())
+      {
+        foreach (var objectId in ids)
+        {
+          await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO device_history_tombstone (source_kind, source_id, object_id)
+            VALUES ({kind}, {sourceId}, {objectId})
+            ON CONFLICT DO NOTHING;
+            """, ct);
+        }
+        return;
+      }
+
+      var existing = await _db.DeviceHistoryTombstones.AsNoTracking()
+        .Where(t => t.source_kind == kind && t.source_id == sourceId)
+        .Select(t => t.object_id)
+        .ToListAsync(ct);
+      var known = existing.ToHashSet();
+      foreach (var objectId in ids)
+      {
+        if (!known.Add(objectId))
+          continue;
+
+        _db.DeviceHistoryTombstones.Add(new DBDeviceHistoryTombstone
+        {
+          source_kind = kind,
+          source_id = sourceId,
+          object_id = objectId,
+        });
+      }
+    }
+
     /// <summary>The accumulated object ids of a device's history.</summary>
     public async Task<List<Guid>> SubjectObjectIdsAsync(
       string kind, string id, CancellationToken ct = default)
@@ -230,6 +275,20 @@ namespace VmsMap.Db
         result.TryAdd(
           subject.object_id,
           new Ownership(subject.object_id, subject.source_kind, subject.source_id.ToString()));
+      }
+
+      var tombstones = await _db.DeviceHistoryTombstones.AsNoTracking()
+        .Where(t => objectIds.Contains(t.object_id))
+        .Select(t => new { t.object_id, t.source_kind, t.source_id })
+        .ToListAsync(ct);
+      foreach (var tombstone in tombstones)
+      {
+        // A purged object stays owned by its device so a late writer is held behind the device
+        // lock and then rejected for having no live node; a live node row above still wins.
+        result.TryAdd(
+          tombstone.object_id,
+          new Ownership(
+            tombstone.object_id, tombstone.source_kind, tombstone.source_id.ToString()));
       }
 
       return result;
