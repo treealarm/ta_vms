@@ -1859,7 +1859,20 @@ export type DeviceCreateRequest = {
   name: string
   config: Record<string, unknown>
   instanceAppId?: string
-  restoreDeviceId?: string
+}
+
+export type TrashedDeviceDto = {
+  id: string
+  kind: string
+  integration: string
+  name: string
+  trashedAt?: string | null
+  status: 'trashed' | 'deleting' | string
+}
+
+export type TrashListDto = {
+  devices: TrashedDeviceDto[]
+  nextPageToken: string
 }
 
 export type DeviceUpdateRequest = {

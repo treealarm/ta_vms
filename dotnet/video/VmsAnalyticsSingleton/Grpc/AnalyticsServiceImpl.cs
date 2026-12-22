@@ -16,9 +16,11 @@ public sealed class AnalyticsServiceImpl(
   MetadataArchiveWriter metadataWriter,
   CameraStorageResolver storageResolver,
   AnalyticsWorkerRegistry? workers = null,
-  RecentLiveEmbeddingCache? recentEmbeddings = null)
+  RecentLiveEmbeddingCache? recentEmbeddings = null,
+  DetectionHistoryPurger? historyPurger = null)
   : VmsAnalyticsService.VmsAnalyticsServiceBase
 {
+  private const string CameraKind = "camera";
   private readonly float _defaultMinScore = ResolveDefaultMinScore();
   private const int MaxSearchCandidates = 20_000;
   // Body ReID is stable across a walk-through; a five-minute gallery of the same track is useful.
@@ -164,6 +166,26 @@ public sealed class AnalyticsServiceImpl(
       if (e.Label is not null) entry.Label = e.Label;
       await responseStream.WriteAsync(entry);
     }
+  }
+
+  // Permanent device deletion: only cameras have analytics history. Other kinds have nothing
+  // here, so the call is a no-op that reports done. The heavy lifting (watch check, processing
+  // gate, crop files before rows, batch delete) lives in DetectionHistoryPurger.
+  public override async Task<PurgeDeviceHistoryBatchResponse> PurgeDeviceHistoryBatch(
+    PurgeDeviceHistoryBatchRequest request, ServerCallContext context)
+  {
+    var ct = context.CancellationToken;
+    if (string.IsNullOrWhiteSpace(request.SourceKind))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "source_kind is required"));
+    if (!string.Equals(request.SourceKind, CameraKind, StringComparison.Ordinal))
+      return new PurgeDeviceHistoryBatchResponse { Remaining = false };
+    if (!Guid.TryParse(request.SourceId, out _))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "source_id must be a UUID"));
+    if (historyPurger is null)
+      throw new RpcException(new Status(StatusCode.FailedPrecondition, "analytics history purge is not configured"));
+
+    var remaining = await historyPurger.PurgeBatchAsync(request.SourceId, request.BatchSize, ct);
+    return new PurgeDeviceHistoryBatchResponse { Remaining = remaining };
   }
 
   private static ProtoActivityEntry ToProto(AnalyticsActivityEntry e)

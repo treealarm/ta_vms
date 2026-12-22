@@ -111,6 +111,7 @@ public class DeviceConfigPublicationFailureTests
       integrations,
       [new ManifestDeviceLifecycleHandler(storage)],
       notifier,
+      new NoPurgeNotifier(),
       NullLogger<DeviceLifecycleService>.Instance);
 
     return new Fixture { Source = source, Devices = devices, Notifier = notifier };

@@ -27,7 +27,13 @@ builder.Services.AddSingleton(_ =>
   new StorageService.StorageServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
 builder.Services.AddSingleton<ServerPairRegistry>();
 builder.Services.AddSingleton<CameraStorageResolver>();
+builder.Services.AddSingleton<IStorageRootResolver>(sp => sp.GetRequiredService<CameraStorageResolver>());
 builder.Services.AddSingleton<CameraServerCache>();
+// The processing gate exists even without analytics workers: the device-history purge closes and
+// waits on it, and with no consumer registered it simply reports idle.
+builder.Services.AddSingleton<CameraProcessingGate>();
+builder.Services.AddSingleton<ICropFileCleanup, CropFileCleanup>();
+builder.Services.AddSingleton<DetectionHistoryPurger>();
 // Registered outside the "are there any analytics workers" block below: the ONVIF source reaches
 // AnalyticsServiceImpl regardless of whether a CV worker exists.
 builder.Services.AddSingleton<MetadataArchiveWriter>();
@@ -46,6 +52,8 @@ if (workerAppIds.Length > 0)
       IAnalyticsWorkerClient (appId) => new AnalyticsWorkerClient(
         new AnalyticsService.AnalyticsServiceClient(DaprClient.CreateInvocationInvoker(appId))))));
   builder.Services.AddSingleton<AnalyticsWatchCache>();
+  builder.Services.AddSingleton<IAnalyticsWatchStop, AnalyticsWatchStop>();
+  builder.Services.AddSingleton<WatchGenerationTracker>();
   builder.Services.AddSingleton<WatchReconciler>();
   builder.Services.AddHostedService(sp => sp.GetRequiredService<WatchReconciler>()); // keep-alive loop
   builder.Services.AddHostedService<AnalyticsWatchSubscriber>();

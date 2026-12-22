@@ -63,6 +63,7 @@ public sealed class DeviceLifecycleService(
   IntegrationRegistry integrations,
   IEnumerable<IDeviceLifecycleHandler> handlers,
   IDeviceConfigNotifier notifier,
+  IDevicePurgeNotifier purgeNotifier,
   ILogger<DeviceLifecycleService> logger)
 {
   public async Task<ListDevicesResponse> ListAsync(
@@ -116,8 +117,7 @@ public sealed class DeviceLifecycleService(
       genericProvided: request.ConfigCase == CreateDeviceRequest.ConfigOneofCase.Generic,
       request.Generic,
       kind.Kind);
-    var (id, identityError) = Identity(
-      kind.Kind, request.Id, generic, request.RestoreDeviceId);
+    var (id, identityError) = Identity(kind.Kind, request.Id, generic);
     if (id is null)
       throw InvalidArgument(identityError);
 
@@ -156,7 +156,7 @@ public sealed class DeviceLifecycleService(
   public async Task<UpdateDeviceResponse> UpdateAsync(
     UpdateDeviceRequest request, CancellationToken ct)
   {
-    var row = await storage.GetAsync(request.Id, ct)
+    var row = await storage.GetAnyAsync(request.Id, ct)
       ?? throw NotFound(request.Id);
     var kind = await KindAsync(row.Kind, row.Integration, ct);
     var descriptor = kind.Descriptor;
@@ -171,7 +171,7 @@ public sealed class DeviceLifecycleService(
 
     if (string.Equals(kind.Kind.Identity.Rule, "uuid5", StringComparison.Ordinal))
     {
-      var identity = Identity(kind.Kind, null, generic, restoreId: null);
+      var identity = Identity(kind.Kind, null, generic);
       if (identity.Id is null)
         throw InvalidArgument(identity.Error);
       if (!string.Equals(identity.Id, row.Id, StringComparison.Ordinal))
@@ -184,6 +184,7 @@ public sealed class DeviceLifecycleService(
 
     var current = await storage.GetForUpdateAsync(db, request.Id, ct)
       ?? throw NotFound(request.Id);
+    RequireStatus(current, DeviceStatuses.Active, "update");
 
     // The read-modify-write caller (web_srv's partial PUT) read the config and is sending it back
     // whole; if anything moved in between, writing would silently drop that change.
@@ -216,13 +217,14 @@ public sealed class DeviceLifecycleService(
   public async Task<OperationStatus> SetEnabledAsync(
     string id, bool enabled, CancellationToken ct)
   {
-    var row = await storage.GetAsync(id, ct) ?? throw NotFound(id);
+    var row = await storage.GetAnyAsync(id, ct) ?? throw NotFound(id);
     var kind = await KindAsync(row.Kind, row.Integration, ct);
     var handler = Handler(kind.Descriptor);
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
     var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
+    RequireStatus(current, DeviceStatuses.Active, "change enabled");
     var result = await handler.SetEnabledAsync(db, current, enabled, ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(result, ct);
@@ -230,20 +232,167 @@ public sealed class DeviceLifecycleService(
     return new OperationStatus { Success = true };
   }
 
-  public async Task<OperationStatus> DeleteAsync(string id, CancellationToken ct)
+  public async Task<OperationStatus> TrashAsync(string id, CancellationToken ct)
   {
-    var row = await storage.GetAsync(id, ct) ?? throw NotFound(id);
+    var row = await storage.GetAnyAsync(id, ct) ?? throw NotFound(id);
     var kind = await KindAsync(row.Kind, row.Integration, ct);
-    var handler = Handler(kind.Descriptor);
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
     var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
+    RequireStatus(current, DeviceStatuses.Active, "move it to the trash");
+    current.Status = DeviceStatuses.Trashed;
+    current.TrashedAt = DateTime.UtcNow;
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
+
+    await NotifyStatusChangeAsync(current, kind.Descriptor, ct);
+    return new OperationStatus { Success = true };
+  }
+
+  public async Task<OperationStatus> RestoreAsync(string id, CancellationToken ct)
+  {
+    var row = await storage.GetAnyAsync(id, ct) ?? throw NotFound(id);
+    var kind = await KindAsync(row.Kind, row.Integration, ct);
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
+    RequireStatus(current, DeviceStatuses.Trashed, "restore");
+    current.Status = DeviceStatuses.Active;
+    current.TrashedAt = null;
+    // The restored map node is a new incarnation: snapshots and events from the removed one carry
+    // the old generation and must be dropped rather than accepted by the recreated node.
+    current.Generation = Guid.NewGuid();
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
+
+    await NotifyStatusChangeAsync(current, kind.Descriptor, ct);
+    return new OperationStatus { Success = true };
+  }
+
+  public async Task<OperationStatus> BeginPurgeAsync(string id, CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
+
+    if (string.Equals(current.Status, DeviceStatuses.Deleting, StringComparison.Ordinal))
+      return new OperationStatus { Success = true };
+
+    RequireStatus(current, DeviceStatuses.Trashed, "delete it permanently");
+    current.Status = DeviceStatuses.Deleting;
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
+
+    await NotifyPurgeRequestedAsync(current, ct);
+    return new OperationStatus { Success = true };
+  }
+
+  public async Task<ListDevicesPendingPurgeResponse> ListPendingPurgeAsync(
+    CancellationToken ct)
+  {
+    var rows = await storage.ListPendingPurgeAsync(ct);
+    var response = new ListDevicesPendingPurgeResponse();
+    response.Devices.AddRange(rows.Select(row => new PendingPurgeDevice
+    {
+      Id = row.Id,
+      Kind = row.Kind,
+    }));
+    return response;
+  }
+
+  public async Task<OperationStatus> CompletePurgeAsync(
+    CompleteDevicePurgeRequest request, CancellationToken ct)
+  {
+    if (!Guid.TryParse(request.Id, out _))
+      return new OperationStatus { Success = true };
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var current = await storage.GetForUpdateAsync(db, request.Id, ct);
+    if (current is null)
+      return new OperationStatus { Success = true };
+
+    if (!string.IsNullOrEmpty(request.Kind)
+        && !string.Equals(request.Kind, current.Kind, StringComparison.Ordinal))
+    {
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        $"device '{current.Id}' is of kind '{current.Kind}', not '{request.Kind}'"));
+    }
+
+    RequireStatus(current, DeviceStatuses.Deleting, "finish deleting it");
+    var kind = await integrations.GetKindAsync(current.Kind, current.Integration, ct);
+    if (kind is null)
+    {
+      // The integration was unregistered after the device entered the trash; the registry row is
+      // still VmsCfg's and its foreign keys cascade the kind's detail tables.
+      db.Devices.Remove(current);
+      await db.SaveChangesAsync(ct);
+      await tx.CommitAsync(ct);
+      return new OperationStatus { Success = true };
+    }
+
+    var handler = Handler(kind.Value.Descriptor);
     var result = await handler.DeleteAsync(db, current, ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(result, ct);
-    await NotifyAsync(result, kind.Descriptor, ct);
     return new OperationStatus { Success = true };
+  }
+
+  private async Task NotifyPurgeRequestedAsync(DbDevice row, CancellationToken ct)
+  {
+    try
+    {
+      await purgeNotifier.NotifyAsync(row.Kind, row.Id, ct);
+    }
+    catch (Exception ex)
+    {
+      // The status is committed; the pending-device poll recovers a missed event.
+      logger.LogWarning(
+        ex, "Announcing the purge of device '{DeviceId}' failed; polling will be the backstop",
+        row.Id);
+    }
+  }
+
+  public async Task<ListTrashedDevicesResponse> ListTrashedAsync(
+    ListTrashedDevicesRequest request, CancellationToken ct)
+  {
+    var page = await storage.ListTrashedAsync(request.PageSize, request.PageToken, ct);
+    var response = new ListTrashedDevicesResponse { NextPageToken = page.NextPageToken };
+    response.Devices.AddRange(page.Rows.Select(row => new TrashedDevice
+    {
+      Id = row.Id,
+      Kind = row.Kind,
+      Integration = row.Integration,
+      Name = row.Name,
+      Status = row.Status,
+      TrashedAt = row.TrashedAt is { } at
+        ? Timestamp.FromDateTime(DateTime.SpecifyKind(at, DateTimeKind.Utc))
+        : null,
+    }));
+    return response;
+  }
+
+  private async Task NotifyStatusChangeAsync(
+    DbDevice row, DeviceKindDescriptor descriptor, CancellationToken ct)
+  {
+    var containerId = await ContainerIdAsync(row, ct);
+    var result = new DeviceWriteResult(
+      new Device { Summary = ToSummary(row, containerId) },
+      AfterCommit: null);
+    await NotifyAsync(result, descriptor, ct);
+  }
+
+  private static void RequireStatus(DbDevice row, string expected, string operation)
+  {
+    if (string.Equals(row.Status, expected, StringComparison.Ordinal))
+      return;
+
+    throw new RpcException(new Status(
+      StatusCode.FailedPrecondition,
+      $"device '{row.Id}' is '{row.Status}'; cannot {operation}"));
   }
 
   // The write is already committed. A notification failure — the real notifier swallows its own,
@@ -330,10 +479,10 @@ public sealed class DeviceLifecycleService(
   }
 
   private static (string? Id, string Error) Identity(
-    ManifestKind kind, string? requestedId, JsonObject config, string? restoreId)
+    ManifestKind kind, string? requestedId, JsonObject config)
   {
     if (!DeviceIdentity.TryResolve(
-        kind.Identity, requestedId, config, out var id, out var error, restoreId))
+        kind.Identity, requestedId, config, out var id, out var error))
       return (null, error);
     return (id, string.Empty);
   }

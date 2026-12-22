@@ -102,6 +102,7 @@ public class DeviceAssignmentConcurrencyPostgresTests
       integrations,
       [new ManifestDeviceLifecycleHandler(storage)],
       new SilentNotifier(),
+      new NoPurgeNotifier(),
       NullLogger<DeviceLifecycleService>.Instance);
 
     return new Fixture { Source = source, Devices = devices, Integrations = integrations };

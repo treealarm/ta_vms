@@ -72,6 +72,11 @@ namespace VmsMap.Adapter
         ? await db.Database.BeginTransactionAsync(ct)
         : null;
 
+      // The same device lock the generic path and removal take, first in the map's order: a
+      // snapshot racing the removal cannot update rows that the removal is deleting, and its
+      // history writes pass the gate in the same transaction.
+      await MapLocks.AcquireDeviceNodeAsync(db, DeviceObjectId.CameraSource, cameraId, ct);
+
       var rows = await db.DeviceNodes
         .Where(n => n.source_kind == DeviceObjectId.CameraSource && n.source_id == cameraId)
         .ToListAsync(ct);

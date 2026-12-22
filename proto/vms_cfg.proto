@@ -167,7 +167,15 @@ service CfgService {
   rpc CreateDevice(CreateDeviceRequest) returns (CreateDeviceResponse);
   rpc UpdateDevice(UpdateDeviceRequest) returns (UpdateDeviceResponse);
   rpc SetDeviceEnabled(SetDeviceEnabledRequest) returns (OperationStatus);
-  rpc DeleteDevice(DeleteDeviceRequest) returns (OperationStatus);
+  // Moves a device to the trash: it disappears from every list, catalog and map, while its
+  // configuration and history stay. Restoring brings it back with the same id and configuration.
+  rpc TrashDevice(TrashDeviceRequest) returns (OperationStatus);
+  rpc RestoreDevice(RestoreDeviceRequest) returns (OperationStatus);
+  rpc ListTrashedDevices(ListTrashedDevicesRequest) returns (ListTrashedDevicesResponse);
+  rpc BeginDevicePurge(BeginDevicePurgeRequest) returns (OperationStatus);
+  rpc ListDevicesPendingPurge(ListDevicesPendingPurgeRequest)
+      returns (ListDevicesPendingPurgeResponse);
+  rpc CompleteDevicePurge(CompleteDevicePurgeRequest) returns (OperationStatus);
 
 }
 
@@ -1490,10 +1498,6 @@ message CreateDeviceRequest {
   // Assignment to an integration instance. web_srv fills it only from the create form's choice
   // among the registered instances (ListIntegrationInstances); VmsCfg validates the value.
   optional string instance_app_id = 8;
-  // Restore only: the id of a previously deleted device. For the server identity this assigns the
-  // id manually — the format is checked and the id must be free, but not that it belonged to a
-  // deleted device. For uuid5 it must match the derived id. For caller it is refused.
-  optional string restore_device_id = 9;
 }
 
 message CreateDeviceResponse {
@@ -1526,6 +1530,51 @@ message SetDeviceEnabledRequest {
   bool   enabled = 2;
 }
 
-message DeleteDeviceRequest {
+message TrashDeviceRequest {
   string id = 1;
+}
+
+message RestoreDeviceRequest {
+  string id = 1;
+}
+
+message ListTrashedDevicesRequest {
+  int32  page_size = 1;        // 0 means 100, at most 500
+  string page_token = 2;       // keyset over (trashed_at DESC, id DESC)
+}
+
+message TrashedDevice {
+  string id = 1;
+  string kind = 2;
+  string integration = 3;
+  string name = 4;
+  google.protobuf.Timestamp trashed_at = 5;
+  // trashed | deleting
+  string status = 6;
+}
+
+message ListTrashedDevicesResponse {
+  repeated TrashedDevice devices = 1;
+  string next_page_token = 2;
+}
+
+message BeginDevicePurgeRequest {
+  string id = 1;
+}
+
+message ListDevicesPendingPurgeRequest {}
+
+message PendingPurgeDevice {
+  string id = 1;
+  string kind = 2;
+}
+
+message ListDevicesPendingPurgeResponse {
+  repeated PendingPurgeDevice devices = 1;
+}
+
+message CompleteDevicePurgeRequest {
+  string id = 1;
+  // Optional cross-check: VmsCfg refuses a kind that does not match the stored row.
+  string kind = 2;
 }

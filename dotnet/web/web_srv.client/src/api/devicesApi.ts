@@ -6,6 +6,7 @@ import type {
   DeviceListDto,
   DeviceUpdateRequest,
   IntegrationKindDto,
+  TrashListDto,
 } from '../dto/dtos'
 import { enc, jsonRequest, requestJson } from './requestJson'
 
@@ -69,9 +70,79 @@ export async function setDeviceEnabled(id: string, enabled: boolean): Promise<vo
   await requestJson(`/api/devices/${enc(id)}/enabled`, jsonRequest('PUT', { enabled }))
 }
 
-/** Local deletion: the registry row, live state and map bindings; the physical device stays. */
-export async function deleteDevice(id: string): Promise<void> {
+/** Moves a device to the trash: out of every list and the map, configuration and history kept. */
+export async function trashDevice(id: string): Promise<void> {
   await requestJson(`/api/devices/${enc(id)}`, { method: 'DELETE' })
+}
+
+export async function restoreDevice(id: string): Promise<void> {
+  await requestJson(`/api/devices/${enc(id)}/restore`, { method: 'POST' })
+}
+
+/** Removes a trashed device for good; its history is purged in the background. */
+export async function purgeDevice(id: string): Promise<void> {
+  await requestJson(`/api/devices/${enc(id)}/purge`, { method: 'POST' })
+}
+
+/** One page of the trash, newest first. */
+export async function listTrashedDevices(
+  pageSize = 100,
+  pageToken = '',
+): Promise<TrashListDto> {
+  const params = new URLSearchParams({ pageSize: String(pageSize) })
+  if (pageToken) params.set('pageToken', pageToken)
+  return requestJson<TrashListDto>(`/api/devices/trash?${params.toString()}`)
+}
+
+export type DeviceHistoryEvent = {
+  timestamp?: string | null
+  id?: string
+  objectId?: string
+  eventName?: string
+  eventPriority?: number
+  param0?: string
+  param1?: string
+  extraProps?: { propName?: string; strVal?: string; visualType?: string }[]
+}
+
+export type DeviceHistoryAlarm = {
+  id?: string
+  objectId?: string
+  source?: string
+  dedupKey?: string
+  conditionActive?: boolean
+  status?: string
+  severity?: string
+  raisedAt?: string | null
+  clearedAt?: string | null
+  acknowledgedAt?: string | null
+  acknowledgedBy?: string
+  closedAt?: string | null
+  closeReason?: string
+  closeComment?: string
+  closedBy?: string
+}
+
+export type DeviceHistoryDto = {
+  events?: DeviceHistoryEvent[]
+  closedAlarms?: DeviceHistoryAlarm[]
+  eventsHasMore?: boolean
+  alarmsHasMore?: boolean
+}
+
+/** Journal and closed alarms of a trashed or deleting device, by the administrator's view. */
+export async function getDeviceHistory(
+  id: string,
+  eventLimit = 200,
+  alarmLimit = 200,
+): Promise<DeviceHistoryDto> {
+  const params = new URLSearchParams({
+    eventLimit: String(eventLimit),
+    alarmLimit: String(alarmLimit),
+  })
+  return requestJson<DeviceHistoryDto>(
+    `/api/devices/${enc(id)}/history?${params.toString()}`,
+  )
 }
 
 export async function executeDeviceCommand(

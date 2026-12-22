@@ -2,7 +2,8 @@ import {
   useCallback, useEffect, useImperativeHandle, useMemo, useReducer, useRef, useState,
 } from 'react'
 import {
-  Alert, Box, CircularProgress, IconButton, List, Menu, MenuItem, Stack, Tooltip, Typography,
+  Alert, Box, CircularProgress, IconButton, List, Menu, MenuItem, Stack, Tab, Tabs, Tooltip,
+  Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import RadarIcon from '@mui/icons-material/Radar'
@@ -33,6 +34,7 @@ import CameraSetupPanel from './CameraSetupPanel'
 import CameraDeviceDetail from './devices/CameraDeviceDetail'
 import CreateInstanceDialog from './devices/CreateInstanceDialog'
 import GenericDeviceForm from './devices/GenericDeviceForm'
+import TrashPanel from './devices/TrashPanel'
 import InstanceDetail from './devices/InstanceDetail'
 import MasterDetailLayout from './settings/MasterDetailLayout'
 import SettingsListItem from './settings/SettingsListItem'
@@ -78,6 +80,7 @@ export default function DevicesAdminPanel(
   const [createFor, setCreateFor] = useState<IntegrationDto | null>(null)
   const [deviceMenu, setDeviceMenu] = useState<DeviceMenu | null>(null)
   const [discoveryOpen, setDiscoveryOpen] = useState(false)
+  const [view, setView] = useState<'devices' | 'trash'>('devices')
 
   const detailRef = useRef<ApplyIfDirtyHandle>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
@@ -568,6 +571,34 @@ export default function DevicesAdminPanel(
                 </Box>
               )
 
+  const viewTabs = (
+    <Tabs
+      value={view}
+      onChange={async (_, next: 'devices' | 'trash') => {
+        if (next === view) return
+        if (!(await detailRef.current?.applyIfDirty() ?? true)) return
+        setView(next)
+        if (next === 'devices') await refreshAll()
+      }}
+      sx={{ px: 1 }}
+    >
+      <Tab value="devices" label={t('devices.title')} />
+      <Tab value="trash" label={t('devices.trash.title')} />
+    </Tabs>
+  )
+
+  if (view === 'trash') {
+    return (
+      <TrashPanel
+        footer={viewTabs}
+        onRestored={() => {
+          void reload()
+          void reloadTree()
+        }}
+      />
+    )
+  }
+
   return (
     <MasterDetailLayout
       listTitle={t('devices.title')}
@@ -604,6 +635,7 @@ export default function DevicesAdminPanel(
           {list}
         </>
       )}
+      footer={viewTabs}
     >
       {detail}
 

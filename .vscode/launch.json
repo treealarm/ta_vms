@@ -293,6 +293,7 @@
                 "DAPR_GRPC_PORT": "19041",
                 "DAPR_CFG_APP_ID": "vmscfg",
                 "DAPR_MAP_APP_ID": "vmsmap",
+                "DAPR_ANALYTICS_APP_ID": "vmsanalyticssingleton",
                 "DAPR_STATE_STORE_NAME": "statestore",
                 "PUBSUB_NAME": "orderpubsub",
                 "APP_ID": "vmssingleton",

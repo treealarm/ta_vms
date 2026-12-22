@@ -33,6 +33,24 @@ namespace web_srv.Types.Dto
     public string NextPageToken { get; init; } = string.Empty;
   }
 
+  // A device in the trash: its configuration and history are kept, but it is out of every catalog
+  // and map. "deleting" means permanent removal is in progress and restore is no longer offered.
+  public record TrashedDeviceDto
+  {
+    public string Id { get; init; } = string.Empty;
+    public string Kind { get; init; } = string.Empty;
+    public string Integration { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    public DateTime? TrashedAt { get; init; }
+    public string Status { get; init; } = string.Empty;
+  }
+
+  public record TrashListDto
+  {
+    public TrashedDeviceDto[] Devices { get; init; } = [];
+    public string NextPageToken { get; init; } = string.Empty;
+  }
+
   public record DeviceCreateRequest
   {
     public string Kind { get; init; } = string.Empty;
@@ -42,9 +60,6 @@ namespace web_srv.Types.Dto
     // The instance to assign when the integration has more than one; empty lets VmsCfg choose.
     // The browser gets the list from /api/integrations/{id}/instances, and VmsCfg re-validates it.
     public string? InstanceAppId { get; init; }
-    // Restore only: the id of a previously deleted device. For a server identity this assigns the
-    // id manually; for uuid5 it must match the derived id. Cameras use the camera API instead.
-    public string? RestoreDeviceId { get; init; }
   }
 
   // A partial update: the fields present are merged into the stored configuration, the rest stay

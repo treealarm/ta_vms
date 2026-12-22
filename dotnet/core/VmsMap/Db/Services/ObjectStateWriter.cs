@@ -67,6 +67,16 @@ namespace VmsMap.Db
         ? await _db.Database.BeginTransactionAsync(ct)
         : null;
 
+      // A device in the trash no longer has a live node: a late writer must not recreate its
+      // live states. The gate takes the device lock first, before the state lock.
+      if (Utils.ConvertObjectIdToGuid(objectId) is { } objectGuid
+          && !await new DeviceHistoryGate(_db).AllowAsync(objectGuid, ct))
+      {
+        if (tx is not null)
+          await tx.CommitAsync(ct);
+        return false;
+      }
+
       await MapLocks.AcquireCameraStateAsync(_db, ct);
 
       var current = await CurrentAsync(objectId, ct);

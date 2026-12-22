@@ -67,6 +67,11 @@ namespace VmsMap.Adapter
         ? await _db.Database.BeginTransactionAsync(ct)
         : null;
 
+      // A retention renewal on a camera in the trash must not touch its history either: the
+      // alarm store gates itself, but the legacy event below is updated directly.
+      if (!await new DeviceHistoryGate(_db).AllowAsync(Guid.Parse(objectId), ct))
+        return;
+
       if (active)
       {
         await _alarms.RaiseAsync(new RaiseAlarmSpec(
@@ -239,6 +244,14 @@ namespace VmsMap.Adapter
       if (evt is null)
         return;
 
+      var ownsTransaction = _db.Database.IsRelational()
+        && _db.Database.CurrentTransaction is null;
+      await using var tx = ownsTransaction
+        ? await _db.Database.BeginTransactionAsync(ct)
+        : null;
+      if (!await new DeviceHistoryGate(_db).AllowAsync(evt.object_id, ct))
+        return;
+
       var text = FormatEnd(end);
       var prop = evt.extra_props.FirstOrDefault(p => p.prop_name == AlarmEndProperty);
       if (prop is null)
@@ -259,6 +272,8 @@ namespace VmsMap.Adapter
       }
 
       await _db.SaveChangesAsync(ct);
+      if (tx is not null)
+        await tx.CommitAsync(ct);
     }
 
     // The episode id VmsFs generated is the event id and the dedup key; a row from an older

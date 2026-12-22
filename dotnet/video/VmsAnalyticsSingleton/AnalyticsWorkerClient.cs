@@ -19,6 +19,7 @@ public sealed class AnalyticsWorkerClient(AnalyticsService.AnalyticsServiceClien
     uint sampleFps,
     bool attachDebugCrops,
     bool listenForPush,
+    ulong watchGeneration,
     CancellationToken ct)
   {
     var request = new WatchRequest
@@ -29,6 +30,7 @@ public sealed class AnalyticsWorkerClient(AnalyticsService.AnalyticsServiceClien
       SampleFps = sampleFps,
       AttachDebugCrops = attachDebugCrops,
       ListenForPush = listenForPush,
+      WatchGeneration = watchGeneration,
     };
     if (!string.IsNullOrEmpty(credUser)) request.CredUser = credUser;
     if (!string.IsNullOrEmpty(credPass)) request.CredPass = credPass;

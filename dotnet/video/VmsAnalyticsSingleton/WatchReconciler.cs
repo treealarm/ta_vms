@@ -18,6 +18,8 @@ public sealed class WatchReconciler(
   AnalyticsWorkerRegistry workers,
   CfgService.CfgServiceClient cfg,
   ServerPairRegistry serverPairRegistry,
+  CameraProcessingGate processingGate,
+  WatchGenerationTracker generations,
   ILogger<WatchReconciler> logger) : IHostedService
 {
   private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(30);
@@ -73,8 +75,38 @@ public sealed class WatchReconciler(
     }
   }
 
+  // Stops a watch this process still believes runs for a camera that is no longer in the watch
+  // cache — the device-history purge calls it after the camera left VmsCfg, in case the regular
+  // reconcile has not caught up yet. Serialized with reconcile so the two cannot interleave a
+  // stop and a start for the same camera.
+  public async Task StopWatchForCameraAsync(string cameraId, CancellationToken ct)
+  {
+    await _reconcileLock.WaitAsync(ct);
+    try
+    {
+      if (!_active.TryRemove(cameraId, out var active))
+        return;
+
+      await StopWatchOnWorkerAsync(active.WorkerAppId, cameraId, ct);
+      await StopAnalyticsPushAsync(cameraId, active.Watch.StreamName, active.ServerId, ct);
+      logger.LogInformation(
+        "Analytics watch for camera '{CameraId}' stopped for device purge", cameraId);
+    }
+    finally
+    {
+      _reconcileLock.Release();
+    }
+  }
+
   private async Task ReconcileLockedAsync(IReadOnlyDictionary<string, AnalyticsWatch> watches, CancellationToken ct)
   {
+    // A camera without an enabled watch admits no new detection work; one with an enabled watch
+    // is open again (the restore path), even though its gate may have been closed earlier.
+    processingGate.Sync(watches
+      .Where(pair => pair.Value.Enabled)
+      .Select(pair => pair.Key)
+      .ToList());
+
     foreach (var (cameraId, watch) in watches)
     {
       // The watch's own switch decides whether the detector runs. Arming does not.
@@ -175,11 +207,15 @@ public sealed class WatchReconciler(
     var serverId = await ResolveMediaServerAsync(watch.CameraId, ct);
     if (serverId is null) return null;
 
+    // A new generation on every StartWatch: detections still queued from the previous watch of
+    // this camera are from an older incarnation and are dropped by the consumer.
+    var generation = generations.Next(watch.CameraId);
+
     // No URL to dial and no credentials: the worker is the one being connected to.
     var listenUrl = await workers.ClientFor(workerAppId).StartWatchAsync(
       watch.CameraId, string.Empty, null, null,
       watch.Classes, watch.MinConfidence, watch.SampleFps, watch.AttachDebugCrops,
-      listenForPush: true, ct);
+      listenForPush: true, watchGeneration: generation, ct);
     if (string.IsNullOrEmpty(listenUrl))
     {
       logger.LogWarning(

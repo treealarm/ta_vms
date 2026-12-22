@@ -176,7 +176,10 @@
     "storeTracks": "记录轨迹",
     "storeTracksHelper": "保存该摄像头看到人员、车辆和动物的位置，并在地图历史中显示。默认开启；未做地面标定的摄像头不会记录任何内容。",
     "tabStreams": "视频流",
-    "serverRequired": "请为摄像机选择节点。"
+    "serverRequired": "请为摄像机选择节点。",
+    "trashCamera": "移到回收站",
+    "trashConfirmTitle": "将摄像机“{{name}}”移到回收站？",
+    "trashConfirmBody": "它将从地图上消失，适配器停止轮询，录像停止并关闭当前片段。配置、已录制的档案、日志和已关闭的报警会保留。可在“管理 → 设备 → 回收站”中恢复。"
   },
   "objectSettings": {
     "armingElsewhere": "布防是对象的设置，而非摄像机的设置：请在 管理 → 逻辑树 或地图上编辑。",
@@ -2077,16 +2080,11 @@
       "stopBeforeDelete": "删除前请先停止实例。",
       "missing": "该实例已不存在。"
     },
-    "restore": {
-      "title": "恢复已删除的设备",
-      "hint": "使用已有 ID 创建设备。如果该 ID 属于已删除的设备，其日志和已关闭的报警将重新可见；任意 ID 的历史为空。权限和地图放置不会恢复。",
-      "id": "要恢复的设备 ID"
-    },
     "delete": {
-      "title": "删除设备“{{name}}”？",
-      "body": "将移除设备的当前状态和地图绑定。物理设备不受影响。",
+      "title": "将设备“{{name}}”移到回收站？",
+      "body": "设备将从地图上消失，其地图绑定和权限被移除，适配器停止轮询。配置、日志和已关闭的报警会保留。",
       "id": "设备 ID：{{id}}",
-      "history": "日志和已关闭的报警会保留；用相同 ID 重新创建设备后将再次可见。"
+      "history": "恢复设备时配置和历史会一并恢复；只有在从回收站永久删除时才会清除。"
     },
     "commands": {
       "title": "命令",
@@ -2114,7 +2112,29 @@
       "addDevice": "添加设备",
       "groupHint": "选择一个实例，或用 + 添加一个。",
       "noCameraServer": "该实例没有视频节点，无法在其下创建摄像机。"
-    }
+    },
+    "trash": {
+      "title": "回收站",
+      "status": {
+        "trashed": "在回收站",
+        "deleting": "正在删除"
+      },
+      "loadMore": "加载更多",
+      "trashedAt": "移入回收站：{{at}}",
+      "restore": "恢复",
+      "purge": "永久删除",
+      "purgeConfirmTitle": "永久删除“{{name}}”？",
+      "purgeConfirmBody": "其日志和已关闭的报警将在后台清除，设备将从回收站中消失。设备及其历史将无法恢复。",
+      "events": "日志",
+      "noEvents": "没有剩余的日志记录。",
+      "closedAlarms": "已关闭的报警",
+      "noAlarms": "没有剩余的已关闭报警。",
+      "moreEvents": "仅显示最近的记录，更早的记录未列出。",
+      "moreAlarms": "仅显示最近的已关闭报警，更早的未列出。",
+      "empty": "回收站为空。",
+      "select": "选择设备以查看其历史。"
+    },
+    "trashAction": "移到回收站"
   },
   "deviceKind": {
     "camera": "摄像机",

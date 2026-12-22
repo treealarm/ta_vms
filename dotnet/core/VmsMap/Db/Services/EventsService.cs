@@ -51,7 +51,7 @@ namespace VmsMap.Db
       return retVal;
     }
 
-    private static EventDTO ConvertDB2DTO(DBEvent dbEvent)
+    public static EventDTO ConvertDB2DTO(DBEvent dbEvent)
     {
       return new EventDTO
       {

@@ -253,8 +253,8 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
 
   const handleRemove = async () => {
     const confirmed = await confirm({
-      title: t('cameras.deleteConfirmTitle', { name: existing?.name || initialCameraId }),
-      message: t('cameras.deleteConfirmBody'),
+      title: t('cameras.trashConfirmTitle', { name: existing?.name || initialCameraId }),
+      message: t('cameras.trashConfirmBody'),
     })
     if (!confirmed) return
     await run(async () => {
@@ -278,7 +278,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
         applyLabel={isNew ? t('cameras.addCamera') : undefined}
         onCancel={isNew ? undefined : handleCancel}
         onDelete={isNew ? undefined : () => void handleRemove()}
-        deleteLabel={t('cameras.deleteCamera')}
+        deleteLabel={t('cameras.trashCamera')}
         busy={busy}
         error={error}
         onDismissError={clearError}

@@ -193,6 +193,15 @@ service MapService {
       returns (AcknowledgeSubtreeAlarmsResponse);
 
   rpc GetEventsByFilter(GetEventsByFilterRequest) returns (EventList);
+  // A device's journal and closed alarms by its registry identity, for the administrator's view
+  // while the device is in the trash or being permanently deleted. The node is already removed,
+  // so this reads the accumulated device_history_subject instead of node rights; the gateway
+  // exposes it to the administrator only.
+  rpc GetDeviceHistory(GetDeviceHistoryRequest) returns (GetDeviceHistoryResponse);
+  // Purges one batch of a permanently deleted device's history: its journal, closed alarms,
+  // device_info and history subject. Idempotent; remaining=true while anything is left.
+  rpc PurgeDeviceHistoryBatch(PurgeDeviceHistoryBatchRequest)
+      returns (PurgeDeviceHistoryBatchResponse);
   // One event by id. The event router trusts the journal, not the bus: map-event-created carries
   // an id and nothing else, and GetEventsByFilter has no "by id" filter — start_id is a cursor.
   rpc GetEvent(GetEventRequest) returns (Event);
@@ -1403,6 +1412,33 @@ message GetEventsByFilterRequest {
 // names, so only an explicit history purge removes it — and the router drops the notification.
 message GetEventRequest {
   string id = 1;
+}
+
+message GetDeviceHistoryRequest {
+  // Empty lets VmsMap derive the kind from the device's subject or node rows.
+  string source_kind = 1;
+  string source_id = 2;
+  // Rows per branch; 0 means 200, at most 1000.
+  int32 event_limit = 3;
+  int32 alarm_limit = 4;
+}
+
+message GetDeviceHistoryResponse {
+  repeated Event events = 1;
+  repeated Alarm closed_alarms = 2;
+  bool events_has_more = 3;
+  bool alarms_has_more = 4;
+}
+
+message PurgeDeviceHistoryBatchRequest {
+  string source_kind = 1;
+  string source_id = 2;
+  // Rows removed per call; 0 means 500, at most 5000.
+  int32 batch_size = 3;
+}
+
+message PurgeDeviceHistoryBatchResponse {
+  bool remaining = 1;
 }
 
 // ── Values and tracks ─────────────────────────────────────────────────────────

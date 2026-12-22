@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Checkbox, CircularProgress,
-  FormControlLabel, MenuItem, Stack, Switch, TextField, Typography,
+  Alert, Box, Checkbox, CircularProgress, FormControlLabel, MenuItem, Stack, Switch,
+  TextField, Typography,
 } from '@mui/material'
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { useTranslation } from 'react-i18next'
 import {
-  createDevice, deleteDevice, getDevice, setDeviceEnabled, updateDevice,
+  createDevice, getDevice, setDeviceEnabled, trashDevice, updateDevice,
 } from '../../api/devicesApi'
 import { listIntegrationInstances } from '../../api/integrationsApi'
 import { errorText } from '../../api/requestJson'
@@ -72,7 +71,6 @@ export default function GenericDeviceForm({
   const [instances, setInstances] = useState<IntegrationInstanceDto[]>([])
   const [instanceAppId, setInstanceAppId] = useState(fixedInstanceAppId ?? '')
   const [staleConfirmed, setStaleConfirmed] = useState(false)
-  const [restoreId, setRestoreId] = useState('')
 
   // Create: the instances this integration has registered, so >1 can be chosen explicitly. The
   // tree has already chosen one when `fixedInstanceAppId` is set, and then there is nothing to ask.
@@ -152,7 +150,6 @@ export default function GenericDeviceForm({
           config: fieldsToConfig(fields, values),
           instanceAppId: fixedInstanceAppId
             || (instances.length > 1 ? instanceAppId : undefined),
-          restoreDeviceId: restoreId.trim() || undefined,
         })
         setDirty(false)
         onCreated?.(created)
@@ -166,7 +163,7 @@ export default function GenericDeviceForm({
     })
   }, [
     descriptor, name, fieldErrors, run, deviceId, fields, values, revision, instances,
-    instanceAppId, selectedStale, staleConfirmed, restoreId, t, onChanged, onCreated,
+    instanceAppId, selectedStale, staleConfirmed, t, onChanged, onCreated,
     fixedInstanceAppId,
   ])
 
@@ -199,7 +196,7 @@ export default function GenericDeviceForm({
     })
     if (!confirmed) return
     await run(async () => {
-      await deleteDevice(deviceId)
+      await trashDevice(deviceId)
       onRemoved?.(deviceId)
     })
   }, [confirm, deviceId, name, run, onRemoved, t])
@@ -229,6 +226,7 @@ export default function GenericDeviceForm({
         busy={busy}
         hideApply={readOnlyKind}
         onDelete={isCreate ? undefined : () => void remove()}
+        deleteLabel={t('devices.trashAction')}
         extra={!isCreate ? (
           <FormControlLabel
             control={(
@@ -292,28 +290,6 @@ export default function GenericDeviceForm({
               busy={busy}
               showRequired={dirty && instances.length > 1 && !instanceAppId}
             />
-          )}
-
-          {isCreate && (
-            <Accordion disableGutters>
-              <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-                <Typography variant="body2">{t('devices.restore.title')}</Typography>
-              </AccordionSummary>
-              <AccordionDetails>
-                <Stack spacing={1}>
-                  <Typography variant="caption" color="text.secondary">
-                    {t('devices.restore.hint')}
-                  </Typography>
-                  <TextField
-                    size="small"
-                    label={t('devices.restore.id')}
-                    value={restoreId}
-                    onChange={(event) => { setRestoreId(event.target.value); setDirty(true) }}
-                    disabled={busy}
-                  />
-                </Stack>
-              </AccordionDetails>
-            </Accordion>
           )}
 
           {fields.length === 0 ? (

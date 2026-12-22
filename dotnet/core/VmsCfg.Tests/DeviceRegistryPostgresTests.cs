@@ -35,6 +35,7 @@ public class DeviceRegistryPostgresTests
     public required CameraStorage Camera { get; init; }
     public required IntegrationRegistry Integrations { get; init; }
     public required RecordingDeviceNotifier DeviceEvents { get; init; }
+    public required RecordingPurgeNotifier PurgeEvents { get; init; }
 
     public async ValueTask DisposeAsync() => await Source.DisposeAsync();
   }
@@ -59,6 +60,17 @@ public class DeviceRegistryPostgresTests
       CancellationToken ct)
     {
       CameraCalls.Add((cameraIds, oldServerIdsByCamera));
+      return Task.CompletedTask;
+    }
+  }
+
+  private sealed class RecordingPurgeNotifier : IDevicePurgeNotifier
+  {
+    public List<(string Kind, string Id)> Calls { get; } = [];
+
+    public Task NotifyAsync(string kind, string id, CancellationToken ct)
+    {
+      Calls.Add((kind, id));
       return Task.CompletedTask;
     }
   }
@@ -90,6 +102,7 @@ public class DeviceRegistryPostgresTests
     await RegisterSensorAsync(integrations);
 
     var deviceEvents = new RecordingDeviceNotifier();
+    var purgeEvents = new RecordingPurgeNotifier();
     var cameraConfig = new CameraConfigService(
       storage,
       new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance),
@@ -105,6 +118,7 @@ public class DeviceRegistryPostgresTests
       integrations,
       [new CameraLifecycleHandler(cameraConfig, storage), new ManifestDeviceLifecycleHandler(registry)],
       deviceEvents,
+      purgeEvents,
       NullLogger<DeviceLifecycleService>.Instance);
 
     return new Fixture
@@ -116,6 +130,7 @@ public class DeviceRegistryPostgresTests
       Camera = storage,
       Integrations = integrations,
       DeviceEvents = deviceEvents,
+      PurgeEvents = purgeEvents,
     };
   }
 
@@ -370,9 +385,13 @@ public class DeviceRegistryPostgresTests
     }, default);
     Assert.Equal(revision, same.Device.Summary.ConfigRevision);
 
-    var removed = await fixture.Devices.DeleteAsync(id, default);
-    Assert.True(removed.Success);
+    var trashed = await fixture.Devices.TrashAsync(id, default);
+    Assert.True(trashed.Success);
     Assert.False((await fixture.Devices.GetAsync(id, default)).Found);
+
+    var restored = await fixture.Devices.RestoreAsync(id, default);
+    Assert.True(restored.Success);
+    Assert.True((await fixture.Devices.GetAsync(id, default)).Found);
   }
 
   [Fact]
@@ -418,7 +437,7 @@ public class DeviceRegistryPostgresTests
   }
 
   [Fact]
-  public async Task EnablingAndDeletingACameraMoveTheRegistryAndTheCameraTogether()
+  public async Task TrashingACameraKeepsItsConfigurationAndAnnouncesTheNode()
   {
     var f = await OpenAsync();
     if (f is null)
@@ -440,15 +459,25 @@ public class DeviceRegistryPostgresTests
     Assert.False(disabled.Enabled);
 
     fixture.DeviceEvents.Calls.Clear();
-    await fixture.Devices.DeleteAsync(cameraId, default);
+    await fixture.Devices.TrashAsync(cameraId, default);
 
     await using var db = await fixture.DbFactory.CreateDbContextAsync();
-    Assert.False(await db.Devices.AnyAsync(d => d.Id == cameraId));
-    Assert.False(await db.CameraSetups.AnyAsync(c => c.CameraId == cameraId));
-    // Deleting a camera on a node still names that node, even though no new container is left.
-    var deleted = Assert.Single(fixture.DeviceEvents.Calls);
-    Assert.Equal([cameraId], deleted.Ids);
-    Assert.Equal([ServerId], deleted.Containers);
+    var row = await db.Devices.AsNoTracking().SingleAsync(d => d.Id == cameraId);
+    Assert.Equal(DeviceStatuses.Trashed, row.Status);
+    Assert.NotNull(row.TrashedAt);
+    Assert.True(await db.CameraSetups.AnyAsync(c => c.CameraId == cameraId));
+    // Trashing a camera on a node still names that node, so video_srv stops recording it.
+    var trashed = Assert.Single(fixture.DeviceEvents.Calls);
+    Assert.Equal([cameraId], trashed.Ids);
+    Assert.Equal([ServerId], trashed.Containers);
+
+    fixture.DeviceEvents.Calls.Clear();
+    await fixture.Devices.RestoreAsync(cameraId, default);
+    var restored = await SummaryAsync(fixture, cameraId);
+    Assert.False(restored.Enabled);
+    var restoredCall = Assert.Single(fixture.DeviceEvents.Calls);
+    Assert.Equal([cameraId], restoredCall.Ids);
+    Assert.Equal([ServerId], restoredCall.Containers);
   }
 
   [Fact]
@@ -866,7 +895,7 @@ public class DeviceRegistryPostgresTests
   }
 
   [Fact]
-  public async Task ADeletedSensorIsRestoredWithItsPreviousId()
+  public async Task ATrashedSensorIsRestoredWithTheSameIdAndConfiguration()
   {
     var f = await OpenAsync();
     if (f is null)
@@ -876,44 +905,413 @@ public class DeviceRegistryPostgresTests
     const string label = "sensor";
     var created = await SensorAsync(fixture, label);
     var id = created.Device.Summary.Id;
+    var generation = created.Device.Summary.Generation;
 
-    await fixture.Devices.DeleteAsync(id, default);
+    await fixture.Devices.TrashAsync(id, default);
+    Assert.False((await fixture.Devices.GetAsync(id, default)).Found);
 
-    var restored = await fixture.Devices.CreateAsync(new CreateDeviceRequest
-    {
-      Kind = SensorKind,
-      Integration = IntegrationId,
-      Name = "sensor again",
-      Generic = Labeled(label),
-      RestoreDeviceId = id,
-    }, default);
+    var trashed = await fixture.Devices.ListTrashedAsync(new ListTrashedDevicesRequest(), default);
+    var row = trashed.Devices.Single(d => d.Id == id);
+    Assert.Equal(DeviceStatuses.Trashed, row.Status);
+    Assert.NotNull(row.TrashedAt);
 
-    Assert.Equal(id, restored.Device.Summary.Id);
+    var restored = await fixture.Devices.RestoreAsync(id, default);
+    Assert.True(restored.Success);
+
+    var fetched = await fixture.Devices.GetAsync(id, default);
+    Assert.True(fetched.Found);
+    Assert.Equal(id, fetched.Device.Summary.Id);
+    Assert.Equal(label, fetched.Device.Generic.Fields.Fields[LabelField].StringValue);
+    Assert.NotEqual(generation, fetched.Device.Summary.Generation);
   }
 
   [Fact]
-  public async Task ARestoreWithATakenIdIsRejected()
+  public async Task TrashAndRestoreRejectInvalidTransitions()
   {
     var f = await OpenAsync();
     if (f is null)
       return;
     await using var fixture = f;
 
-    const string label = "another sensor";
     var created = await SensorAsync(fixture, "sensor");
     var id = created.Device.Summary.Id;
 
-    var duplicate = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CreateAsync(
-      new CreateDeviceRequest
-      {
-        Kind = SensorKind,
-        Integration = IntegrationId,
-        Name = label,
-        Generic = Labeled(label),
-        RestoreDeviceId = id,
-      }, default));
+    var restoreActive = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.RestoreAsync(id, default));
+    Assert.Equal(StatusCode.FailedPrecondition, restoreActive.StatusCode);
 
-    Assert.Equal(StatusCode.AlreadyExists, duplicate.StatusCode);
+    await fixture.Devices.TrashAsync(id, default);
+
+    var trashAgain = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.TrashAsync(id, default));
+    Assert.Equal(StatusCode.FailedPrecondition, trashAgain.StatusCode);
+
+    var updateTrashed = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.UpdateAsync(
+        new UpdateDeviceRequest { Id = id, Name = "changed" }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, updateTrashed.StatusCode);
+
+    var enableTrashed = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.SetEnabledAsync(id, true, default));
+    Assert.Equal(StatusCode.FailedPrecondition, enableTrashed.StatusCode);
+
+    await fixture.Devices.RestoreAsync(id, default);
+    var restoreAgain = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.RestoreAsync(id, default));
+    Assert.Equal(StatusCode.FailedPrecondition, restoreAgain.StatusCode);
+  }
+
+  [Fact]
+  public async Task TrashedDevicesAreHiddenFromListsAndPagesOverTheTrash()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var first = await SensorAsync(fixture, "trash-a-" + Guid.NewGuid().ToString("N")[..8]);
+    var second = await SensorAsync(fixture, "trash-b-" + Guid.NewGuid().ToString("N")[..8]);
+    await fixture.Devices.TrashAsync(first.Device.Summary.Id, default);
+    await fixture.Devices.TrashAsync(second.Device.Summary.Id, default);
+
+    var active = await fixture.Devices.ListAsync(
+      new ListDevicesRequest { Kind = SensorKind, PageSize = 500 }, default);
+    Assert.DoesNotContain(active.Devices, d => d.Id == first.Device.Summary.Id);
+    Assert.DoesNotContain(active.Devices, d => d.Id == second.Device.Summary.Id);
+
+    const int pageSize = 1;
+    var seen = new List<string>();
+    var token = string.Empty;
+    do
+    {
+      var page = await fixture.Devices.ListTrashedAsync(
+        new ListTrashedDevicesRequest { PageSize = pageSize, PageToken = token }, default);
+      seen.AddRange(page.Devices.Select(d => d.Id));
+      token = page.NextPageToken;
+    }
+    while (!string.IsNullOrEmpty(token));
+
+    Assert.Contains(first.Device.Summary.Id, seen);
+    Assert.Contains(second.Device.Summary.Id, seen);
+  }
+
+  [Fact]
+  public async Task AnalyticsWatchesListOnlyActiveCameras()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
+    }, default);
+    await fixture.Camera.UpsertAnalyticsWatchAsync(new AnalyticsWatch
+    {
+      CameraId = cameraId,
+      StreamName = "main",
+      Enabled = true,
+    }, default);
+
+    Assert.Contains(
+      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, default),
+      watch => watch.CameraId == cameraId);
+
+    await fixture.Devices.TrashAsync(cameraId, default);
+    Assert.DoesNotContain(
+      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, default),
+      watch => watch.CameraId == cameraId);
+
+    await fixture.Devices.RestoreAsync(cameraId, default);
+    Assert.Contains(
+      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, default),
+      watch => watch.CameraId == cameraId);
+  }
+
+  [Fact]
+  public async Task AnUpdateWaitingOnTrashRechecksTheStatusAfterTheLock()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var created = await SensorAsync(fixture, "race-" + Guid.NewGuid().ToString("N")[..8]);
+    var id = created.Device.Summary.Id;
+
+    await using var holder = await fixture.DbFactory.CreateDbContextAsync();
+    await using var tx = await holder.Database.BeginTransactionAsync();
+    var row = await holder.Devices
+      .FromSqlInterpolated($"SELECT * FROM device WHERE id = {id}::uuid FOR UPDATE")
+      .SingleAsync();
+    row.Status = DeviceStatuses.Trashed;
+    row.TrashedAt = DateTime.UtcNow;
+    await holder.SaveChangesAsync();
+
+    // The update read the row outside the lock and saw 'active'; it now waits for the row lock.
+    var update = fixture.Devices.UpdateAsync(
+      new UpdateDeviceRequest { Id = id, Name = "changed" }, default);
+
+    await WaitForDeviceLockWaiterAsync(fixture.Source, id);
+    await tx.CommitAsync();
+
+    var failure = await Assert.ThrowsAsync<RpcException>(() => update);
+    Assert.Equal(StatusCode.FailedPrecondition, failure.StatusCode);
+
+    var fetched = await fixture.Devices.GetAsync(id, default);
+    Assert.False(fetched.Found);
+  }
+
+  [Fact]
+  public async Task BeginningAPurgeMovesATrashedDeviceToDeletingAndAnnouncesItOnce()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
+    }, default);
+
+    var active = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.BeginPurgeAsync(cameraId, default));
+    Assert.Equal(StatusCode.FailedPrecondition, active.StatusCode);
+
+    await fixture.Devices.TrashAsync(cameraId, default);
+    fixture.PurgeEvents.Calls.Clear();
+    var began = await fixture.Devices.BeginPurgeAsync(cameraId, default);
+    Assert.True(began.Success);
+    Assert.Equal((DeviceKinds.Camera, cameraId), Assert.Single(fixture.PurgeEvents.Calls));
+
+    await using (var db = await fixture.DbFactory.CreateDbContextAsync())
+    {
+      var row = await db.Devices.AsNoTracking().SingleAsync(d => d.Id == cameraId);
+      Assert.Equal(DeviceStatuses.Deleting, row.Status);
+      Assert.NotNull(row.TrashedAt);
+    }
+
+    // Calling Begin again while deleting is an idempotent success, not a second signal.
+    var again = await fixture.Devices.BeginPurgeAsync(cameraId, default);
+    Assert.True(again.Success);
+    Assert.Single(fixture.PurgeEvents.Calls);
+
+    var restore = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.RestoreAsync(cameraId, default));
+    Assert.Equal(StatusCode.FailedPrecondition, restore.StatusCode);
+    var trash = await Assert.ThrowsAsync<RpcException>(
+      () => fixture.Devices.TrashAsync(cameraId, default));
+    Assert.Equal(StatusCode.FailedPrecondition, trash.StatusCode);
+
+    var pending = await fixture.Devices.ListPendingPurgeAsync(default);
+    var pendingRow = pending.Devices.Single(d => d.Id == cameraId);
+    Assert.Equal(DeviceKinds.Camera, pendingRow.Kind);
+    var trashList = await fixture.Devices.ListTrashedAsync(new ListTrashedDevicesRequest(), default);
+    var listed = trashList.Devices.Single(d => d.Id == cameraId);
+    Assert.Equal(DeviceStatuses.Deleting, listed.Status);
+    Assert.False((await fixture.Devices.GetAsync(cameraId, default)).Found);
+
+    await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
+  }
+
+  [Fact]
+  public async Task CompletePurgeDeletesTheKindDetailsAndFreesTheId()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
+    }, default);
+    await fixture.Camera.UpsertAnalyticsWatchAsync(new AnalyticsWatch
+    {
+      CameraId = cameraId,
+      StreamName = "main",
+      Enabled = true,
+    }, default);
+    await using (var db = await fixture.DbFactory.CreateDbContextAsync())
+    {
+      db.CameraStreams.Add(new DbCameraStream
+      {
+        CameraId = cameraId,
+        StreamName = "main",
+      });
+      await db.SaveChangesAsync();
+    }
+
+    await fixture.Devices.TrashAsync(cameraId, default);
+    await fixture.Devices.BeginPurgeAsync(cameraId, default);
+    var completed = await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
+    Assert.True(completed.Success);
+
+    await using (var db = await fixture.DbFactory.CreateDbContextAsync())
+    {
+      Assert.False(await db.Devices.AnyAsync(d => d.Id == cameraId));
+      Assert.False(await db.CameraSetups.AnyAsync(c => c.CameraId == cameraId));
+      Assert.False(await db.CameraStreams.AnyAsync(s => s.CameraId == cameraId));
+      Assert.False(await db.AnalyticsWatches.AnyAsync(w => w.CameraId == cameraId));
+    }
+
+    var pending = await fixture.Devices.ListPendingPurgeAsync(default);
+    Assert.DoesNotContain(pending.Devices, d => d.Id == cameraId);
+    var trash = await fixture.Devices.ListTrashedAsync(new ListTrashedDevicesRequest(), default);
+    Assert.DoesNotContain(trash.Devices, d => d.Id == cameraId);
+
+    // A repeated Complete for the already-deleted device is a quiet no-op; the id is free again
+    // and a new device may take it.
+    var repeat = await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
+    Assert.True(repeat.Success);
+    var recreated = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall again",
+      Camera = Camera(cameraId, "Hall again"),
+    }, default);
+    Assert.Equal(cameraId, recreated.Device.Summary.Id);
+    await using (var db = await fixture.DbFactory.CreateDbContextAsync())
+    {
+      Assert.True(await db.Devices.AnyAsync(d => d.Id == cameraId));
+      Assert.True(await db.CameraSetups.AnyAsync(c => c.CameraId == cameraId));
+    }
+
+    var unknown = await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = Guid.NewGuid().ToString() }, default);
+    Assert.True(unknown.Success);
+  }
+
+  [Fact]
+  public async Task CompletePurgeRemovesAManifestDevicesConfigAndRejectsOtherStatuses()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var label = "panel-" + Guid.NewGuid().ToString("N")[..8];
+    var created = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = PanelKind,
+      Integration = IntegrationId,
+      Name = "panel",
+      Generic = Labeled(label),
+    }, default);
+    var id = created.Device.Summary.Id;
+
+    var active = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = id, Kind = PanelKind }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, active.StatusCode);
+
+    await fixture.Devices.TrashAsync(id, default);
+    var stillTrashed = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = id, Kind = PanelKind }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, stillTrashed.StatusCode);
+
+    await fixture.Devices.BeginPurgeAsync(id, default);
+    var wrongKind = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = id, Kind = SensorKind }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, wrongKind.StatusCode);
+
+    var completed = await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = id, Kind = PanelKind }, default);
+    Assert.True(completed.Success);
+    await using (var db = await fixture.DbFactory.CreateDbContextAsync())
+    {
+      Assert.False(await db.Devices.AnyAsync(d => d.Id == id));
+      Assert.False(await db.DeviceConfigs.AnyAsync(c => c.DeviceId == id));
+    }
+
+    // A uuid5 id is derived from the config, so recreating the same identity is now accepted.
+    var recreated = await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Kind = PanelKind,
+      Integration = IntegrationId,
+      Name = "panel",
+      Generic = Labeled(label),
+    }, default);
+    Assert.Equal(id, recreated.Device.Summary.Id);
+  }
+
+  [Fact]
+  public async Task PendingPurgeListsEveryDeletingDeviceWithItsKind()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
+    }, default);
+    var sensor = await SensorAsync(fixture, "sensor-" + Guid.NewGuid().ToString("N")[..8]);
+    var sensorId = sensor.Device.Summary.Id;
+    var trashedOnly = await SensorAsync(fixture, "sensor-" + Guid.NewGuid().ToString("N")[..8]);
+    var trashedOnlyId = trashedOnly.Device.Summary.Id;
+
+    await fixture.Devices.TrashAsync(cameraId, default);
+    await fixture.Devices.TrashAsync(sensorId, default);
+    await fixture.Devices.TrashAsync(trashedOnlyId, default);
+    await fixture.Devices.BeginPurgeAsync(cameraId, default);
+    await fixture.Devices.BeginPurgeAsync(sensorId, default);
+
+    var pending = await fixture.Devices.ListPendingPurgeAsync(default);
+    Assert.Contains(pending.Devices, d => d.Id == cameraId && d.Kind == DeviceKinds.Camera);
+    Assert.Contains(pending.Devices, d => d.Id == sensorId && d.Kind == SensorKind);
+    Assert.DoesNotContain(pending.Devices, d => d.Id == trashedOnlyId);
+
+    await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
+    await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = sensorId, Kind = SensorKind }, default);
+    await fixture.Devices.RestoreAsync(trashedOnlyId, default);
+  }
+
+  private static async Task WaitForDeviceLockWaiterAsync(NpgsqlDataSource source, string deviceId)
+  {
+    var deadline = DateTime.UtcNow.AddSeconds(10);
+    while (DateTime.UtcNow < deadline)
+    {
+      await using var command = source.CreateCommand("""
+        SELECT count(*)
+        FROM pg_locks
+        WHERE NOT granted;
+        """);
+      if (Convert.ToInt64(await command.ExecuteScalarAsync()) > 0)
+        return;
+      await Task.Delay(20);
+    }
+
+    throw new TimeoutException($"the update for device '{deviceId}' did not wait for the device row lock");
   }
 
   private static GenericConfig Labeled(string label) => new()

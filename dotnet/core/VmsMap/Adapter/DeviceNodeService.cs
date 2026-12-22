@@ -139,13 +139,25 @@ namespace VmsMap.Adapter
       // The removal takes the same locks as the writers it races with, and reads what it will
       // delete inside the transaction: a reconciliation that creates a replica between the read
       // and the delete would otherwise leave a node behind that nothing points at. The order is
-      // the map's one order — camera-state, alarm, then this device.
+      // the map's one order — device-node, camera-state, alarm, then device-diagram.
       await using var tx = _db.Database.IsRelational()
         ? await _db.Database.BeginTransactionAsync(ct)
         : null;
 
+      await MapLocks.AcquireDeviceNodeAsync(_db, kind, id, ct);
       await MapLocks.AcquireAllAsync(_db, ct);
       await MapLocks.AcquireDeviceDiagramAsync(_db, kind, id, ct);
+
+      // Record every node the device has before the rows go: the subject table is what makes the
+      // device's journal and closed alarms readable from the trash and purgeable later. The
+      // device-node lock serialises this with history writers; one that started before the lock
+      // committed and is part of the purge, while one arriving later sees no live node.
+      var ownedNodeIds = await _db.DeviceNodes.AsNoTracking()
+        .Where(n => n.source_kind == kind && n.source_id == id)
+        .Select(n => n.object_id)
+        .ToListAsync(ct);
+      ownedNodeIds.Add(canonicalGuid.Value);
+      await new DeviceHistoryGate(_db).RecordSubjectAsync(kind, id, ownedNodeIds, ct);
 
       var replicaIds = await _db.Markers
         .Where(m => m.owner_id == canonicalGuid.Value)

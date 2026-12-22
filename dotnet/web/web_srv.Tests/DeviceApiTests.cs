@@ -27,11 +27,11 @@ public class DeviceApiTests
   private const string Integration = "bacnet";
   private const string DeviceName = "fire panel";
   private const string AppIdProperty = "appId";
-  private const string RestoreId = "c52d32ad-8e27-5122-a413-4a7c671a7587";
   private const string InstanceAppId = "bacnet-a";
 
   private static DevicesController Controller() => new(
-    new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker("vmscfg")));
+    new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker("vmscfg")),
+    new Vms.Map.MapService.MapServiceClient(DaprClient.CreateInvocationInvoker("vmsmap")));
 
   private static JsonObject Config() => new()
   {
@@ -98,7 +98,7 @@ public class DeviceApiTests
   }
 
   [Fact]
-  public void TheCreateRequestBindsTheInstanceAndTheRestoreId()
+  public void TheCreateRequestBindsTheInstance()
   {
     var json = $$"""
       {
@@ -106,8 +106,7 @@ public class DeviceApiTests
         "integration": "{{Integration}}",
         "name": "{{DeviceName}}",
         "config": {},
-        "instanceAppId": "{{InstanceAppId}}",
-        "restoreDeviceId": "{{RestoreId}}"
+        "instanceAppId": "{{InstanceAppId}}"
       }
       """;
 
@@ -116,7 +115,6 @@ public class DeviceApiTests
 
     Assert.NotNull(request);
     Assert.Equal(InstanceAppId, request.InstanceAppId);
-    Assert.Equal(RestoreId, request.RestoreDeviceId);
   }
 
   [Fact]
@@ -171,6 +169,42 @@ public class DeviceApiTests
     Assert.NotEmpty(actions);
     Assert.All(actions, action => Assert.Null(
       action.GetCustomAttribute<AllowAnonymousAttribute>()));
+  }
+
+  [Fact]
+  public void TheTrashActionsAreAdministratorsOnly()
+  {
+    var controller = typeof(DevicesController);
+
+    Assert.Equal(
+      AuthPolicies.AdminOnly,
+      controller.GetCustomAttribute<AuthorizeAttribute>()?.Policy);
+
+    var actions = controller
+      .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+      .Where(method => method.Name is "Trash" or "Restore" or "Purge" or "History" or "TrashList");
+
+    Assert.Equal(5, actions.Count());
+    Assert.All(actions, action => Assert.Null(
+      action.GetCustomAttribute<AllowAnonymousAttribute>()));
+  }
+
+  [Fact]
+  public void AnInvalidLifecycleTransitionIsAnHttpConflict()
+  {
+    var context = new ExceptionContext(
+      new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor()),
+      [])
+    {
+      Exception = new RpcException(new Status(
+        StatusCode.FailedPrecondition, "device is 'active'; cannot delete it permanently")),
+    };
+
+    new RpcExceptionFilter().OnException(context);
+
+    var result = Assert.IsType<ObjectResult>(context.Result);
+    Assert.Equal(StatusCodes.Status409Conflict, result.StatusCode);
+    Assert.True(context.ExceptionHandled);
   }
 
   [Fact]

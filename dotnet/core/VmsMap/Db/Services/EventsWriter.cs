@@ -20,11 +20,14 @@ namespace VmsMap.Db
   {
     private readonly VmsMapDbContext _db;
     private readonly IEventsService _events;
+    private readonly DeviceHistoryGate _history;
 
-    public EventsWriter(VmsMapDbContext db, IEventsService events)
+    public EventsWriter(
+      VmsMapDbContext db, IEventsService events, DeviceHistoryGate? history = null)
     {
       _db = db ?? throw new ArgumentNullException(nameof(db));
       _events = events ?? throw new ArgumentNullException(nameof(events));
+      _history = history ?? new DeviceHistoryGate(db);
     }
 
     public async Task<IReadOnlyList<string>> WriteAsync(
@@ -39,7 +42,18 @@ namespace VmsMap.Db
         ? await _db.Database.BeginTransactionAsync(ct)
         : null;
 
-      var inserted = await _events.InsertManyAsync(events);
+      // A device in the trash has no live node, and its history must not gain rows while it is
+      // out or being purged. The gate takes the device lock in this same transaction, so the
+      // check is serialised with the device's removal.
+      var writable = await _history.FilterEventsAsync(events, ct);
+      if (writable.Count == 0)
+      {
+        if (tx is not null)
+          await tx.CommitAsync(ct);
+        return [];
+      }
+
+      var inserted = await _events.InsertManyAsync(writable.ToList());
 
       if (_db.Database.IsRelational() && inserted.Count > 0)
       {

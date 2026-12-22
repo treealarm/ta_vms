@@ -36,6 +36,8 @@
          VmsOnvif. Which of them is addressed comes from VmsCfg's node registry. -->
     <Protobuf Include="..\..\..\proto\vms_fs.proto" GrpcServices="Client" />
     <Protobuf Include="..\..\..\proto\onvif.proto" GrpcServices="Client" />
+    <!-- The other history owner: VmsAnalyticsSingleton purges detection rows and crop files. -->
+    <Protobuf Include="..\..\..\proto\vms_analytics.proto" GrpcServices="Client" />
   </ItemGroup>
 
 </Project>

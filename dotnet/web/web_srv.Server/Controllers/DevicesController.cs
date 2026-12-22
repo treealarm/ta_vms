@@ -6,6 +6,7 @@ using Vms.Cfg;
 using VmsCfg;
 using web_srv.Authentication;
 using web_srv.Types.Dto;
+using MapProto = Vms.Map;
 
 namespace web_srv.Controllers;
 
@@ -15,7 +16,9 @@ namespace web_srv.Controllers;
 [ApiController]
 [Route("api/devices")]
 [Authorize(Policy = AuthPolicies.AdminOnly)]
-public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
+public class DevicesController(
+  CfgService.CfgServiceClient cfg,
+  MapProto.MapService.MapServiceClient map) : ControllerBase
 {
   private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
@@ -108,9 +111,6 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
     };
     if (!string.IsNullOrWhiteSpace(request.InstanceAppId))
       create.InstanceAppId = request.InstanceAppId;
-    if (!string.IsNullOrWhiteSpace(request.RestoreDeviceId))
-      create.RestoreDeviceId = request.RestoreDeviceId;
-
     var created = await cfg.CreateDeviceAsync(create, Options(ct));
 
     var id = created.Device.Summary.Id;
@@ -170,10 +170,70 @@ public class DevicesController(CfgService.CfgServiceClient cfg) : ControllerBase
   }
 
   [HttpDelete("{id}")]
-  public async Task<IActionResult> Delete(string id, CancellationToken ct)
+  public async Task<IActionResult> Trash(string id, CancellationToken ct)
   {
-    await cfg.DeleteDeviceAsync(new DeleteDeviceRequest { Id = id }, Options(ct));
+    await cfg.TrashDeviceAsync(new TrashDeviceRequest { Id = id }, Options(ct));
     return NoContent();
+  }
+
+  [HttpPost("{id}/restore")]
+  public async Task<IActionResult> Restore(string id, CancellationToken ct)
+  {
+    await cfg.RestoreDeviceAsync(new RestoreDeviceRequest { Id = id }, Options(ct));
+    return NoContent();
+  }
+
+  // Permanently deletes a trashed device: its status becomes deleting, history owners purge in the
+  // background, and the row disappears from the trash once nothing is left.
+  [HttpPost("{id}/purge")]
+  public async Task<IActionResult> Purge(string id, CancellationToken ct)
+  {
+    await cfg.BeginDevicePurgeAsync(new BeginDevicePurgeRequest { Id = id }, Options(ct));
+    return NoContent();
+  }
+
+  [HttpGet("{id}/history")]
+  public async Task<IActionResult> History(
+    string id,
+    [FromQuery] int eventLimit,
+    [FromQuery] int alarmLimit,
+    CancellationToken ct)
+  {
+    var response = await map.GetDeviceHistoryAsync(new MapProto.GetDeviceHistoryRequest
+    {
+      SourceId = id,
+      EventLimit = eventLimit,
+      AlarmLimit = alarmLimit,
+    }, MapApi.Options(ct));
+
+    return MapApi.Json(response);
+  }
+
+  [HttpGet("trash")]
+  public async Task<IActionResult> TrashList(
+    [FromQuery] int pageSize,
+    [FromQuery] string? pageToken,
+    CancellationToken ct)
+  {
+    var response = await cfg.ListTrashedDevicesAsync(new ListTrashedDevicesRequest
+    {
+      PageSize = pageSize,
+      PageToken = pageToken ?? string.Empty,
+    }, Options(ct));
+
+    return Ok(new TrashListDto
+    {
+      Devices = response.Devices.Select(device => new TrashedDeviceDto
+      {
+        Id = device.Id,
+        Kind = device.Kind,
+        Integration = device.Integration,
+        Name = device.Name,
+        TrashedAt = device.TrashedAt?.ToDateTime(),
+        Status = device.Status,
+      }).ToArray(),
+      NextPageToken = response.NextPageToken,
+    });
   }
 
   private static DeviceDto ToDto(DeviceSummary summary) => new()
