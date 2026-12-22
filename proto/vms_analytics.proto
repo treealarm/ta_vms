@@ -35,6 +35,11 @@ service VmsAnalyticsService {
   rpc StreamCameraEvents(StreamCameraEventsRequest) returns (stream LiveEvent);
   // Stateless background-motion estimate between two JPEG snapshots (proxied to video_a).
   rpc EstimateGlobalMotion(EstimateGlobalMotionRequest) returns (EstimateGlobalMotionResponse);
+  // Purges one batch of a permanently deleted device's analytics history: detection rows, their
+  // embeddings and crop files. Idempotent; remaining=true while anything is left or while a
+  // temporary failure (live watch, in-flight handling, unavailable storage) prevents progress.
+  rpc PurgeDeviceHistoryBatch(PurgeDeviceHistoryBatchRequest)
+      returns (PurgeDeviceHistoryBatchResponse);
 }
 
 // The coarse taxonomy every box is drawn as, shared by both producers. The CV detector emits the
@@ -246,4 +251,15 @@ message EstimateGlobalMotionResponse {
   float dy = 4;
   float rotation = 5;
   float confidence = 6;
+}
+
+message PurgeDeviceHistoryBatchRequest {
+  string source_kind = 1;
+  string source_id = 2;
+  // Rows removed per call; 0 means 500, at most 5000.
+  int32 batch_size = 3;
+}
+
+message PurgeDeviceHistoryBatchResponse {
+  bool remaining = 1;
 }

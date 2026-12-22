@@ -75,6 +75,29 @@ public sealed class WatchReconciler(
     }
   }
 
+  // Stops a watch this process still believes runs for a camera that is no longer in the watch
+  // cache — the device-history purge calls it after the camera left VmsCfg, in case the regular
+  // reconcile has not caught up yet. Serialized with reconcile so the two cannot interleave a
+  // stop and a start for the same camera.
+  public async Task StopWatchForCameraAsync(string cameraId, CancellationToken ct)
+  {
+    await _reconcileLock.WaitAsync(ct);
+    try
+    {
+      if (!_active.TryRemove(cameraId, out var active))
+        return;
+
+      await StopWatchOnWorkerAsync(active.WorkerAppId, cameraId, ct);
+      await StopAnalyticsPushAsync(cameraId, active.Watch.StreamName, active.ServerId, ct);
+      logger.LogInformation(
+        "Analytics watch for camera '{CameraId}' stopped for device purge", cameraId);
+    }
+    finally
+    {
+      _reconcileLock.Release();
+    }
+  }
+
   private async Task ReconcileLockedAsync(IReadOnlyDictionary<string, AnalyticsWatch> watches, CancellationToken ct)
   {
     // A camera without an enabled watch admits no new detection work; one with an enabled watch

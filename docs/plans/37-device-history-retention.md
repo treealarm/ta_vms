@@ -416,6 +416,12 @@ Dapr app id `VmsAnalyticsSingleton`.
    очищаются при ошибке удаления файла); тесты порядка удаления файлов, недоступного хранилища,
    `remaining` и конкурентной работы с janitor. Архив записи в VmsFs не трогается — у него своя
    политика хранения.
+   > Статус 2026-12-22: этап 3 сделан на ветке `device-trash-m3` — RPC
+   > `PurgeDeviceHistoryBatch` в VmsAnalyticsSingleton (проверка `AnalyticsWatchCache`,
+   > остановка watch, закрытие `CameraProcessingGate` и ожидание активных `HandleAsync`, удаление
+   > кроп-файлов до строк БД, `remaining = true` при недоступном хранилище и ошибке удаления
+   > файла, батчевое удаление детекций и эмбеддингов), владелец `AnalyticsDeviceHistoryOwner` в
+   > VmsSingleton, исправление `CropJanitor`; тесты VmsAnalyticsSingleton и VmsSingleton зелёные.
 
 ## Проверка
 

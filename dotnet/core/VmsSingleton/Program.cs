@@ -2,6 +2,7 @@ using Dapr.Client;
 using Dapr.Messaging.PublishSubscribe;
 using Dapr.Messaging.PublishSubscribe.Extensions;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Vms.Analytics;
 using Vms.Cfg;
 using Vms.Map;
 using VmsLog;
@@ -77,7 +78,13 @@ builder.Services.AddHostedService<AlarmOverrideExpiryService>();
 
 // Permanent device deletion: the durable queue is VmsCfg's deleting status; every history owner
 // cleans its own slice in small idempotent batches before VmsCfg removes the registry row.
+var analyticsAppId = Require("DAPR_ANALYTICS_APP_ID");
+builder.Services.AddSingleton(_ =>
+  new VmsAnalyticsService.VmsAnalyticsServiceClient(
+    DaprClient.CreateInvocationInvoker(analyticsAppId)));
+
 builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
+builder.Services.AddSingleton<IDeviceHistoryOwner, AnalyticsDeviceHistoryOwner>();
 builder.Services.AddSingleton<DeviceHistoryPurgeService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHistoryPurgeService>());
 builder.Services.AddHostedService<DevicePurgeSubscriber>();
