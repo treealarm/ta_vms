@@ -29,6 +29,8 @@ public sealed class DetectionStreamConsumer(
   VmsLog.EntityStatePublisher entityStatePublisher,
   RecentLiveEmbeddingCache recentEmbeddings,
   AnalyticsEventPublisher mapEvents,
+  CameraProcessingGate processingGate,
+  WatchGenerationTracker generations,
   ILogger<DetectionStreamConsumer> logger) : BackgroundService
 {
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -77,8 +79,20 @@ public sealed class DetectionStreamConsumer(
 
     // watch_id == camera_id (1:1 model, see project plan).
     var cameraId = evt.WatchId;
-    if (!cache.Watches.TryGetValue(cameraId, out var watch))
+
+    // Entry goes through the per-camera gate first. A closed gate means the camera left the watch
+    // set; an operation already inside is counted so a purge can wait for it to finish.
+    using var processing = processingGate.TryEnter(cameraId);
+    if (processing is null)
+      return;
+
+    if (!cache.Watches.TryGetValue(cameraId, out var watch) || !watch.Enabled)
       return; // race with a StopWatch that already happened
+
+    // A late event from a stopped watch or from the previous incarnation of a restored camera
+    // carries an older generation and is not a detection of the current watch.
+    if (!generations.IsCurrent(cameraId, evt.WatchGeneration))
+      return;
 
     if (evt.Confidence < watch.MinConfidence)
       return;

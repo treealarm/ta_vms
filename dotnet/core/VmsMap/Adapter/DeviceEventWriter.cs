@@ -56,6 +56,15 @@ namespace VmsMap.Adapter
         ? await _db.Database.BeginTransactionAsync(ct)
         : null;
 
+      // The device-node lock comes first, before the node row is read and before any state lock:
+      // a device in the trash must not get its cursor, states or event back.
+      if (!await new DeviceHistoryGate(_db).AllowAsync(objectGuid.Value, ct))
+      {
+        if (tx is not null)
+          await tx.CommitAsync(ct);
+        return;
+      }
+
       var node = await LockNodeAsync(objectGuid.Value, ct);
       if (node is null)
       {

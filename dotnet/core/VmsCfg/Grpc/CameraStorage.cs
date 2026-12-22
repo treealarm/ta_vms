@@ -1739,7 +1739,12 @@ public class CameraStorage(
   public async Task<List<AnalyticsWatch>> ListAnalyticsWatchesAsync(string? cameraId, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
-    var query = db.AnalyticsWatches.AsQueryable();
+    // Only active cameras are watched: a camera in the trash keeps its analytics_watch row for a
+    // later restore, but VmsAnalyticsSingleton must stop working on it at once.
+    var activeCameras = db.Devices
+      .Where(d => d.Kind == DeviceKinds.Camera && d.Status == DeviceStatuses.Active)
+      .Select(d => d.Id);
+    var query = db.AnalyticsWatches.Where(w => activeCameras.Contains(w.CameraId));
     if (!string.IsNullOrWhiteSpace(cameraId))
       query = query.Where(w => w.CameraId == cameraId);
 

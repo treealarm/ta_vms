@@ -1430,9 +1430,17 @@ namespace VmsCfg
       SetDeviceEnabledRequest request, ServerCallContext context) =>
       devices.SetEnabledAsync(request.Id, request.Enabled, context.CancellationToken);
 
-    public override Task<OperationStatus> DeleteDevice(
-      DeleteDeviceRequest request, ServerCallContext context) =>
-      devices.DeleteAsync(request.Id, context.CancellationToken);
+    public override Task<OperationStatus> TrashDevice(
+      TrashDeviceRequest request, ServerCallContext context) =>
+      devices.TrashAsync(request.Id, context.CancellationToken);
+
+    public override Task<OperationStatus> RestoreDevice(
+      RestoreDeviceRequest request, ServerCallContext context) =>
+      devices.RestoreAsync(request.Id, context.CancellationToken);
+
+    public override Task<ListTrashedDevicesResponse> ListTrashedDevices(
+      ListTrashedDevicesRequest request, ServerCallContext context) =>
+      devices.ListTrashedAsync(request, context.CancellationToken);
 
   }
 }

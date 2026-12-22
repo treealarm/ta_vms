@@ -173,7 +173,7 @@ await WaitAggregatedAsync(map, canonical.Id, caller);
 Console.WriteLine("10. state TEST_SENSOR_ALARM aggregates onto the canonical node");
 
 Console.WriteLine("11. deleting the device");
-await cfg.DeleteDeviceAsync(new DeleteDeviceRequest { Id = deviceId });
+await cfg.TrashDeviceAsync(new TrashDeviceRequest { Id = deviceId });
 
 await WaitUntilAsync(async () =>
 {

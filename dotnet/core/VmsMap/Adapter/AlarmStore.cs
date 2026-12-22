@@ -72,6 +72,7 @@ namespace VmsMap.Adapter
     private readonly EffectiveArmingResolver _arming;
     private readonly ContextScopeQuery _scope;
     private readonly ILogger<AlarmStore> _logger;
+    private readonly DeviceHistoryGate _history;
 
     public AlarmStore(
       VmsMapDbContext db,
@@ -80,7 +81,8 @@ namespace VmsMap.Adapter
       IAlarmDefinitionsSource definitions,
       EffectiveArmingResolver arming,
       ContextScopeQuery scope,
-      ILogger<AlarmStore> logger)
+      ILogger<AlarmStore> logger,
+      DeviceHistoryGate? history = null)
     {
       _db = db ?? throw new ArgumentNullException(nameof(db));
       _states = states ?? throw new ArgumentNullException(nameof(states));
@@ -89,6 +91,7 @@ namespace VmsMap.Adapter
       _arming = arming ?? throw new ArgumentNullException(nameof(arming));
       _scope = scope ?? throw new ArgumentNullException(nameof(scope));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+      _history = history ?? new DeviceHistoryGate(db);
     }
 
     // ── Reads ────────────────────────────────────────────────────────────────────────────────────
@@ -329,7 +332,13 @@ namespace VmsMap.Adapter
         ? null
         : await _definitions.FindAsync(spec.Source, ct);
 
-      await using var tx = await BeginAsync(ct);
+      var begin = await BeginAsync(spec.ObjectId, ct);
+      await using var tx = begin.Tx;
+      if (!begin.Allowed)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.NotFound, null);
+      }
 
       // The operation key, for a raise that came from the event router: one delivery of one
       // action raises one alarm, even if an operator has closed that alarm since. The open-alarm
@@ -447,7 +456,13 @@ namespace VmsMap.Adapter
       // The whole (tiny) list is cached; reading it now keeps the network out of the transaction.
       var definitions = await _definitions.ListAsync(ct);
 
-      await using var tx = await BeginAsync(ct);
+      var begin = await BeginAsync(objectId, ct);
+      await using var tx = begin.Tx;
+      if (!begin.Allowed)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.NotFound, null);
+      }
 
       var alarm = await LockOpenAsync(objectId, dedupKey, ct);
       if (alarm is null || !alarm.condition_active)
@@ -538,7 +553,13 @@ namespace VmsMap.Adapter
     public async Task<AlarmOutcome> NormalFaultAsync(
       Guid objectId, string dedupKey, CancellationToken ct)
     {
-      await using var tx = await BeginAsync(ct);
+      var begin = await BeginAsync(objectId, ct);
+      await using var tx = begin.Tx;
+      if (!begin.Allowed)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.NotFound, null);
+      }
 
       var alarm = await LockOpenAsync(objectId, dedupKey, ct);
       if (alarm is null)
@@ -578,7 +599,13 @@ namespace VmsMap.Adapter
     public async Task<AlarmOutcome> NormalFireAsync(
       Guid objectId, string dedupKey, CancellationToken ct)
     {
-      await using var tx = await BeginAsync(ct);
+      var begin = await BeginAsync(objectId, ct);
+      await using var tx = begin.Tx;
+      if (!begin.Allowed)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.NotFound, null);
+      }
 
       var alarm = await LockOpenAsync(objectId, dedupKey, ct);
       if (alarm is null)
@@ -617,11 +644,19 @@ namespace VmsMap.Adapter
       // the plan calls this gate a UX check rather than a lock. The row is re-checked below, so a
       // condition that cleared in between simply takes the path it now deserves.
       var known = await _db.Alarms.AsNoTracking().FirstOrDefaultAsync(a => a.id == alarmId, ct);
+      if (known is null)
+        return new AlarmOutcome(AlarmMove.NotFound, null);
       var armed = known is { status: AlarmStatus.Active, condition_active: true }
         && known.source != AlarmSource.Fault
         && await IsArmedAsync(known.object_id, ct);
 
-      await using var tx = await BeginAsync(ct);
+      var begin = await BeginAsync(known.object_id, ct);
+      await using var tx = begin.Tx;
+      if (!begin.Allowed)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.NotFound, null);
+      }
 
       var alarm = await LockAsync(alarmId, ct);
       if (alarm is null)
@@ -709,7 +744,20 @@ namespace VmsMap.Adapter
     public async Task<AlarmOutcome> CloseAsync(
       Guid alarmId, string actor, string reason, string? comment, CancellationToken ct)
     {
-      await using var tx = await BeginAsync(ct);
+      var objectId = await _db.Alarms.AsNoTracking()
+        .Where(a => a.id == alarmId)
+        .Select(a => (Guid?)a.object_id)
+        .FirstOrDefaultAsync(ct);
+      if (objectId is null)
+        return new AlarmOutcome(AlarmMove.NotFound, null);
+
+      var begin = await BeginAsync(objectId.Value, ct);
+      await using var tx = begin.Tx;
+      if (!begin.Allowed)
+      {
+        await CommitAsync(tx, ct);
+        return new AlarmOutcome(AlarmMove.NotFound, null);
+      }
 
       var alarm = await LockAsync(alarmId, ct);
       if (alarm is null)
@@ -807,14 +855,20 @@ namespace VmsMap.Adapter
     // The map's locks are taken even when the caller already opened the transaction: an outer
     // transaction does not imply an outer lock. Everything below may take them again — an advisory
     // lock is re-entrant inside its transaction — but nothing takes them in reverse.
-    private async Task<IDbContextTransaction?> BeginAsync(CancellationToken ct)
+    private sealed record AlarmTransaction(IDbContextTransaction? Tx, bool Allowed);
+
+    private async Task<AlarmTransaction> BeginAsync(Guid objectId, CancellationToken ct)
     {
       IDbContextTransaction? tx = null;
       if (_db.Database.IsRelational() && _db.Database.CurrentTransaction is null)
         tx = await _db.Database.BeginTransactionAsync(ct);
 
-      await MapLocks.AcquireAllAsync(_db, ct);
-      return tx;
+      // The device lock is the first of the map's order. A device in the trash has no live node,
+      // so a late transition is dropped before it takes the state and alarm locks or writes rows.
+      var allowed = await _history.AllowAsync(objectId, ct);
+      if (allowed)
+        await MapLocks.AcquireAllAsync(_db, ct);
+      return new AlarmTransaction(tx, allowed);
     }
 
     private static Task CommitAsync(IDbContextTransaction? tx, CancellationToken ct) =>

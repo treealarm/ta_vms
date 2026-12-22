@@ -334,6 +334,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ConfigRevision).HasColumnName("config_revision");
       e.Property(x => x.CreatedAt).HasColumnName("created_at");
       e.Property(x => x.InstanceAppId).HasColumnName("instance_app_id");
+      e.Property(x => x.Status).HasColumnName("status");
+      e.Property(x => x.TrashedAt).HasColumnName("trashed_at");
     });
 
     modelBuilder.Entity<DbDeviceConfig>(e =>
@@ -534,6 +536,15 @@ public sealed class DbDevice
   public long ConfigRevision { get; set; } = 1;
   public DateTime CreatedAt { get; set; }
   public string? InstanceAppId { get; set; }
+  public string Status { get; set; } = DeviceStatuses.Active;
+  public DateTime? TrashedAt { get; set; }
+}
+
+public static class DeviceStatuses
+{
+  public const string Active = "active";
+  public const string Trashed = "trashed";
+  public const string Deleting = "deleting";
 }
 
 public sealed class DbDeviceConfig

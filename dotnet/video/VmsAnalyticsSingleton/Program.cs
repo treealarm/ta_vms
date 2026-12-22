@@ -46,6 +46,8 @@ if (workerAppIds.Length > 0)
       IAnalyticsWorkerClient (appId) => new AnalyticsWorkerClient(
         new AnalyticsService.AnalyticsServiceClient(DaprClient.CreateInvocationInvoker(appId))))));
   builder.Services.AddSingleton<AnalyticsWatchCache>();
+  builder.Services.AddSingleton<CameraProcessingGate>();
+  builder.Services.AddSingleton<WatchGenerationTracker>();
   builder.Services.AddSingleton<WatchReconciler>();
   builder.Services.AddHostedService(sp => sp.GetRequiredService<WatchReconciler>()); // keep-alive loop
   builder.Services.AddHostedService<AnalyticsWatchSubscriber>();

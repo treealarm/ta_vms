@@ -94,7 +94,8 @@ public sealed class AnalyticsWatchSubscriber(
   private static readonly JsonSerializerOptions JsonOptions =
     new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
-  private Task<TopicResponseAction> HandleDeviceChangedAsync(TopicMessage message, CancellationToken _)
+  private Task<TopicResponseAction> HandleDeviceChangedAsync(
+    TopicMessage message, CancellationToken messageToken)
   {
     // A camera moving to another node changes which VmsFs its detections and metadata belong to.
     // The event is only a signal to re-pull (CLAUDE.md pub/sub rule) — drop the entries and let the
@@ -110,6 +111,9 @@ public sealed class AnalyticsWatchSubscriber(
         return Task.FromResult(TopicResponseAction.Success);
 
       serverCache.Invalidate(evt.DeviceIds ?? []);
+      // A camera moved to the trash (or was restored) changes the watch set, not only the node it
+      // runs on: refresh and reconcile now instead of waiting for the two-minute fallback.
+      _ = RefreshAndReconcileAsync(_cts.Token);
       return Task.FromResult(TopicResponseAction.Success);
     }
     catch

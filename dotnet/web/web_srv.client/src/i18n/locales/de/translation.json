@@ -177,7 +177,10 @@
     "storeTracks": "Tracks aufzeichnen",
     "storeTracksHelper": "Festhalten, wo diese Kamera Personen, Fahrzeuge und Tiere gesehen hat, und im Kartenverlauf anzeigen. Standardmäßig an; ohne Bodenkalibrierung zeichnet die Kamera nichts auf.",
     "tabStreams": "Streams",
-    "serverRequired": "Wählen Sie einen Knoten für die Kamera."
+    "serverRequired": "Wählen Sie einen Knoten für die Kamera.",
+    "trashCamera": "In den Papierkorb verschieben",
+    "trashConfirmTitle": "Kamera „{{name}}“ in den Papierkorb verschieben?",
+    "trashConfirmBody": "Sie verschwindet von der Karte, Adapter fragen sie nicht mehr ab, die Aufnahme stoppt und das aktuelle Segment wird geschlossen. Konfiguration, aufgezeichnetes Archiv, Journal und geschlossene Alarme bleiben erhalten. Wiederherstellen unter Administration → Geräte → Papierkorb."
   },
   "objectSettings": {
     "armingElsewhere": "Die Scharfschaltung ist eine Einstellung des Objekts, nicht der Kamera: Bearbeiten Sie sie unter Admin → Logischer Baum oder auf der Karte.",
@@ -2093,16 +2096,11 @@
       "stopBeforeDelete": "Stoppen Sie die Instanz vor dem Löschen.",
       "missing": "Diese Instanz existiert nicht mehr."
     },
-    "restore": {
-      "title": "Gelöschtes Gerät wiederherstellen",
-      "hint": "Erstellt das Gerät mit einer vorhandenen ID. Gehörte die ID zu einem gelöschten Gerät, werden Journal und geschlossene Alarme wieder sichtbar; eine beliebige ID erhält eine leere Historie. Rechte und Kartenplatzierung werden nicht wiederhergestellt.",
-      "id": "Wiederherzustellende Geräte-ID"
-    },
     "delete": {
-      "title": "Gerät „{{name}}“ löschen?",
-      "body": "Aktueller Zustand und Kartenbindungen werden entfernt. Das physische Gerät bleibt unberührt.",
+      "title": "Gerät „{{name}}“ in den Papierkorb verschieben?",
+      "body": "Das Gerät verschwindet von der Karte; Kartenbindungen und Rechte werden entfernt, Adapter fragen es nicht mehr ab. Konfiguration, Journal und geschlossene Alarme bleiben erhalten.",
       "id": "Geräte-ID: {{id}}",
-      "history": "Journal und geschlossene Alarme bleiben erhalten und kehren zurück, wenn das Gerät mit derselben ID neu erstellt wird."
+      "history": "Konfiguration und Verlauf kehren beim Wiederherstellen zurück; entfernt werden sie erst beim endgültigen Löschen aus dem Papierkorb."
     },
     "commands": {
       "title": "Befehle",
@@ -2130,7 +2128,26 @@
       "addDevice": "Gerät hinzufügen",
       "groupHint": "Wählen Sie eine Instanz oder fügen Sie mit + eine hinzu.",
       "noCameraServer": "Diese Instanz hat keinen Videoknoten; eine Kamera kann darunter nicht angelegt werden."
-    }
+    },
+    "trash": {
+      "title": "Papierkorb",
+      "status": {
+        "trashed": "Im Papierkorb",
+        "deleting": "Wird gelöscht"
+      },
+      "loadMore": "Mehr laden",
+      "trashedAt": "In den Papierkorb verschoben: {{at}}",
+      "restore": "Wiederherstellen",
+      "events": "Journal",
+      "noEvents": "Keine Journaleinträge mehr vorhanden.",
+      "closedAlarms": "Geschlossene Alarme",
+      "noAlarms": "Keine geschlossenen Alarme mehr vorhanden.",
+      "moreEvents": "Die neuesten Einträge werden angezeigt; ältere sind nicht aufgeführt.",
+      "moreAlarms": "Die neuesten geschlossenen Alarme werden angezeigt; ältere sind nicht aufgeführt.",
+      "empty": "Der Papierkorb ist leer.",
+      "select": "Wählen Sie ein Gerät, um seinen Verlauf zu sehen."
+    },
+    "trashAction": "In den Papierkorb verschieben"
   },
   "deviceKind": {
     "camera": "Kamera",

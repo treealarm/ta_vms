@@ -78,8 +78,8 @@ public class CameraManager : ICameraManager
 
   public async Task<bool> Remove(string id, CancellationToken ct = default)
   {
-    var response = await _cfgClient.DeleteDeviceAsync(
-      new DeleteDeviceRequest { Id = id }, CfgOptions(ct));
+    var response = await _cfgClient.TrashDeviceAsync(
+      new TrashDeviceRequest { Id = id }, CfgOptions(ct));
     return response.Success;
   }
 

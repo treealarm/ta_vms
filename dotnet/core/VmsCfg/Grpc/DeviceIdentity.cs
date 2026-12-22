@@ -22,8 +22,7 @@ public static class DeviceIdentity
     string? requestedId,
     JsonObject config,
     out string id,
-    out string error,
-    string? restoreId = null)
+    out string error)
   {
     id = string.Empty;
     error = string.Empty;
@@ -31,12 +30,6 @@ public static class DeviceIdentity
     switch (identity.Rule)
     {
       case "caller":
-        if (!string.IsNullOrEmpty(restoreId))
-        {
-          error = "the caller identity brings its id; restore_device_id is not allowed";
-          return false;
-        }
-
         if (!Guid.TryParse(requestedId, out _))
         {
           error = "the caller identity requires a client UUID in 'id'";
@@ -53,20 +46,6 @@ public static class DeviceIdentity
           return false;
         }
 
-        if (!string.IsNullOrEmpty(restoreId))
-        {
-          if (!Guid.TryParse(restoreId, out var restored))
-          {
-            error = "restore_device_id must be a UUID";
-            return false;
-          }
-
-          // The stored form is canonical: the map node id is derived from this string, so a
-          // differently spelled GUID would miss the history it is meant to restore.
-          id = restored.ToString();
-          return true;
-        }
-
         id = Guid.NewGuid().ToString();
         return true;
 
@@ -80,18 +59,7 @@ public static class DeviceIdentity
         if (!TryBuildName(identity, config, out var name, out error))
           return false;
 
-        var derived = Uuid5(Namespace, name);
-        if (!string.IsNullOrEmpty(restoreId))
-        {
-          if (!Guid.TryParse(restoreId, out var restored) || restored != derived)
-          {
-            error =
-              $"restore_device_id '{restoreId}' does not match the derived id '{derived}'";
-            return false;
-          }
-        }
-
-        id = derived.ToString();
+        id = Uuid5(Namespace, name).ToString();
         return true;
 
       default:

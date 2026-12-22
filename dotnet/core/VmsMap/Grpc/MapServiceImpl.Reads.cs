@@ -759,6 +759,63 @@ namespace VmsMap.Grpc
       return answer;
     }
 
+    public override async Task<MapProto.GetDeviceHistoryResponse> GetDeviceHistory(
+      MapProto.GetDeviceHistoryRequest request, ServerCallContext context)
+    {
+      var ct = context.CancellationToken;
+      if (!Guid.TryParse(request.SourceId, out _))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "source_id must be a UUID"));
+
+      const int defaultLimit = 200;
+      const int maxLimit = 1000;
+      var eventLimit = request.EventLimit <= 0
+        ? defaultLimit
+        : Math.Min(request.EventLimit, maxLimit);
+      var alarmLimit = request.AlarmLimit <= 0
+        ? defaultLimit
+        : Math.Min(request.AlarmLimit, maxLimit);
+
+      var objectIds = await new DeviceHistoryGate(_db)
+        .HistoryObjectIdsAsync(request.SourceKind, request.SourceId, ct);
+      if (objectIds.Count == 0)
+        return new MapProto.GetDeviceHistoryResponse();
+
+      var eventRows = await _db.Events.AsNoTracking()
+        .Include(e => e.extra_props)
+        .Where(e => objectIds.Contains(e.object_id))
+        .OrderByDescending(e => e.timestamp)
+        .ThenByDescending(e => e.id)
+        .Take(eventLimit + 1)
+        .ToListAsync(ct);
+
+      var alarmRows = await _db.Alarms.AsNoTracking()
+        .Where(a => objectIds.Contains(a.object_id) && a.status == AlarmStatus.Closed)
+        .OrderByDescending(a => a.closed_at)
+        .ThenByDescending(a => a.id)
+        .Take(alarmLimit + 1)
+        .ToListAsync(ct);
+
+      var response = new MapProto.GetDeviceHistoryResponse
+      {
+        EventsHasMore = eventRows.Count > eventLimit,
+        AlarmsHasMore = alarmRows.Count > alarmLimit,
+      };
+      response.Events.AddRange(eventRows.Take(eventLimit)
+        .Select(row => ToProto(EventsService.ConvertDB2DTO(row))));
+
+      var noMetadata = new Dictionary<Guid, (string Name, string? CameraId, bool DeviceAbsent,
+        string SourceKind, string? DeviceId)>();
+      var noZones = new Dictionary<string, string>();
+      foreach (var alarm in alarmRows.Take(alarmLimit))
+      {
+        response.ClosedAlarms.Add(await ToAlarmAsync(
+          alarm, CallerContext.Anonymous, ct,
+          mayAcknowledge: false, metadata: noMetadata, armingZones: noZones));
+      }
+
+      return response;
+    }
+
     // ── Tracks, values and diagrams ──────────────────────────────────────────────────────────
 
     public override async Task<MapProto.TrackPointList> GetTracksByFilter(

@@ -177,7 +177,10 @@
     "storeTracks": "Record tracks",
     "storeTracksHelper": "Keep where this camera saw people, vehicles and animals, and show it in the map's history. On by default; a camera without a ground calibration records nothing.",
     "tabStreams": "Streams",
-    "serverRequired": "Choose a node for this camera."
+    "serverRequired": "Choose a node for this camera.",
+    "trashCamera": "Move camera to trash",
+    "trashConfirmTitle": "Move camera “{{name}}” to the trash?",
+    "trashConfirmBody": "It disappears from the map and adapters stop polling it; recording stops and the current segment is closed. Configuration, recorded archive, journal and closed alarms are kept. Restore it from Admin → Devices → Trash."
   },
   "objectSettings": {
     "armingElsewhere": "Arming is the object's setting, not the camera's: edit it in Admin → Logical tree or on the map.",
@@ -2093,16 +2096,11 @@
       "stopBeforeDelete": "Stop the instance before deleting it.",
       "missing": "This instance no longer exists."
     },
-    "restore": {
-      "title": "Restore a deleted device",
-      "hint": "Creates the device with an existing id. If the id belonged to a deleted device, its journal and closed alarms become visible again; an arbitrary id gets an empty history. Rights and map placement are not restored.",
-      "id": "Device ID to restore"
-    },
     "delete": {
-      "title": "Delete device “{{name}}”?",
-      "body": "The device's current state and map bindings are removed. The physical device is not affected.",
+      "title": "Move device “{{name}}” to the trash?",
+      "body": "The device disappears from the map; its map bindings and rights are removed and adapters stop polling it. Its configuration, journal and closed alarms are kept.",
       "id": "Device ID: {{id}}",
-      "history": "The journal and closed alarms are kept and return if the device is recreated with the same id."
+      "history": "Configuration and history return when the device is restored; they are removed only when it is deleted from the trash."
     },
     "commands": {
       "title": "Commands",
@@ -2130,7 +2128,26 @@
       "addDevice": "Add device",
       "groupHint": "Select an instance, or add one with +.",
       "noCameraServer": "This instance has no video node, so a camera cannot be created under it."
-    }
+    },
+    "trash": {
+      "title": "Trash",
+      "status": {
+        "trashed": "In trash",
+        "deleting": "Deleting"
+      },
+      "loadMore": "Load more",
+      "trashedAt": "Moved to trash: {{at}}",
+      "restore": "Restore",
+      "events": "Journal",
+      "noEvents": "No journal entries left.",
+      "closedAlarms": "Closed alarms",
+      "noAlarms": "No closed alarms left.",
+      "moreEvents": "Showing the most recent entries; older ones are not listed.",
+      "moreAlarms": "Showing the most recent closed alarms; older ones are not listed.",
+      "empty": "The trash is empty.",
+      "select": "Select a device to view its history."
+    },
+    "trashAction": "Move to trash"
   },
   "deviceKind": {
     "camera": "Camera",

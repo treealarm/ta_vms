@@ -39,6 +39,7 @@ namespace VmsMap.Db
     public DbSet<DBDevicePlacement> DevicePlacements { get; set; } = null!;
     public DbSet<DBCameraGeometry> CameraGeometries { get; set; } = null!;
     public DbSet<DBDeviceNode> DeviceNodes { get; set; } = null!;
+    public DbSet<DBDeviceHistorySubject> DeviceHistorySubjects { get; set; } = null!;
     public DbSet<DBDeviceInfo> DeviceInfos { get; set; } = null!;
     public DbSet<DBDeviceFeature> DeviceFeatures { get; set; } = null!;
     public DbSet<DBDiagramTypePart> DiagramTypeParts { get; set; } = null!;
@@ -91,6 +92,7 @@ namespace VmsMap.Db
       ConfigureSpacePlans(modelBuilder);
       ConfigureDevicePlacements(modelBuilder);
       ConfigureDeviceNodes(modelBuilder);
+      ConfigureDeviceHistorySubjects(modelBuilder);
       ConfigureDeviceInfos(modelBuilder);
       ConfigureDeviceFeatures(modelBuilder);
       ConfigureLandmarks(modelBuilder);
@@ -232,6 +234,19 @@ namespace VmsMap.Db
         entity.Property(e => e.created_at).HasColumnName("created_at");
         entity.Property(e => e.generation).HasColumnName("generation");
         entity.HasIndex(e => new { e.source_kind, e.source_id, e.part_kind, e.part_token }).IsUnique();
+      });
+    }
+
+    private void ConfigureDeviceHistorySubjects(ModelBuilder modelBuilder)
+    {
+      modelBuilder.Entity<DBDeviceHistorySubject>(entity =>
+      {
+        entity.ToTable("device_history_subject");
+        entity.HasKey(e => new { e.source_kind, e.source_id, e.object_id });
+        entity.Property(e => e.source_kind).HasColumnName("source_kind").IsRequired();
+        entity.Property(e => e.source_id).HasColumnName("source_id");
+        entity.Property(e => e.object_id).HasColumnName("object_id");
+        entity.HasIndex(e => e.object_id);
       });
     }
 

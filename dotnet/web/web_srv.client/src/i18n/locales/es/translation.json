@@ -178,7 +178,10 @@
     "storeTracks": "Registrar recorridos",
     "storeTracksHelper": "Guardar dónde esta cámara vio personas, vehículos y animales y mostrarlo en el historial del mapa. Activado por defecto; una cámara sin calibración del suelo no registra nada.",
     "tabStreams": "Flujos",
-    "serverRequired": "Elija un nodo para esta cámara."
+    "serverRequired": "Elija un nodo para esta cámara.",
+    "trashCamera": "Mover a la papelera",
+    "trashConfirmTitle": "¿Mover la cámara «{{name}}» a la papelera?",
+    "trashConfirmBody": "Desaparece del mapa, los adaptadores dejan de consultarla, la grabación se detiene y se cierra el segmento actual. La configuración, el archivo grabado, el diario y las alarmas cerradas se conservan. Restáurela en Administración → Dispositivos → Papelera."
   },
   "objectSettings": {
     "armingElsewhere": "El armado es un ajuste del objeto, no de la cámara: se edita en Admin → Árbol lógico o en el mapa.",
@@ -2109,16 +2112,11 @@
       "stopBeforeDelete": "Detenga la instancia antes de eliminarla.",
       "missing": "Esta instancia ya no existe."
     },
-    "restore": {
-      "title": "Restaurar un dispositivo eliminado",
-      "hint": "Cree el dispositivo con un id existente. Si el id pertenecía a un dispositivo eliminado, su diario y sus alarmas cerradas volverán a ser visibles; un id arbitrario tendrá un historial vacío. Los derechos y la colocación en el mapa no se restauran.",
-      "id": "ID del dispositivo a restaurar"
-    },
     "delete": {
-      "title": "¿Eliminar el dispositivo «{{name}}»?",
-      "body": "Se eliminan el estado actual y las vinculaciones en el mapa. El dispositivo físico no se ve afectado.",
+      "title": "¿Mover el dispositivo «{{name}}» a la papelera?",
+      "body": "El dispositivo desaparece del mapa; sus vínculos en el mapa y derechos se eliminan y los adaptadores dejan de consultarlo. La configuración, el diario y las alarmas cerradas se conservan.",
       "id": "ID del dispositivo: {{id}}",
-      "history": "El diario y las alarmas cerradas se conservan y vuelven si se recrea el dispositivo con el mismo id."
+      "history": "La configuración y el historial vuelven al restaurar el dispositivo; solo se eliminan al borrarlo de la papelera."
     },
     "commands": {
       "title": "Comandos",
@@ -2146,7 +2144,26 @@
       "addDevice": "Añadir dispositivo",
       "groupHint": "Seleccione una instancia o añada una con +.",
       "noCameraServer": "Esta instancia no tiene nodo de vídeo; no se puede crear una cámara debajo."
-    }
+    },
+    "trash": {
+      "title": "Papelera",
+      "status": {
+        "trashed": "En la papelera",
+        "deleting": "Eliminando"
+      },
+      "loadMore": "Cargar más",
+      "trashedAt": "Movido a la papelera: {{at}}",
+      "restore": "Restaurar",
+      "events": "Diario",
+      "noEvents": "No quedan entradas del diario.",
+      "closedAlarms": "Alarmas cerradas",
+      "noAlarms": "No quedan alarmas cerradas.",
+      "moreEvents": "Se muestran las entradas más recientes; las antiguas no aparecen.",
+      "moreAlarms": "Se muestran las alarmas cerradas más recientes; las antiguas no aparecen.",
+      "empty": "La papelera está vacía.",
+      "select": "Seleccione un dispositivo para ver su historial."
+    },
+    "trashAction": "Mover a la papelera"
   },
   "deviceKind": {
     "camera": "Cámara",

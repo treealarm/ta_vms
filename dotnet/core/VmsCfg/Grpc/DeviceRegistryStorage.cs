@@ -21,7 +21,21 @@ public sealed class DeviceRegistryStorage(
 
   private sealed record ListToken(string? Name, string Id);
 
+  private sealed record TrashToken(long TrashedAtTicks, string Id);
+
+  /// <summary>An active device, for catalog reads. Trashed and deleting rows are hidden.</summary>
   public async Task<DbDevice?> GetAsync(string id, CancellationToken ct)
+  {
+    if (!Guid.TryParse(id, out _))
+      return null;
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    return await db.Devices.AsNoTracking()
+      .FirstOrDefaultAsync(d => d.Id == id && d.Status == DeviceStatuses.Active, ct);
+  }
+
+  /// <summary>The row in any status, for a mutation that decides eligibility under the lock.</summary>
+  public async Task<DbDevice?> GetAnyAsync(string id, CancellationToken ct)
   {
     if (!Guid.TryParse(id, out _))
       return null;
@@ -99,7 +113,7 @@ public sealed class DeviceRegistryStorage(
       SELECT id, kind, integration, name, enabled, generation, config_revision, created_at,
              instance_app_id
       FROM device
-      WHERE true
+      WHERE status = 'active'
       """);
 
     await using var command = dataSource.CreateCommand();
@@ -213,6 +227,60 @@ public sealed class DeviceRegistryStorage(
     return new DeviceListPage(devices, nextToken);
   }
 
+  public async Task<TrashPage> ListTrashedAsync(
+    int pageSize, string pageToken, CancellationToken ct)
+  {
+    var size = pageSize <= 0 ? DefaultPageSize : Math.Min(pageSize, MaxPageSize);
+    var token = DecodeTrashToken(pageToken);
+
+    var sql = new StringBuilder("""
+      SELECT id, kind, integration, name, status, trashed_at
+      FROM device
+      WHERE status <> 'active'
+      """);
+
+    await using var command = dataSource.CreateCommand();
+
+    if (token is not null)
+    {
+      sql.Append(" AND (trashed_at, id) < (@afterAt, @afterId::uuid)");
+      command.Parameters.AddWithValue(
+        "afterAt", new DateTime(token.TrashedAtTicks, DateTimeKind.Utc));
+      command.Parameters.AddWithValue("afterId", token.Id);
+    }
+
+    sql.Append(" ORDER BY trashed_at DESC, id DESC LIMIT @size");
+    command.CommandText = sql.ToString();
+    command.Parameters.AddWithValue("size", size + 1);
+
+    var rows = new List<DbDevice>(size + 1);
+    await using (var reader = await command.ExecuteReaderAsync(ct))
+    {
+      while (await reader.ReadAsync(ct))
+      {
+        rows.Add(new DbDevice
+        {
+          Id = reader.GetGuid(0).ToString(),
+          Kind = reader.GetString(1),
+          Integration = reader.GetString(2),
+          Name = reader.GetString(3),
+          Status = reader.GetString(4),
+          TrashedAt = reader.IsDBNull(5) ? null : reader.GetDateTime(5),
+        });
+      }
+    }
+
+    var hasMore = rows.Count > size;
+    if (hasMore)
+      rows.RemoveAt(rows.Count - 1);
+
+    var nextToken = hasMore && rows.Count > 0
+      ? EncodeTrashToken(rows[^1])
+      : string.Empty;
+
+    return new TrashPage(rows, nextToken);
+  }
+
   private async Task<Dictionary<string, string>> ContainerIdsAsync(
     IReadOnlyList<DbDevice> devices, CancellationToken ct)
   {
@@ -231,6 +299,36 @@ public sealed class DeviceRegistryStorage(
       .ToListAsync(ct);
 
     return rows.ToDictionary(c => c.CameraId, c => c.ServerId, StringComparer.Ordinal);
+  }
+
+  private static string EncodeTrashToken(DbDevice last)
+  {
+    var at = last.TrashedAt ?? throw new InvalidOperationException(
+      "a device in the trash has no trashed_at timestamp");
+    var token = new TrashToken(at.ToUniversalTime().Ticks, last.Id);
+    var json = JsonSerializer.Serialize(token);
+    return Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+  }
+
+  private static TrashToken? DecodeTrashToken(string token)
+  {
+    if (string.IsNullOrEmpty(token))
+      return null;
+
+    try
+    {
+      var json = Encoding.UTF8.GetString(Convert.FromBase64String(token));
+      var parsed = JsonSerializer.Deserialize<TrashToken>(json);
+      return parsed is { Id: not null } && Guid.TryParse(parsed.Id, out _) ? parsed : null;
+    }
+    catch (FormatException)
+    {
+      return null;
+    }
+    catch (JsonException)
+    {
+      return null;
+    }
   }
 
   private static string EncodeToken(DbDevice last, bool byId)
@@ -267,6 +365,8 @@ public sealed class DeviceRegistryStorage(
 public sealed record DeviceListRow(DbDevice Device, string ContainerId);
 
 public sealed record DeviceListPage(IReadOnlyList<DeviceListRow> Rows, string NextPageToken);
+
+public sealed record TrashPage(IReadOnlyList<DbDevice> Rows, string NextPageToken);
 
 public static class DeviceKinds
 {

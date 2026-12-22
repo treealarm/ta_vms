@@ -27,11 +27,11 @@ public class DeviceApiTests
   private const string Integration = "bacnet";
   private const string DeviceName = "fire panel";
   private const string AppIdProperty = "appId";
-  private const string RestoreId = "c52d32ad-8e27-5122-a413-4a7c671a7587";
   private const string InstanceAppId = "bacnet-a";
 
   private static DevicesController Controller() => new(
-    new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker("vmscfg")));
+    new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker("vmscfg")),
+    new Vms.Map.MapService.MapServiceClient(DaprClient.CreateInvocationInvoker("vmsmap")));
 
   private static JsonObject Config() => new()
   {
@@ -98,7 +98,7 @@ public class DeviceApiTests
   }
 
   [Fact]
-  public void TheCreateRequestBindsTheInstanceAndTheRestoreId()
+  public void TheCreateRequestBindsTheInstance()
   {
     var json = $$"""
       {
@@ -106,8 +106,7 @@ public class DeviceApiTests
         "integration": "{{Integration}}",
         "name": "{{DeviceName}}",
         "config": {},
-        "instanceAppId": "{{InstanceAppId}}",
-        "restoreDeviceId": "{{RestoreId}}"
+        "instanceAppId": "{{InstanceAppId}}"
       }
       """;
 
@@ -116,7 +115,6 @@ public class DeviceApiTests
 
     Assert.NotNull(request);
     Assert.Equal(InstanceAppId, request.InstanceAppId);
-    Assert.Equal(RestoreId, request.RestoreDeviceId);
   }
 
   [Fact]

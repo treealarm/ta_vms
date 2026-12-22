@@ -466,4 +466,136 @@ public class DeviceNodeTests
     Assert.Empty(await s.Db.Markers.Where(m => m.id == picture).ToListAsync());
     Assert.Single(await s.Db.Markers.Where(m => m.id == space).ToListAsync());
   }
+
+  [Fact]
+  public async Task RemovingADeviceRecordsAndAccumulatesItsHistorySubject()
+  {
+    var s = Create();
+    var device = await SeedDeviceAsync(s);
+    var canonical = Guid.Parse(device.CameraNode.id!);
+    var oldInput = Guid.Parse(device.DigitalInput);
+
+    await s.Nodes.RemoveCameraAsync(device.CameraId, CancellationToken.None);
+
+    var subject = await new DeviceHistoryGate(s.Db)
+      .SubjectObjectIdsAsync(DeviceObjectId.CameraSource, device.CameraId, CancellationToken.None);
+    Assert.Contains(canonical, subject);
+    Assert.Contains(oldInput, subject);
+    Assert.Contains(Guid.Parse(device.Relay), subject);
+
+    // The same id returns with another part set and leaves again: the ids of the old parts stay in
+    // the accumulated subject, so their history is still the device's.
+    const string newToken = "2";
+    var newInputId = DeviceObjectId.For(
+      DeviceObjectId.CameraSource, device.CameraId, DeviceObjectId.DigitalInputPart, newToken);
+    await s.Nodes.Devices.EnsureDeviceAsync(
+      new DeviceNodeSpec(DeviceObjectId.CameraSource, device.CameraId, CameraNodeName, ServerId),
+      [new DevicePartSpec(DeviceObjectId.DigitalInputPart, newToken)],
+      null, CancellationToken.None);
+    await s.Nodes.RemoveCameraAsync(device.CameraId, CancellationToken.None);
+
+    var accumulated = await new DeviceHistoryGate(s.Db)
+      .SubjectObjectIdsAsync(DeviceObjectId.CameraSource, device.CameraId, CancellationToken.None);
+    Assert.Contains(oldInput, accumulated);
+    Assert.Contains(Guid.Parse(newInputId), accumulated);
+  }
+
+  [Fact]
+  public async Task AHistoryWriterDropsEventsAndAlarmsForADeviceInTheTrash()
+  {
+    var s = Create();
+    var device = await SeedDeviceAsync(s);
+    await s.Nodes.RemoveCameraAsync(device.CameraId, CancellationToken.None);
+
+    var events = new EventsWriter(s.Db, new EventsService(s.Db, s.Map));
+    var inserted = await events.WriteAsync([
+      new EventDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        object_id = device.DigitalInput,
+        event_name = "sensor",
+        timestamp = DateTime.UtcNow,
+        param0 = SensorOpenState,
+      },
+    ]);
+    Assert.Empty(inserted);
+
+    var alarm = await TestWiring.Alarms(s.Db, s.Map, s.States).RaiseAsync(
+      new RaiseAlarmSpec(Guid.Parse(device.DigitalInput), "sensor", "part:1"),
+      CancellationToken.None);
+    Assert.Equal(AlarmMove.NotFound, alarm.Move);
+    Assert.Empty(await s.Db.Alarms.Where(a => a.object_id == Guid.Parse(device.DigitalInput)).ToListAsync());
+
+    // An ordinary map node is not gated.
+    var marker = new BaseMarkerDTO { name = "yard" };
+    await s.Map.UpdateHierarchyAsync([marker]);
+    var ordinary = await events.WriteAsync([
+      new EventDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        object_id = marker.id,
+        event_name = "note",
+        timestamp = DateTime.UtcNow,
+      },
+    ]);
+    Assert.Single(ordinary);
+  }
+
+  [Fact]
+  public async Task TheHistoryOfATrashedDeviceIsReadByItsRegistryIdentity()
+  {
+    var s = Create();
+    var device = await SeedDeviceAsync(s);
+    var canonical = Guid.Parse(device.CameraNode.id!);
+    var part = Guid.Parse(device.DigitalInput);
+
+    var events = new EventsService(s.Db, s.Map);
+    await events.InsertManyAsync([
+      new EventDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        object_id = canonical.ToString(),
+        event_name = "device_state",
+        timestamp = DateTime.UtcNow.AddMinutes(-2),
+        param0 = "OFFLINE",
+      },
+      new EventDTO
+      {
+        id = Guid.NewGuid().ToString(),
+        object_id = device.DigitalInput,
+        event_name = "sensor_open",
+        timestamp = DateTime.UtcNow.AddMinutes(-1),
+        param0 = SensorOpenState,
+      },
+    ]);
+    s.Db.Alarms.Add(new DBAlarm
+    {
+      id = Guid.NewGuid(),
+      object_id = canonical,
+      source = "sensor",
+      dedup_key = "part:1",
+      condition_active = false,
+      status = AlarmStatus.Closed,
+      severity = "warning",
+      raised_at = DateTime.UtcNow.AddMinutes(-3),
+      cleared_at = DateTime.UtcNow.AddMinutes(-2),
+      closed_at = DateTime.UtcNow.AddMinutes(-1),
+    });
+    await s.Db.SaveChangesAsync();
+
+    await s.Nodes.RemoveCameraAsync(device.CameraId, CancellationToken.None);
+
+    var history = await s.Grpc.GetDeviceHistory(new MapProto.GetDeviceHistoryRequest
+    {
+      SourceId = device.CameraId,
+    }, new TestContext());
+
+    Assert.Equal(2, history.Events.Count);
+    Assert.Equal(part.ToString(), history.Events.First().ObjectId);
+    Assert.Equal("sensor_open", history.Events.First().EventName);
+    var closed = Assert.Single(history.ClosedAlarms);
+    Assert.Equal(AlarmStatus.Closed, closed.Status);
+    Assert.Equal(canonical.ToString(), closed.ObjectId);
+  }
+
 }
