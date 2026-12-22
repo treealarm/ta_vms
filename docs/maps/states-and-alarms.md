@@ -155,8 +155,8 @@ the same device follows the same rule — its cursor, states and open alarms are
 and closed alarms stay. Device events carry `source_kind` and `source_id` in their properties, so a
 row whose node is gone still names the device. The normal journal and alarm list walk the visible
 tree, so those rows are read again only after the device is recreated with the same id; a dedicated
-view of removed devices and a retention/purge policy are recorded in
-[future_plans/37](../future_plans/37-device-history-retention.md).
+view of removed devices and the retention/purge policy are described in
+[`37-device-history-retention.md`](../plans/archive/37-device-history-retention.md).
 
 ## Alarms on the map
 
