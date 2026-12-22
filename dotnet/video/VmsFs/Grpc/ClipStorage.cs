@@ -10,6 +10,18 @@ internal sealed record RecordingWithEvents(
   Recording Recording,
   List<string> EventIds);
 
+/// <summary>One closed clip the storage-space cleaner may delete, in eviction order.</summary>
+public sealed record ClipEvictionCandidate(
+  Guid ClipUid,
+  string FilePath,
+  string CameraId,
+  bool Retained,
+  DateTime StartTs,
+  DateTime EndTs);
+
+/// <summary>The last row of a keyset page, for the next page to continue after.</summary>
+public sealed record ClipEvictionCursor(bool Retained, DateTime StartTs, Guid ClipUid);
+
 /// <summary>A clip a dead run left open, and the moment the archive picked up again.</summary>
 public sealed record AbandonedClip(
   string CameraId,
@@ -539,6 +551,97 @@ public sealed class ClipStorage(
   }
 
   /// <summary>
+  /// Closed clips of one storage in eviction order: unretained oldest first, then retained oldest.
+  /// The order matches idx_clips_storage_cleanup, and the keyset cursor lets a pass skip rows it
+  /// cannot remove without ever rescanning the head of the table.
+  /// </summary>
+  public async Task<List<ClipEvictionCandidate>> GetSpaceEvictionCandidatesAsync(
+    string storageId,
+    DateTime closedBefore,
+    ClipEvictionCursor? after,
+    int batchSize,
+    CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var q = db.Clips.Where(c =>
+      c.StorageId == storageId
+      && c.EndTs != null
+      && c.EndTs < closedBefore);
+
+    if (after is not null)
+    {
+      var afterRetained = after.Retained;
+      var afterStartTs = after.StartTs;
+      var afterClipUid = after.ClipUid;
+      q = afterRetained
+        ? q.Where(c => c.Retained
+          && (c.StartTs > afterStartTs
+              || (c.StartTs == afterStartTs && c.ClipUid.CompareTo(afterClipUid) > 0)))
+        : q.Where(c => c.Retained
+          || (!c.Retained
+              && (c.StartTs > afterStartTs
+                  || (c.StartTs == afterStartTs && c.ClipUid.CompareTo(afterClipUid) > 0))));
+    }
+
+    return await q
+      .OrderBy(c => c.Retained)
+      .ThenBy(c => c.StartTs)
+      .ThenBy(c => c.ClipUid)
+      .Take(batchSize)
+      .Select(c => new ClipEvictionCandidate(
+        c.ClipUid, c.FilePath, c.CameraId, c.Retained, c.StartTs, c.EndTs!.Value))
+      .ToListAsync(ct);
+  }
+
+  /// <summary>
+  /// Tries to take the per-storage cleanup lock for one eviction pass. The session advisory lock
+  /// is held by a dedicated connection until the returned handle is disposed; null means another
+  /// VmsFs instance is already cleaning this storage.
+  /// </summary>
+  public async Task<IAsyncDisposable?> TryAcquireStorageCleanupLockAsync(string storageId, CancellationToken ct)
+  {
+    var connection = await dataSource.OpenConnectionAsync(ct);
+    try
+    {
+      await using var cmd = new NpgsqlCommand(
+        "SELECT pg_try_advisory_lock(hashtext('ta_fs_storage_cleanup'), hashtext($1::text));", connection);
+      cmd.Parameters.AddWithValue(storageId);
+      if ((bool)(await cmd.ExecuteScalarAsync(ct))!)
+        return new StorageCleanupLock(connection, storageId);
+    }
+    catch
+    {
+      await connection.DisposeAsync();
+      throw;
+    }
+
+    await connection.DisposeAsync();
+    return null;
+  }
+
+  private sealed class StorageCleanupLock(NpgsqlConnection connection, string storageId) : IAsyncDisposable
+  {
+    public async ValueTask DisposeAsync()
+    {
+      try
+      {
+        await using var cmd = new NpgsqlCommand(
+          "SELECT pg_advisory_unlock(hashtext('ta_fs_storage_cleanup'), hashtext($1::text));", connection);
+        cmd.Parameters.AddWithValue(storageId);
+        await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+      }
+      catch
+      {
+        // Closing the connection below releases a session advisory lock as well.
+      }
+      finally
+      {
+        await connection.DisposeAsync();
+      }
+    }
+  }
+
+  /// <summary>
   /// Cameras that have at least one clip still waiting on a ROI pass. Asked
   /// first so the camera config is fetched for a handful of cameras rather than
   /// for every camera in the archive.
@@ -667,10 +770,11 @@ public sealed class ClipStorage(
     return rows.Select(ToRecording).ToList();
   }
 
-  public async Task DeleteClipRecordAsync(Guid clipUid, CancellationToken ct)
+  /// <returns>False when another cleaner had already deleted the row.</returns>
+  public async Task<bool> DeleteClipRecordAsync(Guid clipUid, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
-    await db.Clips.Where(c => c.ClipUid == clipUid).ExecuteDeleteAsync(ct);
+    return await db.Clips.Where(c => c.ClipUid == clipUid).ExecuteDeleteAsync(ct) > 0;
   }
 
   // Returns null when the episode does not exist; empty list when it exists but has no retained

@@ -64,6 +64,12 @@ CREATE INDEX idx_clips_camera_stream_start_retained
 CREATE INDEX idx_clips_retained_cleanup
   ON clips (retained, start_ts ASC);
 
+-- StorageSpaceCleaner's query: closed clips of one storage in eviction order. Includes clip_uid so
+-- the keyset cursor ORDER BY retained, start_ts, clip_uid is served by the index end to end.
+CREATE INDEX idx_clips_storage_cleanup
+  ON clips (storage_id, retained, start_ts ASC, clip_uid)
+  WHERE end_ts IS NOT NULL;
+
 -- Partial: only pending rows are ever scanned, and they are the minority once a deployment
 -- has been running for a while.
 CREATE INDEX clips_roi_pending_idx

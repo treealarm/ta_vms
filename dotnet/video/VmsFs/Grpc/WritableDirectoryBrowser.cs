@@ -365,18 +365,12 @@ public static class WritableDirectoryBrowser
   private static DirectoryEntry Describe(string path, string name)
   {
     var entry = new DirectoryEntry { Path = path, Name = name, Writable = IsWritable(path) };
-    try
+    if (FreeSpaceProbe.TryGetSpace(path, out var freeBytes, out var totalBytes))
     {
-      // On Unix any path resolves to the volume holding it (statvfs); on Windows DriveInfo only
-      // accepts a root, and a UNC path has none it will take — hence 0/0 there.
-      var drive = new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(path) ?? path : path);
-      entry.FreeBytes = (ulong)Math.Max(0, drive.AvailableFreeSpace);
-      entry.TotalBytes = (ulong)Math.Max(0, drive.TotalSize);
+      entry.FreeBytes = freeBytes;
+      entry.TotalBytes = totalBytes;
     }
-    catch (Exception)
-    {
-      // Unknown size is displayed as unknown; it must not drop the directory from the list.
-    }
+    // Otherwise unknown size is displayed as unknown; it must not drop the directory from the list.
     return entry;
   }
 

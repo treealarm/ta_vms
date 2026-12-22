@@ -3,7 +3,7 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: none.
+Open plans: [`40-reserved-bytes-clip-eviction.md`](40-reserved-bytes-clip-eviction.md) — удаление самых старых клипов стораджа при нехватке свободного места по `reserved_bytes` (клипы, их индекс и sidecar-файлы; отдельный клинер в `VmsFs`).
 
 Closed plans: the Windows hardware encoders plan closed on 2026-12-21,
 [`10-windows-hardware-encoders.md`](archive/10-windows-hardware-encoders.md) — аппаратное

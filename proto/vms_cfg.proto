@@ -563,6 +563,9 @@ message OperationStatus {
 message Storage {
   string storage_id     = 1;
   string root_path      = 2;
+  // Minimum free space in bytes to keep on the volume holding root_path. When the volume drops
+  // below this, VmsFs deletes the storage's oldest clips until free space is back above it.
+  // 0 disables the limit, letting recording fill the volume.
   uint64 reserved_bytes = 3;
   // A disabled storage is kept, with its camera assignments, but takes no new recordings —
   // a disk pulled for maintenance rather than one removed from the system. Existing clips on

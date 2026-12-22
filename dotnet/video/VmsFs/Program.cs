@@ -20,8 +20,11 @@ builder.Services.AddGrpc();
 builder.Services.AddDaprClient();
 builder.Services.AddDaprPubSubClient();
 builder.Services.AddHostedService<CameraConfigSubscriber>();
+builder.Services.AddSingleton<ClipRemover>();
 builder.Services.AddSingleton<ClipCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ClipCleaner>());
+builder.Services.AddSingleton<StorageSpaceCleaner>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageSpaceCleaner>());
 builder.Services.AddSingleton<AlarmRecordingService>();
 var postgresConnStr = BuildPostgresConnectionString();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
@@ -76,12 +79,14 @@ if (!string.IsNullOrWhiteSpace(ownAppId))
 {
   var cfg = app.Services.GetRequiredService<CfgService.CfgServiceClient>();
   var clipCleaner = app.Services.GetRequiredService<ClipCleaner>();
+  var storageSpaceCleaner = app.Services.GetRequiredService<StorageSpaceCleaner>();
   _ = Task.Run(async () =>
   {
     var (ownServerId, onvifAppId, roiAppId) = await ResolveOwnNodeAsync(cfg, ownAppId);
     clipCleaner.OwnServerId = ownServerId;
     // Both VmsFs instances share one ta_fs database, so every background service must scope itself
     // to its own node or they would fight over each other's cameras.
+    storageSpaceCleaner.SetScope(ownServerId);
     app.Services.GetRequiredService<LivenessSweeper>().SetScope(ownServerId);
     app.Services.GetRequiredService<EdgeImportScheduler>().SetScope(ownServerId, onvifAppId);
     app.Services.GetRequiredService<RoiTranscodeScheduler>().SetScope(ownServerId, roiAppId);
@@ -90,6 +95,7 @@ if (!string.IsNullOrWhiteSpace(ownAppId))
 else
 {
   // No APP_ID means no pairing to resolve — a single FS instance owning everything.
+  app.Services.GetRequiredService<StorageSpaceCleaner>().SetScope(null);
   app.Services.GetRequiredService<LivenessSweeper>().SetScope(null);
   // No node either for edge import: the ONVIF service it would ask is the one next to this node's
   // cameras, and without a pairing there is none.

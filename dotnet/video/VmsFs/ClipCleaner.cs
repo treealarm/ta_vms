@@ -5,7 +5,7 @@ public sealed class ClipCleaner(
   CameraConfigCache configCache,
   CameraSetupCache setupCache,
   StorageListCache storageListCache,
-  FsActivityLog activityLog,
+  ClipRemover remover,
   ILogger<ClipCleaner> logger) : IHostedService, IDisposable
 {
   // Conservative lower bound: SQL pre-filters clips older than this many seconds.
@@ -103,13 +103,8 @@ public sealed class ClipCleaner(
             continue;
           }
 
-          if (!TryDeleteAssociatedFiles(basePath, filePath))
-            continue;
-
-          activityLog.Record(new FsActivityEntry(
-            clipUid, filePath, group.Key, "", false, 0, DateTime.UtcNow, "deleted", endTs));
-          await storage.DeleteClipRecordAsync(clipUid, ct);
-          logger.LogInformation("Clip deleted: camera='{CameraId}' file='{FilePath}'", group.Key, filePath);
+          await remover.TryRemoveAsync(
+            clipUid, group.Key, basePath, filePath, endTs, retained: false, ct);
         }
       }
     }
@@ -117,36 +112,6 @@ public sealed class ClipCleaner(
     {
       logger.LogError(ex, "ClipCleaner cleanup cycle error");
     }
-  }
-
-  // Deletes the video file and every sidecar file sharing the same base name
-  // (e.g. .idx, .jpg, .meta) in the same directory.
-  private bool TryDeleteAssociatedFiles(string basePath, string relativeFilePath)
-  {
-    var fullPath = Path.GetFullPath(Path.Combine(basePath, relativeFilePath));
-    var dir = Path.GetDirectoryName(fullPath);
-    var nameWithoutExt = Path.GetFileNameWithoutExtension(fullPath);
-
-    if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(nameWithoutExt))
-      return true;
-
-    if (!Directory.Exists(dir))
-      return true;
-
-    foreach (var file in Directory.GetFiles(dir, nameWithoutExt + ".*"))
-    {
-      try
-      {
-        File.Delete(file);
-      }
-      catch (Exception ex)
-      {
-        logger.LogWarning(ex, "ClipCleaner: cannot delete '{File}'", file);
-        return false;
-      }
-    }
-
-    return true;
   }
 
   public async Task StopAsync(CancellationToken _)
