@@ -6,11 +6,30 @@ namespace VmsFs;
 /// until no associated file remains, so a partial deletion is retried on the next pass instead of
 /// leaving orphaned sidecars behind.
 /// </summary>
-public sealed class ClipRemover(
-  ClipStorage storage,
-  FsActivityLog activityLog,
-  ILogger<ClipRemover> logger)
+public sealed class ClipRemover
 {
+  private readonly ClipStorage _storage;
+  private readonly FsActivityLog _activityLog;
+  private readonly ILogger<ClipRemover> _logger;
+  private readonly IClipFileOperations _fileOperations;
+
+  public ClipRemover(ClipStorage storage, FsActivityLog activityLog, ILogger<ClipRemover> logger)
+    : this(storage, activityLog, logger, PhysicalClipFileOperations.Instance)
+  {
+  }
+
+  internal ClipRemover(
+    ClipStorage storage,
+    FsActivityLog activityLog,
+    ILogger<ClipRemover> logger,
+    IClipFileOperations fileOperations)
+  {
+    _storage = storage;
+    _activityLog = activityLog;
+    _logger = logger;
+    _fileOperations = fileOperations;
+  }
+
   /// <returns>
   /// True when the clip's files and row are gone (including when another cleaner removed the row
   /// first); false when any file could not be deleted and the row was kept for a retry.
@@ -27,20 +46,21 @@ public sealed class ClipRemover(
     if (!TryDeleteAssociatedFiles(basePath, relativeFilePath))
       return false;
 
-    var rowDeleted = await storage.DeleteClipRecordAsync(clipUid, ct);
+    var rowDeleted = await _storage.DeleteClipRecordAsync(clipUid, ct);
     if (!rowDeleted)
       return true; // another cleaner got there first; the files are gone either way
 
-    activityLog.Record(new FsActivityEntry(
+    _activityLog.Record(new FsActivityEntry(
       clipUid, relativeFilePath, cameraId, "", retained, 0, DateTime.UtcNow, "deleted", endTs));
-    logger.LogInformation("Clip deleted: camera='{CameraId}' file='{FilePath}'", cameraId, relativeFilePath);
+    _logger.LogInformation("Clip deleted: camera='{CameraId}' file='{FilePath}'", cameraId, relativeFilePath);
     return true;
   }
 
   // Deletes the video file and every sidecar file sharing the same base name
-  // (e.g. .idx, .jpg, .meta) in the same directory. Missing files and directories count as done:
-  // a partial deletion from an earlier pass leaves its remaining sidecars here, still matched by
-  // the same pattern, and the row stays until all of them are gone.
+  // (e.g. .idx, .jpg, .meta) in the same directory. A missing directory counts as done: a partial
+  // deletion from an earlier pass leaves its remaining sidecars here, still matched by the same
+  // pattern, and the row stays until all of them are gone. A directory that exists but cannot be
+  // listed or modified is not missing — the row must survive so the retry can find the files.
   private bool TryDeleteAssociatedFiles(string basePath, string relativeFilePath)
   {
     string fullPath;
@@ -50,7 +70,7 @@ public sealed class ClipRemover(
     }
     catch (Exception ex)
     {
-      logger.LogWarning(ex, "ClipRemover: invalid clip path '{BasePath}/{FilePath}'", basePath, relativeFilePath);
+      _logger.LogWarning(ex, "ClipRemover: invalid clip path '{BasePath}/{FilePath}'", basePath, relativeFilePath);
       return false;
     }
 
@@ -60,17 +80,22 @@ public sealed class ClipRemover(
     if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(nameWithoutExt))
       return true;
 
-    if (!Directory.Exists(dir))
-      return true;
-
     string[] files;
     try
     {
-      files = Directory.GetFiles(dir, nameWithoutExt + ".*");
+      files = _fileOperations.GetFiles(dir, nameWithoutExt + ".*");
+    }
+    catch (DirectoryNotFoundException)
+    {
+      // The directory is genuinely absent (for example, storage removed externally): nothing
+      // remains to delete there.
+      return true;
     }
     catch (Exception ex)
     {
-      logger.LogWarning(ex, "ClipRemover: cannot list '{Directory}' for '{FilePath}'", dir, relativeFilePath);
+      // Directory.Exists cannot tell an absent directory from an unreadable one, so only the
+      // list operation's own DirectoryNotFoundException counts as "already gone".
+      _logger.LogWarning(ex, "ClipRemover: cannot list '{Directory}' for '{FilePath}'", dir, relativeFilePath);
       return false;
     }
 
@@ -79,15 +104,35 @@ public sealed class ClipRemover(
     {
       try
       {
-        File.Delete(file);
+        _fileOperations.Delete(file);
       }
       catch (Exception ex)
       {
-        logger.LogWarning(ex, "ClipRemover: cannot delete '{File}'", file);
+        _logger.LogWarning(ex, "ClipRemover: cannot delete '{File}'", file);
         allDeleted = false;
       }
     }
 
     return allDeleted;
   }
+}
+
+/// <summary>
+/// The filesystem calls ClipRemover needs, behind a seam so a deletion failure can be tested
+/// without depending on the host's filesystem permissions.
+/// </summary>
+internal interface IClipFileOperations
+{
+  string[] GetFiles(string directory, string searchPattern);
+  void Delete(string path);
+}
+
+internal sealed class PhysicalClipFileOperations : IClipFileOperations
+{
+  public static readonly PhysicalClipFileOperations Instance = new();
+
+  public string[] GetFiles(string directory, string searchPattern) =>
+    Directory.GetFiles(directory, searchPattern);
+
+  public void Delete(string path) => File.Delete(path);
 }

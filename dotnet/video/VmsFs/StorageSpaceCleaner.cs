@@ -137,10 +137,11 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
       return;
 
     var closedBefore = DateTime.UtcNow - ClosedGrace;
-    // Retention windows and camera ownership are asked at most once per camera in this pass;
-    // otherwise a 100k-camera storage would issue one extra query per clip.
-    var cameraEligibility = new Dictionary<string, bool>(StringComparer.Ordinal);
-    var freeAfter = await EvictAsync(storage, closedBefore, cameraEligibility, freeBefore, ct);
+    // Camera ownership is asked at most once per camera in this pass; otherwise a 100k-camera
+    // storage would issue one extra query per clip. Retention windows are NOT cached: a new alarm
+    // can open one mid-pass, so each clip is checked under its camera lock before removal.
+    var cameraOwnership = new Dictionary<string, bool>(StringComparer.Ordinal);
+    var freeAfter = await EvictAsync(storage, closedBefore, cameraOwnership, freeBefore, ct);
     if (ct.IsCancellationRequested)
       return;
 
@@ -162,10 +163,11 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
   private async Task<ulong?> EvictAsync(
     Storage storage,
     DateTime closedBefore,
-    Dictionary<string, bool> cameraEligibility,
+    Dictionary<string, bool> cameraOwnership,
     ulong free,
     CancellationToken ct)
   {
+    var blockedCameras = new HashSet<string>(StringComparer.Ordinal);
     ClipEvictionCursor? cursor = null;
     while (!ct.IsCancellationRequested && free < storage.ReservedBytes)
     {
@@ -182,15 +184,15 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
         // Advance before any check so a skipped or failed row cannot be returned forever.
         cursor = new ClipEvictionCursor(clip.Retained, clip.StartTs, clip.ClipUid);
 
-        if (!cameraEligibility.TryGetValue(clip.CameraId, out var eligible))
+        if (!cameraOwnership.TryGetValue(clip.CameraId, out var owned))
         {
-          eligible = await _backend.IsCameraEligibleAsync(clip.CameraId, OwnServerId, ct);
-          cameraEligibility[clip.CameraId] = eligible;
+          owned = await _backend.IsCameraOwnedAsync(clip.CameraId, OwnServerId, ct);
+          cameraOwnership[clip.CameraId] = owned;
         }
-        if (!eligible)
+        if (!owned || blockedCameras.Contains(clip.CameraId))
           continue;
 
-        if (!await _backend.RemoveClipAsync(storage, clip, ct))
+        if (!await TryRemoveUnderCameraLockAsync(storage, clip, blockedCameras, ct))
           continue;
 
         if (!_backend.TryGetFreeBytes(storage.RootPath, out free))
@@ -203,6 +205,27 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
     }
 
     return free;
+  }
+
+  private async Task<bool> TryRemoveUnderCameraLockAsync(
+    Storage storage,
+    ClipEvictionCandidate clip,
+    HashSet<string> blockedCameras,
+    CancellationToken ct)
+  {
+    await using var cameraLock = await _backend.TryLockCameraAsync(clip.CameraId, ct);
+    if (cameraLock is null)
+      return false; // a retention event or another pass holds this camera; retry next pass
+
+    // Re-check under the camera lock. Holding it blocks RetainEvent for this camera until the
+    // removal finishes, so a window cannot open between this check and the row deletion.
+    if (await _backend.HasActiveRetentionWindowAsync(clip.CameraId, ct))
+    {
+      blockedCameras.Add(clip.CameraId);
+      return false;
+    }
+
+    return await _backend.RemoveClipAsync(storage, clip, ct);
   }
 
   private void WarnStorageSkipped(Storage storage, string reason)
@@ -254,7 +277,9 @@ internal interface ISpaceCleanerBackend
     ClipEvictionCursor? after,
     int batchSize,
     CancellationToken ct);
-  Task<bool> IsCameraEligibleAsync(string cameraId, string? ownServerId, CancellationToken ct);
+  Task<bool> IsCameraOwnedAsync(string cameraId, string? ownServerId, CancellationToken ct);
+  Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct);
+  Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct);
   Task<bool> RemoveClipAsync(Storage storage, ClipEvictionCandidate clip, CancellationToken ct);
 }
 
@@ -281,15 +306,19 @@ internal sealed class ClipSpaceCleanerBackend(
     CancellationToken ct) =>
     clips.GetSpaceEvictionCandidatesAsync(storageId, closedBefore, after, batchSize, ct);
 
-  public async Task<bool> IsCameraEligibleAsync(string cameraId, string? ownServerId, CancellationToken ct)
+  public async Task<bool> IsCameraOwnedAsync(string cameraId, string? ownServerId, CancellationToken ct)
   {
     var setup = await setupCache.GetAsync(cameraId, ct);
     if (setup is null)
       return false;
-    if (ownServerId is not null && setup.ServerId != ownServerId)
-      return false;
-    return !await clips.HasActiveRetentionWindowAsync(cameraId, ct);
+    return ownServerId is null || setup.ServerId == ownServerId;
   }
+
+  public Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct) =>
+    clips.TryAcquireCameraCleanupLockAsync(cameraId, ct);
+
+  public Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct) =>
+    clips.HasActiveRetentionWindowAsync(cameraId, ct);
 
   public Task<bool> RemoveClipAsync(Storage storage, ClipEvictionCandidate clip, CancellationToken ct) =>
     remover.TryRemoveAsync(

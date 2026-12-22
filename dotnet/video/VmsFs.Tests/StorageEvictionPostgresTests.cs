@@ -1,7 +1,12 @@
+using Dapr.Client;
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using Vms.Cfg;
+using Vms.Fs;
 using VmsDb;
 using VmsFs;
 
@@ -14,13 +19,17 @@ public sealed class StorageEvictionPostgresTests
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_FS_TEST_DSN");
   private const int BatchSize = 100;
   private const int PageSize = 2;
+  private const string ClipPrefix = "clip-";
+  private const string TempPrefix = "ta-vms-clip-remover-";
+  private const string VideoExtension = ".mp4";
+  private const string SidecarExtension = ".idx";
+  private const string VideoContent = "video";
+  private const string SidecarContent = "{}";
+  private const string DeletedEventType = "deleted";
 
-  [Fact]
+  [PostgresFact]
   public async Task CandidatesAreOrderedUnretainedThenRetainedAndExcludeIneligibleClips()
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
-      return;
-
     var (source, factory, storage) = await CreateStorageAsync();
     await using var _ = source;
 
@@ -66,12 +75,9 @@ public sealed class StorageEvictionPostgresTests
     Assert.All(candidates, c => Assert.Equal(cameraId, c.CameraId));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task KeysetPagingReturnsEachCandidateOnceInOrder()
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
-      return;
-
     var (source, factory, storage) = await CreateStorageAsync();
     await using var _ = source;
 
@@ -120,12 +126,9 @@ public sealed class StorageEvictionPostgresTests
     Assert.Equal(all.Select(c => c.ClipUid), paged);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task DeletingAClipCascadesItsMetadataChunks()
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
-      return;
-
     var (source, factory, storage) = await CreateStorageAsync();
     await using var _ = source;
 
@@ -161,12 +164,9 @@ public sealed class StorageEvictionPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task ClipRemoverRetriesRemainingSidecarsAfterTheVideoIsGoneAndThenDeletesTheRow()
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
-      return;
-
     var (source, factory, storage) = await CreateStorageAsync();
     await using var _ = source;
 
@@ -174,17 +174,19 @@ public sealed class StorageEvictionPostgresTests
     var cameraId = Guid.NewGuid().ToString();
     var clipUid = Guid.NewGuid();
     var now = DateTime.UtcNow;
-    var temp = Directory.CreateTempSubdirectory("ta-vms-clip-remover-");
+    var baseName = $"{ClipPrefix}{clipUid:N}";
+    var videoFileName = baseName + VideoExtension;
+    var temp = Directory.CreateTempSubdirectory(TempPrefix);
     try
     {
       // The video file was already deleted by an earlier partial pass; its sidecar remains.
-      var sidecar = Path.Combine(temp.FullName, "clip-1.idx");
-      await File.WriteAllTextAsync(sidecar, "{}");
+      var sidecar = Path.Combine(temp.FullName, baseName + SidecarExtension);
+      await File.WriteAllTextAsync(sidecar, SidecarContent);
 
       await using (var db = await factory.CreateDbContextAsync())
       {
         db.Clips.Add(NewClip(clipUid, storageId, cameraId, retained: true,
-          start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: "clip-1.mp4"));
+          start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: videoFileName));
         await db.SaveChangesAsync();
       }
 
@@ -192,14 +194,14 @@ public sealed class StorageEvictionPostgresTests
       var remover = new ClipRemover(storage, activityLog, NullLogger<ClipRemover>.Instance);
 
       var removed = await remover.TryRemoveAsync(
-        clipUid, cameraId, temp.FullName, "clip-1.mp4", now.AddMinutes(-5), retained: true,
+        clipUid, cameraId, temp.FullName, videoFileName, now.AddMinutes(-5), retained: true,
         CancellationToken.None);
 
       Assert.True(removed);
       Assert.False(File.Exists(sidecar));
       Assert.False(await storage.ExistsAsync(clipUid, CancellationToken.None));
       var entry = Assert.Single(activityLog.GetRecent(10));
-      Assert.Equal("deleted", entry.EventType);
+      Assert.Equal(DeletedEventType, entry.EventType);
     }
     finally
     {
@@ -207,12 +209,176 @@ public sealed class StorageEvictionPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
+  public async Task ClipRemoverDeletesExistingVideoSidecarsAndRow()
+  {
+    var (source, factory, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var storageId = Guid.NewGuid().ToString();
+    var cameraId = Guid.NewGuid().ToString();
+    var clipUid = Guid.NewGuid();
+    var now = DateTime.UtcNow;
+    var baseName = $"{ClipPrefix}{clipUid:N}";
+    var videoFileName = baseName + VideoExtension;
+    var temp = Directory.CreateTempSubdirectory(TempPrefix);
+    try
+    {
+      var video = Path.Combine(temp.FullName, videoFileName);
+      var sidecar = Path.Combine(temp.FullName, baseName + SidecarExtension);
+      await File.WriteAllTextAsync(video, VideoContent);
+      await File.WriteAllTextAsync(sidecar, SidecarContent);
+
+      await using (var db = await factory.CreateDbContextAsync())
+      {
+        db.Clips.Add(NewClip(clipUid, storageId, cameraId, retained: true,
+          start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: videoFileName));
+        await db.SaveChangesAsync();
+      }
+
+      var remover = new ClipRemover(storage, new FsActivityLog(), NullLogger<ClipRemover>.Instance);
+
+      var removed = await remover.TryRemoveAsync(
+        clipUid, cameraId, temp.FullName, videoFileName, now.AddMinutes(-5), retained: true,
+        CancellationToken.None);
+
+      Assert.True(removed);
+      Assert.False(File.Exists(video));
+      Assert.False(File.Exists(sidecar));
+      Assert.False(await storage.ExistsAsync(clipUid, CancellationToken.None));
+    }
+    finally
+    {
+      try { temp.Delete(recursive: true); } catch { }
+    }
+  }
+
+  [PostgresFact]
+  public async Task ClipRemoverKeepsRowWhenSidecarDeletionFailsAndRetriesNextPass()
+  {
+    var (source, factory, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var storageId = Guid.NewGuid().ToString();
+    var cameraId = Guid.NewGuid().ToString();
+    var clipUid = Guid.NewGuid();
+    var now = DateTime.UtcNow;
+    var baseName = $"{ClipPrefix}{clipUid:N}";
+    var videoFileName = baseName + VideoExtension;
+    var temp = Directory.CreateTempSubdirectory(TempPrefix);
+    try
+    {
+      var video = Path.Combine(temp.FullName, videoFileName);
+      var sidecar = Path.Combine(temp.FullName, baseName + SidecarExtension);
+      await File.WriteAllTextAsync(video, VideoContent);
+      await File.WriteAllTextAsync(sidecar, SidecarContent);
+
+      await using (var db = await factory.CreateDbContextAsync())
+      {
+        db.Clips.Add(NewClip(clipUid, storageId, cameraId, retained: true,
+          start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: videoFileName));
+        await db.SaveChangesAsync();
+      }
+
+      var activityLog = new FsActivityLog();
+      var failing = new TestClipFileOperations(failingDeletePath: sidecar, videoFirst: true);
+      var remover = new ClipRemover(storage, activityLog, NullLogger<ClipRemover>.Instance, failing);
+
+      var removed = await remover.TryRemoveAsync(
+        clipUid, cameraId, temp.FullName, videoFileName, now.AddMinutes(-5), retained: true,
+        CancellationToken.None);
+
+      Assert.False(removed);
+      Assert.False(File.Exists(video));
+      Assert.True(File.Exists(sidecar));
+      Assert.True(await storage.ExistsAsync(clipUid, CancellationToken.None));
+
+      var retry = new ClipRemover(storage, activityLog, NullLogger<ClipRemover>.Instance);
+      Assert.True(await retry.TryRemoveAsync(
+        clipUid, cameraId, temp.FullName, videoFileName, now.AddMinutes(-5), retained: true,
+        CancellationToken.None));
+      Assert.False(File.Exists(sidecar));
+      Assert.False(await storage.ExistsAsync(clipUid, CancellationToken.None));
+      var entry = Assert.Single(activityLog.GetRecent(10));
+      Assert.Equal(DeletedEventType, entry.EventType);
+    }
+    finally
+    {
+      try { temp.Delete(recursive: true); } catch { }
+    }
+  }
+
+  [PostgresFact]
+  public async Task ClipRemoverKeepsRowWhenDirectoryCannotBeListed()
+  {
+    var (source, factory, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var storageId = Guid.NewGuid().ToString();
+    var cameraId = Guid.NewGuid().ToString();
+    var clipUid = Guid.NewGuid();
+    var now = DateTime.UtcNow;
+    var videoFileName = $"{ClipPrefix}{clipUid:N}{VideoExtension}";
+    var temp = Directory.CreateTempSubdirectory(TempPrefix);
+    try
+    {
+      await using (var db = await factory.CreateDbContextAsync())
+      {
+        db.Clips.Add(NewClip(clipUid, storageId, cameraId, retained: true,
+          start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: videoFileName));
+        await db.SaveChangesAsync();
+      }
+
+      var unreadable = new TestClipFileOperations(
+        listError: new UnauthorizedAccessException("simulated inaccessible directory"));
+      var remover = new ClipRemover(
+        storage, new FsActivityLog(), NullLogger<ClipRemover>.Instance, unreadable);
+
+      var removed = await remover.TryRemoveAsync(
+        clipUid, cameraId, temp.FullName, videoFileName, now.AddMinutes(-5), retained: true,
+        CancellationToken.None);
+
+      Assert.False(removed);
+      Assert.True(await storage.ExistsAsync(clipUid, CancellationToken.None));
+    }
+    finally
+    {
+      try { temp.Delete(recursive: true); } catch { }
+    }
+  }
+
+  [PostgresFact]
+  public async Task ClipRemoverDeletesRowWhenDirectoryIsAbsent()
+  {
+    var (source, factory, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var storageId = Guid.NewGuid().ToString();
+    var cameraId = Guid.NewGuid().ToString();
+    var clipUid = Guid.NewGuid();
+    var now = DateTime.UtcNow;
+    var videoFileName = $"{ClipPrefix}{clipUid:N}{VideoExtension}";
+    var missingDirectory = Path.Combine(
+      Path.GetTempPath(), "ta-vms-missing-" + Guid.NewGuid().ToString("N"));
+
+    await using (var db = await factory.CreateDbContextAsync())
+    {
+      db.Clips.Add(NewClip(clipUid, storageId, cameraId, retained: true,
+        start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: videoFileName));
+      await db.SaveChangesAsync();
+    }
+
+    var remover = new ClipRemover(storage, new FsActivityLog(), NullLogger<ClipRemover>.Instance);
+
+    Assert.True(await remover.TryRemoveAsync(
+      clipUid, cameraId, missingDirectory, videoFileName, now.AddMinutes(-5), retained: true,
+      CancellationToken.None));
+    Assert.False(await storage.ExistsAsync(clipUid, CancellationToken.None));
+  }
+
+  [PostgresFact]
   public async Task StorageCleanupLockIsExclusivePerStorageAndReleasedOnDispose()
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
-      return;
-
     var (source, _, storage) = await CreateStorageAsync();
     await using var _ = source;
 
@@ -235,6 +401,70 @@ public sealed class StorageEvictionPostgresTests
     Assert.NotNull(reacquired);
   }
 
+  [PostgresFact]
+  public async Task CameraCleanupLockIsExclusivePerCameraAndReleasedOnDispose()
+  {
+    var (source, _, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var cameraId = Guid.NewGuid().ToString();
+    var otherCameraId = Guid.NewGuid().ToString();
+
+    await using (var first = await storage.TryAcquireCameraCleanupLockAsync(cameraId, CancellationToken.None))
+    {
+      Assert.NotNull(first);
+      Assert.Null(await storage.TryAcquireCameraCleanupLockAsync(cameraId, CancellationToken.None));
+      await using (var other = await storage.TryAcquireCameraCleanupLockAsync(
+        otherCameraId, CancellationToken.None))
+      {
+        Assert.NotNull(other);
+      }
+    }
+
+    await using var reacquired = await storage.TryAcquireCameraCleanupLockAsync(
+      cameraId, CancellationToken.None);
+    Assert.NotNull(reacquired);
+  }
+
+  [PostgresFact]
+  public async Task RetainEventWaitsForCameraCleanupLock()
+  {
+    var (source, _, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var cameraId = Guid.NewGuid().ToString();
+    var cameraLock = await storage.TryAcquireCameraCleanupLockAsync(cameraId, CancellationToken.None);
+    Assert.NotNull(cameraLock);
+
+    Task<(Guid EventUuid, DateTime OverrideUntil, bool RaiseAlarm)>? retainTask = null;
+    try
+    {
+      retainTask = storage.RetainEventAsync(new RetainEventRequest
+      {
+        EventId = "motion",
+        CameraId = cameraId,
+        AlarmStartTs = Timestamp.FromDateTime(DateTime.UtcNow),
+        TimeoutSeconds = 30,
+      }, CancellationToken.None);
+
+      // The event waits for the cleaner's lock instead of committing a window the cleaner has
+      // already checked for.
+      await Assert.ThrowsAnyAsync<TimeoutException>(
+        () => retainTask.WaitAsync(TimeSpan.FromMilliseconds(200)));
+
+      await cameraLock.DisposeAsync();
+      cameraLock = null;
+
+      var retained = await retainTask.WaitAsync(TimeSpan.FromSeconds(5));
+      Assert.NotEqual(Guid.Empty, retained.EventUuid);
+    }
+    finally
+    {
+      if (cameraLock is not null)
+        await cameraLock.DisposeAsync();
+    }
+  }
+
   private static async Task<(NpgsqlDataSource Source, IDbContextFactory<ClipsDbContext> Factory, ClipStorage Storage)>
     CreateStorageAsync()
   {
@@ -247,7 +477,8 @@ public sealed class StorageEvictionPostgresTests
     var source = new NpgsqlDataSourceBuilder(Dsn!).Build();
     var options = new DbContextOptionsBuilder<ClipsDbContext>().UseNpgsql(source).Options;
     var factory = new PooledDbContextFactory<ClipsDbContext>(options);
-    var storage = new ClipStorage(factory, source, null!, null!, null!);
+    var storage = new ClipStorage(
+      factory, source, new CameraConfigCache(new UnknownCameraCfg()), null!, null!);
     return (source, factory, storage);
   }
 
@@ -262,7 +493,7 @@ public sealed class StorageEvictionPostgresTests
     new()
     {
       ClipUid = clipUid,
-      FilePath = filePath ?? $"clip-{clipUid}.mp4",
+      FilePath = filePath ?? $"{ClipPrefix}{clipUid}{VideoExtension}",
       CameraId = cameraId,
       StreamName = "",
       StorageId = storageId,
@@ -272,4 +503,52 @@ public sealed class StorageEvictionPostgresTests
       Retained = retained,
       Origin = "live",
     };
+
+  private sealed class UnknownCameraCfg() : CfgService.CfgServiceClient(
+    DaprClient.CreateInvocationInvoker("no-such-cfg"))
+  {
+    public override AsyncUnaryCall<GetDeviceResponse> GetDeviceAsync(
+      GetDeviceRequest request, CallOptions options)
+    {
+      var answer = new GetDeviceResponse { Found = false };
+      return new AsyncUnaryCall<GetDeviceResponse>(
+        Task.FromResult(answer), Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess, () => [], () => { });
+    }
+  }
+
+  private sealed class TestClipFileOperations : IClipFileOperations
+  {
+    private readonly string? _failingDeletePath;
+    private readonly Exception? _listError;
+    private readonly bool _videoFirst;
+
+    public TestClipFileOperations(
+      string? failingDeletePath = null,
+      Exception? listError = null,
+      bool videoFirst = false)
+    {
+      _failingDeletePath = failingDeletePath;
+      _listError = listError;
+      _videoFirst = videoFirst;
+    }
+
+    public string[] GetFiles(string directory, string searchPattern)
+    {
+      if (_listError is not null)
+        throw _listError;
+
+      var files = Directory.GetFiles(directory, searchPattern);
+      if (_videoFirst)
+        files = files.OrderBy(f => Path.GetExtension(f) == VideoExtension ? 0 : 1).ToArray();
+      return files;
+    }
+
+    public void Delete(string path)
+    {
+      if (string.Equals(path, _failingDeletePath, StringComparison.Ordinal))
+        throw new IOException("simulated sidecar deletion failure");
+      File.Delete(path);
+    }
+  }
 }

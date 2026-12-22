@@ -1,6 +1,9 @@
+using Dapr.Client;
+using Grpc.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Cfg;
 using VmsFs;
+using CfgSetup = Vms.Cfg.CameraSetup;
 
 namespace VmsFs.Tests;
 
@@ -9,8 +12,10 @@ public sealed class StorageSpaceCleanerTests
   private const string StorageId = "storage-1";
   private const string SecondStorageId = "storage-2";
   private const string NodeId = "node-1";
+  private const string OtherNodeId = "node-2";
   private const string CameraA = "camera-a";
   private const string CameraB = "camera-b";
+  private const string UnknownCamera = "unknown-camera";
   private const ulong ReservedBytes = 100;
   private const ulong InitialFreeBytes = 50;
   private const ulong FreedPerClip = 30;
@@ -22,6 +27,19 @@ public sealed class StorageSpaceCleanerTests
   public async Task FreeSpaceAboveReservedDeletesNothing()
   {
     var backend = new FakeBackend { FreeBytes = ReservedBytes + FreedPerClip };
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Equal(0, backend.LockCalls);
+    Assert.Empty(backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task FreeSpaceEqualToReservedDeletesNothing()
+  {
+    var backend = new FakeBackend { FreeBytes = ReservedBytes };
     backend.Storages.Add(NewStorage(ReservedBytes));
     var cleaner = NewCleaner(backend);
 
@@ -56,6 +74,7 @@ public sealed class StorageSpaceCleanerTests
     Assert.Equal(clips.Take(ClipsToReachReserved).Select(c => c.ClipUid), backend.RemovedClipUids);
     Assert.Equal(InitialFreeBytes + ClipsToReachReserved * FreedPerClip, backend.FreeBytes);
     Assert.True(backend.LastLock?.Disposed);
+    Assert.All(backend.CameraLocks, l => Assert.True(l.Disposed));
   }
 
   [Fact]
@@ -89,6 +108,44 @@ public sealed class StorageSpaceCleanerTests
 
     Assert.Equal(0, backend.LockCalls);
     Assert.Empty(backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task FreeSpaceUnavailableBeforeCleanupSkipsStorage()
+  {
+    var backend = new FakeBackend { FreeBytesAvailable = false };
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Equal(0, backend.LockCalls);
+    Assert.Empty(backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task FreeSpaceUnavailableDuringCleanupStopsWithoutThrowing()
+  {
+    var clips = new[]
+    {
+      Candidate(CameraA, retained: true, start: BaseStart),
+      Candidate(CameraA, retained: true, start: BaseStart.AddMinutes(1)),
+    };
+    var backend = new FakeBackend
+    {
+      FreeBytes = InitialFreeBytes,
+      FreedPerRemovedClip = FreedPerClip,
+      UnavailableFreeBytesAfterRemovals = 1,
+      CandidateSource = (after, _) => Task.FromResult(
+        after is null ? clips.ToList() : new List<ClipEvictionCandidate>()),
+    };
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Single(backend.RemovedClipUids);
+    Assert.True(backend.LastLock?.Disposed);
   }
 
   [Fact]
@@ -131,7 +188,7 @@ public sealed class StorageSpaceCleanerTests
   }
 
   [Fact]
-  public async Task IneligibleCamerasAreSkippedAndEligibilityIsCachedPerCamera()
+  public async Task ForeignCamerasAreSkippedAndOwnershipIsCachedPerCamera()
   {
     var foreignFirst = Candidate(CameraA, retained: true, start: BaseStart);
     var foreignSecond = Candidate(CameraA, retained: true, start: BaseStart.AddMinutes(1));
@@ -144,16 +201,102 @@ public sealed class StorageSpaceCleanerTests
         ? new List<ClipEvictionCandidate> { foreignFirst, foreignSecond, eligibleClip }
         : new List<ClipEvictionCandidate>()),
     };
-    backend.Eligibility[CameraA] = false;
-    backend.Eligibility[CameraB] = true;
+    backend.Owned[CameraA] = false;
+    backend.Owned[CameraB] = true;
     backend.Storages.Add(NewStorage(ReservedBytes));
     var cleaner = NewCleaner(backend);
 
     await cleaner.CleanupAsync(CancellationToken.None);
 
-    Assert.Equal(1, backend.EligibilityCalls[CameraA]);
-    Assert.Equal(1, backend.EligibilityCalls[CameraB]);
+    Assert.Equal(1, backend.OwnershipCalls[CameraA]);
+    Assert.Equal(1, backend.OwnershipCalls[CameraB]);
     Assert.Equal(new[] { eligibleClip.ClipUid }, backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task OwnershipDistinguishesUnknownForeignAndSingleInstanceCameras()
+  {
+    const string knownCamera = "known-camera";
+    var setupCache = new CameraSetupCache(new FixedCameraCfg(knownCamera, NodeId));
+    var backend = new ClipSpaceCleanerBackend(null!, null!, setupCache, null!);
+
+    Assert.False(await backend.IsCameraOwnedAsync(UnknownCamera, NodeId, CancellationToken.None));
+    Assert.True(await backend.IsCameraOwnedAsync(knownCamera, NodeId, CancellationToken.None));
+    Assert.False(await backend.IsCameraOwnedAsync(knownCamera, OtherNodeId, CancellationToken.None));
+    Assert.True(await backend.IsCameraOwnedAsync(knownCamera, null, CancellationToken.None));
+  }
+
+  [Fact]
+  public async Task ActiveRetentionWindowSkipsCameraAndCachesSkipForThePass()
+  {
+    var activeFirst = Candidate(CameraA, retained: true, start: BaseStart);
+    var activeSecond = Candidate(CameraA, retained: true, start: BaseStart.AddMinutes(1));
+    var otherCameraClip = Candidate(CameraB, retained: true, start: BaseStart.AddMinutes(2));
+    var backend = new FakeBackend
+    {
+      FreeBytes = InitialFreeBytes,
+      FreedPerRemovedClip = 0,
+      CandidateSource = (after, _) => Task.FromResult(after is null
+        ? new List<ClipEvictionCandidate> { activeFirst, activeSecond, otherCameraClip }
+        : new List<ClipEvictionCandidate>()),
+    };
+    backend.ActiveRetention[CameraA] = true;
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Equal(1, backend.RetentionCalls[CameraA]);
+    Assert.Equal(new[] { otherCameraClip.ClipUid }, backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task ActiveRetentionWindowIsRecheckedOnNextPass()
+  {
+    var clip = Candidate(CameraA, retained: true, start: BaseStart);
+    var backend = new FakeBackend
+    {
+      FreeBytes = InitialFreeBytes,
+      FreedPerRemovedClip = FreedPerClip,
+      CandidateSource = (after, _) => Task.FromResult(after is null
+        ? new List<ClipEvictionCandidate> { clip }
+        : new List<ClipEvictionCandidate>()),
+    };
+    backend.ActiveRetention[CameraA] = true;
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Empty(backend.RemovedClipUids);
+    Assert.Equal(1, backend.RetentionCalls[CameraA]);
+
+    backend.ActiveRetention[CameraA] = false;
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Equal(new[] { clip.ClipUid }, backend.RemovedClipUids);
+    Assert.Equal(2, backend.RetentionCalls[CameraA]);
+  }
+
+  [Fact]
+  public async Task BusyCameraLockSkipsClip()
+  {
+    var clip = Candidate(CameraA, retained: true, start: BaseStart);
+    var backend = new FakeBackend
+    {
+      FreeBytes = InitialFreeBytes,
+      FreedPerRemovedClip = FreedPerClip,
+      CameraLockAvailable = false,
+      CandidateSource = (after, _) => Task.FromResult(after is null
+        ? new List<ClipEvictionCandidate> { clip }
+        : new List<ClipEvictionCandidate>()),
+    };
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Equal(1, backend.CameraLockCalls);
+    Assert.Empty(backend.RemovedClipUids);
+    Assert.Equal(0, backend.RetentionCalls.GetValueOrDefault(CameraA));
   }
 
   [Fact]
@@ -174,8 +317,8 @@ public sealed class StorageSpaceCleanerTests
         return Task.FromResult(new List<ClipEvictionCandidate>());
       },
     };
-    backend.Eligibility[CameraA] = false;
-    backend.Eligibility[CameraB] = true;
+    backend.Owned[CameraA] = false;
+    backend.Owned[CameraB] = true;
     backend.Storages.Add(NewStorage(ReservedBytes));
     var cleaner = NewCleaner(backend);
 
@@ -203,6 +346,28 @@ public sealed class StorageSpaceCleanerTests
 
     Assert.Equal(1, backend.LockCalls);
     Assert.Equal(0, backend.CandidateCalls);
+    Assert.Empty(backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task RemovalExceptionReleasesStorageAndCameraLocks()
+  {
+    var clip = Candidate(CameraA, retained: true, start: BaseStart);
+    var backend = new FakeBackend
+    {
+      FreeBytes = InitialFreeBytes,
+      ThrowOnRemove = true,
+      CandidateSource = (after, _) => Task.FromResult(after is null
+        ? new List<ClipEvictionCandidate> { clip }
+        : new List<ClipEvictionCandidate>()),
+    };
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.True(backend.LastLock?.Disposed);
+    Assert.All(backend.CameraLocks, l => Assert.True(l.Disposed));
     Assert.Empty(backend.RemovedClipUids);
   }
 
@@ -236,14 +401,21 @@ public sealed class StorageSpaceCleanerTests
     public List<Storage> Storages { get; } = new();
     public ulong FreeBytes { get; set; }
     public bool FreeBytesAvailable { get; set; } = true;
+    public int? UnavailableFreeBytesAfterRemovals { get; set; }
     public bool LockAvailable { get; set; } = true;
     public int LockCalls { get; private set; }
     public int CandidateCalls { get; private set; }
     public FakeLock? LastLock { get; private set; }
-    public Dictionary<string, bool> Eligibility { get; } = new();
-    public Dictionary<string, int> EligibilityCalls { get; } = new();
+    public bool CameraLockAvailable { get; set; } = true;
+    public int CameraLockCalls { get; private set; }
+    public List<FakeLock> CameraLocks { get; } = new();
+    public Dictionary<string, bool> Owned { get; } = new();
+    public Dictionary<string, int> OwnershipCalls { get; } = new();
+    public Dictionary<string, bool> ActiveRetention { get; } = new();
+    public Dictionary<string, int> RetentionCalls { get; } = new();
     public ulong FreedPerRemovedClip { get; set; }
     public Func<ClipEvictionCandidate, bool> RemoveResult { get; set; } = _ => true;
+    public bool ThrowOnRemove { get; set; }
     public Func<ClipEvictionCursor?, CancellationToken, Task<List<ClipEvictionCandidate>>>? CandidateSource { get; set; }
     public List<Guid> AttemptedClipUids { get; } = new();
     public List<Guid> RemovedClipUids { get; } = new();
@@ -253,8 +425,15 @@ public sealed class StorageSpaceCleanerTests
 
     public bool TryGetFreeBytes(string rootPath, out ulong freeBytes)
     {
+      if (!FreeBytesAvailable ||
+          (UnavailableFreeBytesAfterRemovals is int removals &&
+           RemovedClipUids.Count >= removals))
+      {
+        freeBytes = 0;
+        return false;
+      }
       freeBytes = FreeBytes;
-      return FreeBytesAvailable;
+      return true;
     }
 
     public Task<IAsyncDisposable?> TryLockStorageAsync(string storageId, CancellationToken ct)
@@ -264,6 +443,16 @@ public sealed class StorageSpaceCleanerTests
         return Task.FromResult<IAsyncDisposable?>(null);
       LastLock = new FakeLock();
       return Task.FromResult<IAsyncDisposable?>(LastLock);
+    }
+
+    public Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct)
+    {
+      CameraLockCalls++;
+      if (!CameraLockAvailable)
+        return Task.FromResult<IAsyncDisposable?>(null);
+      var cameraLock = new FakeLock();
+      CameraLocks.Add(cameraLock);
+      return Task.FromResult<IAsyncDisposable?>(cameraLock);
     }
 
     public Task<List<ClipEvictionCandidate>> GetCandidatesAsync(
@@ -279,15 +468,23 @@ public sealed class StorageSpaceCleanerTests
         : CandidateSource(after, ct);
     }
 
-    public Task<bool> IsCameraEligibleAsync(string cameraId, string? ownServerId, CancellationToken ct)
+    public Task<bool> IsCameraOwnedAsync(string cameraId, string? ownServerId, CancellationToken ct)
     {
-      EligibilityCalls[cameraId] = EligibilityCalls.GetValueOrDefault(cameraId) + 1;
-      return Task.FromResult(Eligibility.GetValueOrDefault(cameraId, true));
+      OwnershipCalls[cameraId] = OwnershipCalls.GetValueOrDefault(cameraId) + 1;
+      return Task.FromResult(Owned.GetValueOrDefault(cameraId, true));
+    }
+
+    public Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct)
+    {
+      RetentionCalls[cameraId] = RetentionCalls.GetValueOrDefault(cameraId) + 1;
+      return Task.FromResult(ActiveRetention.GetValueOrDefault(cameraId, false));
     }
 
     public Task<bool> RemoveClipAsync(Storage storage, ClipEvictionCandidate clip, CancellationToken ct)
     {
       AttemptedClipUids.Add(clip.ClipUid);
+      if (ThrowOnRemove)
+        throw new InvalidOperationException("simulated removal failure");
       if (!RemoveResult(clip))
         return Task.FromResult(false);
       RemovedClipUids.Add(clip.ClipUid);
@@ -304,6 +501,28 @@ public sealed class StorageSpaceCleanerTests
     {
       Disposed = true;
       return ValueTask.CompletedTask;
+    }
+  }
+
+  private sealed class FixedCameraCfg(string cameraId, string serverId) : CfgService.CfgServiceClient(
+    DaprClient.CreateInvocationInvoker("no-such-cfg"))
+  {
+    public override AsyncUnaryCall<GetDeviceResponse> GetDeviceAsync(
+      GetDeviceRequest request, CallOptions options)
+    {
+      var found = request.Id == cameraId;
+      var answer = new GetDeviceResponse { Found = found };
+      if (found)
+      {
+        answer.Device = new Device
+        {
+          Summary = new DeviceSummary { Id = cameraId, Kind = "camera", Enabled = true },
+          Camera = new CfgSetup { CameraId = cameraId, ServerId = serverId },
+        };
+      }
+      return new AsyncUnaryCall<GetDeviceResponse>(
+        Task.FromResult(answer), Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess, () => [], () => { });
     }
   }
 }

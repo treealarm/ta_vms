@@ -57,6 +57,9 @@ public sealed class ClipStorage(
   // rolls over into a new episode (new event_uuid, same event_id group).
   private static readonly TimeSpan MaxEpisodeDuration = TimeSpan.FromMinutes(3);
 
+  internal const string CameraCleanupLockNamespace = "ta_fs_camera_cleanup";
+  private const string StorageCleanupLockNamespace = "ta_fs_storage_cleanup";
+
   public async Task<string> IngestAsync(Recording clip, CancellationToken ct, bool forceRetained = false)
   {
     if (string.IsNullOrWhiteSpace(clip.CameraId) || string.IsNullOrWhiteSpace(clip.FilePath) || clip.StartTs is null)
@@ -159,6 +162,17 @@ public sealed class ClipStorage(
     {
       lockCmd.Parameters.AddWithValue($"{eventId}|{req.CameraId}");
       await lockCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    // Serialize with StorageSpaceCleaner, which holds the camera lock while it re-checks for an
+    // active window and removes a clip. Without this a window opened between the cleaner's check
+    // and its removal could not protect the clip it names.
+    await using (var cameraLock = new NpgsqlCommand(
+      "SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))", conn, tx))
+    {
+      cameraLock.Parameters.AddWithValue(CameraCleanupLockNamespace);
+      cameraLock.Parameters.AddWithValue(req.CameraId);
+      await cameraLock.ExecuteNonQueryAsync(ct);
     }
 
     // Find the latest episode for this (event_id, camera_id). If it is still open, extend it;
@@ -598,16 +612,29 @@ public sealed class ClipStorage(
   /// is held by a dedicated connection until the returned handle is disposed; null means another
   /// VmsFs instance is already cleaning this storage.
   /// </summary>
-  public async Task<IAsyncDisposable?> TryAcquireStorageCleanupLockAsync(string storageId, CancellationToken ct)
+  public Task<IAsyncDisposable?> TryAcquireStorageCleanupLockAsync(string storageId, CancellationToken ct) =>
+    TryAcquireSessionLockAsync(StorageCleanupLockNamespace, storageId, ct);
+
+  /// <summary>
+  /// Tries to take the per-camera cleanup lock for the duration of one clip removal. It conflicts
+  /// with RetainEvent's transaction-scoped camera lock, so a retention window cannot open between
+  /// the cleaner's active-window check and the removal of a clip that window covers.
+  /// </summary>
+  public Task<IAsyncDisposable?> TryAcquireCameraCleanupLockAsync(string cameraId, CancellationToken ct) =>
+    TryAcquireSessionLockAsync(CameraCleanupLockNamespace, cameraId, ct);
+
+  private async Task<IAsyncDisposable?> TryAcquireSessionLockAsync(
+    string lockNamespace, string key, CancellationToken ct)
   {
     var connection = await dataSource.OpenConnectionAsync(ct);
     try
     {
       await using var cmd = new NpgsqlCommand(
-        "SELECT pg_try_advisory_lock(hashtext('ta_fs_storage_cleanup'), hashtext($1::text));", connection);
-      cmd.Parameters.AddWithValue(storageId);
+        "SELECT pg_try_advisory_lock(hashtext($1::text), hashtext($2::text));", connection);
+      cmd.Parameters.AddWithValue(lockNamespace);
+      cmd.Parameters.AddWithValue(key);
       if ((bool)(await cmd.ExecuteScalarAsync(ct))!)
-        return new StorageCleanupLock(connection, storageId);
+        return new AdvisorySessionLock(connection, lockNamespace, key);
     }
     catch
     {
@@ -619,15 +646,17 @@ public sealed class ClipStorage(
     return null;
   }
 
-  private sealed class StorageCleanupLock(NpgsqlConnection connection, string storageId) : IAsyncDisposable
+  private sealed class AdvisorySessionLock(
+    NpgsqlConnection connection, string lockNamespace, string key) : IAsyncDisposable
   {
     public async ValueTask DisposeAsync()
     {
       try
       {
         await using var cmd = new NpgsqlCommand(
-          "SELECT pg_advisory_unlock(hashtext('ta_fs_storage_cleanup'), hashtext($1::text));", connection);
-        cmd.Parameters.AddWithValue(storageId);
+          "SELECT pg_advisory_unlock(hashtext($1::text), hashtext($2::text));", connection);
+        cmd.Parameters.AddWithValue(lockNamespace);
+        cmd.Parameters.AddWithValue(key);
         await cmd.ExecuteNonQueryAsync(CancellationToken.None);
       }
       catch

@@ -33,12 +33,9 @@ public sealed class RetentionRaiseAlarmPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task ARenewalKeepsTheEpisodesRaiseAlarmFlag()
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
-      return;
-
     await using (var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build())
     {
       await new VmsDbMigrator(migrationSource, "VmsFsTest", AppContext.BaseDirectory, "7743512879")
