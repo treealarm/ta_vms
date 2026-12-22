@@ -3,9 +3,10 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: [`40-reserved-bytes-clip-eviction.md`](40-reserved-bytes-clip-eviction.md) — удаление самых старых клипов стораджа при нехватке свободного места по `reserved_bytes` (клипы, их индекс и sidecar-файлы; отдельный клинер в `VmsFs`).
+Open plans: none.
 
-Closed plans: the Windows hardware encoders plan closed on 2026-12-21,
+Closed plans: the reserved-bytes clip eviction plan closed on 2026-12-22,
+[`40-reserved-bytes-clip-eviction.md`](archive/40-reserved-bytes-clip-eviction.md) — удаление самых старых клипов стораджа при нехватке свободного места по `reserved_bytes` (клипы, их индекс и sidecar-файлы; отдельный клинер в `VmsFs`); the Windows hardware encoders plan closed on 2026-12-21,
 [`10-windows-hardware-encoders.md`](archive/10-windows-hardware-encoders.md) — аппаратное
 кодирование на Windows без NVIDIA: бэкенд Media Foundation (`h264_mf` с `hw_encoding=1`), порядок
 и `is_hardware` в `video_srv`, тесты HEVC → H.264, стенды на 192.168.1.100 и 192.168.1.82,
