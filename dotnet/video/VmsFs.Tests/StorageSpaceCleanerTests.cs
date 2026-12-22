@@ -277,16 +277,17 @@ public sealed class StorageSpaceCleanerTests
   }
 
   [Fact]
-  public async Task BusyCameraLockSkipsClip()
+  public async Task BusyCameraLockSkipsCameraForTheRestOfThePass()
   {
-    var clip = Candidate(CameraA, retained: true, start: BaseStart);
+    var first = Candidate(CameraA, retained: true, start: BaseStart);
+    var second = Candidate(CameraA, retained: true, start: BaseStart.AddMinutes(1));
     var backend = new FakeBackend
     {
       FreeBytes = InitialFreeBytes,
-      FreedPerRemovedClip = FreedPerClip,
+      FreedPerRemovedClip = 0,
       CameraLockAvailable = false,
       CandidateSource = (after, _) => Task.FromResult(after is null
-        ? new List<ClipEvictionCandidate> { clip }
+        ? new List<ClipEvictionCandidate> { first, second }
         : new List<ClipEvictionCandidate>()),
     };
     backend.Storages.Add(NewStorage(ReservedBytes));
@@ -356,7 +357,7 @@ public sealed class StorageSpaceCleanerTests
     var backend = new FakeBackend
     {
       FreeBytes = InitialFreeBytes,
-      ThrowOnRemove = true,
+      RemoveThrows = _ => true,
       CandidateSource = (after, _) => Task.FromResult(after is null
         ? new List<ClipEvictionCandidate> { clip }
         : new List<ClipEvictionCandidate>()),
@@ -369,6 +370,31 @@ public sealed class StorageSpaceCleanerTests
     Assert.True(backend.LastLock?.Disposed);
     Assert.All(backend.CameraLocks, l => Assert.True(l.Disposed));
     Assert.Empty(backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task RemovalExceptionIsSkippedAndNextCandidateIsRemoved()
+  {
+    var failing = Candidate(CameraA, retained: true, start: BaseStart);
+    var next = Candidate(CameraA, retained: true, start: BaseStart.AddMinutes(1));
+    var backend = new FakeBackend
+    {
+      FreeBytes = InitialFreeBytes,
+      FreedPerRemovedClip = ReservedBytes,
+      RemoveThrows = clip => clip.ClipUid == failing.ClipUid,
+      CandidateSource = (after, _) => Task.FromResult(after is null
+        ? new List<ClipEvictionCandidate> { failing, next }
+        : new List<ClipEvictionCandidate>()),
+    };
+    backend.Storages.Add(NewStorage(ReservedBytes));
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Equal(new[] { failing.ClipUid, next.ClipUid }, backend.AttemptedClipUids);
+    Assert.Equal(new[] { next.ClipUid }, backend.RemovedClipUids);
+    Assert.True(backend.LastLock?.Disposed);
+    Assert.All(backend.CameraLocks, l => Assert.True(l.Disposed));
   }
 
   private static StorageSpaceCleaner NewCleaner(FakeBackend backend)
@@ -415,7 +441,7 @@ public sealed class StorageSpaceCleanerTests
     public Dictionary<string, int> RetentionCalls { get; } = new();
     public ulong FreedPerRemovedClip { get; set; }
     public Func<ClipEvictionCandidate, bool> RemoveResult { get; set; } = _ => true;
-    public bool ThrowOnRemove { get; set; }
+    public Func<ClipEvictionCandidate, bool> RemoveThrows { get; set; } = _ => false;
     public Func<ClipEvictionCursor?, CancellationToken, Task<List<ClipEvictionCandidate>>>? CandidateSource { get; set; }
     public List<Guid> AttemptedClipUids { get; } = new();
     public List<Guid> RemovedClipUids { get; } = new();
@@ -483,7 +509,7 @@ public sealed class StorageSpaceCleanerTests
     public Task<bool> RemoveClipAsync(Storage storage, ClipEvictionCandidate clip, CancellationToken ct)
     {
       AttemptedClipUids.Add(clip.ClipUid);
-      if (ThrowOnRemove)
+      if (RemoveThrows(clip))
         throw new InvalidOperationException("simulated removal failure");
       if (!RemoveResult(clip))
         return Task.FromResult(false);

@@ -192,8 +192,23 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
         if (!owned || blockedCameras.Contains(clip.CameraId))
           continue;
 
-        if (!await TryRemoveUnderCameraLockAsync(storage, clip, blockedCameras, ct))
+        try
+        {
+          if (!await TryRemoveUnderCameraLockAsync(storage, clip, blockedCameras, ct))
+            continue;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+          throw;
+        }
+        catch (Exception ex)
+        {
+          _logger.LogWarning(
+            ex,
+            "StorageSpaceCleaner: cannot remove clip {ClipUid} camera='{CameraId}' file='{FilePath}'; continuing",
+            clip.ClipUid, clip.CameraId, clip.FilePath);
           continue;
+        }
 
         if (!_backend.TryGetFreeBytes(storage.RootPath, out free))
           return null;
@@ -215,7 +230,13 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
   {
     await using var cameraLock = await _backend.TryLockCameraAsync(clip.CameraId, ct);
     if (cameraLock is null)
-      return false; // a retention event or another pass holds this camera; retry next pass
+    {
+      // A retention event or another pass holds this camera. It may stay busy for the rest of
+      // this pass; skip it here rather than opening a connection per remaining clip and retry
+      // on the next pass.
+      blockedCameras.Add(clip.CameraId);
+      return false;
+    }
 
     // Re-check under the camera lock. Holding it blocks RetainEvent for this camera until the
     // removal finishes, so a window cannot open between this check and the row deletion.
