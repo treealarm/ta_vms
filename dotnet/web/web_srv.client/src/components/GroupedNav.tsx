@@ -1,11 +1,43 @@
 import { useMemo, useState } from 'react'
 import { Box, Collapse, IconButton, List, ListItemButton, Typography } from '@mui/material'
+import type { SvgIconComponent } from '@mui/icons-material'
+import AccountTreeIcon from '@mui/icons-material/AccountTree'
+import AltRouteIcon from '@mui/icons-material/AltRoute'
+import AnalyticsIcon from '@mui/icons-material/Analytics'
+import ArchiveIcon from '@mui/icons-material/Archive'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
+import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong'
+import CloudUploadIcon from '@mui/icons-material/CloudUpload'
+import DashboardIcon from '@mui/icons-material/Dashboard'
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
+import DevicesOtherIcon from '@mui/icons-material/DevicesOther'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
+import ExploreIcon from '@mui/icons-material/Explore'
+import ExtensionIcon from '@mui/icons-material/Extension'
+import HistoryIcon from '@mui/icons-material/History'
+import ListAltIcon from '@mui/icons-material/ListAlt'
+import MapIcon from '@mui/icons-material/Map'
+import MonitorIcon from '@mui/icons-material/Monitor'
+import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive'
+import PeopleIcon from '@mui/icons-material/People'
+import ReportProblemIcon from '@mui/icons-material/ReportProblem'
+import RocketLaunchIcon from '@mui/icons-material/RocketLaunch'
+import RouterIcon from '@mui/icons-material/Router'
+import ScheduleIcon from '@mui/icons-material/Schedule'
+import SearchIcon from '@mui/icons-material/Search'
+import SensorsIcon from '@mui/icons-material/Sensors'
+import SettingsIcon from '@mui/icons-material/Settings'
+import SettingsInputAntennaIcon from '@mui/icons-material/SettingsInputAntenna'
+import SettingsRemoteIcon from '@mui/icons-material/SettingsRemote'
+import StorageIcon from '@mui/icons-material/Storage'
+import TravelExploreIcon from '@mui/icons-material/TravelExplore'
+import TuneIcon from '@mui/icons-material/Tune'
+import VideocamIcon from '@mui/icons-material/Videocam'
+import VideoLibraryIcon from '@mui/icons-material/VideoLibrary'
 import { useTranslation } from 'react-i18next'
 
 import { ancestorsOf, slugKey } from './navGroups'
-import type { NavBranch, NavGroup, NavLeaf, NavNode } from './navGroups'
+import type { NavBranch, NavGroup, NavIconKey, NavLeaf, NavNode } from './navGroups'
 
 type Props = {
   groups: readonly NavGroup[]
@@ -19,6 +51,48 @@ type Props = {
 const INDENT = 1.5
 const ICON_COLUMN = 3
 const EMPTY_OVERRIDES: ReadonlyMap<string, boolean> = new Map()
+
+const NAV_ICONS: Record<NavIconKey, SvgIconComponent> = {
+  devices: DevicesOtherIcon,
+  'device-list': VideocamIcon,
+  trash: DeleteOutlineIcon,
+  'onvif-settings': SettingsInputAntennaIcon,
+  mediamtx: RouterIcon,
+  space: ExploreIcon,
+  maps: MapIcon,
+  nodes: AccountTreeIcon,
+  monitors: MonitorIcon,
+  'recording-storage': VideoLibraryIcon,
+  storages: StorageIcon,
+  recording: TuneIcon,
+  schedules: ScheduleIcon,
+  'edge-archive': CloudUploadIcon,
+  'events-analytics': NotificationsActiveIcon,
+  onvif: SensorsIcon,
+  'event-routing': AltRouteIcon,
+  analytics: AnalyticsIcon,
+  system: SettingsIcon,
+  deployment: RocketLaunchIcon,
+  users: PeopleIcon,
+  integrations: ExtensionIcon,
+  situation: CenterFocusStrongIcon,
+  overview: DashboardIcon,
+  map: MapIcon,
+  states: ListAltIcon,
+  alarms: NotificationsActiveIcon,
+  control: SettingsRemoteIcon,
+  video: VideocamIcon,
+  investigations: TravelExploreIcon,
+  'events-archive': ArchiveIcon,
+  events: HistoryIcon,
+  'object-findings': SearchIcon,
+  gaps: ReportProblemIcon,
+}
+
+function NavIcon({ name }: { name: NavIconKey }) {
+  const Icon = NAV_ICONS[name]
+  return <Icon sx={{ fontSize: 18 }} />
+}
 
 /**
  * The vertical navigation tree shared by both views. A group header is a branch that only
@@ -79,7 +153,18 @@ export default function GroupedNav({ groups, selectedKey, onSelect, onBranchTarg
             onClick={() => onSelect(node)}
             sx={{ pl: 0.5 + depth * INDENT, pr: 0.5, py: 0.1, minHeight: 30, borderRadius: 1 }}
           >
-            <Box sx={{ width: ICON_COLUMN * 8, flexShrink: 0 }} />
+            <Box
+              sx={{
+                width: ICON_COLUMN * 8,
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: selected ? 'text.primary' : 'text.secondary',
+              }}
+            >
+              {node.icon && <NavIcon name={node.icon} />}
+            </Box>
             <Typography
               variant="body2"
               noWrap
@@ -121,11 +206,16 @@ export default function GroupedNav({ groups, selectedKey, onSelect, onBranchTarg
                 {open ? <ExpandMoreIcon sx={{ fontSize: 16 }} /> : <ChevronRightIcon sx={{ fontSize: 16 }} />}
               </IconButton>
             </Box>
+            {node.icon && (
+              <Box sx={{ display: 'flex', flexShrink: 0, mr: 0.5, color: 'text.secondary' }}>
+                <NavIcon name={node.icon} />
+              </Box>
+            )}
             <Typography
               variant="body2"
               noWrap
               title={labelOf(node)}
-              sx={{ flex: 1, minWidth: 0, ml: 0.75, fontWeight: selected ? 600 : 400 }}
+              sx={{ flex: 1, minWidth: 0, ml: node.icon ? 0 : 0.75, fontWeight: selected ? 600 : 400 }}
             >
               {labelOf(node)}
             </Typography>
@@ -156,7 +246,18 @@ export default function GroupedNav({ groups, selectedKey, onSelect, onBranchTarg
                 onClick={() => onSelect({ type: 'leaf', key: slugKey(slug), slug, target })}
                 sx={{ minHeight: 32, px: 1, py: 0.25, borderRadius: 1, mb: 0.5 }}
               >
-                <Box sx={{ width: ICON_COLUMN * 8, flexShrink: 0 }} />
+                <Box
+                  sx={{
+                    width: ICON_COLUMN * 8,
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: selected ? 'text.primary' : 'text.secondary',
+                  }}
+                >
+                  {group.icon && <NavIcon name={group.icon} />}
+                </Box>
                 <Typography
                   variant="caption"
                   noWrap
@@ -164,7 +265,7 @@ export default function GroupedNav({ groups, selectedKey, onSelect, onBranchTarg
                   sx={{
                     flex: 1,
                     minWidth: 0,
-                    ml: 0.5,
+                    ml: 0.75,
                     fontWeight: 700,
                     fontSize: '0.65rem',
                     letterSpacing: 0.6,
@@ -197,13 +298,18 @@ export default function GroupedNav({ groups, selectedKey, onSelect, onBranchTarg
                     ? <ExpandMoreIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
                     : <ChevronRightIcon sx={{ fontSize: 16, color: 'text.secondary' }} />}
                 </Box>
+                {group.icon && (
+                  <Box sx={{ display: 'flex', flexShrink: 0, mr: 0.5, color: 'text.secondary' }}>
+                    <NavIcon name={group.icon} />
+                  </Box>
+                )}
                 <Typography
                   variant="caption"
                   noWrap
                   sx={{
                     flex: 1,
                     minWidth: 0,
-                    ml: 0.5,
+                    ml: group.icon ? 0 : 0.5,
                     fontWeight: 700,
                     fontSize: '0.65rem',
                     letterSpacing: 0.6,

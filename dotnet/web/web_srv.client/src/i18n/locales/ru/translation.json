@@ -98,8 +98,9 @@
     "deployment": "Развёртывание",
     "integrations": "Интеграции",
     "users": "Пользователи",
+    "trash": "Корзина",
     "groups": {
-      "devices": "Устройства",
+      "devices": "Оборудование",
       "space": "Пространство",
       "video": "Видео",
       "recordingStorage": "Запись и хранение",

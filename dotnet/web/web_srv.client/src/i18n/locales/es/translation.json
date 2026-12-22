@@ -97,8 +97,9 @@
     "deployment": "Despliegue",
     "integrations": "Integraciones",
     "users": "Usuarios",
+    "trash": "Papelera",
     "groups": {
-      "devices": "Dispositivos",
+      "devices": "Equipos",
       "space": "Espacio",
       "video": "Video",
       "recordingStorage": "Grabación y almacenamiento",

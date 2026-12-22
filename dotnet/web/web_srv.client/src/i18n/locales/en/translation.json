@@ -96,8 +96,9 @@
     "deployment": "Deployment",
     "integrations": "Integrations",
     "users": "Users",
+    "trash": "Trash",
     "groups": {
-      "devices": "Devices",
+      "devices": "Equipment",
       "space": "Space",
       "video": "Video",
       "recordingStorage": "Recording & storage",

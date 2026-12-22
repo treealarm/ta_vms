@@ -96,8 +96,9 @@
     "deployment": "Bereitstellung",
     "integrations": "Integrationen",
     "users": "Benutzer",
+    "trash": "Papierkorb",
     "groups": {
-      "devices": "Geräte",
+      "devices": "Geräteverwaltung",
       "space": "Bereich",
       "video": "Video",
       "recordingStorage": "Aufnahme & Speicher",

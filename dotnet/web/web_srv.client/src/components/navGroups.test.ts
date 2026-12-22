@@ -60,7 +60,7 @@ describe('navigation groups', () => {
   it('gives every admin tab a group and lists it once', () => {
     const slugs = slugsOf(ADMIN_NAV_GROUPS)
     expect(slugs).toEqual([
-      'devices', 'onvif-settings', 'mediamtx',
+      'devices', 'trash', 'onvif-settings', 'mediamtx',
       'maps', 'nodes',
       'monitors',
       'storages', 'recording', 'schedules', 'edge-archive',
@@ -69,6 +69,15 @@ describe('navigation groups', () => {
     ])
     expect(new Set(slugs).size).toBe(slugs.length)
     expect(ADMIN_NAV_GROUPS).toHaveLength(6)
+  })
+
+  it('gives every admin navigation node a thematic icon', () => {
+    for (const group of ADMIN_NAV_GROUPS) {
+      expect(group.icon, group.key).toBeTruthy()
+      for (const leaf of leavesOf(group.items)) {
+        expect(leaf.icon, leaf.key).toBeTruthy()
+      }
+    }
   })
 
   it('names every group in the locale file', () => {

@@ -19,9 +19,8 @@ import MasterDetailLayout from '../settings/MasterDetailLayout'
 import SettingsListItem from '../settings/SettingsListItem'
 
 type Props = {
-  footer?: React.ReactNode
-  /** Called after a restore so the main device list refreshes. */
-  onRestored: () => void
+  /** Called after a restore so a surrounding list can refresh. */
+  onRestored?: () => void
 }
 
 const PageSize = 100
@@ -32,7 +31,7 @@ const PollIntervalMs = 10_000
  * shows the remaining journal and closed alarms and offers restore while the row is still in the
  * trash. A deleting device keeps only its history until the background purge removes it.
  */
-export default function TrashPanel({ footer, onRestored }: Props) {
+export default function TrashPanel({ onRestored }: Props) {
   const { t } = useTranslation()
   const confirm = useConfirm()
   const [devices, setDevices] = useState<TrashedDeviceDto[]>([])
@@ -121,7 +120,7 @@ export default function TrashPanel({ footer, onRestored }: Props) {
       await restoreDevice(selected.id)
       setSelectedId(null)
       await reload()
-      onRestored()
+      onRestored?.()
     } catch (e) {
       setError(errorText(e))
     } finally {
@@ -353,7 +352,6 @@ export default function TrashPanel({ footer, onRestored }: Props) {
           ) : list}
         </>
       )}
-      footer={footer}
     >
       {detail}
     </MasterDetailLayout>

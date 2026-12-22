@@ -1,5 +1,5 @@
 import type { SvgIconComponent } from '@mui/icons-material'
-import CameraAltIcon from '@mui/icons-material/CameraAlt'
+import VideocamIcon from '@mui/icons-material/Videocam'
 import DeviceHubIcon from '@mui/icons-material/DeviceHub'
 import LocalFireDepartmentIcon from '@mui/icons-material/LocalFireDepartment'
 import SensorsIcon from '@mui/icons-material/Sensors'
@@ -9,7 +9,7 @@ import SensorsIcon from '@mui/icons-material/Sensors'
  * than an empty square: a new adapter's manifest must not make the list look broken.
  */
 const ICONS: Record<string, SvgIconComponent> = {
-  camera: CameraAltIcon,
+  camera: VideocamIcon,
   sensor: SensorsIcon,
   fire: LocalFireDepartmentIcon,
   panel: LocalFireDepartmentIcon,

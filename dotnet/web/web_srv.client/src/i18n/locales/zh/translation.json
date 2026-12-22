@@ -95,8 +95,9 @@
     "deployment": "部署",
     "integrations": "集成",
     "users": "用户",
+    "trash": "回收站",
     "groups": {
-      "devices": "设备",
+      "devices": "设备管理",
       "space": "空间",
       "video": "视频",
       "recordingStorage": "录像与存储",
