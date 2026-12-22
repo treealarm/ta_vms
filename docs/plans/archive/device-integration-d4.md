@@ -243,7 +243,7 @@ Tombstone не вводится: сервер не может проверить
 затрагивается».
 
 Полная очистка истории (жёсткое удаление / retention) — отдельная операция, в D4 её нет:
-`docs/future_plans/37-device-history-retention.md`.
+[`37-device-history-retention.md`](37-device-history-retention.md).
 
 ## Контракты
 
@@ -445,7 +445,7 @@ wildcard-редирект и дефолт админки — на него; `cam
       «`app_id` в браузер не уходит» (исключение — выбор экземпляра при создании);
       `docs/future_plans/36-...md` (убрать «D4: назначение экземпляра», обновить §reset и
       §`editable_on_update`, добавить универсальный discovery); новый
-      `docs/future_plans/37-device-history-retention.md` (просмотр истории удалённых устройств,
+      [`37-device-history-retention.md`](37-device-history-retention.md) (просмотр истории удалённых устройств,
       retention/purge, жёсткое удаление, отсутствие tombstone удалённых id) и обе строки в
       `docs/future_plans/README.md`. Кода нет.
 - [x] **2. VmsCfg: `ListIntegrationInstances`.** proto, `CfgServiceImpl`,
@@ -573,7 +573,7 @@ wildcard-редирект и дефолт админки — на него; `cam
   неизменяемыми по дескриптору; нужен `bool?`/явное «опущено = редактируемо» и серверная проверка,
   это меняет каноническую форму манифеста; в D4 GUI блокирует только `identity.fields`; добавить
   «Универсальный discovery для не-камерных видов».
-- `docs/future_plans/37-device-history-retention.md` — журнал и закрытые тревоги переживают узел,
+- [`37-device-history-retention.md`](37-device-history-retention.md) — журнал и закрытые тревоги переживают узел,
   но: нет экранного просмотра истории удалённых устройств (запрос по `source_kind`/`source_id` и
   `alarms.object_id`), нет retention/purge и жёсткого удаления истории, не решён вопрос истории
   камер и старых гео-наблюдений; нет реестра/tombstone удалённых id, поэтому сервер не может

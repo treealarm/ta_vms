@@ -3,9 +3,13 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plan: [`37-device-history-retention.md`](37-device-history-retention.md) — корзина устройств и окончательное удаление истории (этап 1 на ветке `device-trash-m1`).
+Open plans: none.
 
-Closed plans: the reserved-bytes clip eviction plan closed on 2026-12-22,
+Closed plans: the device trash and history retention plan closed on 2026-12-22,
+[`37-device-history-retention.md`](archive/37-device-history-retention.md) — корзина устройств и
+окончательное удаление истории (статусы `active`/`trashed`/`deleting`, восстановление, барьер
+записи истории и `device_history_tombstone`, батчевая очистка VmsMap и аналитики, исправленный
+`CropJanitor`); the reserved-bytes clip eviction plan closed on 2026-12-22,
 [`40-reserved-bytes-clip-eviction.md`](archive/40-reserved-bytes-clip-eviction.md) — удаление самых старых клипов стораджа при нехватке свободного места по `reserved_bytes` (клипы, их индекс и sidecar-файлы; отдельный клинер в `VmsFs`); the Windows hardware encoders plan closed on 2026-12-21,
 [`10-windows-hardware-encoders.md`](archive/10-windows-hardware-encoders.md) — аппаратное
 кодирование на Windows без NVIDIA: бэкенд Media Foundation (`h264_mf` с `hw_encoding=1`), порядок

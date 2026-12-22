@@ -205,8 +205,8 @@ at the bottom of them.
   a `server` identity this is manual id assignment: the id must be a free UUID, and if it belonged
   to a deleted device its journal and closed alarms become visible again; rights and map placement
   are not restored. For `uuid5` the id must match the derived one. There is no registry of deleted
-  ids, so the server cannot verify provenance — recorded in
-  [future_plans/37](../future_plans/37-device-history-retention.md).
+  ids, so the server cannot verify provenance — the trash and permanent purge are described in
+  [`37-device-history-retention.md`](../plans/archive/37-device-history-retention.md).
 - **Deletion** is local: the registry row, the device's current state and the map bindings go; the
   physical device and its history do not. The confirmation shows the id so it can be used to
   restore.
