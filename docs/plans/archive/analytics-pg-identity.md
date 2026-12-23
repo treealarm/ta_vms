@@ -2,7 +2,7 @@
 
 **Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-pg-identity` от `master`, смержена в
 `master` 2026-12-23. Это этап 1 плана
-[`docs/future_plans/15-distributed-analytics.md`](../../future_plans/15-distributed-analytics.md);
+[`docs/future_plans/legacy/15-distributed-analytics.md`](../../future_plans/legacy/15-distributed-analytics.md);
 этапы 2–5 (HNSW-поиск, `ObjectSessionService` в базе и идемпотентность операции, аналитика на
 узел, протокол воркера) остаются в плане 15 и в эту ветку не входят.
 

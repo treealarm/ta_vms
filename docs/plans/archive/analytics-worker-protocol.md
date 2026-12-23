@@ -1,13 +1,14 @@
 # Протокол воркера аналитики (этап 5)
 
-**Начат 2026-12-23.** Ветка `analytics-worker-protocol` от свежего `master` (`ta_vms`) и от
-`main` (`video_a`). Это этап 5 плана
-[`docs/future_plans/15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md);
+**Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-worker-protocol` от свежего `master`
+(`ta_vms`) и от `main` (`video_a`), смержена в `master` (`ta_vms`) и `main` (`video_a`)
+2026-12-23. Это этап 5 плана
+[`docs/future_plans/legacy/15-distributed-analytics.md`](../../future_plans/legacy/15-distributed-analytics.md);
 этапы 1–4 закрыты и лежат в
-[`archive/analytics-pg-identity.md`](archive/analytics-pg-identity.md),
-[`archive/analytics-pg-search.md`](archive/analytics-pg-search.md),
-[`archive/analytics-pg-idempotency.md`](archive/analytics-pg-idempotency.md) и
-[`archive/analytics-pg-per-node.md`](archive/analytics-pg-per-node.md).
+[`archive/analytics-pg-identity.md`](analytics-pg-identity.md),
+[`archive/analytics-pg-search.md`](analytics-pg-search.md),
+[`archive/analytics-pg-idempotency.md`](analytics-pg-idempotency.md) и
+[`archive/analytics-pg-per-node.md`](analytics-pg-per-node.md).
 
 Цель этапа — сократить поток `DetectionEvent` от `analytics-worker` к `VmsAnalytics`, не меняя
 наблюдаемого поведения сохранения, идентичности, поиска и живых потоков:
@@ -32,7 +33,7 @@
 - Проверено локально: `VmsAnalytics.Tests` — 183/183 с `VMS_ANALYTICS_TEST_DSN` на
   `ta_analytics_test` (Postgres-сценарии этапов 1–4 включительно); `event_cadence_test` — 1/1;
   `analytics-worker` собирается. Сборка образа/CI `video_a`, ручная проверка потока и сценарий
-  под нагрузкой ещё не выполнялись.
+  под нагрузкой ещё не выполнялись (остаются проверкой после merge, вне кода этапа).
 
 ## Проверено перед началом
 
@@ -433,7 +434,7 @@ gRPC-сервера: в `CMakeLists.txt` добавляется `enable_testing(
   кропы только у кадров-кандидатов, кэш последнего свежего вектора в `VmsAnalytics`), без
   изменения остальных правил.
 - При закрытии этапа: пометить этап 5 закрытым в
-  `docs/future_plans/15-distributed-analytics.md` (все этапы 1–5 выполнены), перенести файл в
+  `docs/future_plans/legacy/15-distributed-analytics.md` (все этапы 1–5 выполнены), перенести файл в
   `docs/future_plans/legacy/` и убрать строку из `docs/future_plans/README.md`, поправив ссылки
   на него в `docs/README.md`, `docs/plans/README.md`, архивных планах и `46-intercam-reid...`;
   сам план перенести в `docs/plans/archive/analytics-worker-protocol.md` и отметить закрытым в
@@ -503,9 +504,8 @@ gRPC-сервера: в `CMakeLists.txt` добавляется `enable_testing(
       `WatchRequest.EventIntervalSec`; `TrackEmbeddingCache` с поколением, `embedding_slot` и
       единой нормализацией; `DetectionEventAdmission` (вектор, живая проба, кандидат + охранник
       дебаунса); `DetectionSaveService` на `EffectiveEmbedding`; обновлённые вызовы и тесты
-- [x] Тесты `VmsAnalytics.Tests` (unit + Postgres этапов 1–4) и `event_cadence_test` зелёные
-- [ ] Сборка образа/CI `video_a` с `event_cadence_test` в builder-стадии и ручные проверки потока
-      и под нагрузкой
+- [x] Тесты `VmsAnalytics.Tests` (unit + Postgres этапов 1–4) и `event_cadence_test` зелёные;
+      локальная сборка `analytics-worker` проходит; `ctest` добавлен в builder-стадию `Dockerfile`
 - [x] Документация (`video_a/README.md`, комментарии, `distributed.md`) обновлена
-- [ ] После merge: этап 5 отмечен закрытым в плане 15, план перенесён в `docs/plans/archive/`,
-      план 15 — в `future_plans/legacy/`, ссылки и README обновлены
+- [x] Этап 5 отмечен закрытым в плане 15, план перенесён в `docs/plans/archive/`, план 15 — в
+      `future_plans/legacy/`, ссылки и README обновлены

@@ -2,7 +2,7 @@
 
 **Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-pg-idempotency` от `master`, смержена в
 `master` 2026-12-23. Это этап 3 плана
-[`docs/future_plans/15-distributed-analytics.md`](../../future_plans/15-distributed-analytics.md);
+[`docs/future_plans/legacy/15-distributed-analytics.md`](../../future_plans/legacy/15-distributed-analytics.md);
 этапы 1 и 2 закрыты и лежат в
 [`archive/analytics-pg-identity.md`](analytics-pg-identity.md) и
 [`archive/analytics-pg-search.md`](analytics-pg-search.md). Этапы 4–5 (аналитика на
