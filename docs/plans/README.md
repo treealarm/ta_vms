@@ -3,12 +3,14 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: [`analytics-pg-idempotency.md`](analytics-pg-idempotency.md) — этап 3 плана
-[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): `ObjectSessionService`
-в PostgreSQL и идемпотентность всей операции сохранения детекции (ключ доставки, этапы,
-проверка одновременной обработки объекта, слияния и схемы на двух независимых базах).
+Open plans: none.
 
-Closed plans: the analytics pgvector archive search plan closed on 2026-12-23,
+Closed plans: the analytics detection grouping and idempotent save plan closed on 2026-12-23,
+[`analytics-pg-idempotency.md`](archive/analytics-pg-idempotency.md) — этап 3 плана
+[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): `ObjectSessionService`
+в PostgreSQL и идемпотентность всей операции сохранения детекции (ключ доставки, журнал этапов,
+кроп через `.tmp`+rename, идемпотентный `RetainEvent`, очистка, проверка на двух независимых
+базах); the analytics pgvector archive search plan closed on 2026-12-23,
 [`analytics-pg-search.md`](archive/analytics-pg-search.md) — этап 2 плана
 [`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): поиск по архиву
 аналитики через pgvector (HNSW-индексы по модели/размерности, SQL-поиск с фильтрами по времени

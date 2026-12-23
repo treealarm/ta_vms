@@ -6,7 +6,10 @@
 ветка `analytics-pg-identity` смержена в `master`. Этапы 2–5 остаются здесь.
 
 **Этап 2 («Поиск по архиву через pgvector») закрыт 2026-12-23:** [`docs/plans/archive/analytics-pg-search.md`](../plans/archive/analytics-pg-search.md),
-ветка `analytics-pg-search` смержена в `master`. Этапы 3–5 остаются здесь.
+ветка `analytics-pg-search` смержена в `master`. Этапы 4–5 остаются здесь.
+
+**Этап 3 («Группировка событий в PostgreSQL и идемпотентность сохранения детекции») закрыт 2026-12-23:** [`docs/plans/archive/analytics-pg-idempotency.md`](../plans/archive/analytics-pg-idempotency.md),
+ветка `analytics-pg-idempotency` смержена в `master`. Этапы 4–5 остаются здесь.
 
 **Направление (пользователь, 2026-10-23):** камеры разных узлов действительно видят одних и тех же
 людей с разницей в минуты, и распознавание между камерами — там, где функция включена, — должно
