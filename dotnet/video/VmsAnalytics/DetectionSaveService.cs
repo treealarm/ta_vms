@@ -31,6 +31,7 @@ public sealed class DetectionSaveService(
 {
   public async Task<DetectionSaveResult> SaveAsync(
     DetectionEvent evt,
+    EffectiveEmbedding embedding,
     string cameraId,
     string kind,
     DateTime detectedAtUtc,
@@ -62,7 +63,7 @@ public sealed class DetectionSaveService(
     if (objectId is null)
     {
       objectId = await objectResolver.ResolveAsync(
-        evt.Kind, evt.Embedding, evt.EmbeddingModel, evt.EmbeddingIsFresh,
+        evt.Kind, embedding.Vector, embedding.Model, embedding.IsFresh,
         cameraId, evt.TrackId, detectedAt,
         evt.HasRecognizedText ? evt.RecognizedText : null, ct);
       await deliveries.SetObjectIdAsync(key, objectId, ct);
@@ -104,7 +105,7 @@ public sealed class DetectionSaveService(
     }
 
     float[]? normalized = null;
-    if (storeEmbeddings && EmbeddingCodec.TryNormalize(evt.Embedding, out var vector))
+    if (storeEmbeddings && EmbeddingCodec.TryNormalize(embedding.Vector, out var vector))
       normalized = vector;
 
     var draft = new DetectionDraft(
@@ -124,7 +125,7 @@ public sealed class DetectionSaveService(
       CropPath: cropPath,
       PlateText: evt.HasRecognizedText ? evt.RecognizedText : null,
       NormalizedEmbedding: normalized,
-      EmbeddingModel: EmbeddingCodec.ModelOrEmpty(evt.EmbeddingModel));
+      EmbeddingModel: EmbeddingCodec.ModelOrEmpty(embedding.Model));
     var detectionUid = await deliveries.CompleteDetectionAsync(key, draft, ct);
 
     return new DetectionSaveResult(

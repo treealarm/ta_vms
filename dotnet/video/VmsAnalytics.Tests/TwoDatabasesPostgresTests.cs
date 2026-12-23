@@ -36,8 +36,8 @@ public sealed class TwoDatabasesPostgresTests
   private static Task<DetectionSaveResult> SaveAsync(
     DetectionSaveService service, Analytics.DetectionEvent evt) =>
     service.SaveAsync(
-      evt, TestDetection.CameraA, TestDetection.PersonKind, evt.DetectedAt.ToDateTime(),
-      retain: true, storeEmbeddings: true, TimeoutSeconds, default);
+      evt, TestDetection.Effective(evt), TestDetection.CameraA, TestDetection.PersonKind,
+      evt.DetectedAt.ToDateTime(), retain: true, storeEmbeddings: true, TimeoutSeconds, default);
 
   private static async Task SeedDetectionAsync(
     AnalyticsPostgres.Fixture fixture, string objectId, string eventId, DateTime at)

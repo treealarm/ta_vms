@@ -20,6 +20,10 @@ if (string.IsNullOrWhiteSpace(ownServerId))
   throw new InvalidOperationException("Environment variable 'OWN_SERVER_ID' must not be empty");
 var grpcPort = RequirePort("ANALYTICS_VMS_PORT");
 var debounceSeconds = RequirePort("ANALYTICS_DEBOUNCE_SECONDS");
+if (debounceSeconds <= 0)
+  throw new InvalidOperationException(
+    "Environment variable 'ANALYTICS_DEBOUNCE_SECONDS' must be positive");
+var debounce = new AnalyticsDebounceSettings((uint)debounceSeconds);
 var searchBudget = SearchBudgetOptions.FromEnvironment();
 
 builder.Services.AddGrpc();
@@ -77,10 +81,13 @@ if (workerAppIds.Length > 0)
 // else: AnalyticsWatchCache/WatchReconciler/subscriber/consumer/janitor are not registered —
 // there is nothing to reconcile against without a worker to call.
 
-builder.Services.AddSingleton(_ => new DetectionDebouncer(TimeSpan.FromSeconds(debounceSeconds)));
+builder.Services.AddSingleton(debounce);
+builder.Services.AddSingleton(_ => new DetectionDebouncer(debounce.Window));
 builder.Services.AddSingleton<AnalyticsActivityLog>();
 builder.Services.AddSingleton<LiveDetectionBroadcaster>();
 builder.Services.AddSingleton<RecentLiveEmbeddingCache>();
+builder.Services.AddSingleton<TrackEmbeddingCache>();
+builder.Services.AddSingleton<DetectionEventAdmission>();
 // ONVIF events for the monitor. Registered unconditionally, like the broadcaster above: it needs no
 // analytics worker, only a camera with an event subscription.
 builder.Services.AddSingleton<LiveEventBroadcaster>();

@@ -50,11 +50,13 @@ public sealed class TwoNodesAnalyticsPostgresTests
     }
 
     public Task<DetectionSaveResult> SaveAsync(
-      string cameraId, long trackId, DateTime at) =>
-      Save.SaveAsync(
-        TestDetection.Event(cameraId, trackId, at, cropJpeg: Jpeg),
-        cameraId, TestDetection.PersonKind, at,
+      string cameraId, long trackId, DateTime at)
+    {
+      var evt = TestDetection.Event(cameraId, trackId, at, cropJpeg: Jpeg);
+      return Save.SaveAsync(
+        evt, TestDetection.Effective(evt), cameraId, TestDetection.PersonKind, at,
         retain: false, storeEmbeddings: true, TimeoutSeconds, default);
+    }
   }
 
   [PostgresFact]

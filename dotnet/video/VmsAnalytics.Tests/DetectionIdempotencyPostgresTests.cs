@@ -121,8 +121,8 @@ public sealed class DetectionIdempotencyPostgresTests
       Analytics.DetectionEvent evt, bool retain = true, bool storeEmbeddings = true,
       CancellationToken ct = default) =>
       Service.SaveAsync(
-        evt, TestDetection.CameraA, TestDetection.PersonKind, evt.DetectedAt.ToDateTime(),
-        retain, storeEmbeddings, TimeoutSeconds, ct);
+        evt, TestDetection.Effective(evt), TestDetection.CameraA, TestDetection.PersonKind,
+        evt.DetectedAt.ToDateTime(), retain, storeEmbeddings, TimeoutSeconds, ct);
   }
 
   private static (TempDirectory Temp, DetectionCropWriter Crop) RealCrop()

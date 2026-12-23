@@ -6,7 +6,9 @@ namespace VmsAnalytics;
 // Per-(watch_id, track_id, kind) cooldown — the same physical detection shouldn't retrigger
 // RetainEvent/persist every sampled frame while the track stays in view. Keyed per-kind too:
 // a single tracked person legitimately produces both a `person` and a `face` event around the
-// same instant, and those are distinct detections, not repeats of each other.
+// same instant, and those are distinct detections, not repeats of each other. The worker selects
+// event-candidate frames at this same window (WatchRequest.EventIntervalSec); this debouncer stays
+// as the guard for worker restart/watch-rebuild boundaries and is only advanced by candidates.
 public sealed class DetectionDebouncer(TimeSpan window)
 {
   // Evict entries idle for this many windows — a track that quiet for that long is gone for

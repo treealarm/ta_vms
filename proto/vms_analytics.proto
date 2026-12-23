@@ -14,7 +14,8 @@ service VmsAnalyticsService {
   // Multi-camera forensic search by appearance similarity. Exactly one probe must be set.
   rpc SearchSimilarDetections(SearchSimilarDetectionsRequest) returns (SearchSimilarDetectionsResponse);
   // Debug: recent detection events from the in-memory ring buffer (mirrors VmsFs GetFsActivity) —
-  // includes bbox and, when the watch has attach_debug_crops enabled, a JPEG of the object.
+  // includes bbox and, only on event-candidate frames, a JPEG of the object (FACE/LICENSE_PLATE
+  // always; PERSON/VEHICLE when the watch has attach_debug_crops enabled).
   rpc GetAnalyticsActivity(GetAnalyticsActivityRequest) returns (GetAnalyticsActivityResponse);
   // Live detection stream for the "bbox over live video" overlay. Emits every above-threshold
   // detection as it arrives (armed or not, debounced or not) so the overlay tracks smoothly.
@@ -164,7 +165,9 @@ message AnalyticsActivityEntry {
   BoundingBox bbox = 5;
   google.protobuf.Timestamp detected_at = 6;
   optional string plate_text = 7;
-  bytes crop_jpeg = 8;    // empty unless the watch has attach_debug_crops enabled
+  // Present only on event-candidate frames: FACE/LICENSE_PLATE always; PERSON/VEHICLE only with
+  // attach_debug_crops.
+  bytes crop_jpeg = 8;
   bool persisted = 9;     // false = dropped by debounce/armed check, seen but not stored
   // Re-identification label of the physical object, when known for this track (populated on the
   // live overlay stream once re-id has resolved the track). Absent for unarmed/unresolved tracks.

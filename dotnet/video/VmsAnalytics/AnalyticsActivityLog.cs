@@ -14,7 +14,9 @@ public sealed record AnalyticsActivityEntry(
   float    BboxWidth,
   float    BboxHeight,
   string?  PlateText,
-  byte[]   CropJpeg,   // empty unless the watch has attach_debug_crops enabled
+  // Present only on event-candidate frames: FACE/LICENSE_PLATE always carry one, PERSON/VEHICLE
+  // only with attach_debug_crops.
+  byte[]   CropJpeg,
   bool     Persisted); // false = seen but dropped by debounce/armed check
 
 public sealed class AnalyticsActivityLog

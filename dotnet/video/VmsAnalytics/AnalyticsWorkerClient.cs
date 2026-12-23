@@ -20,7 +20,31 @@ public sealed class AnalyticsWorkerClient(AnalyticsService.AnalyticsServiceClien
     bool attachDebugCrops,
     bool listenForPush,
     ulong watchGeneration,
+    uint eventIntervalSec,
     CancellationToken ct)
+  {
+    var request = BuildStartWatchRequest(
+      watchId, rtspUrl, credUser, credPass, classes, minConfidence, sampleFps,
+      attachDebugCrops, listenForPush, watchGeneration, eventIntervalSec);
+
+    var response = await client.StartWatchAsync(request, cancellationToken: ct);
+    // In listen mode the worker answers with the address it opened; only it knows what it is
+    // reachable at, and the caller has to hand that to whoever produces the stream.
+    return response.Success ? response.ListenRtspUrl : null;
+  }
+
+  internal static WatchRequest BuildStartWatchRequest(
+    string watchId,
+    string rtspUrl,
+    string? credUser,
+    string? credPass,
+    IReadOnlyList<string> classes,
+    float minConfidence,
+    uint sampleFps,
+    bool attachDebugCrops,
+    bool listenForPush,
+    ulong watchGeneration,
+    uint eventIntervalSec)
   {
     var request = new WatchRequest
     {
@@ -31,17 +55,14 @@ public sealed class AnalyticsWorkerClient(AnalyticsService.AnalyticsServiceClien
       AttachDebugCrops = attachDebugCrops,
       ListenForPush = listenForPush,
       WatchGeneration = watchGeneration,
+      EventIntervalSec = eventIntervalSec,
     };
     if (!string.IsNullOrEmpty(credUser)) request.CredUser = credUser;
     if (!string.IsNullOrEmpty(credPass)) request.CredPass = credPass;
     request.Classes.AddRange(classes
       .Select(MapClass)
       .Where(k => k != DetectionKind.Unspecified));
-
-    var response = await client.StartWatchAsync(request, cancellationToken: ct);
-    // In listen mode the worker answers with the address it opened; only it knows what it is
-    // reachable at, and the caller has to hand that to whoever produces the stream.
-    return response.Success ? response.ListenRtspUrl : null;
+    return request;
   }
 
   public async Task StopWatchAsync(string watchId, CancellationToken ct)
