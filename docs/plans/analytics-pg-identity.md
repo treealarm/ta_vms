@@ -313,13 +313,13 @@ re-id: детекция при любом сбое сохраняется с п�
 
 ## pgvector в развёртывании
 
-- **dev (`docker-compose.yml`)**: сервис `postgres` сейчас `postgis/postgis:latest`, а расширению
-  `vector` нужен пакет pgvector. В dev-стеке `postgres` переводится на небольшой локальный образ
-  на базе `postgis/postgis:latest` с установленным `postgresql-${PG_MAJOR}-pgvector` (PostGIS и
-  pgvector в одном сервере, пакет под ту же major-версию PostgreSQL, что в образе); `db-init`
-  можно оставить на `postgis/postgis:latest` — он только создаёт базы. `CREATE EXTENSION vector`
-  делает миграция `VmsAnalyticsSingleton`. В `docker-compose.yml` тег `latest` у сторонних
-  образов сохраняется по правилу CLAUDE.md («Docker image versions»).
+- **dev (`docker-compose.yml`)**: сервис `postgres` собирается из `docker/postgres/Dockerfile` на
+  базе `postgis/postgis:latest`; major-версия PostgreSQL берётся из `pg_config` образа и ставится
+  `postgresql-${PG_MAJOR}-pgvector` (PostGIS и pgvector в одном сервере). `db-init` остаётся на
+  `postgis/postgis:latest` — он только создаёт базы. `CREATE EXTENSION vector` делает миграция
+  `VmsAnalyticsSingleton`. В `docker-compose.yml` тег `latest` у сторонних образов сохраняется
+  по правилу CLAUDE.md («Docker image versions»). CI (`tests.yml`) собирает этот же образ и
+  поднимает на нём `VMS_ANALYTICS_TEST_DSN` вместе с остальными Postgres-тестами.
 - **`../ta_install`** (не в этой ветке, описать и сделать отдельно): в `docker-compose.yml` и
   `docker-compose.distributed.yml` сервис `postgres` тоже переходит на образ с PostGIS+pgvector
   (предпочтительно `treealarm/postgres`, собираемый и публикуемый скриптами `ta_install` как
@@ -373,17 +373,17 @@ re-id: детекция при любом сбое сохраняется с п�
 
 ## Чек-лист этапа 1
 
-- [ ] Дизайн показан оператору и согласован
-- [ ] `0001_identity.sql`: `vector`, `detections.uid`, `detection_embeddings`, `object_merges`
+- [x] Дизайн показан оператору и согласован
+- [x] `0001_identity.sql`: `vector`, `detections.uid`, `detection_embeddings`, `object_merges`
       (рёбра операций), миграция `bytea → vector` с проверкой строк, удаление
       `detections_object_num_seq`
-- [ ] `Pgvector`/`UseVector()` и `EmbeddingCodec` на `Vector`
-- [ ] `vms_analytics.proto`, `AnalyticsServiceImpl`, `web_srv`, клиент — на `uid`
-- [ ] `analytics-event` и VmsMap (`AnalyticsEventSubscriber`, `EventIds`, тесты, UI-проп) — на
+- [x] `Pgvector`/`UseVector()` и `EmbeddingCodec` на `Vector`
+- [x] `vms_analytics.proto`, `AnalyticsServiceImpl`, `web_srv`, клиент — на `uid`
+- [x] `analytics-event` и VmsMap (`AnalyticsEventSubscriber`, `EventIds`, тесты, UI-проп) — на
       `detection_uid`
-- [ ] `PostgresObjectIdentityResolver` вместо `EphemeralReidGallery`: асинхронный `Resolve`,
+- [x] `PostgresObjectIdentityResolver` вместо `EphemeralReidGallery`: асинхронный `Resolve`,
       `Peek` без БД, провизорный id и последний локальный id при сбое БД (ошибка ≠ «не найдено»),
       разрешение канонического id на каждом `Resolve`, слияние исходных id при свежем векторе
-- [ ] pgvector в dev `docker-compose.yml`; описание `../ta_install` и Windows
-- [ ] Тесты этапа 1 зелёные (Postgres + unit), существующие тесты обновлены
-- [ ] Этапы 2–5 плана 15 не затронуты
+- [x] pgvector в dev `docker-compose.yml`; описание `../ta_install` и Windows
+- [x] Тесты этапа 1 зелёные (Postgres + unit), существующие тесты обновлены
+- [x] Этапы 2–5 плана 15 не затронуты
