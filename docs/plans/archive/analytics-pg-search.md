@@ -1,6 +1,7 @@
 # Поиск по архиву аналитики через pgvector (этап 2)
 
-**Начат 2026-12-23.** Ветка `analytics-pg-search` от `master`. Это этап 2 плана
+**Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-pg-search` от `master`, смержена в
+`master` 2026-12-23. Это этап 2 плана
 [`docs/future_plans/15-distributed-analytics.md`](../../future_plans/15-distributed-analytics.md);
 этап 1 закрыт и лежит в
 [`docs/plans/archive/analytics-pg-identity.md`](archive/analytics-pg-identity.md).
