@@ -17,12 +17,12 @@ public sealed class AnalyticsServiceImpl(
   CameraStorageResolver storageResolver,
   AnalyticsWorkerRegistry? workers = null,
   RecentLiveEmbeddingCache? recentEmbeddings = null,
-  DetectionHistoryPurger? historyPurger = null)
+  DetectionHistoryPurger? historyPurger = null,
+  PostgresEmbeddingSearchStore? searchStore = null)
   : VmsAnalyticsService.VmsAnalyticsServiceBase
 {
   private const string CameraKind = "camera";
   private readonly float _defaultMinScore = ResolveDefaultMinScore();
-  private const int MaxSearchCandidates = 20_000;
   // Body ReID is stable across a walk-through; a five-minute gallery of the same track is useful.
   private const int MaxProbeExemplars = 16;
   private static readonly TimeSpan ProbeExemplarWindow = TimeSpan.FromMinutes(5);
@@ -300,58 +300,50 @@ public sealed class AnalyticsServiceImpl(
     var limit = request.Limit > 0 ? Math.Min((int)request.Limit, 500) : 100;
     var visibleCameraIds = request.CameraIds.Distinct().ToList();
 
-    var window = from d in db.Detections
-      join e in db.DetectionEmbeddings on d.Id equals e.DetectionId
-      where d.Kind == probe.Kind
-            && d.DetectedAt >= fromTs
-            && d.DetectedAt <= toTs
-            && e.Kind == probe.Kind
-      select new CandidateProjection
-      {
-        Detection = d,
-        Dim = e.Dim,
-        Embedding = e.Embedding,
-        Model = e.Model,
-      };
-
-    if (visibleCameraIds.Count > 0)
-      window = window.Where(x => visibleCameraIds.Contains(x.Detection.CameraId));
-
-    // Only vectors of the probe's own model are comparable with it; the rest are counted, so that an
-    // archive recorded under an earlier model reads as such and not as "nobody similar".
-    var probeModel = probe.Model;
-    var query = window.Where(x => x.Model == probeModel);
-    var otherModel = await window.CountAsync(x => x.Model != probeModel, context.CancellationToken);
-
     // Keep the probe detection in the hit list (score ≈ 1). Excluding it left operators on a
     // weaker neighbour that often sits in a recording gap while the clicked instant still has
     // archive — and with sparse face galleries that neighbour was sometimes the only row.
-
-    // Do not ORDER BY detected_at DESC LIMIT n before scoring: that silently drops the older
-    // half of the operator's own window on a busy site, and "expand the period" makes it worse.
-    var candidateCount = await query.CountAsync(context.CancellationToken);
-    if (candidateCount > MaxSearchCandidates)
-      throw new RpcException(new Status(StatusCode.FailedPrecondition, "too many candidates"));
-
-    var candidates = await query.ToListAsync(context.CancellationToken);
-
-    var hits = new List<(DbDetection Row, float Score)>(Math.Min(limit, candidates.Count));
-    foreach (var candidate in candidates)
+    var store = searchStore
+      ?? throw new InvalidOperationException("embedding search store is not configured");
+    EmbeddingSearchResult result;
+    try
     {
-      var embedding = EmbeddingCodec.DecodeNormalized(candidate.Embedding, candidate.Dim);
-      if (embedding.Length == 0)
-        continue;
-
-      var score = EmbeddingCodec.MaxCosine(probe.Embeddings, embedding);
-      if (score < minScore)
-        continue;
-      hits.Add((candidate.Detection, score));
+      result = await store.SearchAsync(new EmbeddingSearchQuery(
+        probe.Kind,
+        probe.Model,
+        probe.Embeddings,
+        fromTs,
+        toTs,
+        visibleCameraIds,
+        limit), context.CancellationToken);
     }
+    catch (SearchBudgetExceededException)
+    {
+      throw new RpcException(new Status(StatusCode.FailedPrecondition, "search budget exceeded"));
+    }
+
+    // Only vectors of the probe's own model are comparable with it; the rest are counted in
+    // OtherModelCandidates, so an archive recorded under an earlier model reads as such and not as
+    // "nobody similar". The min_score threshold is applied after candidate selection by pgvector.
+    var hits = new List<(DbDetection Row, float Score)>(result.Candidates.Count);
+    foreach (var candidate in result.Candidates)
+    {
+      if (candidate.Score < minScore)
+        continue;
+      hits.Add((candidate.Detection, candidate.Score));
+    }
+    hits = hits
+      .OrderByDescending(h => h.Score)
+      .ThenBy(h => h.Row.DetectedAt)
+      .ToList();
 
     // Dense same-camera galleries bury other angles: for this person probe the first other-camera
     // hit sat at rank ~370 while limit is 200. Round-robin by camera after the score filter so
     // every camera that clears min_score gets into the page; the UI then groups by track.
-    var response = new SearchSimilarDetectionsResponse { OtherModelCandidates = (uint)otherModel };
+    var response = new SearchSimilarDetectionsResponse
+    {
+      OtherModelCandidates = (uint)result.OtherModelCandidates,
+    };
     foreach (var hit in DiversifyHitsByCamera(hits, limit))
     {
       response.Hits.Add(new SimilarDetectionHit

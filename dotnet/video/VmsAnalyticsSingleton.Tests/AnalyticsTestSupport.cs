@@ -185,6 +185,8 @@ internal static class DetectionSeed
       {
         DetectionId = row.Id,
         Kind = row.Kind,
+        CameraId = row.CameraId,
+        DetectedAt = row.DetectedAt,
         Dim = 2,
         Embedding = new Vector(new float[] { 1f, 0f }),
         Model = "model",

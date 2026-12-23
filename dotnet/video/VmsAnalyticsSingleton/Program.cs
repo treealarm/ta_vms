@@ -17,6 +17,7 @@ builder.AddVmsLogging();
 var cfgAppId = Require("DAPR_CFG_APP_ID");
 var grpcPort = RequirePort("ANALYTICS_VMS_PORT");
 var debounceSeconds = RequirePort("ANALYTICS_DEBOUNCE_SECONDS");
+var searchBudget = SearchBudgetOptions.FromEnvironment();
 
 builder.Services.AddGrpc();
 builder.Services.AddDaprClient();
@@ -96,6 +97,12 @@ builder.Services.AddSingleton(sp => new VmsDbMigrator(
   "VmsAnalyticsSingleton",
   builder.Environment.ContentRootPath,
   "7743512880"));
+builder.Services.AddSingleton(searchBudget);
+builder.Services.AddSingleton<EmbeddingSpaceRegistry>();
+builder.Services.AddSingleton<DetectionEmbeddingWriter>();
+builder.Services.AddSingleton<PostgresEmbeddingSearchStore>();
+builder.Services.AddSingleton<EmbeddingSearchIndexer>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<EmbeddingSearchIndexer>());
 builder.Services.AddSingleton<AnalyticsServiceImpl>();
 
 builder.WebHost.ConfigureKestrel(options =>
