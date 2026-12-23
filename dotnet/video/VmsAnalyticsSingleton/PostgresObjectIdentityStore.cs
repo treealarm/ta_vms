@@ -56,6 +56,21 @@ public sealed class PostgresObjectIdentityStore(IDbContextFactory<AnalyticsDbCon
     LIMIT 1
     """;
 
+  private const string ListEventIdsSql = """
+    WITH RECURSIVE component(id) AS (
+      SELECT {0}::text COLLATE "C"
+      UNION
+      SELECT CASE WHEN c.id = m.left_id THEN m.right_id ELSE m.left_id END
+      FROM object_merges m
+      JOIN component c ON m.left_id = c.id OR m.right_id = c.id
+    )
+    SELECT DISTINCT d.event_id AS "Value"
+    FROM detections d
+    WHERE d.object_id COLLATE "C" IN (SELECT id FROM component)
+      AND d.event_id IS NOT NULL
+    ORDER BY "Value"
+    """;
+
   private sealed class CandidateRow
   {
     public string ObjectId { get; set; } = string.Empty;
@@ -153,6 +168,15 @@ public sealed class PostgresObjectIdentityStore(IDbContextFactory<AnalyticsDbCon
       "DELETE FROM object_merges WHERE left_id = {0} AND right_id = {1}",
       new object[] { left, right }, ct);
     await tx.CommitAsync(ct);
+  }
+
+  public async Task<IReadOnlyList<string>> ListEventIdsAsync(
+    string objectId, CancellationToken ct = default)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    return await db.Database
+      .SqlQueryRaw<string>(ListEventIdsSql, new object[] { objectId })
+      .ToListAsync(ct);
   }
 
   private static async Task<string> ResolveCanonicalAsync(

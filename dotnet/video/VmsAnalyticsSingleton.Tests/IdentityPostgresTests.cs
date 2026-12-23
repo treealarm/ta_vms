@@ -110,6 +110,10 @@ public sealed class IdentityPostgresTests
 
     public Task UnmergeAsync(string leftObjectId, string rightObjectId, CancellationToken ct = default) =>
       inner.UnmergeAsync(leftObjectId, rightObjectId, ct);
+
+    public Task<IReadOnlyList<string>> ListEventIdsAsync(
+      string objectId, CancellationToken ct = default) =>
+      inner.ListEventIdsAsync(objectId, ct);
   }
 
   [PostgresFact]

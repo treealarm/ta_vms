@@ -1,69 +1,118 @@
 namespace VmsAnalyticsSingleton;
 
-// Chooses the event_id (group label) for a detection given its object_id. A reappearance of the
-// same object within ANALYTICS_EVENT_GROUP_GAP_SECONDS reuses the same event_id (its episodes group
-// together in the UI tree); a longer gap starts a new event_id. VmsFs then decides, per event_id,
-// whether to extend the open episode or open a new event_uuid — this service owns only the grouping
-// window, not the episode lifecycle. In-memory and evicted; after a restart every object starts a
-// new group, which is acceptable since historical grouping is frozen into stored event_id values.
+// Chooses the event_id (group label) for a detection given its object_id. Decisions come from
+// PostgreSQL while it is reachable, so all instances of one deployment agree; the in-memory cache
+// mirrors the last known sessions and is used only as a fallback when the store fails or times
+// out. The grouping rule itself lives in ObjectSessionPolicy.
 public sealed class ObjectSessionService
 {
-  // Hard cap on how much continuous detection maps to a single event_id. A continuously-present (or
-  // continuously re-detected) object would otherwise pile every clip into one ever-growing event.
-  // Past this, a fresh event_id is minted, so a long presence becomes a series of separate, bounded
-  // events in the list rather than one unbounded group.
-  private static readonly TimeSpan MaxEventDuration = TimeSpan.FromMinutes(3);
-
-  private readonly TimeSpan _gap;
+  private static readonly TimeSpan StoreTimeout = TimeSpan.FromSeconds(5);
   private const int EvictThreshold = 4096;
 
+  private readonly IObjectSessionStore _store;
+  private readonly ObjectSessionPolicy _policy;
+  private readonly ILogger<ObjectSessionService> _logger;
+  private readonly Func<DateTime> _utcNow;
+
   private readonly object _lock = new();
-  private readonly Dictionary<string, Session> _sessions = new();
+  private readonly Dictionary<string, ObjectSessionRow> _sessions = new(StringComparer.Ordinal);
 
-  private sealed record Session(string EventId, DateTime LastSeen, DateTime StartedAt);
-
-  public ObjectSessionService()
+  public ObjectSessionService(
+    IObjectSessionStore store, ObjectSessionPolicy policy, ILogger<ObjectSessionService> logger)
+    : this(store, policy, logger, () => DateTime.UtcNow)
   {
-    _gap = TimeSpan.FromSeconds(RequireUint("ANALYTICS_EVENT_GROUP_GAP_SECONDS"));
   }
 
-  public string SelectEventId(string objectId, DateTime detectedAt)
+  internal ObjectSessionService(
+    IObjectSessionStore store, ObjectSessionPolicy policy, ILogger<ObjectSessionService> logger,
+    Func<DateTime> utcNow)
   {
-    lock (_lock)
+    _store = store;
+    _policy = policy;
+    _logger = logger;
+    _utcNow = utcNow;
+  }
+
+  public async Task<string> SelectEventIdAsync(
+    string objectId, DateTime detectedAtUtc, CancellationToken ct = default)
+  {
+    var detectedAt = DetectionDeliveryKey.CanonicalUtc(detectedAtUtc);
+    try
     {
-      if (_sessions.Count > EvictThreshold)
-        Evict(detectedAt);
-
-      // Reuse the event_id only for a genuine near-continuous session: same object, within the gap,
-      // and under the max duration. A longer gap (reappearance) OR hitting the duration cap starts a
-      // new event_id.
-      if (_sessions.TryGetValue(objectId, out var s)
-          && detectedAt - s.LastSeen < _gap
-          && detectedAt - s.StartedAt < MaxEventDuration)
-      {
-        _sessions[objectId] = s with { LastSeen = detectedAt };
-        return s.EventId;
-      }
-
-      var eventId = $"evt-{Guid.NewGuid()}";
-      _sessions[objectId] = new Session(eventId, detectedAt, detectedAt);
-      return eventId;
+      var decision = await WithStoreTimeoutAsync(
+        t => _store.SelectEventIdAsync(objectId, detectedAt, t), ct);
+      Remember(objectId, decision);
+      return decision.EventId;
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      _logger.LogWarning(ex,
+        "Object session store failed; using local fallback grouping for object '{ObjectId}'",
+        objectId);
+      return DecideLocally(objectId, detectedAt);
     }
   }
 
-  private void Evict(DateTime now)
+  private string DecideLocally(string objectId, DateTime detectedAt)
   {
-    var cutoff = now - _gap;
-    foreach (var key in _sessions.Where(kv => kv.Value.LastSeen < cutoff).Select(kv => kv.Key).ToList())
-      _sessions.Remove(key);
+    lock (_lock)
+    {
+      EvictLocked();
+      _sessions.TryGetValue(objectId, out var existing);
+      var decision = _policy.Decide(existing, detectedAt, _utcNow());
+      ApplyLocked(objectId, decision);
+      return decision.EventId;
+    }
   }
 
-  private static uint RequireUint(string name)
+  private void Remember(string objectId, SessionDecision decision)
   {
-    var raw = Environment.GetEnvironmentVariable(name)
-      ?? throw new InvalidOperationException($"Required environment variable '{name}' is not set");
-    return uint.TryParse(raw, out var v)
-      ? v
-      : throw new InvalidOperationException($"Required environment variable '{name}' must be a non-negative integer");
+    lock (_lock)
+    {
+      EvictLocked();
+      ApplyLocked(objectId, decision);
+    }
+  }
+
+  // Caller holds _lock. A one-off decision leaves the stored row untouched, and the cache mirrors
+  // the store.
+  private void ApplyLocked(string objectId, SessionDecision decision)
+  {
+    if (decision.Session is { } session)
+      _sessions[objectId] = session;
+  }
+
+  // Caller holds _lock.
+  private void EvictLocked()
+  {
+    if (_sessions.Count <= EvictThreshold)
+      return;
+    var cutoff = DetectionDeliveryKey.CanonicalUtc(_utcNow()) - _policy.Gap;
+    foreach (var key in _sessions
+               .Where(kv => kv.Value.LastSeen < cutoff)
+               .Select(kv => kv.Key)
+               .ToList())
+    {
+      _sessions.Remove(key);
+    }
+  }
+
+  private async Task<T> WithStoreTimeoutAsync<T>(
+    Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+  {
+    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    timeoutCts.CancelAfter(StoreTimeout);
+    try
+    {
+      return await operation(timeoutCts.Token);
+    }
+    catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+    {
+      throw new TimeoutException("Object session store timed out", ex);
+    }
   }
 }

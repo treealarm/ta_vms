@@ -1,6 +1,7 @@
 using Analytics;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace VmsAnalyticsSingleton.Tests;
 
@@ -14,7 +15,7 @@ public sealed class EmbeddingWritePostgresTests
   private static readonly DateTime At = new(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc);
 
   [PostgresFact]
-  public async Task ConsumerPersistFillsDenormalizedColumnsAndRegistersSpaceOnce()
+  public async Task SavePathFillsDenormalizedColumnsAndRegistersSpaceOnce()
   {
     await using var fixture = await AnalyticsPostgres.OpenAsync();
     if (fixture is null) return;
@@ -22,18 +23,29 @@ public sealed class EmbeddingWritePostgresTests
     var signals = 0;
     spaces.SpaceRegistered += () => Interlocked.Increment(ref signals);
     var writer = new DetectionEmbeddingWriter(fixture.Factory, spaces);
+    var store = new PostgresDetectionDeliveryStore(fixture.DataSource, fixture.Factory, writer);
+    var policy = new ObjectSessionPolicy(TimeSpan.FromMinutes(5));
+    var sessions = new ObjectSessionService(
+      new PostgresObjectSessionStore(fixture.Factory, policy), policy,
+      NullLogger<ObjectSessionService>.Instance, () => DateTime.UtcNow);
+    var service = new DetectionSaveService(
+      store, new FakeObjectIdentityResolver { ObjectId = "obj-1" }, sessions,
+      new FakeCropWriter { PlanResult = null }, new FakeRetainSender(),
+      NullLogger<DetectionSaveService>.Instance);
+    var at = DetectionDeliveryKey.CanonicalUtc(DateTime.UtcNow);
 
-    var evt = DetectionEventAt(At, CameraA, [1f, 0f]);
-    var uid = await DetectionStreamConsumer.PersistAsync(
-      fixture.Factory, writer, CameraA, evt, At, "event-1", null, "obj-1",
-      storageId: null, cropPath: null, storeEmbeddings: true, ct: default);
+    var evt = DetectionEventAt(at, CameraA, [1f, 0f]);
+    var result = await service.SaveAsync(
+      evt, CameraA, PersonKind, at, retain: false, storeEmbeddings: true,
+      timeoutSeconds: 30, default);
+    var uid = result.DetectionUid;
 
     await using (var db = await fixture.Factory.CreateDbContextAsync())
     {
       var detection = await db.Detections.SingleAsync(d => d.Uid == uid);
       var embedding = await db.DetectionEmbeddings.SingleAsync(e => e.DetectionId == detection.Id);
       Assert.Equal(CameraA, embedding.CameraId);
-      Assert.Equal(At, embedding.DetectedAt);
+      Assert.Equal(at, embedding.DetectedAt);
       Assert.Equal(PersonKind, embedding.Kind);
       Assert.Equal(Model, embedding.Model);
     }
@@ -41,10 +53,11 @@ public sealed class EmbeddingWritePostgresTests
     Assert.Equal(1, await SpaceCountAsync(fixture));
     Assert.Equal(1, signals);
 
-    var second = DetectionEventAt(At.AddSeconds(5), CameraA, [0.6f, 0.8f]);
-    await DetectionStreamConsumer.PersistAsync(
-      fixture.Factory, writer, CameraA, second, At.AddSeconds(5), "event-1", null, "obj-1",
-      storageId: null, cropPath: null, storeEmbeddings: true, ct: default);
+    var secondAt = at.AddSeconds(5);
+    var second = DetectionEventAt(secondAt, CameraA, [0.6f, 0.8f]);
+    await service.SaveAsync(
+      second, CameraA, PersonKind, secondAt, retain: false, storeEmbeddings: true,
+      timeoutSeconds: 30, default);
 
     Assert.Equal(1, await SpaceCountAsync(fixture));
     Assert.Equal(1, signals);

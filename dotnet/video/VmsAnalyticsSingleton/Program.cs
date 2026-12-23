@@ -30,6 +30,7 @@ builder.Services.AddSingleton(_ =>
   new StorageService.StorageServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
 builder.Services.AddSingleton<ServerPairRegistry>();
 builder.Services.AddSingleton<CameraStorageResolver>();
+builder.Services.AddSingleton<ICameraStorageLookup>(sp => sp.GetRequiredService<CameraStorageResolver>());
 builder.Services.AddSingleton<IStorageRootResolver>(sp => sp.GetRequiredService<CameraStorageResolver>());
 builder.Services.AddSingleton<CameraServerCache>();
 // The processing gate exists even without analytics workers: the device-history purge closes and
@@ -83,7 +84,13 @@ builder.Services.AddSingleton<LiveEventBroadcaster>();
 // vectors) and picks the event_id group by time gap. Env vars validated on startup.
 builder.Services.AddSingleton<IObjectIdentityStore, PostgresObjectIdentityStore>();
 builder.Services.AddSingleton<IObjectIdentityResolver, PostgresObjectIdentityResolver>();
+builder.Services.AddSingleton(_ => ObjectSessionPolicy.FromEnvironment());
+builder.Services.AddSingleton<IObjectSessionStore, PostgresObjectSessionStore>();
 builder.Services.AddSingleton<ObjectSessionService>();
+// Idempotent save pipeline: delivery journal, crop writer and RetainEvent sender for the unified
+// save; cleanup sweeps stale sessions and abandoned partial deliveries.
+builder.Services.AddSingleton<IDetectionCropWriter, DetectionCropWriter>();
+builder.Services.AddSingleton<IRetainEventSender, FsRetainEventSender>();
 
 var postgresConnStr = BuildPostgresConnectionString();
 var dataSourceBuilder = new NpgsqlDataSourceBuilder(postgresConnStr);
@@ -100,6 +107,9 @@ builder.Services.AddSingleton(sp => new VmsDbMigrator(
 builder.Services.AddSingleton(searchBudget);
 builder.Services.AddSingleton<EmbeddingSpaceRegistry>();
 builder.Services.AddSingleton<DetectionEmbeddingWriter>();
+builder.Services.AddSingleton<IDetectionDeliveryStore, PostgresDetectionDeliveryStore>();
+builder.Services.AddSingleton<DetectionSaveService>();
+builder.Services.AddHostedService<AnalyticsOperationCleanup>();
 builder.Services.AddSingleton<PostgresEmbeddingSearchStore>();
 builder.Services.AddSingleton<EmbeddingSearchIndexer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EmbeddingSearchIndexer>());

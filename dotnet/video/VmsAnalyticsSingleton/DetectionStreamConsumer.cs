@@ -1,10 +1,5 @@
-using System.Globalization;
 using Analytics;
-using Google.Protobuf.WellKnownTypes;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
-using Vms.Cfg;
-using Vms.Fs;
 
 namespace VmsAnalyticsSingleton;
 
@@ -19,19 +14,14 @@ public sealed class DetectionStreamConsumer(
   AnalyticsActivityLog activityLog,
   LiveDetectionBroadcaster liveBroadcaster,
   WatchReconciler reconciler,
-  CameraStorageResolver storageResolver,
-  IDbContextFactory<AnalyticsDbContext> dbFactory,
-  CameraServerCache serverCache,
-  ServerPairRegistry serverPairRegistry,
   MetadataArchiveWriter metadataWriter,
   IObjectIdentityResolver objectResolver,
-  ObjectSessionService sessions,
   VmsLog.EntityStatePublisher entityStatePublisher,
   RecentLiveEmbeddingCache recentEmbeddings,
   AnalyticsEventPublisher mapEvents,
   CameraProcessingGate processingGate,
   WatchGenerationTracker generations,
-  DetectionEmbeddingWriter embeddingWriter,
+  DetectionSaveService saves,
   ILogger<DetectionStreamConsumer> logger) : BackgroundService
 {
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -155,13 +145,11 @@ public sealed class DetectionStreamConsumer(
     if (!persisted)
       return;
 
-    // Resolve the physical object (re-id), then pick its group label. VmsFs turns event_id into a
-    // concrete episode (event_uuid) — extending the open one or opening a new one — so RetainEvent
-    // must run before Persist, which stores the returned event_uuid on the detection row.
-    var objectId = await objectResolver.ResolveAsync(
-      evt.Kind, evt.Embedding, evt.EmbeddingModel, evt.EmbeddingIsFresh, cameraId, evt.TrackId,
-      detectedAt, evt.HasRecognizedText ? evt.RecognizedText : null, ct);
-    var eventId = sessions.SelectEventId(objectId, detectedAt);
+    // The whole save — object resolution, event_id selection, crop, RetainEvent, detection row
+    // with its embedding — is idempotent by the stable delivery key. VmsFs turns event_id into a
+    // concrete episode (event_uuid) before the row is written.
+    var result = await saves.SaveAsync(
+      evt, cameraId, kind, detectedAt, retain, watch.StoreEmbeddings, watch.TimeoutSeconds, ct);
 
     // Two intervals, because they have different cures and were being mistaken for each other.
     // `detect` is detected_at -> emitted_at: the frame reaching the worker and the models finishing
@@ -175,27 +163,13 @@ public sealed class DetectionStreamConsumer(
     logger.LogInformation(
       "Detection: camera={CameraId} track={TrackId} kind={Kind} confidence={Confidence:F2} plate={PlateText} event={EventId} object={ObjectId} detect={DetectMs:F0}ms deliver={DeliverMs:F0}ms",
       cameraId, evt.TrackId, evt.Kind, evt.Confidence,
-      evt.HasRecognizedText ? evt.RecognizedText : "-", eventId, objectId, detectMs, deliverMs);
-
-    var (storageId, cropPath) = await SaveCropAsync(cameraId, evt, detectedAt, ct);
-    // No episode for an unarmed camera, and so no alarm recording either -- arming is exactly
-    // the switch that decides that. The detection is still stored below; a null event_uuid is
-    // a state this row already had to handle, for the case where VmsFs was unreachable.
-    var eventUuid = retain
-      ? await RetainAsync(cameraId, evt, detectedAt, eventId, objectId, watch.TimeoutSeconds, ct)
-      : null;
-    // If RetainEvent failed (FS unreachable) eventUuid is null: no episode was created and the clip
-    // isn't retained either, so this detection has no episode to belong to. We still persist it (with
-    // its event_id group) so the row isn't lost — it just can't appear in the per-episode details
-    // panel, which is correct: there is no episode. The next successful detection opens one.
-    var detectionUid = await PersistAsync(
-      dbFactory, embeddingWriter, cameraId, evt, detectedAt, eventId, eventUuid, objectId,
-      storageId, cropPath, watch.StoreEmbeddings, ct);
+      evt.HasRecognizedText ? evt.RecognizedText : "-", result.EventId, result.ObjectId, detectMs, deliverMs);
 
     // The row is the record, not this call: `map_event_at` stays null until the map has been told,
     // and the publisher's sweep picks up whatever a crash leaves behind. Here we only shorten the
-    // wait to one bus round trip.
-    mapEvents.Offer(detectionUid);
+    // wait to one bus round trip. A duplicate delivery offers the same uid, so no second event is
+    // produced; VmsMap deduplicates by detection_uid anyway.
+    mapEvents.Offer(result.DetectionUid);
 
     entityStatePublisher.Publish("detection", $"{cameraId}/{evt.TrackId}", new
     {
@@ -203,116 +177,11 @@ public sealed class DetectionStreamConsumer(
       confidence = evt.Confidence,
       detected_at = detectedAt,
       camera_id = cameraId,
-      event_id = eventId,
-      event_uuid = eventUuid,
-      object_id = objectId,
+      event_id = result.EventId,
+      event_uuid = result.EventUuid,
+      object_id = result.ObjectId,
       bbox = new { x = evt.Bbox?.X ?? 0, y = evt.Bbox?.Y ?? 0, width = evt.Bbox?.Width ?? 0, height = evt.Bbox?.Height ?? 0 },
     });
-  }
-
-  // Writes the crop JPEG onto the camera's primary storage volume (same referencing model as
-  // clips: storage_id + path relative to the storage root). No storage assigned or write failure
-  // never loses the detection — the row is just saved without a crop.
-  private async Task<(string? StorageId, string? CropPath)> SaveCropAsync(
-    string cameraId, DetectionEvent evt, DateTime detectedAt, CancellationToken ct)
-  {
-    if (evt.CropJpeg.IsEmpty)
-      return (null, null);
-
-    var storage = await storageResolver.GetPrimaryAsync(cameraId, ct);
-    if (storage is null)
-    {
-      logger.LogWarning("Camera '{CameraId}' has no storage assigned — detection crop not saved", cameraId);
-      return (null, null);
-    }
-
-    // Invariant culture is load-bearing: in custom DateTime formats '/' is the culture's date
-    // separator placeholder, so without it the directory layout would silently vary per host locale.
-    // Joined with '/' rather than Path.Combine: it is stored in crop_path, and a relative path kept
-    // as data reads the same whichever platform wrote it (Windows accepts '/' when it is opened).
-    var relative = string.Join('/',
-      "crops", cameraId,
-      detectedAt.ToString("yyyy/MM/dd/HH", CultureInfo.InvariantCulture),
-      $"{evt.TrackId}_{detectedAt.ToString("yyyyMMddTHHmmssfff", CultureInfo.InvariantCulture)}.jpg");
-    var fullPath = Path.Combine(storage.RootPath, relative);
-
-    try
-    {
-      Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-      await File.WriteAllBytesAsync(fullPath, evt.CropJpeg.ToByteArray(), ct);
-      return (storage.StorageId, relative);
-    }
-    catch (Exception ex)
-    {
-      logger.LogWarning(ex, "Failed to write detection crop '{Path}'", fullPath);
-      return (null, null);
-    }
-  }
-
-  /// <summary>Stores the detection and answers the external uid the map event is keyed by.</summary>
-  internal static async Task<Guid> PersistAsync(
-    IDbContextFactory<AnalyticsDbContext> dbFactory,
-    DetectionEmbeddingWriter embeddingWriter,
-    string cameraId, DetectionEvent evt, DateTime detectedAt,
-    string eventId, Guid? eventUuid, string objectId, string? storageId, string? cropPath,
-    bool storeEmbeddings, CancellationToken ct)
-  {
-    await using var db = await dbFactory.CreateDbContextAsync(ct);
-    var row = new DbDetection
-    {
-      Uid = Guid.NewGuid(),
-      CameraId = cameraId,
-      TrackId = evt.TrackId,
-      Kind = DetectionKinds.ToDbString(evt.Kind),
-      Confidence = evt.Confidence,
-      DetectedAt = detectedAt,
-      EventId = eventId,
-      EventUuid = eventUuid,
-      ObjectId = objectId,
-      StorageId = storageId,
-      CropPath = cropPath,
-      PlateText = evt.HasRecognizedText ? evt.RecognizedText : null,
-    };
-    db.Detections.Add(row);
-    await db.SaveChangesAsync(ct);
-
-    if (storeEmbeddings && EmbeddingCodec.TryNormalize(evt.Embedding, out var normalized))
-      await embeddingWriter.WriteAsync(
-        row, normalized, EmbeddingCodec.ModelOrEmpty(evt.EmbeddingModel), ct);
-
-    return row.Uid;
-  }
-
-  // Returns the episode (event_uuid) the retention call opened or extended, or null on failure.
-  private async Task<Guid?> RetainAsync(
-    string cameraId, DetectionEvent evt, DateTime detectedAt, string eventId, string objectId,
-    uint timeoutSeconds, CancellationToken ct)
-  {
-    try
-    {
-      var serverId = await serverCache.GetServerIdAsync(cameraId, ct);
-      var fsClient = serverPairRegistry.GetFsClient(serverId);
-      var request = new RetainEventRequest
-      {
-        EventId = eventId,
-        CameraId = cameraId,
-        AlarmStartTs = Timestamp.FromDateTime(DateTime.SpecifyKind(detectedAt, DateTimeKind.Utc)),
-        // Per-watch, configured alongside the rest of the watch — the mirror of
-        // OnvifAlarmFilter.timeout_seconds for the analytics source.
-        TimeoutSeconds = Math.Max(1u, timeoutSeconds),
-        ObjectId = objectId,
-      };
-      var status = await fsClient.RetainEventAsync(request, cancellationToken: ct);
-      logger.LogInformation(
-        "Camera {CameraId}: RetainEvent returned {Status} (kind={Kind}, confidence={Confidence:F2}, track={TrackId})",
-        cameraId, status.Status, evt.Kind, evt.Confidence, evt.TrackId);
-      return Guid.TryParse(status.EventUuid, out var uuid) ? uuid : null;
-    }
-    catch (Exception ex)
-    {
-      logger.LogWarning(ex, "RetainEvent failed for camera '{CameraId}' (kind={Kind}, confidence={Confidence:F2})", cameraId, evt.Kind, evt.Confidence);
-      return null;
-    }
   }
 
 }

@@ -25,6 +25,9 @@ internal static class DetectionRowCleanup
       await db.DetectionEmbeddings
         .Where(e => idList.Contains(e.DetectionId))
         .ExecuteDeleteAsync(ct);
+      await db.DetectionDeliveries
+        .Where(d => d.DetectionId != null && idList.Contains(d.DetectionId.Value))
+        .ExecuteDeleteAsync(ct);
       await db.Detections
         .Where(d => idList.Contains(d.Id))
         .ExecuteDeleteAsync(ct);
@@ -39,6 +42,11 @@ internal static class DetectionRowCleanup
         .Where(e => idList.Contains(e.DetectionId))
         .ToListAsync(ct);
       db.DetectionEmbeddings.RemoveRange(embeddings);
+
+      var deliveries = await db.DetectionDeliveries
+        .Where(d => d.DetectionId != null && idList.Contains(d.DetectionId.Value))
+        .ToListAsync(ct);
+      db.DetectionDeliveries.RemoveRange(deliveries);
 
       var rows = await db.Detections
         .Where(d => idList.Contains(d.Id))
