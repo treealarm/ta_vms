@@ -26,6 +26,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<ClipCleaner>());
 builder.Services.AddSingleton<StorageSpaceCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageSpaceCleaner>());
 builder.Services.AddSingleton<AlarmRecordingService>();
+builder.Services.AddSingleton<IRetentionEventNotifier, DaprRetentionEventNotifier>();
 var postgresConnStr = BuildPostgresConnectionString();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
 builder.Services.AddDbContextFactory<ClipsDbContext>(options =>

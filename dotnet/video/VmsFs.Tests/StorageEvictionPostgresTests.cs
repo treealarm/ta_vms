@@ -436,7 +436,7 @@ public sealed class StorageEvictionPostgresTests
     var cameraLock = await storage.TryAcquireCameraCleanupLockAsync(cameraId, CancellationToken.None);
     Assert.NotNull(cameraLock);
 
-    Task<(Guid EventUuid, DateTime OverrideUntil, bool RaiseAlarm)>? retainTask = null;
+    Task<(Guid EventUuid, DateTime OverrideUntil, bool RaiseAlarm, bool Applied)>? retainTask = null;
     try
     {
       retainTask = storage.RetainEventAsync(new RetainEventRequest

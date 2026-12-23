@@ -152,6 +152,10 @@ message RetainEventRequest {
   // journal entry but raises no alarm entity. Unset means true, so a caller that never heard of
   // the field keeps today's behaviour.
   optional bool raise_alarm = 9;
+  // Stable idempotency key of one caller delivery. When set, a repeat of the same key returns the
+  // episode already created/extended by the first call without extending it again or notifying
+  // again. Empty/unset keeps the previous behaviour.
+  optional string delivery_key = 10;
 }
 
 message GetRecordingsFromToRequest {
