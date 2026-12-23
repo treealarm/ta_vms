@@ -731,25 +731,25 @@ Postgres (`VMS_ANALYTICS_TEST_DSN`, `PostgresFact`):
 - [x] План показан оператору и согласован (с учётом ревью: неизменяемый владелец доставки,
       runbook удаления узла, порядок обновления и миграций, сохранение реестра при сбое VmsCfg,
       интеграционный сценарий двух узлов на одной базе)
-- [ ] `VmsAnalyticsSingleton` → `VmsAnalytics`, образ `treealarm/vmsanalytics`, узловые app id
+- [x] `VmsAnalyticsSingleton` → `VmsAnalytics`, образ `treealarm/vmsanalytics`, узловые app id
       (`vmsanalytics` / `vmsanalytics-<node>`), `OWN_SERVER_ID` обязателен, воркеры узла
       (`analytics-worker-<node>`), удалён `DAPR_ANALYTICS_APP_ID`
-- [ ] Реестр узлов: `MediaServerNode.analytics_id`, миграция `0012`, шестая часть
+- [x] Реестр узлов: `MediaServerNode.analytics_id`, миграция `0012`, шестая часть
       `MEDIA_SERVER_PAIRS`, `EnrollAsync`/`NodePackage`, тесты VmsCfg и TaVmsHost
-- [ ] `VmsAnalytics` на узле: `ListAnalyticsWatches` с `server_id`, фильтр `container_ids` в
+- [x] `VmsAnalytics` на узле: `ListAnalyticsWatches` с `server_id`, фильтр `container_ids` в
       `AnalyticsWatchSubscriber`, проверка узла в `WatchReconciler`
-- [ ] `0004_node_ownership.sql`: `server_id` в `detections`/`detection_deliveries`, запись при
+- [x] `0004_node_ownership.sql`: `server_id` в `detections`/`detection_deliveries`, запись при
       сохранении, очистка/`CropJanitor`/`DetectionHistoryPurger`/`AnalyticsEventPublisher` по
       владельцу, `GetDetectionCropResponse.server_id`
-- [ ] Маршрутизация: `VmsOnvif` — своя аналитика узла; `web_srv` (`AnalyticsRouter`) — по узлу
+- [x] Маршрутизация: `VmsOnvif` — своя аналитика узла; `web_srv` (`AnalyticsRouter`) — по узлу
       камеры/происхождению детекции и веер живых потоков с независимым переподключением;
       `VmsPtzTrackingSingleton` — веер `DetectionStreamClient`; `VmsSingleton` — веер очистки
       истории
-- [ ] Развёртывание: `ta_vms` (compose/env/launch/tasks/dapr/CI) и `../ta_install` (compose
+- [x] Развёртывание: `ta_vms` (compose/env/launch/tasks/dapr/CI) и `../ta_install` (compose
       standalone и distributed, core и node с воркерами, порты, `distributed.sh`,
       `services.json`, `windows.env`, runbook старых очередей, firewall-примечание)
-- [ ] Тесты этапа 4 (unit, Postgres, web_srv, PTZ, Onvif, VmsSingleton, VmsCfg, TaVmsHost)
+- [x] Тесты этапа 4 (unit, Postgres, web_srv, PTZ, Onvif, VmsSingleton, VmsCfg, TaVmsHost)
       зелёные; существующие тесты 1–3 переведены на переименование и зелёные
-- [ ] Документация (`CLAUDE.md`, `distributed.md`, `database.md` и др.) обновлена; при закрытии
-      план перенесён в `archive/`, отмечен в плане 15 и README
-- [ ] Этап 5 (протокол воркера) не затронут
+- [x] Документация (`CLAUDE.md`, `distributed.md`, `database.md` и др.) обновлена
+- [ ] План перенесён в `archive/`, отмечен в плане 15 и README — после мержа ветки в `master`
+- [x] Этап 5 (протокол воркера) не затронут

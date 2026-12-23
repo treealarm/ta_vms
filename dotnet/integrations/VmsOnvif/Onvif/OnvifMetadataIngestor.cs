@@ -6,7 +6,7 @@ namespace VmsOnvif.Onvif;
 
 /// <summary>
 /// Turns the raw Scene Description documents video_srv reassembles off a camera's RTSP metadata
-/// track into normalized boxes, and hands them to VmsAnalyticsSingleton for the live overlay.
+/// track into normalized boxes, and hands them to VmsAnalytics for the live overlay.
 /// </summary>
 /// <remarks>
 /// This lives in VmsOnvif because the ONVIF schema is ONVIF's business: everything else that reads
@@ -17,11 +17,11 @@ namespace VmsOnvif.Onvif;
 /// between calls, so this adds no state to a service whose ONVIF subscriptions already pin it to
 /// one instance per node.
 ///
-/// Forwarding is optional: with DAPR_ANALYTICS_APP_ID unset there is no analytics service to feed,
+/// Forwarding is optional: a node whose registry entry names no analytics has no service to feed,
 /// and documents are dropped without touching the parser. Everything else in VmsOnvif keeps working.
 /// </remarks>
 public sealed class OnvifMetadataIngestor(
-  VmsAnalyticsService.VmsAnalyticsServiceClient? analyticsClient,
+  IAnalyticsClientProvider analytics,
   OnvifMetadataGateCache gate,
   ILogger<OnvifMetadataIngestor> logger)
 {
@@ -83,11 +83,11 @@ public sealed class OnvifMetadataIngestor(
   private static string Truncate(string xml) =>
     xml.Length <= SampleChars ? xml : xml[..SampleChars] + "…";
 
-  public bool ForwardingEnabled => analyticsClient is not null;
+  public bool ForwardingEnabled => analytics.AnalyticsClient is not null;
 
   public async Task IngestAsync(MetadataDocumentBatch batch, CancellationToken ct)
   {
-    if (analyticsClient is null)
+    if (analytics.AnalyticsClient is not { } analyticsClient)
       return;
 
     var request = new OnvifDetectionBatch();

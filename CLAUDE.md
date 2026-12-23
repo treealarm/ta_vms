@@ -241,9 +241,12 @@ accumulating messages nobody reads.
 ## Scaling model and deployment layout
 
 A service's scaling class is in its name and is a hard constraint: `web_srv.Server` — replicas;
-`video_srv` (`vms`) with `VmsFs`, `VmsOnvif`, `VmsOnvifActors`, `VmsLogger` and `roitrc` — sharded
-by node; `VmsSingleton` and `VmsAnalyticsSingleton` — exactly one instance, ever; `VmsCfg`,
-`VmsUtils` and `VmsMap` — replicable. Nothing may tie a service to "everything is on this machine":
+`video_srv` (`vms`) with `VmsFs`, `VmsOnvif`, `VmsOnvifActors`, `VmsLogger`, `VmsAnalytics`
+(with its `analytics-worker`s) and `roitrc` — sharded by node; `VmsSingleton` and
+`VmsPtzTrackingSingleton` — exactly one instance, ever; `VmsCfg`, `VmsUtils` and `VmsMap` —
+replicable. `VmsAnalytics` owns the cameras of its own node (watches, workers, crops on the node's
+disk, live streams); identity, sessions, search and the delivery journal stay in the shared
+`ta_analytics` database on the core. Nothing may tie a service to "everything is on this machine":
 addresses and ports come only from env, and an app listens on the loopback only.
 The core-and-nodes layout, the node registry and enrollment, Consul/Sentry/mTLS, the distributed
 env package: [docs/architecture/distributed.md](docs/architecture/distributed.md).

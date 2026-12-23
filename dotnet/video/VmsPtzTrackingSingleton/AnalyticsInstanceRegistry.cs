@@ -1,0 +1,103 @@
+using System.Collections.Concurrent;
+using Dapr.Client;
+using Vms.Analytics;
+using Vms.Cfg;
+
+namespace VmsPtzTrackingSingleton;
+
+/// <summary>The VmsAnalytics instances this service reads live detections from.</summary>
+public interface IAnalyticsInstances
+{
+  IReadOnlyList<string> Ids { get; }
+  Task RefreshAsync(CancellationToken ct);
+  VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId);
+}
+
+/// <summary>
+/// Discovers the VmsAnalytics instances from VmsCfg's node registry (MediaServerNode.analytics_id).
+/// A failed read keeps the previous list: an unavailable VmsCfg must not tear down the live
+/// streaming pumps. A changed analytics_id or a removed node is applied on the next successful
+/// response.
+/// </summary>
+public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
+{
+  internal static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
+  private static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(5);
+
+  private readonly Func<CancellationToken, Task<ListMediaServersResponse>> _list;
+  private readonly ILogger<AnalyticsInstanceRegistry> _logger;
+  private readonly Func<string, VmsAnalyticsService.VmsAnalyticsServiceClient> _clientFactory;
+  private readonly ConcurrentDictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> _clients = new(StringComparer.OrdinalIgnoreCase);
+  private readonly SemaphoreSlim _refreshLock = new(1, 1);
+  private volatile IReadOnlyList<string> _ids = [];
+  private long _nextRefreshTicks;
+
+  public AnalyticsInstanceRegistry(
+    CfgService.CfgServiceClient cfg, ILogger<AnalyticsInstanceRegistry> logger)
+    : this(
+      ct => cfg.ListMediaServersAsync(new ListMediaServersRequest(), cancellationToken: ct).ResponseAsync,
+      logger, null)
+  {
+  }
+
+  internal AnalyticsInstanceRegistry(
+    Func<CancellationToken, Task<ListMediaServersResponse>> list,
+    ILogger<AnalyticsInstanceRegistry> logger,
+    Func<string, VmsAnalyticsService.VmsAnalyticsServiceClient>? clientFactory)
+  {
+    _list = list;
+    _logger = logger;
+    _clientFactory = clientFactory
+      ?? (appId => new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprClient.CreateInvocationInvoker(appId)));
+  }
+
+  public IReadOnlyList<string> Ids => _ids;
+
+  /// <summary>Marks the next RefreshAsync as due now (a device-config-changed signal).</summary>
+  public void RequestRefresh() => Interlocked.Exchange(ref _nextRefreshTicks, 0);
+
+  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>
+    _clients.GetOrAdd(analyticsId, _clientFactory);
+
+  public async Task RefreshAsync(CancellationToken ct)
+  {
+    var now = DateTime.UtcNow.Ticks;
+    var next = Interlocked.Read(ref _nextRefreshTicks);
+    if (now < next)
+      return;
+
+    await _refreshLock.WaitAsync(ct);
+    try
+    {
+      now = DateTime.UtcNow.Ticks;
+      if (now < _nextRefreshTicks)
+        return;
+
+      try
+      {
+        var resp = await _list(ct);
+        _ids = resp.Servers
+          .Where(s => !string.IsNullOrWhiteSpace(s.AnalyticsId))
+          .Select(s => s.AnalyticsId)
+          .Distinct(StringComparer.OrdinalIgnoreCase)
+          .OrderBy(id => id, StringComparer.Ordinal)
+          .ToList();
+        _nextRefreshTicks = now + RefreshInterval.Ticks;
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        // Keep the previous list: transient VmsCfg outage must not stop working streams.
+        _logger.LogWarning(ex, "Reading the analytics instances from VmsCfg failed; keeping the previous list");
+        _nextRefreshTicks = now + RetryAfterFailure.Ticks;
+      }
+    }
+    finally
+    {
+      _refreshLock.Release();
+    }
+  }
+}

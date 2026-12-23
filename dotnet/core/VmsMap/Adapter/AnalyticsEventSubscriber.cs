@@ -17,7 +17,7 @@ using VmsMap.Domain;
 namespace VmsMap.Adapter
 {
   /// <summary>
-  /// A persisted detection from VmsAnalyticsSingleton, as it arrives on <c>analytics-event</c>.
+  /// A persisted detection from VmsAnalytics, as it arrives on <c>analytics-event</c>.
   /// One message per detection; the event id is derived from <c>detection_uid</c>, so a
   /// redelivery is the same journal row.
   /// </summary>

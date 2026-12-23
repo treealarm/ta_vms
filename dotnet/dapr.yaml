@@ -96,8 +96,8 @@ apps:
     daprInternalGRPCPort: 19015
     daprdLogDestination: fileAndConsole
 
-  - appID: vmsanalyticssingleton
-    appDirPath: ./video/VmsAnalyticsSingleton
+  - appID: vmsanalytics
+    appDirPath: ./video/VmsAnalytics
     appProtocol: grpc
     appPort: 5140
     daprHTTPPort: 3610

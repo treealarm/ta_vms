@@ -32,9 +32,10 @@ var mapAppId = Require("DAPR_MAP_APP_ID");
 builder.Services.AddSingleton(_ =>
   new Vms.Map.MapService.MapServiceClient(DaprClient.CreateInvocationInvoker(mapAppId)));
 
-var analyticsAppId = Require("DAPR_ANALYTICS_APP_ID");
-builder.Services.AddSingleton(_ =>
-  new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprClient.CreateInvocationInvoker(analyticsAppId)));
+// VmsAnalytics runs per node; the live detection stream fans out across the instances listed in
+// VmsCfg's node registry (analytics_id), refreshed in the background.
+builder.Services.AddSingleton<AnalyticsInstanceRegistry>();
+builder.Services.AddSingleton<IAnalyticsInstances>(sp => sp.GetRequiredService<AnalyticsInstanceRegistry>());
 
 builder.Services.AddSingleton<CameraPtzRouter>();
 builder.Services.AddSingleton<PtzCalibrationCache>();

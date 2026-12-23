@@ -1,7 +1,7 @@
 # The C# tests that need a real PostgreSQL. The Windows workflow cannot provide one on its runner,
 # so without VMS_MAP_TEST_DSN, VMS_FS_TEST_DSN and VMS_ANALYTICS_TEST_DSN those PostgreSQL tests
 # are skipped — a green Windows run says nothing about the advisory-lock races in VmsMap.Tests,
-# VmsFs.Tests or VmsAnalyticsSingleton.Tests. This job builds the dev PostGIS + pgvector image,
+# VmsFs.Tests or VmsAnalytics.Tests. This job builds the dev PostGIS + pgvector image,
 # starts it, creates the scratch databases and points each DSN at its own, so the spatial,
 # clip-storage and analytics identity/search tests actually run.
 #
@@ -73,7 +73,7 @@ jobs:
         run: dotnet test dotnet/video/VmsFs.Tests/VmsFs.Tests.csproj --nologo
 
       - name: Test VmsAnalytics
-        run: dotnet test dotnet/video/VmsAnalyticsSingleton.Tests/VmsAnalyticsSingleton.Tests.csproj --nologo
+        run: dotnet test dotnet/video/VmsAnalytics.Tests/VmsAnalytics.Tests.csproj --nologo
 
       - name: Test VmsBacnet
         run: dotnet test dotnet/integrations/VmsBacnet.Tests/VmsBacnet.Tests.csproj --nologo

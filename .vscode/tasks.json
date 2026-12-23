@@ -988,14 +988,14 @@
             "problemMatcher": []
         },
         {
-            "label": "dapr:vmsanalyticssingleton:start",
+            "label": "dapr:vmsanalytics:start",
             "detail": "Just this one sidecar (~85 MB), for debugging a single service. Ports come from dotnet/dapr.yaml — keep them in step.",
             "type": "shell",
             "command": "dapr",
             "args": [
                 "run",
                 "--app-id",
-                "vmsanalyticssingleton",
+                "vmsanalytics",
                 "--app-port",
                 "5140",
                 "--app-protocol",
@@ -1040,14 +1040,14 @@
             }
         },
         {
-            "label": "dapr:vmsanalyticssingleton:stop",
+            "label": "dapr:vmsanalytics:stop",
             "detail": "Stops this sidecar. Also run before starting, so a sidecar left behind by an interrupted session does not hold the ports.",
             "type": "shell",
             "command": "dapr",
             "args": [
                 "stop",
                 "--app-id",
-                "vmsanalyticssingleton"
+                "vmsanalytics"
             ],
             "presentation": {
                 "reveal": "silent",
@@ -1056,13 +1056,13 @@
             "problemMatcher": []
         },
         {
-            "label": "prepare:vmsanalyticssingleton",
+            "label": "prepare:vmsanalytics",
             "detail": "Manual, for debugging one service on its own: builds everything, then clears and restarts just this app id's sidecar. F5 does not use these — the compound brings every sidecar up in one terminal via 'prepare: stack', so that Stop does not leave a terminal per service behind.",
             "dependsOrder": "sequence",
             "dependsOn": [
                 "build:all",
-                "dapr:vmsanalyticssingleton:stop",
-                "dapr:vmsanalyticssingleton:start"
+                "dapr:vmsanalytics:stop",
+                "dapr:vmsanalytics:start"
             ],
             "problemMatcher": []
         },

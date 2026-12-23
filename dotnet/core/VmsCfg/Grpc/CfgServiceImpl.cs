@@ -284,7 +284,7 @@ namespace VmsCfg
         response.Servers.Add(new MediaServerNode
         {
           ServerId = serverId, FsId = node.FsId, OnvifId = node.OnvifId, LoggerId = node.LoggerId, RoiId = node.RoiId,
-          Status = status,
+          AnalyticsId = node.AnalyticsId, Status = status,
         });
       }
       return response;
@@ -1216,7 +1216,8 @@ namespace VmsCfg
       ListAnalyticsWatchesRequest request, ServerCallContext context)
     {
       var cameraId = request.HasCameraId ? request.CameraId : null;
-      var watches = await storage.ListAnalyticsWatchesAsync(cameraId, context.CancellationToken);
+      var serverId = request.HasServerId ? request.ServerId : null;
+      var watches = await storage.ListAnalyticsWatchesAsync(cameraId, serverId, context.CancellationToken);
       var response = new ListAnalyticsWatchesResponse();
       response.Watches.AddRange(watches);
       return response;

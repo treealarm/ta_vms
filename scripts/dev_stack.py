@@ -79,7 +79,7 @@ ORDER = [
     "vmsonvif",
     "vmsonvif-actors",
     "vmsfs",
-    "vmsanalyticssingleton",
+    "vmsanalytics",
     "vmsptztrackingsingleton",
     "vms",
     "web-vms",

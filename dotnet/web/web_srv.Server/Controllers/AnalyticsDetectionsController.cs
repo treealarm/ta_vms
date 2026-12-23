@@ -12,7 +12,7 @@ namespace web_srv;
 [ApiController]
 [Route("api/analytics/detections")]
 public class AnalyticsDetectionsController(
-  VmsAnalyticsService.VmsAnalyticsServiceClient _analyticsClient,
+  AnalyticsRouter _analyticsRouter,
   IRightsService _access) : ControllerBase
 {
   [RequiresRight(RightActions.ViewArchive, Source = RightSource.Action)]
@@ -43,7 +43,7 @@ public class AnalyticsDetectionsController(
     if (DateTime.TryParse(to, null, System.Globalization.DateTimeStyles.RoundtripKind, out var toTs))
       request.ToTs = Timestamp.FromDateTime(toTs.ToUniversalTime());
 
-    var response = await _analyticsClient.ListDetectionsAsync(request, cancellationToken: ct);
+    var response = await _analyticsRouter.ListDetectionsAsync(request, ct);
     return Ok(response.Detections.Select(d => new AnalyticsDetectionDto
     {
       Uid        = d.Uid,
@@ -66,8 +66,7 @@ public class AnalyticsDetectionsController(
   {
     if (!Guid.TryParse(uid, out _))
       return NotFound();
-    var response = await _analyticsClient.GetDetectionCropAsync(
-      new GetDetectionCropRequest { DetectionUid = uid }, cancellationToken: ct);
+    var response = await _analyticsRouter.GetDetectionCropAsync(uid, ct);
 
     // Unknown detection and forbidden detection answer alike, so a 404 cannot be used to probe
     // which ids exist on cameras the caller may not see.
@@ -138,8 +137,7 @@ public class AnalyticsDetectionsController(
       {
         // Same collapsing as GetCrop: a detection on a camera this caller cannot see must not
         // distinguish 404 / 422 / "found" from an id that does not exist.
-        var crop = await _analyticsClient.GetDetectionCropAsync(
-          new GetDetectionCropRequest { DetectionUid = detectionUid }, cancellationToken: ct);
+        var crop = await _analyticsRouter.GetDetectionCropAsync(detectionUid, ct);
         if (string.IsNullOrEmpty(crop.CameraId) || !scope.Contains(crop.CameraId))
           return NotFound(new { code = "PROBE_NOT_FOUND", message = "Selected probe was not found." });
       }
@@ -204,7 +202,7 @@ public class AnalyticsDetectionsController(
 
     try
     {
-      var response = await _analyticsClient.SearchSimilarDetectionsAsync(request, cancellationToken: ct);
+      var response = await _analyticsRouter.SearchSimilarDetectionsAsync(request, ct);
       // Detections that were not compared because their vectors came from another embedding model
       // (an archive recorded before the worker's re-id model changed). A header, so the body stays
       // the plain hit list it has always been.

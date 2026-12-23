@@ -161,7 +161,7 @@ view of removed devices and the retention/purge policy are described in
 ## Alarms on the map
 
 An alarm here is what the rest of ta_vms already calls one: a retention episode in VmsFs, opened
-and renewed by `RetainEvent` (VmsOnvif for a matched ONVIF event, VmsAnalyticsSingleton for an
+and renewed by `RetainEvent` (VmsOnvif for a matched ONVIF event, VmsAnalytics for an
 analytics detection). Its `alarm_end_ts` is always set — the projected end every renewal pushes
 forward — so an alarm is **running** while that is in the future, and there is no such thing as one
 left open by a crash.

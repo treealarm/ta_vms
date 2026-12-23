@@ -6,7 +6,7 @@ package vms.analytics;
 
 // VmsAnalytics' own outward-facing API (internal to ta_vms) — not to be confused with
 // the vendored analytics.proto contract copied from the video_a repository, which VmsAnalytics
-// consumes as a client (see dotnet/video/VmsAnalyticsSingleton/proto/analytics.proto).
+// consumes as a client (see dotnet/video/VmsAnalytics/proto/analytics.proto).
 service VmsAnalyticsService {
   rpc ListDetections(ListDetectionsRequest) returns (ListDetectionsResponse);
   // Crop JPEG of a detection, read from the storage volume it was saved to.
@@ -99,6 +99,10 @@ message GetDetectionCropResponse {
   // Owning camera, so the gateway can apply per-camera permissions without a second lookup.
   // Empty when the detection id is unknown.
   string camera_id = 2;
+  // The node that wrote the detection (detections.server_id): its crop file lives on that node's
+  // storage disk, so a caller reading the JPEG addresses the analytics instance of this node.
+  // Empty when the detection is unknown.
+  string server_id = 3;
 }
 
 message DetectionIdProbe {

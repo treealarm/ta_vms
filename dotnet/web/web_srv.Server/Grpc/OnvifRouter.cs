@@ -18,6 +18,7 @@ namespace web_srv;
 /// a key everybody reads has no such asymmetry. The TTL stays as the backstop for a state store
 /// that cannot be read.
 public sealed class OnvifRouter(ICameraManager cameras, ServerPairRegistry registry, DaprClient dapr)
+  : ICameraNodeResolver
 {
   private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(60);
   private static readonly TimeSpan VersionProbeInterval = TimeSpan.FromSeconds(5);

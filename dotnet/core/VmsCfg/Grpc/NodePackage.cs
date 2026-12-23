@@ -28,15 +28,19 @@ namespace VmsCfg;
 /// </remarks>
 public static partial class NodePackage
 {
-  /// The node's services, whose app ids carry its name. Windows' services.json and
-  /// docker-compose.distributed.yml give a node exactly these; a token missing here is a sidecar
-  /// that cannot get a certificate.
-  public static readonly string[] AppIdPrefixes = ["vms", "vmsfs", "vmsonvif", "vmsonvif-actors", "vmslogger", "web-vms"];
+  /// The node's services, whose app ids carry its name. Windows' services.json gives a node exactly
+  /// these; a token missing here is a sidecar that cannot get a certificate.
+  public static readonly string[] AppIdPrefixes = ["vms", "vmsfs", "vmsonvif", "vmsonvif-actors", "vmslogger", "web-vms", "vmsanalytics"];
 
-  public static IEnumerable<string> AppIds(string node) => AppIdPrefixes.Select(p => $"{p}-{node}");
+  /// The analytics worker runs beside a Linux node's VmsAnalytics; it has no Windows build, so it
+  /// is not in services.json, but its sidecar needs a token from the same package.
+  public const string AnalyticsWorkerPrefix = "analytics-worker";
 
-  public static (string ServerId, string FsId, string OnvifId, string LoggerId) Pair(string node) =>
-    ($"vms-{node}", $"vmsfs-{node}", $"vmsonvif-{node}", $"vmslogger-{node}");
+  public static IEnumerable<string> AppIds(string node) =>
+    AppIdPrefixes.Append(AnalyticsWorkerPrefix).Select(p => $"{p}-{node}");
+
+  public static (string ServerId, string FsId, string OnvifId, string LoggerId, string AnalyticsId) Pair(string node) =>
+    ($"vms-{node}", $"vmsfs-{node}", $"vmsonvif-{node}", $"vmslogger-{node}", $"vmsanalytics-{node}");
 
   [GeneratedRegex(@"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")]
   private static partial Regex NodeName();

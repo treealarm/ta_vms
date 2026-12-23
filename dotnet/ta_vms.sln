@@ -15,7 +15,7 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "VmsOnvif", "integrations\Vm
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "VmsFs", "video\VmsFs\VmsFs.csproj", "{90E0FE3D-857E-44C3-9044-564BD3775D47}"
 EndProject
-Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "VmsAnalyticsSingleton", "video\VmsAnalyticsSingleton\VmsAnalyticsSingleton.csproj", "{EA580E88-0418-4C35-A2E5-D1CE4FDE437F}"
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "VmsAnalytics", "video\VmsAnalytics\VmsAnalytics.csproj", "{EA580E88-0418-4C35-A2E5-D1CE4FDE437F}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VmsLogger", "core\VmsLogger\VmsLogger.csproj", "{2F1EB1E4-3DE4-474F-AF0F-30CEF9F0301A}"
 EndProject
@@ -33,7 +33,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VmsMap.Tests", "core\VmsMap
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VmsSingleton", "core\VmsSingleton\VmsSingleton.csproj", "{64C1189E-489C-4D73-8D2A-487F6BF5DCE0}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VmsAnalyticsSingleton.Tests", "video\VmsAnalyticsSingleton.Tests\VmsAnalyticsSingleton.Tests.csproj", "{9F4BF745-45B7-402C-A053-AD5B69294A4A}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VmsAnalytics.Tests", "video\VmsAnalytics.Tests\VmsAnalytics.Tests.csproj", "{9F4BF745-45B7-402C-A053-AD5B69294A4A}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VmsPtzTrackingSingleton", "video\VmsPtzTrackingSingleton\VmsPtzTrackingSingleton.csproj", "{7EA680BE-86C5-417F-B978-C893AEA68B4B}"
 EndProject

@@ -1020,18 +1020,56 @@ public class DeviceRegistryPostgresTests
     }, default);
 
     Assert.Contains(
-      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, default),
+      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, null, default),
       watch => watch.CameraId == cameraId);
 
     await fixture.Devices.TrashAsync(cameraId, default);
     Assert.DoesNotContain(
-      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, default),
+      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, null, default),
       watch => watch.CameraId == cameraId);
 
     await fixture.Devices.RestoreAsync(cameraId, default);
     Assert.Contains(
-      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, default),
+      await fixture.Camera.ListAnalyticsWatchesAsync(cameraId, null, default),
       watch => watch.CameraId == cameraId);
+  }
+
+  [Fact]
+  public async Task AnalyticsWatchesCanBeFilteredByTheCamerasNode()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+    const string OtherServer = "d1-other";
+    var cameraA = Guid.NewGuid().ToString();
+    var cameraB = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraA, Kind = DeviceKinds.Camera, Integration = DeviceKinds.Onvif, Name = "Hall A",
+      Camera = Camera(cameraA),
+    }, default);
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraB, Kind = DeviceKinds.Camera, Integration = DeviceKinds.Onvif, Name = "Hall B",
+      Camera = Camera(cameraB, serverId: OtherServer),
+    }, default);
+    await fixture.Camera.UpsertAnalyticsWatchAsync(
+      new AnalyticsWatch { CameraId = cameraA, StreamName = "main", Enabled = true }, default);
+    await fixture.Camera.UpsertAnalyticsWatchAsync(
+      new AnalyticsWatch { CameraId = cameraB, StreamName = "main", Enabled = true }, default);
+
+    var own = await fixture.Camera.ListAnalyticsWatchesAsync(null, ServerId, default);
+    Assert.Contains(own, w => w.CameraId == cameraA);
+    Assert.DoesNotContain(own, w => w.CameraId == cameraB);
+
+    var other = await fixture.Camera.ListAnalyticsWatchesAsync(null, OtherServer, default);
+    Assert.Contains(other, w => w.CameraId == cameraB);
+    Assert.DoesNotContain(other, w => w.CameraId == cameraA);
+
+    var all = await fixture.Camera.ListAnalyticsWatchesAsync(null, null, default);
+    Assert.Contains(all, w => w.CameraId == cameraA);
+    Assert.Contains(all, w => w.CameraId == cameraB);
   }
 
   [Fact]

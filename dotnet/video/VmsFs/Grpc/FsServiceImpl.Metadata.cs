@@ -5,7 +5,7 @@ namespace VmsFs;
 
 /// <summary>
 /// Analytics geometry recorded against the archive timeline. Write comes from
-/// VmsAnalyticsSingleton (the one place both detection sources converge); reads come from
+/// VmsAnalytics (the one place both detection sources converge); reads come from
 /// web_srv.Server on behalf of an archive player.
 /// </summary>
 public sealed partial class FsServiceImpl

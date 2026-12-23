@@ -78,10 +78,12 @@ var utilsAppId = Require("DAPR_UTILS_APP_ID");
 builder.Services.AddSingleton(_ =>
   new UtilsService.UtilsServiceClient(DaprClient.CreateInvocationInvoker(utilsAppId)));
 
-var analyticsAppId = Require("DAPR_ANALYTICS_APP_ID");
-builder.Services.AddSingleton(_ =>
-  new Vms.Analytics.VmsAnalyticsService.VmsAnalyticsServiceClient(
-    DaprClient.CreateInvocationInvoker(analyticsAppId)));
+// VmsAnalytics runs per node: the directory of instances comes from ServerPairRegistry (VmsCfg's
+// ListMediaServers, refreshed by ServerPairInitializer); AnalyticsRouter routes/fans out per call.
+builder.Services.AddSingleton<IAnalyticsDirectory>(sp => sp.GetRequiredService<ServerPairRegistry>());
+builder.Services.AddSingleton<ICameraNodeResolver>(sp => sp.GetRequiredService<OnvifRouter>());
+builder.Services.AddSingleton<AnalyticsRouter>();
+builder.Services.AddSingleton<AnalyticsLiveFanout>();
 
 var ptzTrackingAppId = Require("DAPR_PTZ_TRACKING_APP_ID");
 builder.Services.AddSingleton(_ =>

@@ -23,6 +23,7 @@ public sealed class CameraConfigSubscriber(
   SpatialModelCache spatialCache,
   TrackSettingsCache trackSettings,
   TrackingReconciler reconciler,
+  AnalyticsInstanceRegistry analyticsInstances,
   ILogger<CameraConfigSubscriber> logger) : IHostedService, IDisposable
 {
   // The camera's declarative configuration changed: streams, ONVIF settings, PTZ calibration,
@@ -82,6 +83,9 @@ public sealed class CameraConfigSubscriber(
         return Task.FromResult(TopicResponseAction.Success);
 
       var cameraIds = evt.DeviceIds ?? [];
+      // A node's analytics_id or a node itself may have changed: let the stream supervisor
+      // re-read the registry on its next pass.
+      analyticsInstances.RequestRefresh();
       router.Invalidate(cameraIds);
       calibrationCache.Invalidate(cameraIds);
       bindingCache.Invalidate(cameraIds);

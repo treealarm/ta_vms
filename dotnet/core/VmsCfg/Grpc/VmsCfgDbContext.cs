@@ -247,6 +247,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.OnvifId).HasColumnName("onvif_id");
       e.Property(x => x.LoggerId).HasColumnName("logger_id");
       e.Property(x => x.RoiId).HasColumnName("roi_id");
+      e.Property(x => x.AnalyticsId).HasColumnName("analytics_id");
       e.Property(x => x.Name).HasColumnName("name");
       e.Property(x => x.Address).HasColumnName("address");
       e.Property(x => x.MediaMtx).HasColumnName("media_mtx");
@@ -561,6 +562,7 @@ public sealed class DbMediaServerNode
   public string OnvifId { get; set; } = string.Empty;
   public string LoggerId { get; set; } = string.Empty;
   public string RoiId { get; set; } = string.Empty;
+  public string AnalyticsId { get; set; } = string.Empty;
   public string Name { get; set; } = string.Empty;
   public string Address { get; set; } = string.Empty;
   public bool MediaMtx { get; set; }

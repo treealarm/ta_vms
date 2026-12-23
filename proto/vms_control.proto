@@ -132,7 +132,7 @@ message EnsureAnalyticsPushRequest {
   string stream_name = 2;
   // The address the worker is listening on. It names itself: only the worker knows which host
   // and port it is reachable at, and the assignment of cameras to workers lives in
-  // VmsAnalyticsSingleton, not here. video_srv publishes where it is told, exactly as it
+  // VmsAnalytics, not here. video_srv publishes where it is told, exactly as it
   // already does for MediaMTX.
   string rtsp_url    = 3;
   // How many frames a second the consumer will actually decode. video_srv measures its own

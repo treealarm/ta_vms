@@ -58,7 +58,7 @@ services:
       - .env
     environment:
       # .env says localhost, which is right for services debugged on the host but not from
-      # inside the network — same override the vmscfg/vmsfs/vmsanalyticssingleton services make.
+      # inside the network — same override the vmscfg/vmsfs/vmsanalytics services make.
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
     # Kept in scripts/ rather than init_files/postgres/ so it can never be picked up by
@@ -503,16 +503,17 @@ services:
     depends_on:
       - vmsfs
 
-  vmsanalyticssingleton:
+  vmsanalytics:
     profiles: [app]
     build:
       context: .
-      dockerfile: dotnet/video/VmsAnalyticsSingleton/Dockerfile
+      dockerfile: dotnet/video/VmsAnalytics/Dockerfile
     env_file:
       - .env
     environment:
       POSTGRES_HOST: postgres
-      APP_ID: vmsanalyticssingleton
+      APP_ID: vmsanalytics
+      OWN_SERVER_ID: vms
     volumes: *data-volume
     depends_on:
       postgres:
@@ -524,13 +525,13 @@ services:
       vmscfg:
         condition: service_started
 
-  vmsanalyticssingleton-dapr:
+  vmsanalytics-dapr:
     profiles: [app]
     image: "daprio/daprd:latest"
     command:
       - "./daprd"
       - "-app-id"
-      - "vmsanalyticssingleton"
+      - "vmsanalytics"
       - "-app-port"
       - "${ANALYTICS_VMS_PORT}"
       - "-app-protocol"
@@ -547,9 +548,9 @@ services:
       - "/components"
     volumes:
       - "./init_files/dapr_components/docker:/components"
-    network_mode: "service:vmsanalyticssingleton"
+    network_mode: "service:vmsanalytics"
     depends_on:
-      - vmsanalyticssingleton
+      - vmsanalytics
 
   vmsonvif-dapr:
     profiles: [app]

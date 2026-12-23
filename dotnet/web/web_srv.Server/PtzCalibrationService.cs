@@ -10,7 +10,7 @@ namespace web_srv;
 /// <summary>Runs PTZ test moves and turns observations into a per-camera calibration.</summary>
 public sealed class PtzCalibrationService(
   CfgService.CfgServiceClient cfg,
-  VmsAnalyticsService.VmsAnalyticsServiceClient analytics,
+  AnalyticsRouter analyticsRouter,
   PtzTrackingService.PtzTrackingServiceClient tracking,
   OnvifRouter onvif,
   ICameraManager cameras,
@@ -274,12 +274,12 @@ public sealed class PtzCalibrationService(
   private async Task<EstimateGlobalMotionResponse?> EstimateMotionAsync(
     byte[] before, byte[] after, CancellationToken ct)
   {
-    var response = await analytics.EstimateGlobalMotionAsync(
+    var response = await analyticsRouter.EstimateGlobalMotionAsync(
       new EstimateGlobalMotionRequest
       {
         BeforeJpeg = Google.Protobuf.ByteString.CopyFrom(before),
         AfterJpeg = Google.Protobuf.ByteString.CopyFrom(after),
-      }, Options(ct));
+      }, ct);
     return response.Success ? response : null;
   }
 
