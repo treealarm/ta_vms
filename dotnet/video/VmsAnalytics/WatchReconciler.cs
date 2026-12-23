@@ -25,6 +25,9 @@ public sealed class WatchReconciler(
   ILogger<WatchReconciler> logger) : IHostedService
 {
   private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(30);
+  // Compensation RPCs must still reach the worker/media server when the reconcile pass has
+  // already been cancelled, so they run under their own short-lived token.
+  private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
 
   /// <param name="ServerId">The media server publishing this camera to the worker.</param>
   /// <param name="ListenUrl">Where that worker asked to be published to.</param>
@@ -143,7 +146,16 @@ public sealed class WatchReconciler(
           // Worker list changed and this camera's rendezvous winner moved.
           await StopWatchOnWorkerAsync(current.WorkerAppId, cameraId, ct);
           await StopAnalyticsPushAsync(cameraId, current.Watch.StreamName, current.ServerId, ct);
-          var migrated = await StartWatchOnWorkerAsync(targetWorker, watch, ct);
+          ActiveWatch? migrated;
+          try
+          {
+            migrated = await StartWatchOnWorkerAsync(targetWorker, watch, ct);
+          }
+          catch (OperationCanceledException) when (ct.IsCancellationRequested)
+          {
+            await ForgetActiveWatchAsync(cameraId, current);
+            throw;
+          }
           if (migrated is not null)
           {
             _active[cameraId] = migrated;
@@ -158,11 +170,27 @@ public sealed class WatchReconciler(
         {
           // Config changed while running (stream_name/classes/confidence/debug crops/...) —
           // re-issue StartWatch so the worker picks it up; StartWatch is an idempotent upsert.
-          var restarted = await StartWatchOnWorkerAsync(targetWorker, watch, ct);
+          ActiveWatch? restarted;
+          try
+          {
+            restarted = await StartWatchOnWorkerAsync(targetWorker, watch, ct);
+          }
+          catch (OperationCanceledException) when (ct.IsCancellationRequested)
+          {
+            await ForgetActiveWatchAsync(cameraId, current);
+            throw;
+          }
           if (restarted is not null)
           {
             logger.LogInformation("Analytics watch for camera '{CameraId}' restarted with updated config", cameraId);
             _active[cameraId] = restarted;
+          }
+          else
+          {
+            // The old watch is stopped (or replaced and then stopped), so keeping the old
+            // record would make a later reconcile back to the old config believe a stopped
+            // watch is still running. The old media-server push still points at the old URL.
+            await ForgetActiveWatchAsync(cameraId, current);
           }
         }
       }
@@ -223,10 +251,28 @@ public sealed class WatchReconciler(
     var generation = generations.Next(watch.CameraId);
 
     // No URL to dial and no credentials: the worker is the one being connected to.
-    var listenUrl = await workers.ClientFor(workerAppId).StartWatchAsync(
-      watch.CameraId, string.Empty, null, null,
-      watch.Classes, watch.MinConfidence, watch.SampleFps, watch.AttachDebugCrops,
-      listenForPush: true, watchGeneration: generation, eventIntervalSec: debounce.Seconds, ct);
+    string? listenUrl;
+    try
+    {
+      listenUrl = await workers.ClientFor(workerAppId).StartWatchAsync(
+        watch.CameraId, string.Empty, null, null,
+        watch.Classes, watch.MinConfidence, watch.SampleFps, watch.AttachDebugCrops,
+        listenForPush: true, watchGeneration: generation, eventIntervalSec: debounce.Seconds, ct);
+    }
+    catch (Exception ex)
+    {
+      // The worker may have accepted the request before the reply was lost; StopWatch is
+      // idempotent, so clean up before giving up. Cancellation still propagates to the caller,
+      // after the cleanup has been attempted under its own token.
+      await StopWatchForFailedStartAsync(workerAppId, watch.CameraId);
+      if (ct.IsCancellationRequested)
+      {
+        if (ex is OperationCanceledException) throw;
+        throw new OperationCanceledException("StartWatch was canceled", ex, ct);
+      }
+      logger.LogWarning(ex, "Analytics: StartWatch for camera '{CameraId}' on worker '{Worker}' failed", watch.CameraId, workerAppId);
+      return null;
+    }
     if (string.IsNullOrEmpty(listenUrl))
     {
       logger.LogWarning(
@@ -235,16 +281,41 @@ public sealed class WatchReconciler(
       return null;
     }
 
-    var pushed = await EnsureAnalyticsPushAsync(
-      watch.CameraId, watch.StreamName, serverId, listenUrl, watch.SampleFps, ct);
+    bool pushed;
+    try
+    {
+      pushed = await EnsureAnalyticsPushAsync(
+        watch.CameraId, watch.StreamName, serverId, listenUrl, watch.SampleFps, ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      await StopWatchForFailedStartAsync(workerAppId, watch.CameraId);
+      throw;
+    }
     if (!pushed)
     {
       // The worker already holds the watch; without a record in _active nothing would ever stop
       // it if the camera is removed or disabled before the next start succeeds.
-      await StopWatchOnWorkerAsync(workerAppId, watch.CameraId, ct);
+      await StopWatchForFailedStartAsync(workerAppId, watch.CameraId);
       return null;
     }
     return new ActiveWatch(workerAppId, watch, serverId, listenUrl);
+  }
+
+  // Drops an active record and stops its worker watch and media-server push. Uses a short
+  // cleanup token independent of the reconcile pass so cancellation cannot prevent the stop.
+  private async Task ForgetActiveWatchAsync(string cameraId, ActiveWatch active)
+  {
+    _active.TryRemove(cameraId, out _);
+    using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
+    await StopWatchOnWorkerAsync(active.WorkerAppId, cameraId, cleanupCts.Token);
+    await StopAnalyticsPushAsync(cameraId, active.Watch.StreamName, active.ServerId, cleanupCts.Token);
+  }
+
+  private async Task StopWatchForFailedStartAsync(string workerAppId, string cameraId)
+  {
+    using var cleanupCts = new CancellationTokenSource(CleanupTimeout);
+    await StopWatchOnWorkerAsync(workerAppId, cameraId, cleanupCts.Token);
   }
 
   private async Task StopWatchOnWorkerAsync(string workerAppId, string cameraId, CancellationToken ct)
@@ -301,6 +372,14 @@ public sealed class WatchReconciler(
         logger.LogWarning("Analytics: media server '{ServerId}' refused the push for camera "
           + "'{CameraId}': {Message}", serverId, cameraId, status.Message);
       return status.Success;
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (RpcException ex) when (ct.IsCancellationRequested && ex.StatusCode == StatusCode.Cancelled)
+    {
+      throw new OperationCanceledException("EnsureAnalyticsPush was canceled", ex, ct);
     }
     catch (Exception ex)
     {

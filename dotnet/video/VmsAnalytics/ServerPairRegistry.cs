@@ -31,7 +31,7 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg)
     return new FsService.FsServiceClient(DaprClient.CreateInvocationInvoker(fsId));
   }
 
-  public CameraControlService.CameraControlServiceClient GetMediaClient(string? serverId)
+  public virtual CameraControlService.CameraControlServiceClient GetMediaClient(string? serverId)
   {
     if (string.IsNullOrWhiteSpace(serverId))
       throw new InvalidOperationException("serverId must not be empty for media server requests");
