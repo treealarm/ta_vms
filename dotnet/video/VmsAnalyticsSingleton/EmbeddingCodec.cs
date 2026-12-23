@@ -81,27 +81,4 @@ internal static class EmbeddingCodec
       sum += left[i] * right[i];
     return sum;
   }
-
-  /// <summary>
-  /// Best cosine of <paramref name="candidate"/> against any compatible probe vector.
-  /// Face tracks especially need this: one pose can sit at 0.26 to another of the same person,
-  /// so a single nearest-in-time sample is a fragile probe.
-  /// </summary>
-  public static float MaxCosine(IReadOnlyList<float[]> probes, IReadOnlyList<float> candidate)
-  {
-    var best = 0f;
-    var any = false;
-    foreach (var probe in probes)
-    {
-      if (probe.Length == 0 || probe.Length != candidate.Count)
-        continue;
-      var score = Cosine(probe, candidate);
-      if (!any || score > best)
-      {
-        best = score;
-        any = true;
-      }
-    }
-    return any ? best : 0f;
-  }
 }

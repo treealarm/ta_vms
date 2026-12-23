@@ -53,6 +53,9 @@ public sealed class PostgresEmbeddingSearchStore(
     var pool = Math.Clamp(query.Limit * options.Overfetch, query.Limit, MaxPool);
     var budget = new SearchBudget(options.TimeoutMs);
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    // The server-side statement_timeout carries the budget, which may be up to 60 s; the Npgsql
+    // client timeout must not cancel the command earlier than that.
+    db.Database.SetCommandTimeout(TimeSpan.FromMilliseconds(options.TimeoutMs + 5_000));
     await using var tx = await db.Database.BeginTransactionAsync(ct);
     try
     {
@@ -209,7 +212,10 @@ public sealed class PostgresEmbeddingSearchStore(
       GROUP BY e.detection_id
       """;
 
-    var command = new NpgsqlCommand(sql, connection, transaction);
+    var command = new NpgsqlCommand(sql, connection, transaction)
+    {
+      CommandTimeout = 0,
+    };
     command.Parameters.AddWithValue("from", query.FromUtc);
     command.Parameters.AddWithValue("to", query.ToUtc);
     command.Parameters.AddWithValue("pool", pool);

@@ -108,6 +108,9 @@ public sealed class VmsDbMigrator
           connection,
           tx))
         {
+          // A data migration over a large table can take longer than Npgsql's default 30 s
+          // command timeout; the transaction still commits or rolls back as a whole.
+          migrationCommand.CommandTimeout = 0;
           await migrationCommand.ExecuteNonQueryAsync(ct);
         }
 

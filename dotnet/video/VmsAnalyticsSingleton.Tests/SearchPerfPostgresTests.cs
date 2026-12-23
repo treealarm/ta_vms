@@ -22,7 +22,7 @@ public sealed class SearchPerfPostgresTests
   private const string ColdVariable = "VMS_ANALYTICS_PERF_COLD";
   private const string Schema = "search_perf";
   private const string MarkerTable = "search_perf_marker";
-  private const int SeedVersion = 1;
+  private const int SeedVersion = 2;
   private const int TotalVectors = 1_000_000;
   private const int Dim = 256;
   private const int CameraCount = 200;
@@ -35,16 +35,23 @@ public sealed class SearchPerfPostgresTests
   private const int Pool = 400;
   private const int Runs = 50;
   private const int MatrixRuns = 3;
-  private const int DefaultProbeSeed = 1;
+  private const int IdentityCount = 1000;
+  private const int ProbeRow = 500_000;
+  private const int IdentitySeed = 987_654;
+  private const int RowSeed = 1_234_567;
+  private const int ProbeVariantSeed = 55_000;
   private const int BaseProbeVectors = 16;
   private const int ExactScanProbes = 1;
   private const float DominanceMinScore = 0.5f;
   private const float ThresholdMinScore = 0.98f;
   private const double DominanceClusterNoise = 0.01;
   private const double DominanceOtherNoise = 0.05;
+  private const double ClusterNoise = 0.08;
   private const int WriterBatchRows = 10;
-  private static readonly TimeSpan WriterInterval = TimeSpan.FromMilliseconds(50);
-  private static readonly TimeSpan SearchInterval = TimeSpan.FromMilliseconds(100);
+  private const int ConcurrentWriteBatches = 100;
+  private const int ConcurrentSearchRuns = 100;
+  private static readonly TimeSpan WriterInterval = TimeSpan.FromMilliseconds(100);
+  private static readonly TimeSpan SearchInterval = TimeSpan.FromMilliseconds(200);
   private static readonly TimeSpan QuickSearchWindow = TimeSpan.FromDays(1);
   private static readonly SearchBudgetOptions DefaultBudget =
     new(SearchBudgetOptions.DefaultEfSearch, SearchBudgetOptions.DefaultMaxScanTuples,
@@ -53,7 +60,8 @@ public sealed class SearchPerfPostgresTests
   private static readonly string[] IterativeScanValues = ["off", "relaxed_order", "strict_order"];
   private static readonly int[] MaxScanTuplesValues = [5_000, 20_000, 100_000];
   private static readonly Lazy<float[]> DominanceBase = new(() => BaseVector());
-  private static readonly Lazy<float[]> DefaultProbe = new(() => ProbeVector(DefaultProbeSeed));
+  private static readonly Lazy<float[][]> IdentityBases = new(BuildIdentityBases);
+  private static readonly Lazy<float[]> DefaultProbe = new(() => VectorForRow(ProbeRow));
 
   private readonly ITestOutputHelper _output;
 
@@ -99,13 +107,19 @@ public sealed class SearchPerfPostgresTests
     var sw = Stopwatch.StartNew();
     var result = await store.SearchAsync(query, default);
     sw.Stop();
-    _output.WriteLine(
+    Log(
       $"COLD full90d ms={sw.Elapsed.TotalMilliseconds:F1} candidates={result.Candidates.Count}");
+  }
+
+  private void Log(string format, params object?[] args)
+  {
+    Console.WriteLine(format, args);
+    _output.WriteLine(format, args);
   }
 
   private void ReportSetup(Perf perf)
   {
-    _output.WriteLine(
+    Log(
       "SETUP rows={0} end={1:O} migration_ms={2:F1} migration_wal_bytes={3} "
       + "hnsw_build_ms={4:F0} hnsw_index_bytes={5} concurrent_writes={6} write_failures={7} "
       + "concurrent_searches={8} search_max_ms={9:F1} search_budget_failures={10}",
@@ -150,7 +164,7 @@ public sealed class SearchPerfPostgresTests
         }
       }
       times.Sort();
-      _output.WriteLine(
+      Log(
         "scenario={0} p50_ms={1:F1} p95_ms={2:F1} runs={3} budget_failures={4} "
         + "candidates={5} hits={6}",
         scenario.Name, Percentile(times, 0.50), Percentile(times, 0.95), Runs, failures,
@@ -179,7 +193,7 @@ public sealed class SearchPerfPostgresTests
         .ToList();
       var diversified = AnalyticsServiceImpl.DiversifyHitsByCamera(hits, Limit);
       var hasSecondCamera = diversified.Any(h => h.Row.CameraId == CameraIdString(1));
-      _output.WriteLine(
+      Log(
         "dominance overfetch={0} candidates={1} hits={2} diversified={3} second_camera={4}",
         overfetch, result.Candidates.Count, hits.Count, diversified.Count, hasSecondCamera);
       if (overfetch == Overfetch)
@@ -201,7 +215,7 @@ public sealed class SearchPerfPostgresTests
     }
     catch (SearchBudgetExceededException)
     {
-      _output.WriteLine("budget short_timeout=1ms result=search_budget_exceeded");
+      Log("budget short_timeout=1ms result=search_budget_exceeded");
     }
   }
 
@@ -231,7 +245,7 @@ public sealed class SearchPerfPostgresTests
           SearchBudgetOptions.DefaultMaxScanTuples.ToString());
         var (times, rows) = await MeasureRawAsync(connection, query, Pool, MatrixRuns);
         var recall = Recall(rows, exactTop, Limit);
-        _output.WriteLine(
+        Log(
           "matrix scenario={0} ef={1} iterative={2} max_scan={3} p50_ms={4:F1} recall={5:F3}",
           scenario.Name, ef, iterative, SearchBudgetOptions.DefaultMaxScanTuples,
           Percentile(times, 0.50), recall);
@@ -249,7 +263,7 @@ public sealed class SearchPerfPostgresTests
         await SetGucAsync(connection, "hnsw.max_scan_tuples", maxScan.ToString());
         var (times, rows) = await MeasureRawAsync(connection, query, Pool, MatrixRuns);
         var recall = Recall(rows, exactTop, Limit);
-        _output.WriteLine(
+        Log(
           "max_scan scenario={0} max_scan={1} p50_ms={2:F1} recall={3:F3}",
           scenario.Name, maxScan, Percentile(times, 0.50), recall);
       }
@@ -378,16 +392,33 @@ public sealed class SearchPerfPostgresTests
   private static Guid CameraGuid(int index) =>
     new($"aaaaaaaa-0000-0000-0000-{index:x12}");
 
-  private static float[][] ProbeVectors(int count) =>
-    Enumerable.Range(0, count).Select(i => ProbeVector(DefaultProbeSeed + 100 + i)).ToArray();
-
-  private static float[] ProbeVector(int seed)
+  private static float[][] ProbeVectors(int count)
   {
-    var rng = new Random(seed);
-    var values = new float[Dim];
-    for (var i = 0; i < Dim; i++)
-      values[i] = rng.NextSingle() * 2f - 1f;
-    return Normalize(values);
+    var probe = DefaultProbe.Value;
+    var result = new float[count][];
+    for (var n = 0; n < count; n++)
+    {
+      var rng = new Random(ProbeVariantSeed + n);
+      var values = new float[Dim];
+      for (var i = 0; i < Dim; i++)
+        values[i] = probe[i] + (rng.NextSingle() * 2f - 1f) * (float)ClusterNoise;
+      result[n] = Normalize(values);
+    }
+    return result;
+  }
+
+  private static float[][] BuildIdentityBases()
+  {
+    var bases = new float[IdentityCount][];
+    for (var id = 0; id < IdentityCount; id++)
+    {
+      var rng = new Random(IdentitySeed + id);
+      var values = new float[Dim];
+      for (var i = 0; i < Dim; i++)
+        values[i] = rng.NextSingle() * 2f - 1f;
+      bases[id] = Normalize(values);
+    }
+    return bases;
   }
 
   private static float[] BaseVector()
@@ -396,7 +427,7 @@ public sealed class SearchPerfPostgresTests
     return Enumerable.Repeat(value, Dim).ToArray();
   }
 
-  private static float[] VectorForRow(int row, Random rng)
+  private static float[] VectorForRow(int row)
   {
     if (row < DominanceClusterRows + 1)
     {
@@ -409,7 +440,13 @@ public sealed class SearchPerfPostgresTests
       return Normalize(values);
     }
 
-    return RandomUniformVector(rng);
+    var identity = (row - (DominanceClusterRows + 1)) % IdentityCount;
+    var identityBase = IdentityBases.Value[identity];
+    var rowRng = new Random(RowSeed + row);
+    var clusterValues = new float[Dim];
+    for (var i = 0; i < Dim; i++)
+      clusterValues[i] = identityBase[i] + (rowRng.NextSingle() * 2f - 1f) * (float)ClusterNoise;
+    return Normalize(clusterValues);
   }
 
   private static float[] RandomUniformVector(Random rng)
@@ -434,7 +471,9 @@ public sealed class SearchPerfPostgresTests
 
   private static (int Camera, DateTime DetectedAt) RowMeta(int row, DateTime endAt)
   {
-    var camera = row < DominanceClusterRows ? 0 : row == DominanceClusterRows ? 1 : row % CameraCount;
+    var camera = row < DominanceClusterRows ? 0
+      : row == DominanceClusterRows ? 1
+      : (row * 7 + row / 200) % CameraCount;
     var start = endAt.AddDays(-Days);
     var fraction = (double)row / (TotalVectors - 1);
     var at = start.AddTicks((long)(endAt.Subtract(start).Ticks * fraction));
@@ -583,14 +622,13 @@ public sealed class SearchPerfPostgresTests
         await detections.CompleteAsync();
       }
 
-      var rng = new Random(123_456);
       await using (var embeddings = await connection.BeginBinaryImportAsync(
         "COPY detection_embeddings (detection_id, kind, dim, embedding, model) "
         + "FROM STDIN (FORMAT BINARY)"))
       {
         for (var row = 0; row < TotalVectors; row++)
         {
-          var vector = VectorForRow(row, rng);
+          var vector = VectorForRow(row);
           await embeddings.StartRowAsync();
           await embeddings.WriteAsync((long)(row + 1), NpgsqlDbType.Bigint);
           await embeddings.WriteAsync(PersonKind, NpgsqlDbType.Text);
@@ -628,7 +666,10 @@ public sealed class SearchPerfPostgresTests
       await using (var tx = await connection.BeginTransactionAsync())
       {
         await using (var command = new NpgsqlCommand(script, connection, tx))
+        {
+          command.CommandTimeout = 0;
           await command.ExecuteNonQueryAsync();
+        }
         await tx.CommitAsync();
       }
       sw.Stop();
@@ -775,8 +816,10 @@ public sealed class SearchPerfPostgresTests
       var writer = Task.Run(async () =>
       {
         var nextId = (long)TotalVectors + 1;
-        while (!cts.IsCancellationRequested)
+        var batchesDone = 0;
+        while (!cts.IsCancellationRequested && batchesDone < ConcurrentWriteBatches)
         {
+          batchesDone++;
           try
           {
             var sw = Stopwatch.StartNew();
@@ -806,8 +849,10 @@ public sealed class SearchPerfPostgresTests
         [DefaultProbe.Value], Limit);
       var searcher = Task.Run(async () =>
       {
-        while (!cts.IsCancellationRequested)
+        var searchesDone = 0;
+        while (!cts.IsCancellationRequested && searchesDone < ConcurrentSearchRuns)
         {
+          searchesDone++;
           try
           {
             var sw = Stopwatch.StartNew();
@@ -854,6 +899,9 @@ public sealed class SearchPerfPostgresTests
         + $"index_bytes={indexBytes} writes={writes} write_failures={writeFailures} "
         + $"write_max_ms={writeMaxMs:F1} searches={searches} search_max_ms={searchMaxMs:F1} "
         + $"search_budget_failures={searchBudgetFailures}");
+      if (writes == 0 || searches == 0)
+        throw new InvalidOperationException(
+          $"concurrent activity did not run during index build: writes={writes} searches={searches}");
       if (writeFailures > 0)
         throw new InvalidOperationException($"concurrent writes failed {writeFailures} times during index build");
       if (searchBudgetFailures > 0)

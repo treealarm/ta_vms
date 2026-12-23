@@ -132,7 +132,8 @@ public sealed class SearchPlanPostgresTests
     await using var connection = await schema.DataSource.OpenConnectionAsync();
     await using var command = new NpgsqlCommand(
       "DROP INDEX idx_detection_embeddings_space; "
-      + "DROP INDEX idx_detection_embeddings_kind_time;", connection);
+      + "DROP INDEX idx_detection_embeddings_kind_time; "
+      + "DROP INDEX idx_detection_embeddings_kind_camera_time;", connection);
     await command.ExecuteNonQueryAsync();
   }
 

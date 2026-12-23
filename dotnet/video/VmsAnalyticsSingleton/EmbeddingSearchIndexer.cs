@@ -202,6 +202,9 @@ public sealed class EmbeddingSearchIndexer : BackgroundService
     NpgsqlConnection connection, string sql, CancellationToken ct)
   {
     await using var command = new NpgsqlCommand(sql, connection);
+    // CREATE INDEX CONCURRENTLY on a large archive takes minutes; Npgsql's default 30 s client
+    // timeout must not cancel it (and leave an invalid index behind).
+    command.CommandTimeout = 0;
     await command.ExecuteNonQueryAsync(ct);
   }
 
