@@ -5,23 +5,28 @@ a task.
 
 Open plans: none.
 
-Closed plans: the per-node analytics plan closed on 2026-12-23,
+Closed plans: the analytics worker protocol plan closed on 2026-12-23,
+[`analytics-worker-protocol.md`](archive/analytics-worker-protocol.md) — этап 5 плана
+[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): протокол
+воркера (`embedding` только при `embedding_is_fresh`, кропы только у кадров-кандидатов,
+`event_interval_sec`/`event_candidate`/`embedding_slot`, кэш последнего свежего вектора в
+`VmsAnalytics`); the per-node analytics plan closed on 2026-12-23,
 [`analytics-pg-per-node.md`](archive/analytics-pg-per-node.md) — этап 4 плана
-[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): аналитика на узел
+[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): аналитика на узел
 (`VmsAnalytics`, `OWN_SERVER_ID`, узловые app id и воркеры, фильтр `container_ids`, маршрутизация
 VmsOnvif/PTZ/web_srv, веер живых потоков, владение строками и кропами); the analytics detection grouping and idempotent save plan closed on 2026-12-23,
 [`analytics-pg-idempotency.md`](archive/analytics-pg-idempotency.md) — этап 3 плана
-[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): `ObjectSessionService`
+[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): `ObjectSessionService`
 в PostgreSQL и идемпотентность всей операции сохранения детекции (ключ доставки, журнал этапов,
 кроп через `.tmp`+rename, идемпотентный `RetainEvent`, очистка, проверка на двух независимых
 базах); the analytics pgvector archive search plan closed on 2026-12-23,
 [`analytics-pg-search.md`](archive/analytics-pg-search.md) — этап 2 плана
-[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): поиск по архиву
+[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): поиск по архиву
 аналитики через pgvector (HNSW-индексы по модели/размерности, SQL-поиск с фильтрами по времени
 и камерам, диверсификация по камерам, бюджет поиска и замер на 1 000 000 векторов); the analytics
 PostgreSQL identity plan closed on 2026-12-23,
 [`analytics-pg-identity.md`](archive/analytics-pg-identity.md) — этап 1 плана
-[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): идентичность
+[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): идентичность
 объектов аналитики в PostgreSQL (pgvector, `object_merges`, внешний `uid` детекции,
 `PostgresObjectIdentityResolver`); the device trash and history retention plan closed on 2026-12-22,
 [`37-device-history-retention.md`](archive/37-device-history-retention.md) — корзина устройств и

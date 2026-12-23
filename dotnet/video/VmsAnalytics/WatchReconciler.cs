@@ -20,6 +20,7 @@ public sealed class WatchReconciler(
   ServerPairRegistry serverPairRegistry,
   CameraProcessingGate processingGate,
   WatchGenerationTracker generations,
+  AnalyticsDebounceSettings debounce,
   AnalyticsNode node,
   ILogger<WatchReconciler> logger) : IHostedService
 {
@@ -225,7 +226,7 @@ public sealed class WatchReconciler(
     var listenUrl = await workers.ClientFor(workerAppId).StartWatchAsync(
       watch.CameraId, string.Empty, null, null,
       watch.Classes, watch.MinConfidence, watch.SampleFps, watch.AttachDebugCrops,
-      listenForPush: true, watchGeneration: generation, ct);
+      listenForPush: true, watchGeneration: generation, eventIntervalSec: debounce.Seconds, ct);
     if (string.IsNullOrEmpty(listenUrl))
     {
       logger.LogWarning(

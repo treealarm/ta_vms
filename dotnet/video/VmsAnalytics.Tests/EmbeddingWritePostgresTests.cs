@@ -37,8 +37,8 @@ public sealed class EmbeddingWritePostgresTests
 
     var evt = DetectionEventAt(at, CameraA, [1f, 0f]);
     var result = await service.SaveAsync(
-      evt, CameraA, PersonKind, at, retain: false, storeEmbeddings: true,
-      timeoutSeconds: 30, default);
+      evt, TestDetection.Effective(evt), CameraA, PersonKind, at, retain: false,
+      storeEmbeddings: true, timeoutSeconds: 30, default);
     var uid = result.DetectionUid;
 
     await using (var db = await fixture.Factory.CreateDbContextAsync())
@@ -57,8 +57,8 @@ public sealed class EmbeddingWritePostgresTests
     var secondAt = at.AddSeconds(5);
     var second = DetectionEventAt(secondAt, CameraA, [0.6f, 0.8f]);
     await service.SaveAsync(
-      second, CameraA, PersonKind, secondAt, retain: false, storeEmbeddings: true,
-      timeoutSeconds: 30, default);
+      second, TestDetection.Effective(second), CameraA, PersonKind, secondAt, retain: false,
+      storeEmbeddings: true, timeoutSeconds: 30, default);
 
     Assert.Equal(1, await SpaceCountAsync(fixture));
     Assert.Equal(1, signals);

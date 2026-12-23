@@ -80,7 +80,7 @@ M2.3 — после M2.2, потому что расширяет его демо
 - `map-routing-and-zones.md` — маршруты (Valhalla), триггеры по зонам и счётчики треков
   (`LogicMicroService`), «объекты в зоне» через PostGIS.
 - `map-tracks-sources.md` — источники треков и значений в ta_vms: треки из детекций аналитики
-  (связь с `15-distributed-analytics.md`), телеметрия камер.
+  (связь с `docs/future_plans/legacy/15-distributed-analytics.md`), телеметрия камер.
 - `07-camera-connection-state.md` — событие «поток пропал/появился» от `video_srv` вместо опроса
   VmsUtils адаптером карты.
 - `plan-regions.md` — регионы со значениями на планах (если понадобится помимо мнемосхем).

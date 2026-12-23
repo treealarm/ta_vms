@@ -10,14 +10,13 @@ namespace VmsAnalytics;
 public sealed class DetectionStreamConsumer(
   AnalyticsWorkerRegistry workers,
   AnalyticsWatchCache cache,
-  DetectionDebouncer debouncer,
+  DetectionEventAdmission admission,
   AnalyticsActivityLog activityLog,
   LiveDetectionBroadcaster liveBroadcaster,
   WatchReconciler reconciler,
   MetadataArchiveWriter metadataWriter,
   IObjectIdentityResolver objectResolver,
   VmsLog.EntityStatePublisher entityStatePublisher,
-  RecentLiveEmbeddingCache recentEmbeddings,
   AnalyticsEventPublisher mapEvents,
   CameraProcessingGate processingGate,
   WatchGenerationTracker generations,
@@ -91,13 +90,11 @@ public sealed class DetectionStreamConsumer(
     var detectedAt = evt.DetectedAt.ToDateTime();
     var kind = DetectionKinds.ToDbString(evt.Kind);
 
-    // Unlike persistence below, this is deliberately before debounce: every box shown live must be
-    // immediately usable as a vector probe, including a frame for which no DB row is minted.
-    recentEmbeddings.Offer(cameraId, evt.TrackId, kind, detectedAt, evt.Embedding, evt.EmbeddingModel);
-
-    // Two decisions, not one. Whether this detection is worth storing at all is the debounce's
-    // business -- one row per track and kind per interval, rather than one per sampled frame.
-    // Whether it also becomes an alarm is arming's.
+    // Two decisions, not one. The worker marks event_candidate frames at the debounce interval;
+    // admission combines that with our DetectionDebouncer guard (a worker restart or watch
+    // rebuild starts with a fresh first candidate while this process still remembers the previous
+    // save) and resolves the effective embedding for live probes and persistence. Whether a
+    // persisted detection also becomes an alarm is arming's.
     //
     // They used to be the same condition, so an unarmed camera recorded nothing about what it
     // saw. That is wrong for a camera on continuous recording: the objects are worth having
@@ -107,7 +104,8 @@ public sealed class DetectionStreamConsumer(
     // asked to keep. If retention is ever taught to drop clips that contain nothing
     // interesting, this is the row it would ask -- and that is an argument for storing them
     // now rather than an argument against.
-    var persisted = debouncer.ShouldProcess(cameraId, evt.TrackId, evt.Kind, detectedAt);
+    var admitted = admission.Admit(evt, cameraId, kind, detectedAt);
+    var persisted = admitted.Persisted;
     var retain = persisted && watch.Armed;
 
     // Debug ring buffer sees every above-threshold event, including debounced ones — that's the
@@ -149,7 +147,8 @@ public sealed class DetectionStreamConsumer(
     // with its embedding — is idempotent by the stable delivery key. VmsFs turns event_id into a
     // concrete episode (event_uuid) before the row is written.
     var result = await saves.SaveAsync(
-      evt, cameraId, kind, detectedAt, retain, watch.StoreEmbeddings, watch.TimeoutSeconds, ct);
+      evt, admitted.Embedding, cameraId, kind, detectedAt, retain, watch.StoreEmbeddings,
+      watch.TimeoutSeconds, ct);
 
     // Two intervals, because they have different cures and were being mistaken for each other.
     // `detect` is detected_at -> emitted_at: the frame reaching the worker and the models finishing

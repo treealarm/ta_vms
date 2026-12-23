@@ -41,9 +41,12 @@ public sealed class DetectionSaveServiceTests
 
     public Task<DetectionSaveResult> SaveAsync(
       Analytics.DetectionEvent? evt = null, bool retain = true,
-      DateTime? detectedAt = null, CancellationToken ct = default) =>
-      Service.SaveAsync(
-        evt ?? TestDetection.Event(cropJpeg: Jpeg, detectedAt: detectedAt ?? TestDetection.Start),
+      DateTime? detectedAt = null, CancellationToken ct = default)
+    {
+      var detection = evt ?? TestDetection.Event(cropJpeg: Jpeg, detectedAt: detectedAt ?? TestDetection.Start);
+      return Service.SaveAsync(
+        detection,
+        TestDetection.Effective(detection),
         TestDetection.CameraA,
         TestDetection.PersonKind,
         detectedAt ?? TestDetection.Start,
@@ -51,6 +54,7 @@ public sealed class DetectionSaveServiceTests
         storeEmbeddings: true,
         TimeoutSeconds,
         ct);
+    }
 
     public DetectionDeliveryKey Key(DateTime? detectedAt = null) =>
       DetectionDeliveryKey.Create(
@@ -274,8 +278,9 @@ public sealed class DetectionSaveServiceTests
     var retain = new FakeRetainSender();
     var nodeA = Harness.BuildService("vms-a", deliveries, resolver, sessions, cropA, retain);
 
+    var nodeAEvent = TestDetection.Event(cropJpeg: Jpeg);
     await Assert.ThrowsAsync<InvalidOperationException>(() => nodeA.SaveAsync(
-      TestDetection.Event(cropJpeg: Jpeg), TestDetection.CameraA, TestDetection.PersonKind,
+      nodeAEvent, TestDetection.Effective(nodeAEvent), TestDetection.CameraA, TestDetection.PersonKind,
       TestDetection.Start, retain: true, true, TimeoutSeconds, default));
     var key = DetectionDeliveryKey.Create(
       TestDetection.CameraA, 7, TestDetection.PersonKind, TestDetection.Start);
@@ -284,8 +289,9 @@ public sealed class DetectionSaveServiceTests
 
     var cropB = new FakeCropWriter();
     var nodeB = Harness.BuildService("vms-b", deliveries, resolver, sessions, cropB, retain);
+    var nodeBEvent = TestDetection.Event(cropJpeg: Jpeg);
     var result = await nodeB.SaveAsync(
-      TestDetection.Event(cropJpeg: Jpeg), TestDetection.CameraA, TestDetection.PersonKind,
+      nodeBEvent, TestDetection.Effective(nodeBEvent), TestDetection.CameraA, TestDetection.PersonKind,
       TestDetection.Start, retain: true, true, TimeoutSeconds, default);
 
     Assert.Equal(DetectionSaveStatus.Saved, result.Status);
@@ -313,8 +319,9 @@ public sealed class DetectionSaveServiceTests
     deliveries.FailNextCompleteCrop = new InvalidOperationException("journal write failed");
     var nodeA = Harness.BuildService("vms-a", deliveries, resolver, sessions, cropA, retain);
 
+    var nodeAEvent = TestDetection.Event(cropJpeg: Jpeg);
     await Assert.ThrowsAsync<InvalidOperationException>(() => nodeA.SaveAsync(
-      TestDetection.Event(cropJpeg: Jpeg), TestDetection.CameraA, TestDetection.PersonKind,
+      nodeAEvent, TestDetection.Effective(nodeAEvent), TestDetection.CameraA, TestDetection.PersonKind,
       TestDetection.Start, retain: true, true, TimeoutSeconds, default));
     var key = DetectionDeliveryKey.Create(
       TestDetection.CameraA, 7, TestDetection.PersonKind, TestDetection.Start);
@@ -324,8 +331,9 @@ public sealed class DetectionSaveServiceTests
 
     var cropB = new FakeCropWriter();
     var nodeB = Harness.BuildService("vms-b", deliveries, resolver, sessions, cropB, retain);
+    var nodeBEvent = TestDetection.Event(cropJpeg: Jpeg);
     var result = await nodeB.SaveAsync(
-      TestDetection.Event(cropJpeg: Jpeg), TestDetection.CameraA, TestDetection.PersonKind,
+      nodeBEvent, TestDetection.Effective(nodeBEvent), TestDetection.CameraA, TestDetection.PersonKind,
       TestDetection.Start, retain: true, true, TimeoutSeconds, default);
 
     Assert.Equal(DetectionSaveStatus.Saved, result.Status);

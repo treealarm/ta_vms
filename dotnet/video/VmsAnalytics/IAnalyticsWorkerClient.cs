@@ -20,6 +20,7 @@ public interface IAnalyticsWorkerClient
     bool attachDebugCrops,
     bool listenForPush,
     ulong watchGeneration,
+    uint eventIntervalSec,
     CancellationToken ct);
 
   Task StopWatchAsync(string watchId, CancellationToken ct);

@@ -2,7 +2,7 @@
 
 **Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-pg-per-node` от свежего `master`,
 смержена в `master` 2026-12-23. Это этап 4 плана
-[`docs/future_plans/15-distributed-analytics.md`](../../future_plans/15-distributed-analytics.md);
+[`docs/future_plans/legacy/15-distributed-analytics.md`](../../future_plans/legacy/15-distributed-analytics.md);
 этапы 1–3 закрыты и лежат в
 [`archive/analytics-pg-identity.md`](analytics-pg-identity.md),
 [`archive/analytics-pg-search.md`](analytics-pg-search.md) и
@@ -533,7 +533,7 @@ sidecar недоступны) оставляет предыдущий рабоч
 - `docs/architecture/database.md` (ссылка на `VmsAnalytics`), `docs/docker-bringup.md`,
   `docs/maps/states-and-alarms.md` — имена сервиса.
 - `README.md` — строка таблицы сервисов.
-- `docs/future_plans/15-distributed-analytics.md`: после закрытия этапа 4 — отметить его
+- `docs/future_plans/legacy/15-distributed-analytics.md`: после закрытия этапа 4 — отметить его
   закрытым и сослаться на архивный план; `docs/plans/README.md` и `docs/README.md` — записи
   плана. Пока план открыт, ссылка живёт в `docs/plans/`.
 

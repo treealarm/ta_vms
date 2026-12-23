@@ -34,6 +34,12 @@
   probe that re-embeds a crop can only read the local node's disk: with `store_embeddings` on, the
   probe is served from the shared database and works regardless of the node; without stored vectors,
   an `ArchiveTrackProbe` for a detection written before a camera move cannot find the old crop.
+  The worker stream is thinned by contract: `DetectionEvent.embedding` is sent only on the frame
+  it was freshly recomputed (`embedding_is_fresh`), and `crop_jpeg` only on `event_candidate`
+  frames (the first frame of each `(kind, track_id)` and then at most once per
+  `WatchRequest.event_interval_sec`, the same window as `ANALYTICS_DEBOUNCE_SECONDS`). `VmsAnalytics`
+  keeps the last fresh vector per track, kind and `embedding_slot` for live probes and for events
+  persisted on later frames.
   Windows nodes run `VmsAnalytics` in ONVIF-only mode (no worker build there).
 - `VmsCfg`, `VmsUtils`, `VmsLogger` — `VmsCfg` and `VmsUtils` are replicable (their once-only work
   lives in `VmsSingleton`); `VmsLogger` is sharded by node, because it reads node-local files.

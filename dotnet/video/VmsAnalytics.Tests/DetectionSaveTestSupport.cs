@@ -22,7 +22,12 @@ internal static class TestDetection
     DateTime? detectedAt = null,
     byte[]? cropJpeg = null,
     float[]? embedding = null,
-    DetectionKind kind = DetectionKind.Person)
+    DetectionKind kind = DetectionKind.Person,
+    long embeddingSlot = 0,
+    ulong watchGeneration = 0,
+    bool embeddingIsFresh = false,
+    string? model = null,
+    bool eventCandidate = false)
   {
     var at = detectedAt ?? Start;
     var evt = new DetectionEvent
@@ -32,13 +37,24 @@ internal static class TestDetection
       Kind = kind,
       Confidence = 0.9f,
       DetectedAt = Timestamp.FromDateTime(at),
-      EmbeddingModel = Model,
+      EmbeddingModel = model ?? Model,
+      EmbeddingSlot = embeddingSlot,
+      WatchGeneration = watchGeneration,
+      EmbeddingIsFresh = embeddingIsFresh,
+      EventCandidate = eventCandidate,
     };
     evt.Embedding.AddRange(embedding ?? [1f, 0f]);
     if (cropJpeg is not null)
       evt.CropJpeg = ByteString.CopyFrom(cropJpeg);
     return evt;
   }
+
+  // Direct DetectionSaveService callers pass the effective embedding explicitly; tests that do
+  // not exercise admission derive it from the event's own vector.
+  public static EffectiveEmbedding Effective(DetectionEvent evt) =>
+    EmbeddingCodec.TryNormalize(evt.Embedding, out var vector)
+      ? new EffectiveEmbedding(vector, EmbeddingCodec.ModelOrEmpty(evt.EmbeddingModel), evt.EmbeddingIsFresh)
+      : EffectiveEmbedding.Empty;
 }
 
 internal sealed class RecordingLogger<T> : ILogger<T>

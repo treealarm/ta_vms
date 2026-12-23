@@ -10,6 +10,11 @@ namespace VmsAnalytics;
 /// debounced. A click on a live box must therefore not depend on a detection row having been
 /// committed already. This cache is only a probe source; forensic candidates still come from the
 /// persistent embedding table.
+/// <para>
+/// Offers carry the effective embedding: the event's own vector or the last fresh one cached per
+/// track, kind and embedding slot, stamped with the frame's detectedAt so the probe ages with the
+/// live track rather than with the last embedding recomputation.
+/// </para>
 /// </remarks>
 public sealed class RecentLiveEmbeddingCache
 {
