@@ -2,8 +2,8 @@
 
 Поставлено 2026-10-23 при постройке разделения core/node (CLAUDE.md, «Distributed layout»).
 
-**Этап 1 («Идентичность в PostgreSQL») в работе:** [`docs/plans/analytics-pg-identity.md`](../plans/analytics-pg-identity.md),
-ветка `analytics-pg-identity`. Этапы 2–5 остаются здесь.
+**Этап 1 («Идентичность в PostgreSQL») закрыт 2026-12-23:** [`docs/plans/archive/analytics-pg-identity.md`](../plans/archive/analytics-pg-identity.md),
+ветка `analytics-pg-identity` смержена в `master`. Этапы 2–5 остаются здесь.
 
 **Направление (пользователь, 2026-10-23):** камеры разных узлов действительно видят одних и тех же
 людей с разницей в минуты, и распознавание между камерами — там, где функция включена, — должно

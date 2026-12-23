@@ -1,7 +1,8 @@
 # Идентичность объектов аналитики в PostgreSQL (этап 1)
 
-**Начат 2026-12-23.** Ветка `analytics-pg-identity` от `master`. Это этап 1 плана
-[`docs/future_plans/15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md);
+**Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-pg-identity` от `master`, смержена в
+`master` 2026-12-23. Это этап 1 плана
+[`docs/future_plans/15-distributed-analytics.md`](../../future_plans/15-distributed-analytics.md);
 этапы 2–5 (HNSW-поиск, `ObjectSessionService` в базе и идемпотентность операции, аналитика на
 узел, протокол воркера) остаются в плане 15 и в эту ветку не входят.
 
@@ -368,7 +369,7 @@ re-id: детекция при любом сбое сохраняется с п�
   где SQL pgvector не нужен.
 - **ONVIFSim / межкамерная приёмка:** текущий стенд отдаёт ONVIF-боксы из метаданных и не даёт
   body embeddings — сценарий «два человека через две камеры с записями» записан отдельно в
-  [`docs/future_plans/46-intercam-reid-integration-test.md`](../future_plans/46-intercam-reid-integration-test.md)
+  [`docs/future_plans/46-intercam-reid-integration-test.md`](../../future_plans/46-intercam-reid-integration-test.md)
   и запланирован после этапов 1–3; в автоматические тесты этапа 1 не входит.
 
 ## Чек-лист этапа 1
