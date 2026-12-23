@@ -157,9 +157,9 @@ public sealed class DetectionStreamConsumer(
     // Resolve the physical object (re-id), then pick its group label. VmsFs turns event_id into a
     // concrete episode (event_uuid) — extending the open one or opening a new one — so RetainEvent
     // must run before Persist, which stores the returned event_uuid on the detection row.
-    var objectId = objectResolver.Resolve(
+    var objectId = await objectResolver.ResolveAsync(
       evt.Kind, evt.Embedding, evt.EmbeddingModel, evt.EmbeddingIsFresh, cameraId, evt.TrackId,
-      evt.HasRecognizedText ? evt.RecognizedText : null);
+      detectedAt, evt.HasRecognizedText ? evt.RecognizedText : null, ct);
     var eventId = sessions.SelectEventId(objectId, detectedAt);
 
     // Two intervals, because they have different cures and were being mistaken for each other.
@@ -187,14 +187,14 @@ public sealed class DetectionStreamConsumer(
     // isn't retained either, so this detection has no episode to belong to. We still persist it (with
     // its event_id group) so the row isn't lost — it just can't appear in the per-episode details
     // panel, which is correct: there is no episode. The next successful detection opens one.
-    var detectionId = await PersistAsync(
+    var detectionUid = await PersistAsync(
       cameraId, evt, detectedAt, eventId, eventUuid, objectId, storageId, cropPath,
       watch.StoreEmbeddings, ct);
 
     // The row is the record, not this call: `map_event_at` stays null until the map has been told,
     // and the publisher's sweep picks up whatever a crash leaves behind. Here we only shorten the
     // wait to one bus round trip.
-    mapEvents.Offer(detectionId);
+    mapEvents.Offer(detectionUid);
 
     entityStatePublisher.Publish("detection", $"{cameraId}/{evt.TrackId}", new
     {
@@ -248,8 +248,8 @@ public sealed class DetectionStreamConsumer(
     }
   }
 
-  /// <summary>Stores the detection and answers the row id the map event is keyed by.</summary>
-  private async Task<long> PersistAsync(
+  /// <summary>Stores the detection and answers the external uid the map event is keyed by.</summary>
+  private async Task<Guid> PersistAsync(
     string cameraId, DetectionEvent evt, DateTime detectedAt,
     string eventId, Guid? eventUuid, string objectId, string? storageId, string? cropPath,
     bool storeEmbeddings, CancellationToken ct)
@@ -257,6 +257,7 @@ public sealed class DetectionStreamConsumer(
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     var row = new DbDetection
     {
+      Uid = Guid.NewGuid(),
       CameraId = cameraId,
       TrackId = evt.TrackId,
       Kind = DetectionKinds.ToDbString(evt.Kind),
@@ -272,20 +273,20 @@ public sealed class DetectionStreamConsumer(
     db.Detections.Add(row);
     await db.SaveChangesAsync(ct);
 
-    if (storeEmbeddings && EmbeddingCodec.TryEncodeNormalized(evt.Embedding, out var bytes, out var dim))
+    if (storeEmbeddings && EmbeddingCodec.TryNormalize(evt.Embedding, out var normalized))
     {
       db.DetectionEmbeddings.Add(new DbDetectionEmbedding
       {
         DetectionId = row.Id,
         Kind = row.Kind,
-        Dim = dim,
-        Embedding = bytes,
-        Model = EmbeddingCodec.ModelOrNull(evt.EmbeddingModel),
+        Dim = normalized.Length,
+        Embedding = EmbeddingCodec.ToVector(normalized),
+        Model = EmbeddingCodec.ModelOrEmpty(evt.EmbeddingModel),
       });
       await db.SaveChangesAsync(ct);
     }
 
-    return row.Id;
+    return row.Uid;
   }
 
   // Returns the episode (event_uuid) the retention call opened or extended, or null on failure.

@@ -4,6 +4,8 @@ using Dapr.Messaging.PublishSubscribe.Extensions;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Pgvector;
+using Pgvector.EntityFrameworkCore;
 using Vms.Cfg;
 using VmsAnalyticsSingleton;
 using VmsDb;
@@ -76,15 +78,19 @@ builder.Services.AddSingleton<RecentLiveEmbeddingCache>();
 // ONVIF events for the monitor. Registered unconditionally, like the broadcaster above: it needs no
 // analytics worker, only a camera with an event subscription.
 builder.Services.AddSingleton<LiveEventBroadcaster>();
-// Re-identification: resolves object_id from embeddings (in-memory gallery) and picks the event_id
-// group by time gap. Both are in-memory only (see their class docs); env vars validated on startup.
-builder.Services.AddSingleton<IObjectIdentityResolver, EphemeralReidGallery>();
+// Re-identification: resolves object_id from embeddings in PostgreSQL (object_merges and stored
+// vectors) and picks the event_id group by time gap. Env vars validated on startup.
+builder.Services.AddSingleton<IObjectIdentityStore, PostgresObjectIdentityStore>();
+builder.Services.AddSingleton<IObjectIdentityResolver, PostgresObjectIdentityResolver>();
 builder.Services.AddSingleton<ObjectSessionService>();
 
 var postgresConnStr = BuildPostgresConnectionString();
-builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
+var dataSourceBuilder = new NpgsqlDataSourceBuilder(postgresConnStr);
+dataSourceBuilder.UseVector();
+var dataSource = dataSourceBuilder.Build();
+builder.Services.AddSingleton<NpgsqlDataSource>(dataSource);
 builder.Services.AddDbContextFactory<AnalyticsDbContext>(options =>
-  options.UseNpgsql(postgresConnStr));
+  options.UseNpgsql(dataSource, o => o.UseVector()));
 builder.Services.AddSingleton(sp => new VmsDbMigrator(
   sp.GetRequiredService<NpgsqlDataSource>(),
   "VmsAnalyticsSingleton",

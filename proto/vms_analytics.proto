@@ -57,7 +57,6 @@ enum DetectionKind {
 }
 
 message Detection {
-  int64 id = 2;                // detections.id — addresses the crop via GetDetectionCrop
   string camera_id = 1;
   int64 track_id = 3;
   DetectionKind kind = 4;
@@ -68,6 +67,9 @@ message Detection {
   bool has_crop = 9;
   string event_uuid = 10;      // retention_events.event_uuid — the specific episode it triggered
   optional string object_id = 11;
+  // External, node-independent identity of the detection. Addresses the crop and names the
+  // detection in downstream events; the local bigint row id never leaves ta_analytics.
+  string uid = 12;
 }
 
 message ListDetectionsRequest {
@@ -89,7 +91,7 @@ message ListDetectionsResponse {
 }
 
 message GetDetectionCropRequest {
-  int64 id = 1;
+  string detection_uid = 2;
 }
 
 message GetDetectionCropResponse {
@@ -100,7 +102,7 @@ message GetDetectionCropResponse {
 }
 
 message DetectionIdProbe {
-  int64 detection_id = 1;
+  string detection_uid = 2;
 }
 
 message ArchiveTrackProbe {

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Pgvector;
 
 namespace VmsAnalyticsSingleton.Tests;
 
@@ -163,6 +164,7 @@ internal static class DetectionSeed
     await using var context = db.CreateDbContext();
     var row = new DbDetection
     {
+      Uid = Guid.NewGuid(),
       CameraId = cameraId,
       TrackId = 1,
       Kind = "person",
@@ -184,7 +186,7 @@ internal static class DetectionSeed
         DetectionId = row.Id,
         Kind = row.Kind,
         Dim = 2,
-        Embedding = [1, 2],
+        Embedding = new Vector(new float[] { 1f, 0f }),
         Model = "model",
       });
       await context.SaveChangesAsync();

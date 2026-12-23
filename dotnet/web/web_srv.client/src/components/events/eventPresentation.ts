@@ -200,7 +200,7 @@ const PROP_LABEL_KEYS: Record<string, string> = {
   observed_at: 'events.prop.observedAt',
   kind: 'events.prop.class',
   confidence: 'events.prop.confidence',
-  detection_id: 'events.prop.detectionId',
+  detection_uid: 'events.prop.detectionId',
   reid_object_id: 'events.prop.objectId',
   alarm_id: 'events.prop.alarmId',
   alarm_end_ts: 'events.prop.alarmEndTs',

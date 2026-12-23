@@ -23,7 +23,10 @@ services:
     command: ["./placement", "-port", "50005"]
 
   postgres:
-    image: postgis/postgis:latest
+    build:
+      context: .
+      dockerfile: docker/postgres/Dockerfile
+    image: ta_vms-postgres:latest
     environment:
       POSTGRES_USER: "${POSTGRES_USER:-postgres}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"

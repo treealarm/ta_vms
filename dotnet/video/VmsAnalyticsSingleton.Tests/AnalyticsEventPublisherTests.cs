@@ -45,11 +45,12 @@ public class AnalyticsEventPublisherTests
       factory, sink);
   }
 
-  private static async Task<long> SeedAsync(Factory factory, TimeSpan age)
+  private static async Task<Guid> SeedAsync(Factory factory, TimeSpan age)
   {
     await using var db = factory.CreateDbContext();
     var row = new DbDetection
     {
+      Uid = Guid.NewGuid(),
       CameraId = CameraId,
       TrackId = 7,
       Kind = "person",
@@ -59,19 +60,19 @@ public class AnalyticsEventPublisherTests
     };
     db.Detections.Add(row);
     await db.SaveChangesAsync();
-    return row.Id;
+    return row.Uid;
   }
 
   [Fact]
   public async Task ARecentRowIsSentAndMarked()
   {
     var (publisher, factory, sink) = Build();
-    var id = await SeedAsync(factory, TimeSpan.FromSeconds(5));
+    var uid = await SeedAsync(factory, TimeSpan.FromSeconds(5));
 
     await publisher.SweepAsync(CancellationToken.None);
 
     var sent = Assert.Single(sink.Sent);
-    Assert.Equal(id, sent.DetectionId);
+    Assert.Equal(uid, sent.DetectionUid);
     Assert.Equal(CameraId, sent.CameraId);
     Assert.Equal("person", sent.Kind);
     Assert.Equal("obj-1", sent.ObjectId);

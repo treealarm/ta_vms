@@ -15,7 +15,7 @@ namespace VmsAnalyticsSingleton;
 /// live path is a channel fed right after the commit; a sweep every two seconds is the safety net
 /// for a process that died between the commit and the publish, and for anything the bounded
 /// channel dropped. Delivery is at-least-once — VmsMap deduplicates by the event id it derives
-/// from <c>detection_id</c>.
+/// from <c>detection_uid</c>.
 /// <para>
 /// The sweep gives up after an hour: an old unpublished row is marked as handed over without
 /// being sent, because a reaction that late is a late reaction. That keeps the partial index on
@@ -28,7 +28,7 @@ public sealed class AnalyticsEventPublisher : BackgroundService
 
   /// <summary>One persisted detection, in the shape VmsMap reads. One message per detection.</summary>
   public sealed record Message(
-    long DetectionId,
+    Guid DetectionUid,
     string CameraId,
     string Kind,
     float Confidence,
@@ -48,7 +48,7 @@ public sealed class AnalyticsEventPublisher : BackgroundService
 
   // Bounded and drop-oldest, like the live overlay's fan-out: a slow bus must not make the
   // detection consumer wait, and the sweep covers whatever was dropped.
-  private readonly Channel<long> _offered = Channel.CreateBounded<long>(new BoundedChannelOptions(1024)
+  private readonly Channel<Guid> _offered = Channel.CreateBounded<Guid>(new BoundedChannelOptions(1024)
   {
     FullMode = BoundedChannelFullMode.DropOldest,
     SingleReader = true,
@@ -66,7 +66,7 @@ public sealed class AnalyticsEventPublisher : BackgroundService
   }
 
   /// <summary>Asks for a detection to be published now rather than at the next sweep.</summary>
-  public void Offer(long detectionId) => _offered.Writer.TryWrite(detectionId);
+  public void Offer(Guid detectionUid) => _offered.Writer.TryWrite(detectionUid);
 
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
   {
@@ -98,9 +98,9 @@ public sealed class AnalyticsEventPublisher : BackgroundService
     }
   }
 
-  private List<long> Drain()
+  private List<Guid> Drain()
   {
-    var ids = new List<long>(BatchSize);
+    var ids = new List<Guid>(BatchSize);
     while (ids.Count < BatchSize && _offered.Reader.TryRead(out var id))
       ids.Add(id);
     return ids;
@@ -126,14 +126,14 @@ public sealed class AnalyticsEventPublisher : BackgroundService
       .Where(d => d.MapEventAt == null)
       .OrderBy(d => d.Id)
       .Take(BatchSize)
-      .Select(d => d.Id)
+      .Select(d => d.Uid)
       .ToListAsync(ct);
 
     if (ids.Count > 0)
       await PublishAsync(ids, ct);
   }
 
-  private async Task PublishAsync(IReadOnlyList<long> ids, CancellationToken ct)
+  private async Task PublishAsync(IReadOnlyList<Guid> ids, CancellationToken ct)
   {
     if (ids.Count == 0)
       return;
@@ -141,18 +141,18 @@ public sealed class AnalyticsEventPublisher : BackgroundService
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
     var rows = await db.Detections
       .AsNoTracking()
-      .Where(d => ids.Contains(d.Id) && d.MapEventAt == null)
+      .Where(d => ids.Contains(d.Uid) && d.MapEventAt == null)
       .ToListAsync(ct);
 
-    var published = new List<long>(rows.Count);
+    var published = new List<Guid>(rows.Count);
     foreach (var row in rows)
     {
       try
       {
         var message = new Message(
-          row.Id, row.CameraId, row.Kind, row.Confidence, row.ObjectId, row.DetectedAt);
+          row.Uid, row.CameraId, row.Kind, row.Confidence, row.ObjectId, row.DetectedAt);
         await _sink.PublishAsync(message, ct);
-        published.Add(row.Id);
+        published.Add(row.Uid);
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
       {
@@ -162,8 +162,8 @@ public sealed class AnalyticsEventPublisher : BackgroundService
       {
         // Order is preserved: the unpublished remainder is retried by the next sweep.
         _logger.LogWarning(ex,
-          "Publishing analytics event for detection {DetectionId} failed; it stays for the next pass",
-          row.Id);
+          "Publishing analytics event for detection {DetectionUid} failed; it stays for the next pass",
+          row.Uid);
         break;
       }
     }
@@ -173,7 +173,7 @@ public sealed class AnalyticsEventPublisher : BackgroundService
 
     // Marked after the bus accepted the message. A crash in between republishes the same id, which
     // VmsMap deduplicates.
-    var sent = await db.Detections.Where(d => published.Contains(d.Id)).ToListAsync(ct);
+    var sent = await db.Detections.Where(d => published.Contains(d.Uid)).ToListAsync(ct);
     foreach (var row in sent)
       row.MapEventAt = DateTime.UtcNow;
     await db.SaveChangesAsync(ct);

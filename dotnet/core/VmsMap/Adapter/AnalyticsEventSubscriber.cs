@@ -18,11 +18,11 @@ namespace VmsMap.Adapter
 {
   /// <summary>
   /// A persisted detection from VmsAnalyticsSingleton, as it arrives on <c>analytics-event</c>.
-  /// One message per detection; the event id is derived from <c>detection_id</c>, so a redelivery
-  /// is the same journal row.
+  /// One message per detection; the event id is derived from <c>detection_uid</c>, so a
+  /// redelivery is the same journal row.
   /// </summary>
   internal sealed record AnalyticsEventMessage(
-    long DetectionId,
+    Guid DetectionUid,
     string CameraId,
     string Kind,
     float Confidence,
@@ -89,7 +89,7 @@ namespace VmsMap.Adapter
       TopicMessage message, CancellationToken ct)
     {
       var evt = ReadPayload(message);
-      if (evt is null || evt.DetectionId <= 0 || !Guid.TryParse(evt.CameraId, out _))
+      if (evt is null || evt.DetectionUid == Guid.Empty || !Guid.TryParse(evt.CameraId, out _))
         return TopicResponseAction.Drop;
 
       try
@@ -126,7 +126,7 @@ namespace VmsMap.Adapter
 
         if (written.Count == 0)
           _logger.LogDebug(
-            "Analytics detection {DetectionId} is already in the journal — redelivery", evt.DetectionId);
+            "Analytics detection {DetectionUid} is already in the journal — redelivery", evt.DetectionUid);
 
         return TopicResponseAction.Success;
       }
@@ -137,8 +137,8 @@ namespace VmsMap.Adapter
       catch (Exception ex)
       {
         _logger.LogWarning(ex,
-          "analytics-event for camera '{CameraId}' detection {DetectionId} could not be applied",
-          evt.CameraId, evt.DetectionId);
+          "analytics-event for camera '{CameraId}' detection {DetectionUid} could not be applied",
+          evt.CameraId, evt.DetectionUid);
         return TopicResponseAction.Retry;
       }
     }
@@ -160,7 +160,7 @@ namespace VmsMap.Adapter
         // filters by `props.kind` instead.
         Text("kind", evt.Kind),
         Text("confidence", evt.Confidence.ToString("0.######", CultureInfo.InvariantCulture)),
-        Text("detection_id", evt.DetectionId.ToString(CultureInfo.InvariantCulture)),
+        Text("detection_uid", evt.DetectionUid.ToString("D")),
       };
 
       if (!string.IsNullOrWhiteSpace(evt.ObjectId))
@@ -168,7 +168,7 @@ namespace VmsMap.Adapter
 
       return new EventDTO
       {
-        id = EventIds.ForAnalytics(evt.DetectionId),
+        id = EventIds.ForAnalytics(evt.DetectionUid),
         object_id = objectId,
         event_name = JournalEventName,
         event_priority = 0,

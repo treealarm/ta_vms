@@ -21,7 +21,7 @@ public record AnalyticsWatchDto
 
 public record AnalyticsDetectionDto
 {
-  public long Id { get; init; }
+  public string Uid { get; init; } = string.Empty;
   public required string EventId { get; init; }
   public string EventUuid { get; init; } = string.Empty;
   public string? ObjectId { get; init; }
@@ -48,7 +48,7 @@ public record SearchSimilarDetectionsRequestDto
 
 public record DetectionIdProbeDto
 {
-  public long DetectionId { get; init; }
+  public string DetectionUid { get; init; } = string.Empty;
 }
 
 public record ArchiveTrackProbeDto

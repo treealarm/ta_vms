@@ -38,11 +38,12 @@ import OpenCameraInPlayback from './OpenCameraInPlayback'
 type ProbeMode = 'detection' | 'archive' | 'image'
 
 type SearchPayload =
-  | { detection: { detectionId: number } }
+  | { detection: { detectionUid: string } }
   | { archive: { cameraId: string; trackId: number; ts: string; kind: AnalyticsDetectionKind } }
   | { image: { jpegBase64: string; kind: AnalyticsDetectionKind; detectFirst: boolean } }
 
 const PAGE_SIZE = 20
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** One track appearance on one camera — many raw detection hits collapse into this row. */
 type AppearanceGroup = {
@@ -69,7 +70,7 @@ function groupMatches(matches: SimilarDetectionHitDto[]): AppearanceGroup[] {
   const map = new Map<string, AppearanceGroup>()
   for (const m of matches) {
     const d = m.detection
-    const key = `${d.cameraId}|${d.kind}|${d.trackId || d.id}`
+    const key = `${d.cameraId}|${d.kind}|${d.trackId || d.uid}`
     const existing = map.get(key)
     if (!existing) {
       map.set(key, {
@@ -101,7 +102,7 @@ function groupMatches(matches: SimilarDetectionHitDto[]): AppearanceGroup[] {
 }
 
 function initialMode(params: URLSearchParams): ProbeMode {
-  if (params.has('detectionId')) return 'detection'
+  if (params.has('detectionUid')) return 'detection'
   if (params.has('cameraId') && params.has('trackId')) return 'archive'
   return 'image'
 }
@@ -118,7 +119,7 @@ export default function ForensicSearchTab() {
   const [searchOpen, setSearchOpen] = useState(!arrivedFromVideo)
 
   const [probeMode, setProbeMode] = useState<ProbeMode>(() => initialMode(searchParams))
-  const [detectionId, setDetectionId] = useState(searchParams.get('detectionId') ?? '')
+  const [detectionUid, setDetectionUid] = useState(searchParams.get('detectionUid') ?? '')
   const [cameraId, setCameraId] = useState(searchParams.get('cameraId') ?? '')
   const [trackId, setTrackId] = useState(searchParams.get('trackId') ?? '')
   const [ts, setTs] = useState<Dayjs | null>(() => {
@@ -170,8 +171,8 @@ export default function ForensicSearchTab() {
   useEffect(() => {
     const nextMode = initialMode(searchParams)
     setProbeMode(nextMode)
-    if (searchParams.has('detectionId'))
-      setDetectionId(searchParams.get('detectionId') ?? '')
+    if (searchParams.has('detectionUid'))
+      setDetectionUid(searchParams.get('detectionUid') ?? '')
     if (searchParams.has('cameraId'))
       setCameraId(searchParams.get('cameraId') ?? '')
     if (searchParams.has('trackId'))
@@ -190,14 +191,14 @@ export default function ForensicSearchTab() {
     }
   }, [searchParams])
 
-  const detectionIdValid = Number.isInteger(Number(detectionId)) && Number(detectionId) > 0
+  const detectionUidValid = UUID_PATTERN.test(detectionUid)
   const trackIdValid = Number.isInteger(Number(trackId)) && Number(trackId) > 0
   const datesValid = Boolean(fromTs?.isValid() && toTs?.isValid() && !fromTs.isAfter(toTs))
 
   const buildPayload = (): SearchPayload | null => {
     if (probeMode === 'detection') {
-      if (!detectionIdValid) return null
-      return { detection: { detectionId: Number(detectionId) } }
+      if (!detectionUidValid) return null
+      return { detection: { detectionUid } }
     }
     if (probeMode === 'archive') {
       if (!cameraId || !trackIdValid || !ts?.isValid()) return null
@@ -272,8 +273,8 @@ export default function ForensicSearchTab() {
               - Math.abs(new Date(b.bestHit.detection.detectedAt).getTime() - probeMs)
           )[0] ?? initial
         }
-      } else if (probeMode === 'detection' && detectionIdValid) {
-        initial = nextGroups.find((g) => g.hits.some((h) => h.detection.id === Number(detectionId)))
+      } else if (probeMode === 'detection' && detectionUidValid) {
+        initial = nextGroups.find((g) => g.hits.some((h) => h.detection.uid === detectionUid))
           ?? initial
       }
       setSelected(initial)
@@ -300,7 +301,7 @@ export default function ForensicSearchTab() {
     setAutoKey(key)
     void runSearch(payload)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [arrivedFromVideo, searchParams, detectionId, cameraId, trackId, ts, kind, probeMode])
+  }, [arrivedFromVideo, searchParams, detectionUid, cameraId, trackId, ts, kind, probeMode])
 
   // Lazy crop for the selected appearance — prefer the best-scoring frame.
   useEffect(() => {
@@ -308,11 +309,11 @@ export default function ForensicSearchTab() {
       if (prev) URL.revokeObjectURL(prev)
       return null
     })
-    const id = selected?.bestHit.detection.id
-    if (!id || !selected?.bestHit.detection.hasCrop) return
+    const uid = selected?.bestHit.detection.uid
+    if (!uid || !selected?.bestHit.detection.hasCrop) return
     let cancelled = false
     let objectUrl: string | null = null
-    void fetch(`/api/analytics/detections/${id}/crop`)
+    void fetch(`/api/analytics/detections/${encodeURIComponent(uid)}/crop`)
       .then((r) => (r.ok ? r.blob() : Promise.reject()))
       .then((blob) => {
         if (cancelled) return
@@ -324,7 +325,7 @@ export default function ForensicSearchTab() {
       cancelled = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [selected?.bestHit.detection.id, selected?.bestHit.detection.hasCrop])
+  }, [selected?.bestHit.detection.uid, selected?.bestHit.detection.hasCrop])
 
   const cameraLabel = (id: string) => cameras.find((c) => c.cameraId === id)?.name || id
   const resultCameraIds = useMemo(
@@ -342,8 +343,8 @@ export default function ForensicSearchTab() {
 
   const seekingSummary = (() => {
     if (!arrivedFromVideo) return null
-    if (probeMode === 'detection' && detectionIdValid) {
-      return t('forensic.seekingDetection', { id: detectionId })
+    if (probeMode === 'detection' && detectionUidValid) {
+      return t('forensic.seekingDetection', { id: detectionUid })
     }
     if (probeMode === 'archive' && cameraId && trackIdValid && ts?.isValid()) {
       return t('forensic.seekingArchive', {
@@ -443,11 +444,10 @@ export default function ForensicSearchTab() {
                   <TextField
                     size="small"
                     label={t('forensic.detectionId')}
-                    value={detectionId}
-                    onChange={(e) => setDetectionId(e.target.value)}
-                    error={detectionId.length > 0 && !detectionIdValid}
+                    value={detectionUid}
+                    onChange={(e) => setDetectionUid(e.target.value)}
+                    error={detectionUid.length > 0 && !detectionUidValid}
                     helperText={t('forensic.detectionIdHint')}
-                    inputProps={{ inputMode: 'numeric' }}
                   />
                 ) : probeMode === 'archive' ? (
                   <>
@@ -823,7 +823,7 @@ export default function ForensicSearchTab() {
                         value={String(selected.hits.length)}
                       />
                       <DetailRow label={t('forensic.trackId')} value={String(selected.trackId)} />
-                      <DetailRow label={t('forensic.detectionId')} value={String(selectedHit.detection.id)} />
+                      <DetailRow label={t('forensic.detectionId')} value={selectedHit.detection.uid} />
                       {selectedHit.detection.objectId && (
                         <DetailRow label={t('events.objectId', 'Object ID')} value={selectedHit.detection.objectId} />
                       )}

@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Pgvector;
 
 namespace VmsAnalyticsSingleton;
 
@@ -25,6 +27,7 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
       e.ToTable("detections");
       e.HasKey(x => x.Id);
       e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Uid).HasColumnName("uid");
       e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
       e.Property(x => x.TrackId).HasColumnName("track_id");
       e.Property(x => x.Kind).HasColumnName("kind");
@@ -37,6 +40,7 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
       e.Property(x => x.CropPath).HasColumnName("crop_path");
       e.Property(x => x.PlateText).HasColumnName("plate_text");
       e.Property(x => x.MapEventAt).HasColumnName("map_event_at");
+      e.HasIndex(x => x.Uid).IsUnique();
       e.HasIndex(x => new { x.CameraId, x.DetectedAt });
       e.HasIndex(x => x.EventId);
       e.HasIndex(x => x.EventUuid);
@@ -51,9 +55,23 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
       e.Property(x => x.Kind).HasColumnName("kind");
       e.Property(x => x.Dim).HasColumnName("dim");
       e.Property(x => x.Embedding).HasColumnName("embedding");
+      if (Database.ProviderName == "Microsoft.EntityFrameworkCore.InMemory")
+      {
+        // The in-memory provider has no pgvector mapping; keep the same normalized values as
+        // text so the unit-test contexts can store and read them.
+        var converter = new ValueConverter<Vector, string>(
+          v => string.Join(',', v.ToArray().Select(x => x.ToString("R", System.Globalization.CultureInfo.InvariantCulture))),
+          s => new Vector(s.Length == 0
+            ? Array.Empty<float>()
+            : s.Split(',').Select(x => float.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
+        var comparer = new ValueComparer<Vector>(
+          (a, b) => a != null && b != null && a.ToArray().SequenceEqual(b.ToArray()),
+          v => v.ToArray().Aggregate(0, (hash, x) => HashCode.Combine(hash, x.GetHashCode())),
+          v => v);
+        e.Property(x => x.Embedding).HasConversion(converter, comparer);
+      }
       e.Property(x => x.Model).HasColumnName("model");
-      e.HasIndex(x => x.Kind);
-      e.HasIndex(x => new { x.Kind, x.Model });
+      e.HasIndex(x => new { x.Kind, x.Model, x.Dim });
     });
   }
 }
@@ -61,6 +79,8 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
 public sealed class DbDetection
 {
   public long Id { get; set; }
+  /// <summary>External, node-independent detection id (uuid).</summary>
+  public Guid Uid { get; set; } = Guid.NewGuid();
   public string CameraId { get; set; } = string.Empty;
   public long TrackId { get; set; }
   public string Kind { get; set; } = string.Empty;
@@ -89,8 +109,8 @@ public sealed class DbDetectionEmbedding
   public long DetectionId { get; set; }
   public string Kind { get; set; } = string.Empty;
   public int Dim { get; set; }
-  public byte[] Embedding { get; set; } = [];
-  /// <summary>The model that produced the vector (analytics.proto embedding_model); null for rows
+  public Vector Embedding { get; set; } = new(Array.Empty<float>());
+  /// <summary>The model that produced the vector (analytics.proto embedding_model); empty for rows
   /// written before the worker named it. Vectors are comparable only within one model.</summary>
-  public string? Model { get; set; }
+  public string Model { get; set; } = string.Empty;
 }
