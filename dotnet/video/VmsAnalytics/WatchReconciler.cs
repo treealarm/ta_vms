@@ -237,7 +237,14 @@ public sealed class WatchReconciler(
 
     var pushed = await EnsureAnalyticsPushAsync(
       watch.CameraId, watch.StreamName, serverId, listenUrl, watch.SampleFps, ct);
-    return pushed ? new ActiveWatch(workerAppId, watch, serverId, listenUrl) : null;
+    if (!pushed)
+    {
+      // The worker already holds the watch; without a record in _active nothing would ever stop
+      // it if the camera is removed or disabled before the next start succeeds.
+      await StopWatchOnWorkerAsync(workerAppId, watch.CameraId, ct);
+      return null;
+    }
+    return new ActiveWatch(workerAppId, watch, serverId, listenUrl);
   }
 
   private async Task StopWatchOnWorkerAsync(string workerAppId, string cameraId, CancellationToken ct)

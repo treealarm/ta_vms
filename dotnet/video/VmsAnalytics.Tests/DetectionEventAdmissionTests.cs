@@ -127,6 +127,25 @@ public sealed class DetectionEventAdmissionTests
   }
 
   [Fact]
+  public void UnassociatedPlatesInDifferentSlotsBothPersistInTheSameFrame()
+  {
+    var h = new Harness();
+    const long unassociatedTrack = 0;
+    const long firstPlateSlot = 11;
+    const long secondPlateSlot = 22;
+
+    var first = h.Admit(TestDetection.Event(
+      trackId: unassociatedTrack, kind: DetectionKind.LicensePlate, embeddingSlot: firstPlateSlot,
+      detectedAt: TestDetection.Start, embedding: [], eventCandidate: true));
+    var second = h.Admit(TestDetection.Event(
+      trackId: unassociatedTrack, kind: DetectionKind.LicensePlate, embeddingSlot: secondPlateSlot,
+      detectedAt: TestDetection.Start, embedding: [], eventCandidate: true));
+
+    Assert.True(first.Persisted);
+    Assert.True(second.Persisted);
+  }
+
+  [Fact]
   public void CandidateWithoutAnyVectorPersistsWithAnEmptyEmbedding()
   {
     var h = new Harness();

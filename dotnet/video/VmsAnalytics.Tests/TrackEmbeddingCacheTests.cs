@@ -161,6 +161,32 @@ public sealed class TrackEmbeddingCacheTests
   }
 
   [Fact]
+  public void HugeFiniteComponentsNormalizeWithoutOverflow()
+  {
+    var cache = new TrackEmbeddingCache();
+
+    var observed = cache.Observe(TestDetection.Event(
+      embedding: [1e20f, 1e20f], embeddingIsFresh: true), TestDetection.CameraA);
+
+    var invSqrt2 = 1f / MathF.Sqrt(2f);
+    Assert.True(observed.IsFresh);
+    AssertVector([invSqrt2, invSqrt2], observed.Vector);
+  }
+
+  [Fact]
+  public void TinyFiniteComponentsDoNotUnderflowTheNorm()
+  {
+    var cache = new TrackEmbeddingCache();
+
+    var observed = cache.Observe(TestDetection.Event(
+      embedding: [1e-30f, 1e-30f], embeddingIsFresh: true), TestDetection.CameraA);
+
+    var invSqrt2 = 1f / MathF.Sqrt(2f);
+    Assert.True(observed.IsFresh);
+    AssertVector([invSqrt2, invSqrt2], observed.Vector);
+  }
+
+  [Fact]
   public void ZeroVectorIsTreatedAsAbsent()
   {
     var cache = new TrackEmbeddingCache();

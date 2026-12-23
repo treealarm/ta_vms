@@ -26,10 +26,11 @@ internal static class EmbeddingCodec
       var v = source[i];
       if (!float.IsFinite(v))
         return false;
-      normSq += v * v;
+      // Multiply in double: a finite float near 1e20 squares to infinity in float.
+      normSq += (double)v * v;
     }
 
-    if (normSq <= 0.0)
+    if (!double.IsFinite(normSq) || normSq <= 0.0)
       return false;
 
     var norm = Math.Sqrt(normSq);

@@ -32,7 +32,7 @@ public sealed class DetectionEventAdmission(
       cameraId, evt.TrackId, kind, detectedAt, embedding.Vector, embedding.Model);
 
     var persisted = evt.EventCandidate &&
-      debouncer.ShouldProcess(cameraId, evt.TrackId, evt.Kind, detectedAt);
+      debouncer.ShouldProcess(cameraId, evt.TrackId, evt.Kind, detectedAt, evt.EmbeddingSlot);
     return new DetectionAdmissionResult(persisted, embedding);
   }
 }
