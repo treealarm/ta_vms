@@ -19,18 +19,15 @@ public sealed class RecentLiveEmbeddingCache
   private readonly ConcurrentDictionary<(string CameraId, long TrackId, string Kind), Entry> _entries = new();
   private int _offers;
 
-  private sealed record Entry(DateTime DetectedAt, float[] Vector, string? Model);
+  private sealed record Entry(DateTime DetectedAt, float[] Vector, string Model);
 
   public void Offer(string cameraId, long trackId, string kind, DateTime detectedAt, IReadOnlyList<float> embedding,
     string? model)
   {
-    if (!EmbeddingCodec.TryEncodeNormalized(embedding, out var bytes, out var dim))
-      return;
-    var vector = EmbeddingCodec.DecodeNormalized(bytes, dim);
-    if (vector.Length == 0)
+    if (!EmbeddingCodec.TryNormalize(embedding, out var vector))
       return;
 
-    _entries[(cameraId, trackId, kind)] = new Entry(detectedAt, vector, EmbeddingCodec.ModelOrNull(model));
+    _entries[(cameraId, trackId, kind)] = new Entry(detectedAt, vector, EmbeddingCodec.ModelOrEmpty(model));
 
     // Opportunistic cleanup keeps this independent of another timer/background service.
     if (Interlocked.Increment(ref _offers) % 256 != 0)
@@ -47,11 +44,11 @@ public sealed class RecentLiveEmbeddingCache
     string kind,
     DateTime anchor,
     out float[] vector,
-    out string? model,
+    out string model,
     out DateTime detectedAt)
   {
     vector = [];
-    model = null;
+    model = string.Empty;
     detectedAt = default;
     if (!_entries.TryGetValue((cameraId, trackId, kind), out var entry))
       return false;

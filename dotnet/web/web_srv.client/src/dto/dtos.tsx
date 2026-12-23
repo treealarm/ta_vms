@@ -744,7 +744,7 @@ export type PtzCalibrationDto = {
 }
 
 export type AnalyticsDetectionDto = {
-  id: number
+  uid: string
   eventId: string
   eventUuid: string
   objectId?: string
@@ -758,7 +758,7 @@ export type AnalyticsDetectionDto = {
 }
 
 export type DetectionIdProbeDto = {
-  detectionId: number
+  detectionUid: string
 }
 
 export type ArchiveTrackProbeDto = {

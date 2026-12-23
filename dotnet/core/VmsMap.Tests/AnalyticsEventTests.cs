@@ -5,7 +5,7 @@ using VmsMap.Domain;
 
 namespace VmsMap.Tests;
 
-// A detection becomes one journal row, named by the analytics row's own id. The id is what makes
+// A detection becomes one journal row, named by its external detection uid. The id is what makes
 // the publisher's at-least-once delivery harmless, and the props are what a subscription can
 // filter on without a device_node.
 public class AnalyticsEventTests
@@ -18,35 +18,38 @@ public class AnalyticsEventTests
   private const string ReidObjectIdProp = "reid_object_id";
   private const string ConfidenceProp = "confidence";
   private const string ConfidenceText = "0.87";
+  private const string DetectionUidProp = "detection_uid";
+  private static readonly Guid DetectionUid = Guid.Parse("2f1c8d2a-7e4b-4b3f-9a51-5d6a7c8e9f01");
+  private static readonly Guid OtherDetectionUid = Guid.Parse("2f1c8d2a-7e4b-4b3f-9a51-5d6a7c8e9f02");
 
-  private static AnalyticsEventMessage Message(long detectionId, string? objectId = ReidObjectId) =>
-    new(detectionId, CameraId, DetectionKind, 0.87f, objectId,
+  private static AnalyticsEventMessage Message(Guid? detectionUid = null, string? objectId = ReidObjectId) =>
+    new(detectionUid ?? DetectionUid, CameraId, DetectionKind, 0.87f, objectId,
       new DateTimeOffset(2026, 11, 6, 12, 0, 0, TimeSpan.Zero));
 
   [Fact]
-  public void TheEventIdIsTheDetectionsOwnId()
+  public void TheEventIdIsTheDetectionsUid()
   {
-    Assert.Equal(EventIds.ForAnalytics(42), EventIds.ForAnalytics(42));
-    Assert.NotEqual(EventIds.ForAnalytics(42), EventIds.ForAnalytics(43));
-    Assert.True(Guid.TryParse(EventIds.ForAnalytics(42), out _));
+    Assert.Equal(EventIds.ForAnalytics(DetectionUid), EventIds.ForAnalytics(DetectionUid));
+    Assert.NotEqual(EventIds.ForAnalytics(DetectionUid), EventIds.ForAnalytics(OtherDetectionUid));
+    Assert.True(Guid.TryParse(EventIds.ForAnalytics(DetectionUid), out _));
   }
 
   [Fact]
   public void TheEventIsAddressedToTheCameraNode()
   {
-    var evt = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message(42));
+    var evt = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message());
 
     Assert.Equal(CameraObjectId.For(CameraId), evt.object_id);
     Assert.Equal("analytics", evt.event_name);
     Assert.Equal(DetectionKind, evt.param0);
-    Assert.Equal(EventIds.ForAnalytics(42), evt.id);
+    Assert.Equal(EventIds.ForAnalytics(DetectionUid), evt.id);
     Assert.Equal(new DateTime(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc), evt.timestamp);
   }
 
   [Fact]
   public void ThePropsCarryWhatASelectorCanFilterOn()
   {
-    var props = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message(42))
+    var props = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message())
       .extra_props!
       .ToDictionary(p => p.prop_name!, p => p.str_val);
 
@@ -54,13 +57,13 @@ public class AnalyticsEventTests
     Assert.Equal(DetectionKind, props["kind"]);
     Assert.Equal(ConfidenceText, props[ConfidenceProp]);
     Assert.Equal(ReidObjectId, props[ReidObjectIdProp]);
-    Assert.Equal("42", props["detection_id"]);
+    Assert.Equal(DetectionUid.ToString("D"), props[DetectionUidProp]);
   }
 
   [Fact]
   public void AnUnresolvedObjectCarriesNoReidProp()
   {
-    var props = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message(42, null))
+    var props = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message(objectId: null))
       .extra_props!
       .Select(p => p.prop_name)
       .ToList();
@@ -76,7 +79,7 @@ public class AnalyticsEventTests
     {
       System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
 
-      var props = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message(42))
+      var props = AnalyticsEventSubscriber.ToEvent(CameraObjectId.For(CameraId), Message())
         .extra_props!
         .ToDictionary(p => p.prop_name!, p => p.str_val);
 

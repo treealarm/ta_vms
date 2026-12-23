@@ -254,7 +254,9 @@ public sealed class AnalyticsServiceImpl(
     GetDetectionCropRequest request, ServerCallContext context)
   {
     await using var db = await dbFactory.CreateDbContextAsync(context.CancellationToken);
-    var row = await db.Detections.FindAsync([request.Id], context.CancellationToken);
+    if (!Guid.TryParse(request.DetectionUid, out var detectionUid))
+      return new GetDetectionCropResponse();
+    var row = await db.Detections.SingleOrDefaultAsync(d => d.Uid == detectionUid, context.CancellationToken);
     if (row is null)
       return new GetDetectionCropResponse();
 
@@ -413,7 +415,7 @@ public sealed class AnalyticsServiceImpl(
     return request.ProbeCase switch
     {
       SearchSimilarDetectionsRequest.ProbeOneofCase.DetectionProbe =>
-        await ResolveDetectionProbeAsync(db, request.DetectionProbe.DetectionId, ct),
+        await ResolveDetectionProbeAsync(db, request.DetectionProbe.DetectionUid, ct),
       SearchSimilarDetectionsRequest.ProbeOneofCase.ArchiveProbe =>
         await ResolveArchiveProbeAsync(db, request.ArchiveProbe, ct),
       SearchSimilarDetectionsRequest.ProbeOneofCase.ImageProbe =>
@@ -423,10 +425,13 @@ public sealed class AnalyticsServiceImpl(
   }
 
   private async Task<ResolvedProbe> ResolveDetectionProbeAsync(
-    AnalyticsDbContext db, long detectionId, CancellationToken ct)
+    AnalyticsDbContext db, string detectionUidText, CancellationToken ct)
   {
+    if (!Guid.TryParse(detectionUidText, out var detectionUid))
+      throw new RpcException(new Status(StatusCode.NotFound, "detection not found"));
+
     var source = await db.Detections
-      .Where(d => d.Id == detectionId)
+      .Where(d => d.Uid == detectionUid)
       .Select(d => new { d.Id, d.CameraId, d.TrackId, d.Kind, d.DetectedAt })
       .SingleOrDefaultAsync(ct)
       ?? throw new RpcException(new Status(StatusCode.NotFound, "detection not found"));
@@ -434,11 +439,11 @@ public sealed class AnalyticsServiceImpl(
     var (embeddings, model) = await GatherTrackProbeVectorsAsync(
       db, source.CameraId, source.TrackId, source.Kind, source.DetectedAt, ct);
     if (embeddings.Count > 0)
-      return new ResolvedProbe(source.Kind, embeddings, model, source.DetectedAt, detectionId);
+      return new ResolvedProbe(source.Kind, embeddings, model, source.DetectedAt, source.Id);
 
     // Live / recently persisted detections may have a crop but no stored vector yet (embedder
     // missing at write time, or store_embeddings was off). Re-embed the crop on demand.
-    var fromCrop = await TryEmbedFromDetectionCropAsync(db, detectionId, source.Kind, source.DetectedAt, ct)
+    var fromCrop = await TryEmbedFromDetectionCropAsync(db, source.Id, source.Kind, source.DetectedAt, ct)
       ?? await TryEmbedNearestTrackCropAsync(db, source.CameraId, source.TrackId, source.Kind, source.DetectedAt, ct);
     if (fromCrop is not null)
       return fromCrop;
@@ -470,7 +475,7 @@ public sealed class AnalyticsServiceImpl(
     throw new RpcException(new Status(StatusCode.FailedPrecondition, "probe has no embedding"));
   }
 
-  private async Task<(List<float[]> Vectors, string? Model)> GatherTrackProbeVectorsAsync(
+  private async Task<(List<float[]> Vectors, string Model)> GatherTrackProbeVectorsAsync(
     AnalyticsDbContext db,
     string cameraId,
     long trackId,
@@ -490,10 +495,10 @@ public sealed class AnalyticsServiceImpl(
         && recentEmbeddings?.TryGet(cameraId, trackId, kind, anchor, out var liveVector, out var liveModel, out _) == true)
       return ([liveVector], liveModel);
 
-    return ([], null);
+    return ([], string.Empty);
   }
 
-  private static async Task<(List<float[]> Vectors, string? Model)> LoadTrackWindowEmbeddingsAsync(
+  private static async Task<(List<float[]> Vectors, string Model)> LoadTrackWindowEmbeddingsAsync(
     AnalyticsDbContext db,
     string cameraId,
     long trackId,
@@ -516,7 +521,7 @@ public sealed class AnalyticsServiceImpl(
       select new { d.DetectedAt, e.Dim, e.Embedding, e.Model }
     ).ToListAsync(ct);
     if (rows.Count == 0)
-      return ([], null);
+      return ([], string.Empty);
 
     // One probe, one space: the model of the sample nearest the click, and that model's samples
     // only -- a track recorded across a model change has vectors of both.
@@ -635,12 +640,9 @@ public sealed class AnalyticsServiceImpl(
       var workerResponse = await client.EmbedImageAsync(jpeg, workerKind, bbox: null, detectFirst: false, ct);
       if (!workerResponse.Success || workerResponse.Embedding.Count == 0)
         return null;
-      if (!EmbeddingCodec.TryEncodeNormalized(workerResponse.Embedding, out var bytes, out var dim))
+      if (!EmbeddingCodec.TryNormalize(workerResponse.Embedding, out var embedding))
         return null;
-      var embedding = EmbeddingCodec.DecodeNormalized(bytes, dim);
-      if (embedding.Length == 0)
-        return null;
-      return new ResolvedProbe(kind, [embedding], EmbeddingCodec.ModelOrNull(workerResponse.EmbeddingModel),
+      return new ResolvedProbe(kind, [embedding], EmbeddingCodec.ModelOrEmpty(workerResponse.EmbeddingModel),
         detectedAt, detectionId);
     }
     catch (Exception)
@@ -679,14 +681,10 @@ public sealed class AnalyticsServiceImpl(
 
     if (!workerResponse.Success || workerResponse.Embedding.Count == 0)
       throw new RpcException(new Status(StatusCode.Unavailable, "photo search unavailable"));
-    if (!EmbeddingCodec.TryEncodeNormalized(workerResponse.Embedding, out var bytes, out var dim))
-      throw new RpcException(new Status(StatusCode.FailedPrecondition, "kind space unavailable"));
-
-    var embedding = EmbeddingCodec.DecodeNormalized(bytes, dim);
-    if (embedding.Length == 0)
+    if (!EmbeddingCodec.TryNormalize(workerResponse.Embedding, out var embedding))
       throw new RpcException(new Status(StatusCode.FailedPrecondition, "kind space unavailable"));
     return new ResolvedProbe(DetectionKinds.ToDbString(probe.Kind), [embedding],
-      EmbeddingCodec.ModelOrNull(workerResponse.EmbeddingModel), DateTime.UtcNow, null);
+      EmbeddingCodec.ModelOrEmpty(workerResponse.EmbeddingModel), DateTime.UtcNow, null);
   }
 
   private static async Task<TrackProbeCandidate?> FindNearestTrackEmbeddingAsync(
@@ -766,7 +764,7 @@ public sealed class AnalyticsServiceImpl(
   {
     var detection = new Detection
     {
-      Id = row.Id,
+      Uid = row.Uid.ToString(),
       CameraId = row.CameraId,
       TrackId = row.TrackId,
       Kind = DetectionKinds.Parse(row.Kind),
@@ -785,11 +783,11 @@ public sealed class AnalyticsServiceImpl(
   {
     public required DbDetection Detection { get; init; }
     public required int Dim { get; init; }
-    public required byte[] Embedding { get; init; }
-    public required string? Model { get; init; }
+    public required Pgvector.Vector Embedding { get; init; }
+    public required string Model { get; init; }
   }
   // Model: the embedding model all of Embeddings come from; candidates are compared only within it.
-  private sealed record ResolvedProbe(string Kind, IReadOnlyList<float[]> Embeddings, string? Model, DateTime DetectedAt, long? SourceDetectionId);
-  private sealed record TrackProbeCandidate(long DetectionId, string Kind, DateTime DetectedAt, float[] Vector, string? Model);
+  private sealed record ResolvedProbe(string Kind, IReadOnlyList<float[]> Embeddings, string Model, DateTime DetectedAt, long? SourceDetectionId);
+  private sealed record TrackProbeCandidate(long DetectionId, string Kind, DateTime DetectedAt, float[] Vector, string Model);
 
 }

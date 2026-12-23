@@ -3,7 +3,10 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: none.
+Open plans: [`analytics-pg-identity.md`](analytics-pg-identity.md) — этап 1 плана
+[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): идентичность
+объектов аналитики в PostgreSQL (pgvector, `object_merges`, внешний `uid` детекции,
+`PostgresObjectIdentityResolver`).
 
 Closed plans: the device trash and history retention plan closed on 2026-12-22,
 [`37-device-history-retention.md`](archive/37-device-history-retention.md) — корзина устройств и

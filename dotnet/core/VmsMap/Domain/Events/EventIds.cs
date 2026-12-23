@@ -27,11 +27,12 @@ namespace VmsMap.Domain
         "device_snapshot");
 
     /// <summary>
-    /// One persisted detection, named by the analytics database's own row id. The publisher
-    /// delivers at least once, so this is what keeps a redelivery from being a second journal
-    /// row — and a second reaction of the Router.
+    /// One persisted detection, named by its external detection uid. The publisher delivers at
+    /// least once, so this is what keeps a redelivery from being a second journal row — and a
+    /// second reaction of the Router. A local analytics row id does not cross service boundaries:
+    /// it belongs to one node's database and can differ between nodes.
     /// </summary>
-    public static string ForAnalytics(long detectionId) =>
-      ObjectIdGenerator.GenerateObjectId($"analytics|{detectionId}", "analytics_event");
+    public static string ForAnalytics(Guid detectionUid) =>
+      ObjectIdGenerator.GenerateObjectId($"analytics|{detectionUid:D}", "analytics_event");
   }
 }

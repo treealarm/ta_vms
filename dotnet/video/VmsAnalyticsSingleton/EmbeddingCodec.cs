@@ -1,19 +1,22 @@
-using System.Buffers.Binary;
+using Pgvector;
 
 namespace VmsAnalyticsSingleton;
 
 internal static class EmbeddingCodec
 {
   /// <summary>
-  /// The worker's embedding_model as stored: null when it names none (a worker that predates the
-  /// field), which is the same space as the rows written before the column existed.
+  /// The worker's embedding_model as stored. An absent model is the empty string, the same space
+  /// as the rows written before the worker named its model.
   /// </summary>
-  public static string? ModelOrNull(string? model) => string.IsNullOrEmpty(model) ? null : model;
+  public static string ModelOrEmpty(string? model) => string.IsNullOrEmpty(model) ? string.Empty : model;
 
-  public static bool TryEncodeNormalized(IReadOnlyList<float> source, out byte[] bytes, out int dim)
+  /// <summary>
+  /// Validates and L2-normalizes an embedding from a worker. Returns false for an empty, zero or
+  /// non-finite vector.
+  /// </summary>
+  public static bool TryNormalize(IReadOnlyList<float> source, out float[] normalized)
   {
-    bytes = [];
-    dim = 0;
+    normalized = [];
     if (source.Count == 0)
       return false;
 
@@ -30,34 +33,39 @@ internal static class EmbeddingCodec
       return false;
 
     var norm = Math.Sqrt(normSq);
-    var buffer = new byte[source.Count * sizeof(float)];
+    var values = new float[source.Count];
     for (var i = 0; i < source.Count; i++)
-      BinaryPrimitives.WriteSingleLittleEndian(buffer.AsSpan(i * sizeof(float), sizeof(float)), (float)(source[i] / norm));
+      values[i] = (float)(source[i] / norm);
 
-    bytes = buffer;
-    dim = source.Count;
+    normalized = values;
     return true;
   }
 
-  public static float[] DecodeNormalized(byte[] bytes, int dim)
+  public static Vector ToVector(float[] normalized) => new(normalized);
+
+  /// <summary>
+  /// Reads a stored vector back as a normalized float array. A row whose dimension does not match
+  /// its declared dim (should be impossible while the CHECK holds) is skipped by returning [].
+  /// </summary>
+  public static float[] DecodeNormalized(Vector vector, int expectedDim)
   {
-    if (dim <= 0 || bytes.Length != dim * sizeof(float))
+    var values = vector.ToArray();
+    if (expectedDim <= 0 || values.Length != expectedDim)
       return [];
 
-    var values = new float[dim];
     var normSq = 0.0;
-    for (var i = 0; i < dim; i++)
+    for (var i = 0; i < values.Length; i++)
     {
-      var v = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(i * sizeof(float), sizeof(float)));
-      values[i] = v;
-      normSq += v * v;
+      if (!float.IsFinite(values[i]))
+        return [];
+      normSq += (double)values[i] * values[i];
     }
 
     if (normSq <= 0.0)
       return [];
 
     var norm = (float)Math.Sqrt(normSq);
-    for (var i = 0; i < dim; i++)
+    for (var i = 0; i < values.Length; i++)
       values[i] /= norm;
 
     return values;

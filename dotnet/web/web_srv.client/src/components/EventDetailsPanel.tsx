@@ -37,8 +37,8 @@ const cropSx = { height: 64, width: 96, objectFit: 'contain', borderRadius: 0.5,
 function DetectionRow({ d, cropUrl, onRequest, onZoom, onFindSimilar }: {
   d: AnalyticsDetectionDto
   cropUrl: string | undefined
-  onRequest: (id: number) => void
-  onZoom: (id: number) => void
+  onRequest: (uid: string) => void
+  onZoom: (uid: string) => void
   onFindSimilar: (detection: AnalyticsDetectionDto) => void
 }) {
   const { t } = useTranslation()
@@ -49,18 +49,18 @@ function DetectionRow({ d, cropUrl, onRequest, onZoom, onFindSimilar }: {
     if (!el || !d.hasCrop) return
     const io = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) {
-        onRequest(d.id)
+        onRequest(d.uid)
         io.disconnect()
       }
     }, { rootMargin: '150px' })
     io.observe(el)
     return () => io.disconnect()
-  }, [d.id, d.hasCrop, onRequest])
+  }, [d.uid, d.hasCrop, onRequest])
 
   return (
     <Stack ref={ref} direction="row" spacing={1} alignItems="center">
       {d.hasCrop && (cropUrl ? (
-        <Box component="img" src={cropUrl} alt={d.kind} onClick={() => onZoom(d.id)}
+        <Box component="img" src={cropUrl} alt={d.kind} onClick={() => onZoom(d.uid)}
           sx={{ ...cropSx, cursor: 'pointer' }} />
       ) : (
         <Box sx={{ ...cropSx, bgcolor: 'action.hover' }} />
@@ -90,10 +90,10 @@ function DetectionsBlock({ eventUuid }: { eventUuid: string }) {
   const [detections, setDetections] = useState<AnalyticsDetectionDto[]>([])
   // <img src="/api/..."> can't carry the Bearer token that the global fetch wrapper adds, so crops
   // are fetched (lazily, per DetectionRow) into blob URLs shared by the thumbnail and zoom dialog.
-  const [cropUrls, setCropUrls] = useState<Record<number, string>>({})
-  const [zoom, setZoom] = useState<number | null>(null)
+  const [cropUrls, setCropUrls] = useState<Record<string, string>>({})
+  const [zoom, setZoom] = useState<string | null>(null)
   const objectUrls = useRef<string[]>([])
-  const requested = useRef<Set<number>>(new Set())
+  const requested = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     const controller = new AbortController()
@@ -110,17 +110,17 @@ function DetectionsBlock({ eventUuid }: { eventUuid: string }) {
     objectUrls.current = []
   }, [])
 
-  const requestCrop = useCallback((id: number) => {
-    if (requested.current.has(id)) return
-    requested.current.add(id)
-    void fetch(`/api/analytics/detections/${id}/crop`)
+  const requestCrop = useCallback((uid: string) => {
+    if (requested.current.has(uid)) return
+    requested.current.add(uid)
+    void fetch(`/api/analytics/detections/${encodeURIComponent(uid)}/crop`)
       .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((blob) => {
         const url = URL.createObjectURL(blob)
         objectUrls.current.push(url)
-        setCropUrls((prev) => ({ ...prev, [id]: url }))
+        setCropUrls((prev) => ({ ...prev, [uid]: url }))
       })
-      .catch(() => { requested.current.delete(id) /* allow a later retry */ })
+      .catch(() => { requested.current.delete(uid) /* allow a later retry */ })
   }, [])
 
   if (detections.length === 0) return null
@@ -135,14 +135,14 @@ function DetectionsBlock({ eventUuid }: { eventUuid: string }) {
         <Stack spacing={1}>
           {detections.map((d) => (
             <DetectionRow
-              key={d.id}
+              key={d.uid}
               d={d}
-              cropUrl={cropUrls[d.id]}
+              cropUrl={cropUrls[d.uid]}
               onRequest={requestCrop}
               onZoom={setZoom}
               onFindSimilar={(det) => navigate({
                 pathname: '/operator/object-findings',
-                search: `?detectionId=${det.id}&probeTs=${encodeURIComponent(det.detectedAt)}&from=events`,
+                search: `?detectionUid=${det.uid}&probeTs=${encodeURIComponent(det.detectedAt)}&from=events`,
               })}
             />
           ))}

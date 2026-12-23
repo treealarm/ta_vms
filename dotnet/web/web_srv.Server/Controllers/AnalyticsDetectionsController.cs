@@ -46,7 +46,7 @@ public class AnalyticsDetectionsController(
     var response = await _analyticsClient.ListDetectionsAsync(request, cancellationToken: ct);
     return Ok(response.Detections.Select(d => new AnalyticsDetectionDto
     {
-      Id         = d.Id,
+      Uid        = d.Uid,
       EventId    = d.EventId,
       EventUuid  = d.EventUuid,
       ObjectId   = d.HasObjectId ? d.ObjectId : null,
@@ -61,11 +61,13 @@ public class AnalyticsDetectionsController(
   }
 
   [RequiresRight(RightActions.ViewArchive, Source = RightSource.Action)]
-  [HttpGet("{id:long}/crop")]
-  public async Task<IActionResult> GetCrop(long id, CancellationToken ct)
+  [HttpGet("{uid}/crop")]
+  public async Task<IActionResult> GetCrop(string uid, CancellationToken ct)
   {
+    if (!Guid.TryParse(uid, out _))
+      return NotFound();
     var response = await _analyticsClient.GetDetectionCropAsync(
-      new GetDetectionCropRequest { Id = id }, cancellationToken: ct);
+      new GetDetectionCropRequest { DetectionUid = uid }, cancellationToken: ct);
 
     // Unknown detection and forbidden detection answer alike, so a 404 cannot be used to probe
     // which ids exist on cameras the caller may not see.
@@ -128,14 +130,16 @@ public class AnalyticsDetectionsController(
 
     if (hasDetection)
     {
-      var detectionId = dto.Detection!.DetectionId;
-      request.DetectionProbe = new DetectionIdProbe { DetectionId = detectionId };
+      var detectionUid = dto.Detection!.DetectionUid;
+      if (!Guid.TryParse(detectionUid, out _))
+        return NotFound(new { code = "PROBE_NOT_FOUND", message = "Selected probe was not found." });
+      request.DetectionProbe = new DetectionIdProbe { DetectionUid = detectionUid };
       if (!scope.All)
       {
         // Same collapsing as GetCrop: a detection on a camera this caller cannot see must not
         // distinguish 404 / 422 / "found" from an id that does not exist.
         var crop = await _analyticsClient.GetDetectionCropAsync(
-          new GetDetectionCropRequest { Id = detectionId }, cancellationToken: ct);
+          new GetDetectionCropRequest { DetectionUid = detectionUid }, cancellationToken: ct);
         if (string.IsNullOrEmpty(crop.CameraId) || !scope.Contains(crop.CameraId))
           return NotFound(new { code = "PROBE_NOT_FOUND", message = "Selected probe was not found." });
       }
@@ -209,7 +213,7 @@ public class AnalyticsDetectionsController(
       {
         Detection = new AnalyticsDetectionDto
         {
-          Id = h.Detection.Id,
+          Uid = h.Detection.Uid,
           EventId = h.Detection.EventId,
           EventUuid = h.Detection.EventUuid,
           ObjectId = h.Detection.HasObjectId ? h.Detection.ObjectId : null,

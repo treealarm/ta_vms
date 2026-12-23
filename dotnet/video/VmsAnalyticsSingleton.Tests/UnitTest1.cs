@@ -1,8 +1,8 @@
-﻿using System.Buffers.Binary;
-using Google.Protobuf.WellKnownTypes;
+﻿using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Grpc.Core.Testing;
 using Microsoft.EntityFrameworkCore;
+using Pgvector;
 using Vms.Analytics;
 
 namespace VmsAnalyticsSingleton.Tests;
@@ -51,7 +51,7 @@ public class SearchSimilarDetectionsTests
     var service = CreateService(factory);
     var response = await service.SearchSimilarDetections(new SearchSimilarDetectionsRequest
     {
-      DetectionProbe = new DetectionIdProbe { DetectionId = probeId },
+      DetectionProbe = new DetectionIdProbe { DetectionUid = probeId },
       FromTs = Timestamp.FromDateTime(DateTime.UtcNow.AddHours(-1)),
       ToTs = Timestamp.FromDateTime(DateTime.UtcNow),
       MinScore = 0.7f,
@@ -59,8 +59,8 @@ public class SearchSimilarDetectionsTests
     }, CreateContext());
 
     Assert.Equal(2, response.Hits.Count);
-    Assert.Contains(response.Hits, h => h.Detection.Id == probeId);
-    Assert.Contains(response.Hits, h => h.Detection.Id == hitId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == probeId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == hitId);
     Assert.DoesNotContain(response.Hits, h => h.Detection.CameraId == CameraC);
   }
 
@@ -80,14 +80,14 @@ public class SearchSimilarDetectionsTests
     var service = CreateService(factory);
     var response = await service.SearchSimilarDetections(new SearchSimilarDetectionsRequest
     {
-      DetectionProbe = new DetectionIdProbe { DetectionId = probeId },
+      DetectionProbe = new DetectionIdProbe { DetectionUid = probeId },
       FromTs = Timestamp.FromDateTime(anchorTs.AddMinutes(-5)),
       ToTs = Timestamp.FromDateTime(anchorTs.AddMinutes(30)),
       MinScore = 0.6f,
       Limit = 10,
     }, CreateContext());
 
-    Assert.Contains(response.Hits, h => h.Detection.Id == hitId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == hitId);
   }
 
   [Fact]
@@ -119,7 +119,7 @@ public class SearchSimilarDetectionsTests
       Limit = 10,
     }, CreateContext());
 
-    Assert.Contains(response.Hits, h => h.Detection.Id == hitId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == hitId);
   }
 
   [Fact]
@@ -160,7 +160,7 @@ public class SearchSimilarDetectionsTests
       Limit = 10,
     }, CreateContext());
 
-    Assert.Contains(response.Hits, h => h.Detection.Id == hitId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == hitId);
   }
 
   [Fact]
@@ -181,33 +181,16 @@ public class SearchSimilarDetectionsTests
 
     var response = await CreateService(factory).SearchSimilarDetections(new SearchSimilarDetectionsRequest
     {
-      DetectionProbe = new DetectionIdProbe { DetectionId = probeId },
+      DetectionProbe = new DetectionIdProbe { DetectionUid = probeId },
       FromTs = Timestamp.FromDateTime(now.AddHours(-1)),
       ToTs = Timestamp.FromDateTime(now),
       MinScore = 0.7f,
       Limit = 10,
     }, CreateContext());
 
-    Assert.Contains(response.Hits, h => h.Detection.Id == hitId);
-    Assert.DoesNotContain(response.Hits, h => h.Detection.Id == otherId || h.Detection.Id == legacyId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == hitId);
+    Assert.DoesNotContain(response.Hits, h => h.Detection.Uid == otherId || h.Detection.Uid == legacyId);
     Assert.Equal(2u, response.OtherModelCandidates);
-  }
-
-  [Fact]
-  public void Gallery_LinksSightingsOnlyWithinOneModel()
-  {
-    Environment.SetEnvironmentVariable("ANALYTICS_REID_MATCH_MIN_SCORE", "0.5");
-    Environment.SetEnvironmentVariable("ANALYTICS_REID_GALLERY_WINDOW_SECONDS", "600");
-    var gallery = new EphemeralReidGallery(CreateFactory(),
-      Microsoft.Extensions.Logging.Abstractions.NullLogger<EphemeralReidGallery>.Instance);
-
-    float[] look = [1f, 0f];
-    var first = gallery.Resolve(Analytics.DetectionKind.Person, look, "reid-a", true, CameraA, 1, null);
-    var otherModel = gallery.Resolve(Analytics.DetectionKind.Person, look, "reid-b", true, CameraB, 2, null);
-    var sameModel = gallery.Resolve(Analytics.DetectionKind.Person, look, "reid-a", true, CameraC, 3, null);
-
-    Assert.NotEqual(first, otherModel);
-    Assert.Equal(first, sameModel);
   }
 
   [Fact]
@@ -223,7 +206,7 @@ public class SearchSimilarDetectionsTests
     var service = CreateService(factory);
     var ex = await Assert.ThrowsAsync<RpcException>(() => service.SearchSimilarDetections(new SearchSimilarDetectionsRequest
     {
-      DetectionProbe = new DetectionIdProbe { DetectionId = probeId },
+      DetectionProbe = new DetectionIdProbe { DetectionUid = probeId },
       FromTs = Timestamp.FromDateTime(DateTime.UtcNow.AddHours(-1)),
       ToTs = Timestamp.FromDateTime(DateTime.UtcNow),
       Limit = 10,
@@ -295,14 +278,14 @@ public class SearchSimilarDetectionsTests
     var service = CreateService(factory);
     var response = await service.SearchSimilarDetections(new SearchSimilarDetectionsRequest
     {
-      DetectionProbe = new DetectionIdProbe { DetectionId = probeId },
+      DetectionProbe = new DetectionIdProbe { DetectionUid = probeId },
       FromTs = Timestamp.FromDateTime(now.AddHours(-1)),
       ToTs = Timestamp.FromDateTime(now.AddMinutes(1)),
       MinScore = 0.5f,
       Limit = 10,
     }, CreateContext());
 
-    Assert.Contains(response.Hits, h => h.Detection.Id == otherId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == otherId);
     Assert.Contains(response.Hits, h => h.Detection.CameraId == CameraB);
   }
 
@@ -337,7 +320,7 @@ public class SearchSimilarDetectionsTests
       Limit = 10,
     }, CreateContext());
 
-    Assert.Contains(response.Hits, h => h.Detection.Id == hitId);
+    Assert.Contains(response.Hits, h => h.Detection.Uid == hitId);
   }
 
   [Fact]
@@ -370,7 +353,7 @@ public class SearchSimilarDetectionsTests
       Limit = 10,
     }, CreateContext());
 
-    Assert.DoesNotContain(response.Hits, h => h.Detection.Id == otherId);
+    Assert.DoesNotContain(response.Hits, h => h.Detection.Uid == otherId);
   }
 
   [Fact]
@@ -410,7 +393,7 @@ public class SearchSimilarDetectionsTests
       writeOptionsGetter: () => new WriteOptions(),
       writeOptionsSetter: _ => { });
 
-  private static async Task<long> InsertDetectionAsync(
+  private static async Task<string> InsertDetectionAsync(
     AnalyticsDbContext db,
     string cameraId,
     long trackId,
@@ -421,6 +404,7 @@ public class SearchSimilarDetectionsTests
   {
     var row = new DbDetection
     {
+      Uid = Guid.NewGuid(),
       CameraId = cameraId,
       TrackId = trackId,
       Kind = kind,
@@ -440,24 +424,24 @@ public class SearchSimilarDetectionsTests
         DetectionId = row.Id,
         Kind = kind,
         Dim = embedding.Length,
-        Embedding = EncodeNormalized(embedding),
-        Model = model,
+        Embedding = NormalizedVector(embedding),
+        Model = model ?? string.Empty,
       });
     }
 
-    return row.Id;
+    return row.Uid.ToString();
   }
 
-  private static byte[] EncodeNormalized(IReadOnlyList<float> source)
+  private static Vector NormalizedVector(IReadOnlyList<float> source)
   {
     var normSq = 0.0;
     for (var i = 0; i < source.Count; i++)
       normSq += source[i] * source[i];
     var norm = (float)Math.Sqrt(normSq);
-    var bytes = new byte[source.Count * sizeof(float)];
+    var values = new float[source.Count];
     for (var i = 0; i < source.Count; i++)
-      BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i * sizeof(float), sizeof(float)), source[i] / norm);
-    return bytes;
+      values[i] = source[i] / norm;
+    return new Vector(values);
   }
 
   private sealed class TestDbFactory(DbContextOptions<AnalyticsDbContext> options)
