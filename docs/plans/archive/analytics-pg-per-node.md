@@ -1,11 +1,12 @@
 # Аналитика на узел (этап 4)
 
-**Начат 2026-12-23.** Ветка `analytics-pg-per-node` от свежего `master`. Это этап 4 плана
-[`docs/future_plans/15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md);
+**Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-pg-per-node` от свежего `master`,
+смержена в `master` 2026-12-23. Это этап 4 плана
+[`docs/future_plans/15-distributed-analytics.md`](../../future_plans/15-distributed-analytics.md);
 этапы 1–3 закрыты и лежат в
-[`archive/analytics-pg-identity.md`](archive/analytics-pg-identity.md),
-[`archive/analytics-pg-search.md`](archive/analytics-pg-search.md) и
-[`archive/analytics-pg-idempotency.md`](archive/analytics-pg-idempotency.md). Этап 5 (протокол
+[`archive/analytics-pg-identity.md`](analytics-pg-identity.md),
+[`archive/analytics-pg-search.md`](analytics-pg-search.md) и
+[`archive/analytics-pg-idempotency.md`](analytics-pg-idempotency.md). Этап 5 (протокол
 воркера) остаётся в плане 15 и в эту ветку не входит.
 
 Цель этапа: `VmsAnalytics` становится экземпляром на узел (как `VmsOnvif`): камеру ведут только
@@ -751,5 +752,5 @@ Postgres (`VMS_ANALYTICS_TEST_DSN`, `PostgresFact`):
 - [x] Тесты этапа 4 (unit, Postgres, web_srv, PTZ, Onvif, VmsSingleton, VmsCfg, TaVmsHost)
       зелёные; существующие тесты 1–3 переведены на переименование и зелёные
 - [x] Документация (`CLAUDE.md`, `distributed.md`, `database.md` и др.) обновлена
-- [ ] План перенесён в `archive/`, отмечен в плане 15 и README — после мержа ветки в `master`
+- [x] План перенесён в `archive/`, отмечен в плане 15 и README
 - [x] Этап 5 (протокол воркера) не затронут
