@@ -19,6 +19,8 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
 
   public DbSet<DbDetection> Detections { get; set; }
   public DbSet<DbDetectionEmbedding> DetectionEmbeddings { get; set; }
+  public DbSet<DbObjectSession> ObjectSessions { get; set; }
+  public DbSet<DbDetectionDelivery> DetectionDeliveries { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -75,7 +77,66 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
       e.Property(x => x.Model).HasColumnName("model");
       e.HasIndex(x => new { x.Kind, x.Model, x.Dim });
     });
+
+    modelBuilder.Entity<DbObjectSession>(e =>
+    {
+      e.ToTable("object_sessions");
+      e.HasKey(x => x.ObjectId);
+      e.Property(x => x.ObjectId).HasColumnName("object_id");
+      e.Property(x => x.EventId).HasColumnName("event_id");
+      e.Property(x => x.StartedAt).HasColumnName("started_at");
+      e.Property(x => x.LastSeen).HasColumnName("last_seen");
+      e.HasIndex(x => x.LastSeen);
+    });
+
+    modelBuilder.Entity<DbDetectionDelivery>(e =>
+    {
+      e.ToTable("detection_deliveries");
+      e.HasKey(x => new { x.CameraId, x.TrackId, x.Kind, x.DetectedAt });
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.TrackId).HasColumnName("track_id");
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.DetectedAt).HasColumnName("detected_at");
+      e.Property(x => x.ObjectId).HasColumnName("object_id");
+      e.Property(x => x.EventId).HasColumnName("event_id");
+      e.Property(x => x.CropState).HasColumnName("crop_state");
+      e.Property(x => x.StorageId).HasColumnName("storage_id").HasConversion(NullableUuidText);
+      e.Property(x => x.CropPath).HasColumnName("crop_path");
+      e.Property(x => x.RetainState).HasColumnName("retain_state");
+      e.Property(x => x.EventUuid).HasColumnName("event_uuid");
+      e.Property(x => x.DetectionId).HasColumnName("detection_id");
+      e.HasIndex(x => x.DetectionId).IsUnique();
+      e.HasOne(x => x.Detection)
+        .WithMany()
+        .HasForeignKey(x => x.DetectionId)
+        .OnDelete(DeleteBehavior.Cascade);
+    });
   }
+}
+
+public sealed class DbObjectSession
+{
+  public string ObjectId { get; set; } = string.Empty;
+  public string EventId { get; set; } = string.Empty;
+  public DateTime StartedAt { get; set; }
+  public DateTime LastSeen { get; set; }
+}
+
+public sealed class DbDetectionDelivery
+{
+  public string CameraId { get; set; } = string.Empty;
+  public long TrackId { get; set; }
+  public string Kind { get; set; } = string.Empty;
+  public DateTime DetectedAt { get; set; }
+  public string? ObjectId { get; set; }
+  public string? EventId { get; set; }
+  public string CropState { get; set; } = DeliveryStates.Pending;
+  public string? StorageId { get; set; }
+  public string? CropPath { get; set; }
+  public string RetainState { get; set; } = DeliveryStates.Pending;
+  public Guid? EventUuid { get; set; }
+  public long? DetectionId { get; set; }
+  public DbDetection? Detection { get; set; }
 }
 
 public sealed class DbDetection

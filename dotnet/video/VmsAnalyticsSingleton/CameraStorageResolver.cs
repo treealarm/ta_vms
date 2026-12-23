@@ -11,7 +11,7 @@ public sealed record CameraStorage(string StorageId, string RootPath);
 // storage-config-changed subscription in AnalyticsWatchSubscriber.
 public sealed class CameraStorageResolver(
   StorageService.StorageServiceClient storageClient,
-  ILogger<CameraStorageResolver> logger) : IStorageRootResolver
+  ILogger<CameraStorageResolver> logger) : ICameraStorageLookup
 {
   private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(1);
 

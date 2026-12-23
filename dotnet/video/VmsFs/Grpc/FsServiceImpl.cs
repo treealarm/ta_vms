@@ -1,4 +1,3 @@
-using Dapr.Client;
 using Grpc.Core;
 using Vms.Fs;
 using System.Linq;
@@ -21,36 +20,11 @@ public sealed partial class FsServiceImpl(
   ISourceVideoNotifier videoNotifier,
   SourceOutageStore outageStore,
   MetadataSampleStore metadataStore,
-  DaprClient daprClient) : FsService.FsServiceBase
+  IRetentionEventNotifier retentionNotifier) : FsService.FsServiceBase
 {
   private readonly ClipStorage _storage = storage;
   private readonly StorageListCache _storageListCache = storageListCache;
-  private const string RetentionEventCreatedTopic = "retention-event-created";
-  private static readonly string PubSubName =
-    Environment.GetEnvironmentVariable("PUBSUB_NAME")
-      ?? throw new InvalidOperationException("Required environment variable 'PUBSUB_NAME' is not set");
-
-  // Best-effort signal that a new alarm happened. It carries addressing only: a subscriber reads
-  // the episode back through ListRetentionEvents. The wire names are snake_case because every
-  // subscriber matches them literally — a camelCase payload deserializes into an all-null record
-  // and is dropped in silence, which is exactly what happened on the first live run.
-  private void NotifyRetentionEventCreated(
-    string cameraId, string? streamName, DateTime alarmStartTs, bool raiseAlarm)
-  {
-    _ = Task.Run(async () =>
-    {
-      try
-      {
-        await daprClient.PublishEventAsync(PubSubName, RetentionEventCreatedTopic,
-          new { camera_id = cameraId, stream_name = streamName, alarm_start_ts = alarmStartTs,
-                raise_alarm = raiseAlarm });
-      }
-      catch (Exception ex)
-      {
-        Console.Error.WriteLine($"retention-event-created publish failed for '{cameraId}': {ex}");
-      }
-    });
-  }
+  private readonly IRetentionEventNotifier _retentionNotifier = retentionNotifier;
 
   public override async Task<OperationStatus> IngestClip(
     IngestClipRequest request,
@@ -96,12 +70,15 @@ public sealed partial class FsServiceImpl(
   {
     try
     {
-      var (eventUuid, until, raiseAlarm) =
+      var (eventUuid, until, raiseAlarm, applied) =
         await _storage.RetainEventAsync(request, context.CancellationToken);
       var streamName = request.HasStreamName && !string.IsNullOrWhiteSpace(request.StreamName) ? request.StreamName : null;
-      _ = alarmRecording.TryActivateAsync(request.CameraId, streamName, until, CancellationToken.None);
-      NotifyRetentionEventCreated(
-        request.CameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
+      if (applied)
+      {
+        _ = alarmRecording.TryActivateAsync(request.CameraId, streamName, until, CancellationToken.None);
+        _retentionNotifier.NotifyCreated(
+          request.CameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
+      }
       return new OperationStatus { Status = OperationStatus.Types.Status.Success, Message = "ok", EventUuid = eventUuid.ToString() };
     }
     catch (Exception ex)

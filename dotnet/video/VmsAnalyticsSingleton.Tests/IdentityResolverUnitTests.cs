@@ -66,6 +66,12 @@ public sealed class IdentityResolverUnitTests
     public Task UnmergeAsync(
       string leftObjectId, string rightObjectId, CancellationToken ct = default) =>
       Task.CompletedTask;
+
+    public IReadOnlyList<string> EventIds { get; set; } = [];
+
+    public Task<IReadOnlyList<string>> ListEventIdsAsync(
+      string objectId, CancellationToken ct = default) =>
+      Task.FromResult(EventIds);
   }
 
   private static PostgresObjectIdentityResolver Resolver(FakeStore store, Func<DateTime>? clock = null)

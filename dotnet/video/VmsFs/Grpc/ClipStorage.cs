@@ -123,11 +123,16 @@ public sealed class ClipStorage(
   }
 
   // Opens or extends a retention episode for (event_id, camera_id) and returns the episode's
-  // event_uuid plus the alarm-override-until timestamp (alarm_end + post_record_seconds). While the
-  // latest episode for this (event_id, camera_id) is still open it is extended (same event_uuid);
-  // once it has expired, a fresh episode (new event_uuid) is opened under the same event_id group.
-  public async Task<(Guid EventUuid, DateTime OverrideUntil, bool RaiseAlarm)> RetainEventAsync(RetainEventRequest req, CancellationToken ct)
+  // event_uuid, the alarm-override-until timestamp (alarm_end + post_record_seconds), raise_alarm,
+  // and whether this call applied the change (false means the delivery_key was already processed
+  // and the stored episode is returned without extending or notifying again). While the latest
+  // episode for this (event_id, camera_id) is still open it is extended (same event_uuid); once it
+  // has expired, a fresh episode (new event_uuid) is opened under the same event_id group.
+  public async Task<(Guid EventUuid, DateTime OverrideUntil, bool RaiseAlarm, bool Applied)> RetainEventAsync(RetainEventRequest req, CancellationToken ct)
   {
+    var deliveryKey = req.HasDeliveryKey && !string.IsNullOrWhiteSpace(req.DeliveryKey)
+      ? req.DeliveryKey.Trim()
+      : null;
     var eventId = string.IsNullOrWhiteSpace(req.EventId)
       ? $"{req.CameraId}-{req.AlarmStartTs.ToDateTime().ToUniversalTime().Ticks}"
       : req.EventId.Trim();
@@ -173,6 +178,38 @@ public sealed class ClipStorage(
       cameraLock.Parameters.AddWithValue(CameraCleanupLockNamespace);
       cameraLock.Parameters.AddWithValue(req.CameraId);
       await cameraLock.ExecuteNonQueryAsync(ct);
+    }
+
+    // A repeated delivery with the same key is answered from the stored mapping: the first call
+    // already opened/extended the episode and notified the world, so the repeat must neither
+    // extend it again nor emit a second retention-event-created.
+    if (deliveryKey is not null)
+    {
+      Guid? existingUuid = null;
+      DateTime existingEnd = default;
+      var existingRaiseAlarm = true;
+      await using (var findDelivery = new NpgsqlCommand("""
+        SELECT r.event_uuid, r.alarm_end_ts, r.raise_alarm
+        FROM retention_event_deliveries d
+        JOIN retention_events r ON r.event_uuid = d.event_uuid
+        WHERE d.delivery_key = $1
+        """, conn, tx))
+      {
+        findDelivery.Parameters.AddWithValue(deliveryKey);
+        await using var reader = await findDelivery.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+          existingUuid = reader.GetGuid(0);
+          existingEnd = reader.GetDateTime(1).ToUniversalTime();
+          existingRaiseAlarm = reader.GetBoolean(2);
+        }
+      }
+
+      if (existingUuid is { } duplicateUuid)
+      {
+        await tx.CommitAsync(ct);
+        return (duplicateUuid, existingEnd.AddSeconds(postSeconds), existingRaiseAlarm, Applied: false);
+      }
     }
 
     // Find the latest episode for this (event_id, camera_id). If it is still open, extend it;
@@ -266,8 +303,19 @@ public sealed class ClipStorage(
       await retainClips.ExecuteNonQueryAsync(ct);
     }
 
+    if (deliveryKey is not null)
+    {
+      await using var recordDelivery = new NpgsqlCommand("""
+        INSERT INTO retention_event_deliveries (delivery_key, event_uuid)
+        VALUES ($1, $2);
+        """, conn, tx);
+      recordDelivery.Parameters.AddWithValue(deliveryKey);
+      recordDelivery.Parameters.AddWithValue(eventUuid);
+      await recordDelivery.ExecuteNonQueryAsync(ct);
+    }
+
     await tx.CommitAsync(ct);
-    return (eventUuid, alarmEnd.AddSeconds(postSeconds), raiseAlarm);
+    return (eventUuid, alarmEnd.AddSeconds(postSeconds), raiseAlarm, Applied: true);
   }
 
   public async Task<List<Recording>> GetRecordingsFromToAsync(GetRecordingsFromToRequest request, CancellationToken ct)

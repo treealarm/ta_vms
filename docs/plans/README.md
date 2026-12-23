@@ -3,7 +3,10 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: none.
+Open plans: [`analytics-pg-idempotency.md`](analytics-pg-idempotency.md) — этап 3 плана
+[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): `ObjectSessionService`
+в PostgreSQL и идемпотентность всей операции сохранения детекции (ключ доставки, этапы,
+проверка одновременной обработки объекта, слияния и схемы на двух независимых базах).
 
 Closed plans: the analytics pgvector archive search plan closed on 2026-12-23,
 [`analytics-pg-search.md`](archive/analytics-pg-search.md) — этап 2 плана

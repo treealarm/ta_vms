@@ -45,30 +45,101 @@ internal static class AnalyticsPostgres
       Task.FromResult(new AnalyticsDbContext(options));
   }
 
+  public sealed class TwoDatabasesFixture(
+    Fixture first, Fixture second, string adminDsn, string firstName, string secondName)
+    : IAsyncDisposable
+  {
+    public Fixture First { get; } = first;
+    public Fixture Second { get; } = second;
+
+    public async ValueTask DisposeAsync()
+    {
+      await First.DisposeAsync();
+      await Second.DisposeAsync();
+      await using var admin = new NpgsqlConnection(adminDsn);
+      await admin.OpenAsync();
+      foreach (var name in new[] { firstName, secondName })
+      {
+        await using var drop = new NpgsqlCommand(
+          $"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", admin);
+        await drop.ExecuteNonQueryAsync();
+      }
+    }
+  }
+
   public static async Task<Fixture?> OpenAsync(bool migrate = true)
   {
     if (string.IsNullOrWhiteSpace(Dsn))
       return null;
+    var fixture = await OpenDsnAsync(Dsn, migrate);
+    await using var db = await fixture.Factory.CreateDbContextAsync();
+    await db.Database.ExecuteSqlRawAsync(
+      "TRUNCATE detection_embeddings, detection_deliveries, object_sessions, detections, object_merges, embedding_spaces RESTART IDENTITY CASCADE;");
+    return fixture;
+  }
 
+  private static async Task<Fixture> OpenDsnAsync(string dsn, bool migrate)
+  {
     if (migrate)
     {
-      await using var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build();
+      await using var migrationSource = new NpgsqlDataSourceBuilder(dsn).Build();
       await new VmsDbMigrator(
         migrationSource, "VmsAnalyticsTest", AppContext.BaseDirectory, "7743512880").MigrateAsync();
     }
 
-    var builder = new NpgsqlDataSourceBuilder(Dsn);
+    var builder = new NpgsqlDataSourceBuilder(dsn);
     builder.UseVector();
     var dataSource = builder.Build();
     var options = new DbContextOptionsBuilder<AnalyticsDbContext>()
       .UseNpgsql(dataSource, o => o.UseVector())
       .Options;
-    var fixture = new Fixture(dataSource, new Factory(options), Dsn);
+    return new Fixture(dataSource, new Factory(options), dsn);
+  }
 
-    await using var db = await fixture.Factory.CreateDbContextAsync();
-    await db.Database.ExecuteSqlRawAsync(
-      "TRUNCATE detection_embeddings, detections, object_merges, embedding_spaces RESTART IDENTITY CASCADE;");
-    return fixture;
+  public static async Task<TwoDatabasesFixture?> OpenTwoDatabasesAsync()
+  {
+    if (string.IsNullOrWhiteSpace(Dsn))
+      return null;
+
+    var suffix = Guid.NewGuid().ToString("N");
+    var firstName = $"ta_analytics_two_{suffix}_a";
+    var secondName = $"ta_analytics_two_{suffix}_b";
+    var adminDsn = Dsn;
+
+    await using (var admin = new NpgsqlConnection(adminDsn))
+    {
+      await admin.OpenAsync();
+      foreach (var name in new[] { firstName, secondName })
+      {
+        await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin);
+        await create.ExecuteNonQueryAsync();
+      }
+    }
+
+    Fixture? first = null;
+    Fixture? second = null;
+    try
+    {
+      var firstDsn = new NpgsqlConnectionStringBuilder(Dsn) { Database = firstName }.ConnectionString;
+      var secondDsn = new NpgsqlConnectionStringBuilder(Dsn) { Database = secondName }.ConnectionString;
+      first = await OpenDsnAsync(firstDsn, migrate: true);
+      second = await OpenDsnAsync(secondDsn, migrate: true);
+      return new TwoDatabasesFixture(first, second, adminDsn, firstName, secondName);
+    }
+    catch
+    {
+      if (first is not null) await first.DisposeAsync();
+      if (second is not null) await second.DisposeAsync();
+      await using var admin = new NpgsqlConnection(adminDsn);
+      await admin.OpenAsync();
+      foreach (var name in new[] { firstName, secondName })
+      {
+        await using var drop = new NpgsqlCommand(
+          $"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", admin);
+        await drop.ExecuteNonQueryAsync();
+      }
+      throw;
+    }
   }
 
   public static async Task<Guid> InsertDetectionAsync(

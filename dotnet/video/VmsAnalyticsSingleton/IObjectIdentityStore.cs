@@ -47,4 +47,11 @@ public interface IObjectIdentityStore
 
   /// <summary>Removes one stored edge (the undo of a mistaken merge).</summary>
   Task UnmergeAsync(string leftObjectId, string rightObjectId, CancellationToken ct = default);
+
+  /// <summary>
+  /// Distinct event_id groups stored for any label in the component of <paramref name="objectId"/>.
+  /// Historical groups of merged aliases stay separate but are found together.
+  /// </summary>
+  Task<IReadOnlyList<string>> ListEventIdsAsync(
+    string objectId, CancellationToken ct = default);
 }
