@@ -31,6 +31,7 @@ public sealed class DetectionStreamConsumer(
   AnalyticsEventPublisher mapEvents,
   CameraProcessingGate processingGate,
   WatchGenerationTracker generations,
+  DetectionEmbeddingWriter embeddingWriter,
   ILogger<DetectionStreamConsumer> logger) : BackgroundService
 {
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -188,8 +189,8 @@ public sealed class DetectionStreamConsumer(
     // its event_id group) so the row isn't lost — it just can't appear in the per-episode details
     // panel, which is correct: there is no episode. The next successful detection opens one.
     var detectionUid = await PersistAsync(
-      cameraId, evt, detectedAt, eventId, eventUuid, objectId, storageId, cropPath,
-      watch.StoreEmbeddings, ct);
+      dbFactory, embeddingWriter, cameraId, evt, detectedAt, eventId, eventUuid, objectId,
+      storageId, cropPath, watch.StoreEmbeddings, ct);
 
     // The row is the record, not this call: `map_event_at` stays null until the map has been told,
     // and the publisher's sweep picks up whatever a crash leaves behind. Here we only shorten the
@@ -249,7 +250,9 @@ public sealed class DetectionStreamConsumer(
   }
 
   /// <summary>Stores the detection and answers the external uid the map event is keyed by.</summary>
-  private async Task<Guid> PersistAsync(
+  internal static async Task<Guid> PersistAsync(
+    IDbContextFactory<AnalyticsDbContext> dbFactory,
+    DetectionEmbeddingWriter embeddingWriter,
     string cameraId, DetectionEvent evt, DateTime detectedAt,
     string eventId, Guid? eventUuid, string objectId, string? storageId, string? cropPath,
     bool storeEmbeddings, CancellationToken ct)
@@ -274,17 +277,8 @@ public sealed class DetectionStreamConsumer(
     await db.SaveChangesAsync(ct);
 
     if (storeEmbeddings && EmbeddingCodec.TryNormalize(evt.Embedding, out var normalized))
-    {
-      db.DetectionEmbeddings.Add(new DbDetectionEmbedding
-      {
-        DetectionId = row.Id,
-        Kind = row.Kind,
-        Dim = normalized.Length,
-        Embedding = EmbeddingCodec.ToVector(normalized),
-        Model = EmbeddingCodec.ModelOrEmpty(evt.EmbeddingModel),
-      });
-      await db.SaveChangesAsync(ct);
-    }
+      await embeddingWriter.WriteAsync(
+        row, normalized, EmbeddingCodec.ModelOrEmpty(evt.EmbeddingModel), ct);
 
     return row.Uid;
   }

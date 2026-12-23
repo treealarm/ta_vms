@@ -35,7 +35,7 @@ public sealed class IdentityMigrationPostgresTests
         $"SET search_path TO \"{schema}\", public", connection))
         await path.ExecuteNonQueryAsync();
 
-      await RunScriptAsync(connection, "0000_init.sql");
+      await AnalyticsPostgres.RunMigrationAsync(connection, "0000_init.sql");
 
       var detectionIds = new List<long>();
       for (var i = 0; i < Vectors.Length; i++)
@@ -74,7 +74,7 @@ public sealed class IdentityMigrationPostgresTests
         countBefore = (long)(await count.ExecuteScalarAsync())!;
       Assert.Equal(Vectors.Length, countBefore);
 
-      await RunScriptAsync(connection, "0001_identity.sql");
+      await AnalyticsPostgres.RunMigrationAsync(connection, "0001_identity.sql");
 
       await using (var count = new NpgsqlCommand("SELECT count(*) FROM detection_embeddings", connection))
         Assert.Equal(countBefore, (long)(await count.ExecuteScalarAsync())!);
@@ -119,14 +119,6 @@ public sealed class IdentityMigrationPostgresTests
         $"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE", connection);
       await drop.ExecuteNonQueryAsync();
     }
-  }
-
-  private static async Task RunScriptAsync(NpgsqlConnection connection, string fileName)
-  {
-    var path = Path.Combine(AppContext.BaseDirectory, "Grpc", "migrations", fileName);
-    var script = File.ReadAllText(path);
-    await using var command = new NpgsqlCommand(script, connection);
-    await command.ExecuteNonQueryAsync();
   }
 
   private static float[] Normalized(IReadOnlyList<float> source)

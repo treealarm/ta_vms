@@ -254,6 +254,10 @@
                 "ANALYTICS_REID_GALLERY_WINDOW_SECONDS": "900",
                 "ANALYTICS_EVENT_GROUP_GAP_SECONDS": "300",
                 "ANALYTICS_METADATA_MAX_SAMPLE_HZ": "5",
+                "ANALYTICS_SEARCH_EF_SEARCH": "100",
+                "ANALYTICS_SEARCH_MAX_SCAN_TUPLES": "20000",
+                "ANALYTICS_SEARCH_TIMEOUT_MS": "3000",
+                "ANALYTICS_SEARCH_OVERFETCH": "4",
                 "DAPR_ANALYTICS_WORKER_APP_IDS": "analytics-worker",
                 "VMS_DEBUG_ENTITY_STATE_SECONDS": "10",
                 "VMS_LOG_PATH": "${workspaceFolder}/../logs"

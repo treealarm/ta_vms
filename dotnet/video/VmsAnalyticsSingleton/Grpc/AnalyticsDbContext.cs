@@ -53,6 +53,8 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
       e.HasKey(x => x.DetectionId);
       e.Property(x => x.DetectionId).HasColumnName("detection_id");
       e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.DetectedAt).HasColumnName("detected_at");
       e.Property(x => x.Dim).HasColumnName("dim");
       e.Property(x => x.Embedding).HasColumnName("embedding");
       if (Database.ProviderName == "Microsoft.EntityFrameworkCore.InMemory")
@@ -108,6 +110,10 @@ public sealed class DbDetectionEmbedding
 {
   public long DetectionId { get; set; }
   public string Kind { get; set; } = string.Empty;
+  /// <summary>Immutable copy of the detection's camera and time, kept on the embedding table so
+  /// the HNSW scan sees time/camera filters itself (iterative scan underfills behind a join).</summary>
+  public string CameraId { get; set; } = string.Empty;
+  public DateTime DetectedAt { get; set; }
   public int Dim { get; set; }
   public Vector Embedding { get; set; } = new(Array.Empty<float>());
   /// <summary>The model that produced the vector (analytics.proto embedding_model); empty for rows

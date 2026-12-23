@@ -3,7 +3,10 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: none.
+Open plans: [`analytics-pg-search.md`](analytics-pg-search.md) — этап 2 плана
+[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): поиск по архиву
+аналитики через pgvector (HNSW-индексы по модели/размерности, SQL-поиск с фильтрами по времени
+и камерам, диверсификация по камерам, бюджет поиска и замер на большом объёме).
 
 Closed plans: the analytics PostgreSQL identity plan closed on 2026-12-23,
 [`analytics-pg-identity.md`](archive/analytics-pg-identity.md) — этап 1 плана

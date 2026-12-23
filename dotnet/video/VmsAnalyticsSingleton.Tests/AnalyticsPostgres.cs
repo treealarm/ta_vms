@@ -67,7 +67,7 @@ internal static class AnalyticsPostgres
 
     await using var db = await fixture.Factory.CreateDbContextAsync();
     await db.Database.ExecuteSqlRawAsync(
-      "TRUNCATE detection_embeddings, detections, object_merges RESTART IDENTITY CASCADE;");
+      "TRUNCATE detection_embeddings, detections, object_merges, embedding_spaces RESTART IDENTITY CASCADE;");
     return fixture;
   }
 
@@ -98,6 +98,8 @@ internal static class AnalyticsPostgres
       {
         DetectionId = row.Id,
         Kind = kind,
+        CameraId = row.CameraId,
+        DetectedAt = row.DetectedAt,
         Dim = normalized.Length,
         Embedding = EmbeddingCodec.ToVector(normalized),
         Model = model,
@@ -106,6 +108,14 @@ internal static class AnalyticsPostgres
     }
 
     return row.Uid;
+  }
+
+  public static async Task RunMigrationAsync(NpgsqlConnection connection, string fileName)
+  {
+    var path = Path.Combine(AppContext.BaseDirectory, "Grpc", "migrations", fileName);
+    var script = await File.ReadAllTextAsync(path);
+    await using var command = new NpgsqlCommand(script, connection);
+    await command.ExecuteNonQueryAsync();
   }
 
   public static IdentityQuery Query(

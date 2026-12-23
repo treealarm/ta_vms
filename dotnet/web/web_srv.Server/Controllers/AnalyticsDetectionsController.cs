@@ -238,12 +238,12 @@ public class AnalyticsDetectionsController(
         });
     }
     catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.FailedPrecondition
-                                            && ex.Status.Detail == "too many candidates")
+                                            && ex.Status.Detail == "search budget exceeded")
     {
       return StatusCode(StatusCodes.Status422UnprocessableEntity,
         new {
-          code = "TOO_MANY_CANDIDATES",
-          message = "This time range has too many stored embeddings to search at once. Narrow the period.",
+          code = "SEARCH_BUDGET_EXCEEDED",
+          message = "The search exceeded its time budget. Narrow the period or select fewer cameras and try again.",
         });
     }
     catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.FailedPrecondition
