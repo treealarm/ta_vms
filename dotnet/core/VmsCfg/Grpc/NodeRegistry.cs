@@ -44,24 +44,32 @@ public sealed class NodeRegistry(
   /// in which they can be picked independently. Parsed at startup so that a malformed value stops
   /// the process while someone is still watching it.
   /// </remarks>
-  public static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId)> ConfiguredPairs()
+  public static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> ConfiguredPairs()
   {
     var raw = Environment.GetEnvironmentVariable("MEDIA_SERVER_PAIRS")
       ?? throw new InvalidOperationException("Required environment variable 'MEDIA_SERVER_PAIRS' is not set");
+    return ParseConfiguredPairs(raw);
+  }
 
-    var pairs = new List<(string, string, string, string, string)>();
+  internal static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> ParseConfiguredPairs(string raw)
+  {
+    var pairs = new List<(string, string, string, string, string, string)>();
     foreach (var entry in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
     {
-      // The fifth part is the ROI transcoder and is optional — a node that does not re-compress
-      // simply leaves it off. The first four are not: an entry missing one of those leaves
-      // web_srv.Server with no instance to send PTZ to, or none that can read that node's logs,
-      // and there is nothing sensible to guess.
+      // The fifth part is the ROI transcoder and the sixth the analytics instance; both are
+      // optional — a node that does not re-compress or run analytics leaves them off (an empty
+      // roi_id with an analytics_id is written as "...::vmsanalytics"). The first four are not:
+      // an entry missing one of those leaves web_srv.Server with no instance to send PTZ to, or
+      // none that can read that node's logs, and there is nothing sensible to guess.
       var parts = entry.Split(':', StringSplitOptions.TrimEntries);
-      if (parts.Length is not (4 or 5) || parts.Take(4).Any(string.IsNullOrEmpty))
+      if (parts.Length is < 4 or > 6 || parts.Take(4).Any(string.IsNullOrEmpty))
         throw new InvalidOperationException(
           $"Invalid MEDIA_SERVER_PAIRS entry '{entry}': expected "
-          + "'server_id:fs_id:onvif_id:logger_id' with an optional ':roi_id'");
-      pairs.Add((parts[0], parts[1], parts[2], parts[3], parts.Length == 5 ? parts[4] : string.Empty));
+          + "'server_id:fs_id:onvif_id:logger_id' with optional ':roi_id' and ':analytics_id'");
+      pairs.Add((
+        parts[0], parts[1], parts[2], parts[3],
+        parts.Length >= 5 ? parts[4] : string.Empty,
+        parts.Length == 6 ? parts[5] : string.Empty));
     }
 
     if (pairs.Count == 0)
@@ -79,7 +87,7 @@ public sealed class NodeRegistry(
   public static async Task SeedConfiguredAsync(NpgsqlConnection connection, CancellationToken ct)
   {
     var pairs = ConfiguredPairs();
-    foreach (var (serverId, fsId, onvifId, loggerId, roiId) in pairs)
+    foreach (var (serverId, fsId, onvifId, loggerId, roiId, analyticsId) in pairs)
     {
       // A configured row is named by its server id, and a node enrolled over the network may have
       // that name already; the upsert below would fail on it with nothing but a constraint's name.
@@ -94,17 +102,18 @@ public sealed class NodeRegistry(
       }
 
       await using var upsert = new NpgsqlCommand("""
-        INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, roi_id, name, configured)
-        VALUES ($1, $2, $3, $4, $5, $1, true)
+        INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, configured)
+        VALUES ($1, $2, $3, $4, $5, $6, $1, true)
         ON CONFLICT (server_id) DO UPDATE SET
           fs_id = EXCLUDED.fs_id, onvif_id = EXCLUDED.onvif_id, logger_id = EXCLUDED.logger_id,
-          roi_id = EXCLUDED.roi_id, configured = true;
+          roi_id = EXCLUDED.roi_id, analytics_id = EXCLUDED.analytics_id, configured = true;
         """, connection);
       upsert.Parameters.AddWithValue(serverId);
       upsert.Parameters.AddWithValue(fsId);
       upsert.Parameters.AddWithValue(onvifId);
       upsert.Parameters.AddWithValue(loggerId);
       upsert.Parameters.AddWithValue(roiId);
+      upsert.Parameters.AddWithValue(analyticsId);
       await upsert.ExecuteNonQueryAsync(ct);
     }
 
@@ -213,7 +222,7 @@ public sealed class NodeRegistry(
     if (NodePackage.AddressProblem(address) is { } addressProblem)
       throw new RpcException(new Status(StatusCode.InvalidArgument, addressProblem));
 
-    var (serverId, fsId, onvifId, loggerId) = NodePackage.Pair(name);
+    var (serverId, fsId, onvifId, loggerId, analyticsId) = NodePackage.Pair(name);
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     var existing = await db.MediaServerNodes.SingleOrDefaultAsync(n => n.ServerId == serverId || n.Name == name, ct);
     if (existing is { Configured: true })
@@ -236,11 +245,12 @@ public sealed class NodeRegistry(
 
     var node = existing ?? db.MediaServerNodes.Add(new DbMediaServerNode
     {
-      ServerId = serverId, FsId = fsId, OnvifId = onvifId, LoggerId = loggerId, Name = name,
-      Address = address, EnrolledAt = DateTime.UtcNow,
+      ServerId = serverId, FsId = fsId, OnvifId = onvifId, LoggerId = loggerId, AnalyticsId = analyticsId,
+      Name = name, Address = address, EnrolledAt = DateTime.UtcNow,
     }).Entity;
     var from = node.Address;
     node.Address = address;
+    node.AnalyticsId = analyticsId;
     node.MediaMtx = mediaMtx;
     await db.SaveChangesAsync(ct);
 

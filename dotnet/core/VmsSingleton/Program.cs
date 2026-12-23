@@ -78,10 +78,9 @@ builder.Services.AddHostedService<AlarmOverrideExpiryService>();
 
 // Permanent device deletion: the durable queue is VmsCfg's deleting status; every history owner
 // cleans its own slice in small idempotent batches before VmsCfg removes the registry row.
-var analyticsAppId = Require("DAPR_ANALYTICS_APP_ID");
-builder.Services.AddSingleton(_ =>
-  new VmsAnalyticsService.VmsAnalyticsServiceClient(
-    DaprClient.CreateInvocationInvoker(analyticsAppId)));
+// VmsAnalytics runs per node: the history purge fans out across every instance registered in
+// VmsCfg's node registry (analytics_id).
+builder.Services.AddSingleton<IAnalyticsInstanceDirectory, CfgAnalyticsInstanceDirectory>();
 
 builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
 builder.Services.AddSingleton<IDeviceHistoryOwner, AnalyticsDeviceHistoryOwner>();

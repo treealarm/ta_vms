@@ -87,7 +87,7 @@ jobs:
             {"name": "vmsonvif",                "group": "dotnet", "base": "",         "dockerfile": "dotnet/integrations/VmsOnvif/Dockerfile"},
             {"name": "vmsonvif-actors",         "group": "dotnet", "base": "",         "dockerfile": "dotnet/integrations/VmsOnvifActors/Dockerfile"},
             {"name": "vmssingleton",            "group": "dotnet", "base": "",         "dockerfile": "dotnet/core/VmsSingleton/Dockerfile"},
-            {"name": "vmsanalyticssingleton",   "group": "dotnet", "base": "",         "dockerfile": "dotnet/video/VmsAnalyticsSingleton/Dockerfile"},
+            {"name": "vmsanalytics",   "group": "dotnet", "base": "",         "dockerfile": "dotnet/video/VmsAnalytics/Dockerfile"},
             {"name": "vmsptztrackingsingleton", "group": "dotnet", "base": "",         "dockerfile": "dotnet/video/VmsPtzTrackingSingleton/Dockerfile"},
             {"name": "web_vms",                 "group": "dotnet", "base": "",         "dockerfile": "dotnet/web/web_srv.Server/Dockerfile"}
           ]

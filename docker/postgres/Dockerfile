@@ -1,4 +1,4 @@
-# Dev-only PostgreSQL image: PostGIS (for VmsMap) plus pgvector (for VmsAnalyticsSingleton's
+# Dev-only PostgreSQL image: PostGIS (for VmsMap) plus pgvector (for VmsAnalytics's
 # detection_embeddings). The production/standalone image lives in ../ta_install.
 FROM postgis/postgis:latest
 

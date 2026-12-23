@@ -14,7 +14,7 @@
 #include "onvif.grpc.pb.h"
 
 /// Ships reassembled ONVIF metadata documents to this node's VmsOnvif, which parses them and
-/// forwards normalized boxes to VmsAnalyticsSingleton for the live overlay.
+/// forwards normalized boxes to VmsAnalytics for the live overlay.
 ///
 /// VmsOnvif and not the analytics service on purpose: the ONVIF schema knowledge belongs where the
 /// rest of it already is, VmsOnvif is node-local (so parsing spreads across nodes instead of

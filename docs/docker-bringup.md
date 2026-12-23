@@ -213,7 +213,7 @@ places them. `../ta_install` has an optional `demo` compose profile that raises 
 | Group | Services |
 |-------|----------|
 | Infra | `postgres`, `rabbitmq` (healthy), `mediamtx`, `db-init` (Exited 0) |
-| App | `vms`, `roitrc`, `vmscfg`, `vmsfs`, `vmsutils`, `vmslogger`, `vmsonvif`, `vmsonvif-actors`, `vmssingleton`, `vmsanalyticssingleton`, `web_vms` |
+| App | `vms`, `roitrc`, `vmscfg`, `vmsfs`, `vmsutils`, `vmslogger`, `vmsonvif`, `vmsonvif-actors`, `vmssingleton`, `vmsanalytics`, `web_vms` |
 | Sidecars | `*-dapr` + `dapr-placement` |
 
 Short-lived Dapr “connection refused” at startup is a normal sidecar/app race; within a few seconds RPCs should succeed (e.g. `ListCameras` → 200).

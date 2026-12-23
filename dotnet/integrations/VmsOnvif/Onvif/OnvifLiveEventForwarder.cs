@@ -5,7 +5,7 @@ using Vms.Analytics;
 namespace VmsOnvif.Onvif;
 
 /// <summary>
-/// Forwards ONVIF events to VmsAnalyticsSingleton so the monitor can show them over the live video.
+/// Forwards ONVIF events to VmsAnalytics so the monitor can show them over the live video.
 /// </summary>
 /// <remarks>
 /// This is the answer for cameras whose analytics cannot draw anything. A cell-motion or tamper
@@ -28,7 +28,7 @@ namespace VmsOnvif.Onvif;
 /// subscription.
 /// </remarks>
 public sealed class OnvifLiveEventForwarder(
-  VmsAnalyticsService.VmsAnalyticsServiceClient? analyticsClient,
+  IAnalyticsClientProvider analytics,
   ILogger<OnvifLiveEventForwarder> logger) : BackgroundService
 {
   private static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(2);
@@ -49,7 +49,7 @@ public sealed class OnvifLiveEventForwarder(
       SingleWriter = false,
     });
 
-  public bool Enabled => analyticsClient is not null;
+  public bool Enabled => analytics.AnalyticsClient is not null;
 
   /// <summary>
   /// Queues one event for the monitor. Safe from any thread and never blocks — the caller is the
@@ -62,7 +62,7 @@ public sealed class OnvifLiveEventForwarder(
   /// </param>
   public void Forward(string cameraId, string topic, bool active, bool matched)
   {
-    if (analyticsClient is null || string.IsNullOrEmpty(cameraId))
+    if (analytics.AnalyticsClient is null || string.IsNullOrEmpty(cameraId))
       return;
 
     _queue.Writer.TryWrite(new LiveEvent
@@ -78,7 +78,7 @@ public sealed class OnvifLiveEventForwarder(
 
   protected override async Task ExecuteAsync(CancellationToken ct)
   {
-    if (analyticsClient is null)
+    if (analytics.AnalyticsClient is null)
       return;
 
     // Keyed by (camera, topic) so a condition announced repeatedly inside one window is sent once.
@@ -106,6 +106,8 @@ public sealed class OnvifLiveEventForwarder(
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(ForwardTimeout);
+        if (analytics.AnalyticsClient is not { } analyticsClient)
+          return;
         await analyticsClient.PushOnvifEventsAsync(batch, cancellationToken: cts.Token);
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)

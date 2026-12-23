@@ -5,7 +5,11 @@ a task.
 
 Open plans: none.
 
-Closed plans: the analytics detection grouping and idempotent save plan closed on 2026-12-23,
+Closed plans: the per-node analytics plan closed on 2026-12-23,
+[`analytics-pg-per-node.md`](archive/analytics-pg-per-node.md) — этап 4 плана
+[`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): аналитика на узел
+(`VmsAnalytics`, `OWN_SERVER_ID`, узловые app id и воркеры, фильтр `container_ids`, маршрутизация
+VmsOnvif/PTZ/web_srv, веер живых потоков, владение строками и кропами); the analytics detection grouping and idempotent save plan closed on 2026-12-23,
 [`analytics-pg-idempotency.md`](archive/analytics-pg-idempotency.md) — этап 3 плана
 [`15-distributed-analytics.md`](../future_plans/15-distributed-analytics.md): `ObjectSessionService`
 в PostgreSQL и идемпотентность всей операции сохранения детекции (ключ доставки, журнал этапов,

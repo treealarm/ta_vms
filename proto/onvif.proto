@@ -95,7 +95,7 @@ service OnvifService {
 
   // Raw Scene Description documents video_srv reassembled off the camera's RTSP metadata track.
   // Parsed here, where the rest of the ONVIF schema knowledge already lives, then forwarded to
-  // VmsAnalyticsSingleton as normalized boxes (PushOnvifDetections in vms_analytics.proto).
+  // VmsAnalytics as normalized boxes (PushOnvifDetections in vms_analytics.proto).
   // Batched by the caller so a chatty camera costs a few RPCs per second, not one per document.
   rpc PushMetadataDocuments(MetadataDocumentBatch) returns (PushMetadataDocumentsResponse);
 }

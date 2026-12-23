@@ -27,7 +27,7 @@ There has been no commercial release yet, so no database outside a development m
 schema worth preserving. While that holds, every change to a service's schema is written into its
 `Grpc/migrations/0000_init.sql` and the database is recreated instead of upgraded; the numbered
 files beside it stay folded into the baseline. On 2026-12-08 `VmsCfg` and `VmsMap` were folded this
-way; `VmsFs` and `VmsAnalyticsSingleton` already had a single file.
+way; `VmsFs` and `VmsAnalytics` already had a single file.
 
 **From the first commercial release on, the baseline is frozen.** Each schema change is then a new
 `000N_<name>.sql` beside it, applied in filename order and recorded in `schema_migrations`;

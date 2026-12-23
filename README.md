@@ -82,7 +82,7 @@ for state and RabbitMQ as the message bus.
 | `dotnet/video/VmsFs` | The archive on disk: clips, retention, filling gaps from camera SD cards |
 | `dotnet/integrations/VmsOnvif`, `VmsOnvifActors` | ONVIF: discovery, events, PTZ, device settings |
 | `dotnet/video/VmsPtzTrackingSingleton` | PTZ tracking and aiming one camera from another through the map |
-| `dotnet/video/VmsAnalyticsSingleton` | Hands cameras to the analytics workers and keeps their detections |
+| `dotnet/video/VmsAnalytics` | Hands cameras to the analytics workers and keeps their detections |
 | `roitrc/` (C++) | Re-compresses finished clips, keeping detected objects sharp |
 | `dotnet/video/VmsUtils`, `VmsLogger`, `VmsSingleton` | MediaMTX control, logs, system-wide jobs |
 

@@ -1736,15 +1736,24 @@ public class CameraStorage(
 
   // ── Analytics watches (1:1 per camera, mirrors onvif_event_subscription) ─
 
-  public async Task<List<AnalyticsWatch>> ListAnalyticsWatchesAsync(string? cameraId, CancellationToken ct)
+  public async Task<List<AnalyticsWatch>> ListAnalyticsWatchesAsync(
+    string? cameraId, string? serverId, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     // Only active cameras are watched: a camera in the trash keeps its analytics_watch row for a
-    // later restore, but VmsAnalyticsSingleton must stop working on it at once.
+    // later restore, but VmsAnalytics must stop working on it at once.
     var activeCameras = db.Devices
       .Where(d => d.Kind == DeviceKinds.Camera && d.Status == DeviceStatuses.Active)
       .Select(d => d.Id);
     var query = db.AnalyticsWatches.Where(w => activeCameras.Contains(w.CameraId));
+    if (!string.IsNullOrWhiteSpace(serverId))
+    {
+      // Node-scoped instance: only cameras whose media server is this node.
+      var nodeCameras = db.CameraSetups
+        .Where(c => c.ServerId == serverId)
+        .Select(c => c.CameraId);
+      query = query.Where(w => nodeCameras.Contains(w.CameraId));
+    }
     if (!string.IsNullOrWhiteSpace(cameraId))
       query = query.Where(w => w.CameraId == cameraId);
 

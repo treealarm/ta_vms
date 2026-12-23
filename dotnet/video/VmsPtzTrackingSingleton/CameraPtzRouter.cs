@@ -21,7 +21,7 @@ namespace VmsPtzTrackingSingleton;
 /// instance there is. The TTL stays as the backstop for a VmsCfg that cannot be read.
 ///
 /// A failed fetch is not an answer — the previous entry keeps working through a VmsCfg hiccup,
-/// the same rule CameraServerCache in VmsAnalyticsSingleton follows.
+/// the same rule CameraServerCache in VmsAnalytics follows.
 /// </remarks>
 public sealed class CameraPtzRouter(
   CfgService.CfgServiceClient cfg,

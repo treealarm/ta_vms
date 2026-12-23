@@ -497,6 +497,10 @@ message MediaServerNode {
   // Empty means this node does not re-compress: the ROI service is genuinely optional, unlike the
   // three above.
   string roi_id    = 6;
+  // The VmsAnalytics instance that serves this node's cameras: watches, crops and live streams stay
+  // on the node. Empty means this node has no analytics (its cameras produce no CV detections and
+  // its ONVIF forwarding is off); callers skip it in fan-outs.
+  string analytics_id = 7;
 }
 
 message ListMediaServersRequest {}
@@ -860,11 +864,19 @@ message AnalyticsWatch {
   // Mirrors OnvifAlarmFilter.timeout_seconds — the same knob for the analytics source.
   uint32 timeout_seconds  = 9;
   // Persist this camera's detection embeddings for forensic similarity search.
+  //
+  // Also decides whether archive probes keep working after the camera moves to another node: the
+  // crop of an old detection stays on the disk of the node that wrote it, and the search fallback
+  // that re-embeds a crop only sees its own node's disk. With embeddings stored, probes are served
+  // from the shared database and do not depend on the node.
   bool   store_embeddings = 10;
 }
 
 message ListAnalyticsWatchesRequest {
   optional string camera_id = 1;
+  // Restrict to cameras of this deployment node (camera_setup.server_id). Empty or unset means all
+  // nodes; a node's VmsAnalytics passes its OWN_SERVER_ID.
+  optional string server_id = 2;
 }
 
 message ListAnalyticsWatchesResponse {

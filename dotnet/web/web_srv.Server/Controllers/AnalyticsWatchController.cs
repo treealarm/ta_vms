@@ -13,7 +13,7 @@ namespace web_srv;
 [Authorize(Policy = AuthPolicies.AdminOnly)]
 public class AnalyticsWatchController(
   CfgService.CfgServiceClient _cfgClient,
-  VmsAnalyticsService.VmsAnalyticsServiceClient _analyticsClient) : ControllerBase
+  AnalyticsRouter _analyticsRouter) : ControllerBase
 {
   private static readonly TimeSpan CfgCallTimeout = TimeSpan.FromSeconds(5);
 
@@ -48,12 +48,13 @@ public class AnalyticsWatchController(
     return Ok(new ApiResponse(response.Success, response.Message));
   }
 
-  // Debug feed: recent detections from VmsAnalyticsSingleton's in-memory ring buffer (bbox + optional JPEG).
+  // Debug feed: recent detections from VmsAnalytics's in-memory ring buffer (bbox + optional JPEG).
   [HttpGet("activity")]
   public async Task<IActionResult> GetActivity([FromQuery] int? limit, CancellationToken ct)
   {
-    var response = await _analyticsClient.GetAnalyticsActivityAsync(
-      new GetAnalyticsActivityRequest { Limit = (uint)Math.Clamp(limit ?? 50, 1, 100) }, CfgOptions(ct));
+    // The activity ring is per analytics instance: the router asks every node and merges.
+    var response = await _analyticsRouter.GetAnalyticsActivityAsync(
+      (uint)Math.Clamp(limit ?? 50, 1, 100), ct);
 
     var events = response.Events
       .Select(e => AnalyticsActivityMapper.ToDto(e, includeCrop: true))

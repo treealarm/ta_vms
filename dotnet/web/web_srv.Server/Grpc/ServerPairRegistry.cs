@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Dapr.Client;
 using Grpc.Core;
+using Vms.Analytics;
 using Vms.Cfg;
 using Vms.Control;
 using Vms.Fs;
@@ -12,15 +13,18 @@ namespace web_srv;
 public sealed record FsFanOutResult<T>(string FsId, FsService.FsServiceClient Client, T Value);
 
 public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerPairRegistry> logger)
+  : IAnalyticsDirectory
 {
   private static readonly TimeSpan FanOutTimeout = TimeSpan.FromSeconds(3);
   private static readonly TimeSpan UnreachableCooldown = TimeSpan.FromSeconds(30);
 
-  // volatile: ServerPairInitializer replaces this reference every refresh while request threads
-  // read it without any lock.
+  // volatile: ServerPairInitializer replaces these references every refresh while request threads
+  // read them without any lock. All maps are built locally and published together only after a
+  // successful ListMediaServers call; a failed refresh keeps the previous working registry.
   private volatile IReadOnlyDictionary<string, string>? _serverToFs;
   private volatile IReadOnlyDictionary<string, string>? _serverToOnvif;
   private volatile IReadOnlyDictionary<string, string>? _serverToLogger;
+  private volatile IReadOnlyDictionary<string, string>? _serverToAnalytics;
   private volatile string? _lastInitError;
   // Instances that recently failed a fan-out call — skipped for UnreachableCooldown so a
   // configured-but-dead FS doesn't cost every request the full FanOutTimeout.
@@ -38,15 +42,22 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
     try
     {
       var resp = await cfg.ListMediaServersAsync(new ListMediaServersRequest(), cancellationToken: ct);
-      _serverToFs = resp.Servers
+      var serverToFs = resp.Servers
         .Where(s => !string.IsNullOrWhiteSpace(s.FsId))
         .ToDictionary(s => s.ServerId, s => s.FsId, StringComparer.OrdinalIgnoreCase);
-      _serverToOnvif = resp.Servers
+      var serverToOnvif = resp.Servers
         .Where(s => !string.IsNullOrWhiteSpace(s.OnvifId))
         .ToDictionary(s => s.ServerId, s => s.OnvifId, StringComparer.OrdinalIgnoreCase);
-      _serverToLogger = resp.Servers
+      var serverToLogger = resp.Servers
         .Where(s => !string.IsNullOrWhiteSpace(s.LoggerId))
         .ToDictionary(s => s.ServerId, s => s.LoggerId, StringComparer.OrdinalIgnoreCase);
+      var serverToAnalytics = resp.Servers
+        .Where(s => !string.IsNullOrWhiteSpace(s.AnalyticsId))
+        .ToDictionary(s => s.ServerId, s => s.AnalyticsId, StringComparer.OrdinalIgnoreCase);
+      _serverToFs = serverToFs;
+      _serverToOnvif = serverToOnvif;
+      _serverToLogger = serverToLogger;
+      _serverToAnalytics = serverToAnalytics;
       _lastInitError = null;
     }
     catch (Exception ex)
@@ -136,6 +147,33 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
     (_serverToOnvif ?? throw new ServiceNotReadyException(
       "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError))
       .Values.Distinct().ToList();
+
+  // ── Analytics directory (IAnalyticsDirectory) ────────────────────────────────────────────
+
+  /// <summary>Every registered VmsAnalytics app id, distinct and ordered for deterministic retries.</summary>
+  public IReadOnlyList<string> AllAnalyticsIds =>
+    (_serverToAnalytics ?? throw new ServiceNotReadyException(
+      "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError))
+      .Values
+      .Where(id => !string.IsNullOrWhiteSpace(id))
+      .Distinct(StringComparer.OrdinalIgnoreCase)
+      .OrderBy(id => id, StringComparer.Ordinal)
+      .ToList();
+
+  /// <summary>The analytics app id of a node, or null when that node names none.</summary>
+  public string? AnalyticsIdForServer(string? serverId)
+  {
+    var map = _serverToAnalytics ?? throw new ServiceNotReadyException(
+      "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError);
+    if (string.IsNullOrWhiteSpace(serverId))
+      return null;
+    return map.TryGetValue(serverId, out var analyticsId) && !string.IsNullOrWhiteSpace(analyticsId)
+      ? analyticsId
+      : null;
+  }
+
+  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>
+    new(Invoker(analyticsId));
 
   private string ResolveOnvifId(string? serverId)
   {

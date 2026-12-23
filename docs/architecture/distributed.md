@@ -20,15 +20,21 @@
   second copy would split rather than share (all replicas of one app id share a Dapr consumer group,
   so each would see half the events). Anything that does not need that property must not go here —
   otherwise it becomes a dumping ground and the guarantee stops meaning anything.
-- `VmsAnalyticsSingleton` — also exactly one instance, but for its own reason: it is the control
-  plane of analytics, not a worker. It decides which `analytics-worker` watches which camera and
-  holds one long-lived `StreamDetections` per worker — and a stream, unlike a queue, is delivered to
-  every subscriber in full, so a second instance would duplicate every detection: the row, the crop
-  file and the `RetainEvent`. Its re-identification gallery, event grouping and debounce are shared
-  state in the same way. **The scaling axis is the workers**, which are already sharded across
-  `DAPR_ANALYTICS_WORKER_APP_IDS` by rendezvous hash. Sharding this service by camera is possible but
-  costs cross-camera re-identification between shards — decide that deliberately, not by adding a
-  replica.
+- `VmsAnalytics` — **sharded by node**, like `VmsOnvif`: each instance serves the cameras of the
+  media server named by its `OWN_SERVER_ID`, drives that node's `analytics-worker`s
+  (`DAPR_ANALYTICS_WORKER_APP_IDS`, sharded among them by rendezvous hash), writes crops to that
+  node's storage disk and holds the live detection/event broadcasters for its cameras. The app id
+  is `vmsanalytics` on the core/standalone (node `vms`) and `vmsanalytics-<name>` on a node; the
+  peer that needs an analytics instance finds it in VmsCfg's node registry (`analytics_id`, the
+  sixth part of `MEDIA_SERVER_PAIRS`). The shared `ta_analytics` database on the core still keeps
+  identity, event sessions, search, the delivery journal and the detection rows; rows and delivery
+  journal records carry `server_id` (the node that wrote them and owns the crop file), and cleanup
+  is scoped to the owner. A camera moves between nodes by moving its watch; old rows and crops
+  stay on the node that wrote them, and are read through that row's `server_id`. The archive search
+  probe that re-embeds a crop can only read the local node's disk: with `store_embeddings` on, the
+  probe is served from the shared database and works regardless of the node; without stored vectors,
+  an `ArchiveTrackProbe` for a detection written before a camera move cannot find the old crop.
+  Windows nodes run `VmsAnalytics` in ONVIF-only mode (no worker build there).
 - `VmsCfg`, `VmsUtils`, `VmsLogger` — `VmsCfg` and `VmsUtils` are replicable (their once-only work
   lives in `VmsSingleton`); `VmsLogger` is sharded by node, because it reads node-local files.
 - `VmsMap` — the map's tree, states, events, rights and files, and the only owner of `ta_map`; also
@@ -51,8 +57,9 @@ A deployment is one **core** and any number of **nodes**, and one machine may be
 - The core holds the shared infrastructure and everything system-wide: PostgreSQL, RabbitMQ, Dapr
   placement, Keycloak, `VmsCfg`, `VmsUtils` and the singletons.
 - A node holds what is pinned to its own disk and subnet: its `vms`↔`vmsfs` pair, `vmsonvif`,
-  `vmsonvif-actors` and `vmslogger`, each with app ids and an `OWN_SERVER_ID` of its own and an
-  entry in VmsCfg's node registry. A node may run Linux (compose) or Windows (the installer).
+  `vmsonvif-actors`, `vmslogger`, `vmsanalytics` (with its analytics worker on Linux), each with app
+  ids and an `OWN_SERVER_ID` of its own and an entry in VmsCfg's node registry. A node may run
+  Linux (compose) or Windows (the installer).
 - **Every machine runs a `web_srv`** (`web-vms-<node>` on a node): an operator opens any of them and
   sees the whole deployment as one system, logged in at the core's Keycloak, which therefore
   listens on the core's address. Realm users are managed from any machine's web under
@@ -128,7 +135,7 @@ crosses machines is the sidecar's internal gRPC port, never an app port or the A
 either to the network to make a call between machines work.
 
 **App-facing sidecar ports are one fixed table, below both dynamic ranges.** `-dapr-grpc-port` is
-19031–19043, one number per app, and the same numbers appear in `dotnet/dapr.yaml`,
+19031–19046, one number per app, and the same numbers appear in `dotnet/dapr.yaml`,
 `windows/config/services.json` and `docker-compose.distributed.yml`. A single-machine compose runs
 each sidecar in its app's netns, so all of them share 19001 (internal gRPC 19002 in the same way).
 These are below the default Linux ephemeral port range (32768–60999) and the default Windows
@@ -136,7 +143,7 @@ dynamic TCP port range (49152–65535), so an ordinarily allocated outgoing sock
 shares the netns or the localhost, does not pick one of them as its local source port. A binding
 that names the port explicitly can still collide; the ranges are administrator-configurable and
 the values above are the defaults. In distributed deployments, only the internal gRPC ports
-(19011–19028) are opened in the firewall; app-facing gRPC ports remain loopback-only. A new
+(19011–19031) are opened in the firewall; app-facing gRPC ports remain loopback-only. A new
 service takes the next number from the table, in all three files. Core and node use the same
 numbers because each machine runs one instance of each corresponding service: the core runs its
 node services under standalone app ids, and further nodes run theirs under node-specific ids on

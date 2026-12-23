@@ -75,7 +75,8 @@ public sealed class NodePackageTests
       new[]
       {
         "core.env", "name", "shared.env", "tls/ca.crt", "tls/server.crt", "tls/server.key",
-        "tokens/vms-nhu.token", "tokens/vmsfs-nhu.token", "tokens/vmslogger-nhu.token",
+        "tokens/analytics-worker-nhu.token", "tokens/vms-nhu.token", "tokens/vmsanalytics-nhu.token",
+        "tokens/vmsfs-nhu.token", "tokens/vmslogger-nhu.token",
         "tokens/vmsonvif-actors-nhu.token", "tokens/vmsonvif-nhu.token", "tokens/web-vms-nhu.token",
       },
       files.Keys.Order(StringComparer.Ordinal));
@@ -230,8 +231,13 @@ public sealed class NodePackageTests
   [Fact]
   public void A_nodes_pair_and_app_ids_carry_its_name()
   {
-    Assert.Equal(("vms-nhu", "vmsfs-nhu", "vmsonvif-nhu", "vmslogger-nhu"), NodePackage.Pair("nhu"));
+    Assert.Equal(
+      ("vms-nhu", "vmsfs-nhu", "vmsonvif-nhu", "vmslogger-nhu", "vmsanalytics-nhu"),
+      NodePackage.Pair("nhu"));
     Assert.Contains("web-vms-nhu", NodePackage.AppIds("nhu"));
+    Assert.Contains("vmsanalytics-nhu", NodePackage.AppIds("nhu"));
+    Assert.Contains("analytics-worker-nhu", NodePackage.AppIds("nhu"));
+    Assert.Contains("tokens/analytics-worker-nhu.token", Build().Files.Keys);
   }
 
   private static byte[] FromBase64Url(string s)

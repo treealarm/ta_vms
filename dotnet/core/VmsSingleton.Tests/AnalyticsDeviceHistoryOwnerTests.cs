@@ -1,4 +1,5 @@
 using Grpc.Core;
+using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Analytics;
 
 namespace VmsSingleton.Tests;
@@ -10,32 +11,107 @@ public class AnalyticsDeviceHistoryOwnerTests
   private const int BatchSize = 500;
 
   [Fact]
-  public async Task ForwardsTheBatchAndReturnsRemaining()
+  public async Task ForwardsTheBatchToEveryInstanceAndReturnsRemainingIfAnyHasMore()
   {
-    var client = new FakeAnalyticsClient { Remaining = true };
-    var owner = new AnalyticsDeviceHistoryOwner(client);
+    var first = new FakeAnalyticsClient { Remaining = false };
+    var second = new FakeAnalyticsClient { Remaining = true };
+    var directory = new FakeDirectory("vmsanalytics", "vmsanalytics-hall")
+    {
+      Clients =
+      {
+        ["vmsanalytics"] = first,
+        ["vmsanalytics-hall"] = second,
+      },
+    };
+    var owner = new AnalyticsDeviceHistoryOwner(directory, NullLogger<AnalyticsDeviceHistoryOwner>.Instance);
 
     Assert.Equal("analytics", owner.Name);
     Assert.True(await owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
 
-    var request = Assert.Single(client.Requests);
-    Assert.Equal(Kind, request.SourceKind);
-    Assert.Equal(DeviceId, request.SourceId);
-    Assert.Equal(BatchSize, request.BatchSize);
+    foreach (var client in new[] { first, second })
+    {
+      var request = Assert.Single(client.Requests);
+      Assert.Equal(Kind, request.SourceKind);
+      Assert.Equal(DeviceId, request.SourceId);
+      Assert.Equal(BatchSize, request.BatchSize);
+    }
+    Assert.Equal(1, directory.Calls);
   }
 
   [Fact]
-  public async Task UnavailableAnalyticsPropagatesSoTheDeviceStaysDeleting()
+  public async Task AllAnsweredWithoutRemainingReportsDone()
   {
-    var client = new FakeAnalyticsClient
+    var directory = new FakeDirectory("vmsanalytics", "vmsanalytics-hall")
+    {
+      Clients =
+      {
+        ["vmsanalytics"] = new FakeAnalyticsClient { Remaining = false },
+        ["vmsanalytics-hall"] = new FakeAnalyticsClient { Remaining = false },
+      },
+    };
+    var owner = new AnalyticsDeviceHistoryOwner(directory, NullLogger<AnalyticsDeviceHistoryOwner>.Instance);
+
+    Assert.False(await owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
+  }
+
+  [Fact]
+  public async Task UnavailableInstanceKeepsTheDeviceDeletingInsteadOfThrowing()
+  {
+    var healthy = new FakeAnalyticsClient { Remaining = false };
+    var failing = new FakeAnalyticsClient
     {
       Failure = new RpcException(new Status(StatusCode.Unavailable, "analytics down")),
     };
-    var owner = new AnalyticsDeviceHistoryOwner(client);
+    var directory = new FakeDirectory("vmsanalytics", "vmsanalytics-hall")
+    {
+      Clients =
+      {
+        ["vmsanalytics"] = healthy,
+        ["vmsanalytics-hall"] = failing,
+      },
+    };
+    var owner = new AnalyticsDeviceHistoryOwner(directory, NullLogger<AnalyticsDeviceHistoryOwner>.Instance);
 
-    var ex = await Assert.ThrowsAsync<RpcException>(
-      () => owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
-    Assert.Equal(StatusCode.Unavailable, ex.StatusCode);
+    Assert.True(await owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
+    Assert.Single(healthy.Requests);
+    Assert.Single(failing.Requests);
+  }
+
+  [Fact]
+  public async Task EmptyDirectoryMeansThereIsNoAnalyticsHistoryToPurge()
+  {
+    var directory = new FakeDirectory();
+    var owner = new AnalyticsDeviceHistoryOwner(directory, NullLogger<AnalyticsDeviceHistoryOwner>.Instance);
+
+    Assert.False(await owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
+  }
+
+  [Fact]
+  public async Task FailingDirectoryKeepsTheDeviceDeleting()
+  {
+    var directory = new FakeDirectory { Failure = new RpcException(new Status(StatusCode.Unavailable, "vmscfg down")) };
+    var owner = new AnalyticsDeviceHistoryOwner(directory, NullLogger<AnalyticsDeviceHistoryOwner>.Instance);
+
+    Assert.True(await owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
+  }
+
+  private sealed class FakeDirectory(params string[] ids) : IAnalyticsInstanceDirectory
+  {
+    public List<string> Ids { get; } = [.. ids];
+    public Dictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> Clients { get; } = [];
+    public Exception? Failure { get; set; }
+    public int Calls { get; private set; }
+
+    public Task<IReadOnlyList<string>> ListAnalyticsIdsAsync(CancellationToken ct)
+    {
+      Calls++;
+      if (Failure is not null)
+        return Task.FromException<IReadOnlyList<string>>(Failure);
+      return Task.FromResult<IReadOnlyList<string>>(Ids);
+    }
+
+    public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>
+      Clients[analyticsId];
   }
 
   private sealed class FakeAnalyticsClient : VmsAnalyticsService.VmsAnalyticsServiceClient
