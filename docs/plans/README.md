@@ -5,7 +5,13 @@ a task.
 
 Open plans: none.
 
-Closed plans: the analytics worker protocol plan closed on 2026-12-23,
+Closed plans: the autonomous-node dependency inventory plan closed on 2026-12-24,
+[`autonomous-node-dependency-inventory.md`](archive/autonomous-node-dependency-inventory.md) —
+этап 1 плана [`47-autonomous-nodes.md`](../future_plans/47-autonomous-nodes.md): карта
+зависимостей контура записи (`VmsOnvif` → `video_srv` → `VmsFs` → диск) от Core — конфигурация,
+расписания, alarm override, RabbitMQ, PostgreSQL `ta_fs`/`ta_state`, Sentry/placement, — что из
+этого нужно для границы автономности и что должно быть у узла; the analytics worker protocol
+plan closed on 2026-12-23,
 [`analytics-worker-protocol.md`](archive/analytics-worker-protocol.md) — этап 5 плана
 [`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): протокол
 воркера (`embedding` только при `embedding_is_fresh`, кропы только у кадров-кандидатов,
