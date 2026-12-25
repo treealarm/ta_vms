@@ -106,6 +106,12 @@ CREATE INDEX idx_retention_events_camera_time
 CREATE INDEX idx_retention_events_group
   ON retention_events (event_id, camera_id, alarm_start_ts DESC);
 
+-- Supports the global retention-events listing order and composite keyset cursor:
+-- (alarm_start_ts DESC, event_id COLLATE "C" ASC, event_uuid ASC). The local query pages by
+-- (alarm_start_ts, event_id) before the gateway merges and groups instances.
+CREATE INDEX idx_retention_events_listing
+  ON retention_events (alarm_start_ts DESC, event_id COLLATE "C", event_uuid);
+
 -- Intervals in which a camera's video source was silent, derived from video_srv heartbeats.
 --
 -- One table on purpose: a heartbeat gap carrying "recording was supposed to be running" IS an

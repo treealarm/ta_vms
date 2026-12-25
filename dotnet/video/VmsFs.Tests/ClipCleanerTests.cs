@@ -157,6 +157,32 @@ public sealed class ClipCleanerTests
     Assert.Equal([later.ClipUid], backend.RemovedClipUids);
   }
 
+  [Fact]
+  public async Task OneFailingClipDoesNotBlockTheBatchOrCursorAdvance()
+  {
+    var batch = Enumerable.Range(0, ClipCleanerBatchSize)
+      .Select(i => Candidate(CameraA, DateTime.UtcNow.AddHours(-2).AddSeconds(i)))
+      .ToList();
+    var later = Candidate(CameraB, DateTime.UtcNow.AddMinutes(-5));
+    var failing = batch.First();
+    var backend = new FakeBackend();
+    backend.Configs[CameraA] = Config(preRecordSeconds: 0);
+    backend.Configs[CameraB] = Config(preRecordSeconds: 0);
+    backend.FailingClipUids.Add(failing.ClipUid);
+    backend.Candidates.AddRange(batch);
+    backend.Candidates.Add(later);
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Equal(
+      batch.Where(c => c.ClipUid != failing.ClipUid).Select(c => c.ClipUid).Order(),
+      backend.RemovedClipUids.Order());
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Contains(later.ClipUid, backend.RemovedClipUids);
+    Assert.DoesNotContain(failing.ClipUid, backend.RemovedClipUids);
+  }
+
   // Mirrors ClipCleaner's own batch size: one full batch of skipped clips must move the cursor
   // past them, not return them again.
   private const int ClipCleanerBatchSize = 100;
@@ -178,6 +204,7 @@ public sealed class ClipCleanerTests
     public Dictionary<Guid, bool> Unretained { get; } = [];
     public Dictionary<string, string> RootPaths { get; } = new() { [StorageId] = RootPath };
     public List<Guid> RemovedClipUids { get; } = [];
+    public HashSet<Guid> FailingClipUids { get; } = [];
     public bool CameraLockAvailable { get; set; } = true;
     public List<FakeLock> CameraLocks { get; } = [];
     public int RetentionCalls { get; private set; }
@@ -222,6 +249,8 @@ public sealed class ClipCleanerTests
 
     public Task<bool> TryRemoveAsync(ClipCleanupCandidate clip, string basePath, CancellationToken ct)
     {
+      if (FailingClipUids.Contains(clip.ClipUid))
+        throw new InvalidOperationException("simulated removal failure");
       RemovedClipUids.Add(clip.ClipUid);
       return Task.FromResult(true);
     }

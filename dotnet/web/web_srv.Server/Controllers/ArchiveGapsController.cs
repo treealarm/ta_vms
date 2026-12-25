@@ -109,6 +109,8 @@ public sealed class ArchiveGapsController(
     CancellationToken ct)
   {
     var scope = await access.ScopeAsync(User, RightActions.ViewArchive, ct);
+    if (!string.IsNullOrWhiteSpace(cameraId) && !Guid.TryParse(cameraId, out _))
+      return BadRequest(new { error = "cameraId must be a valid UUID" });
     if (!string.IsNullOrWhiteSpace(cameraId) && !scope.Contains(cameraId))
       return StatusCode(StatusCodes.Status403Forbidden);
 

@@ -1,3 +1,4 @@
+using System.Text;
 using Vms.Fs;
 
 namespace web_srv;
@@ -53,6 +54,32 @@ public static class FsFanOutMerge
       .ThenBy(x => x.File.RelPath, StringComparer.Ordinal)
       .ToList();
 
+  // PostgreSQL COLLATE "C" orders UTF-8 bytes, while StringComparer.Ordinal orders UTF-16 code
+  // units: supplementary characters (U+10000+) sort before U+E000..U+FFFF ordinal, the reverse of
+  // their UTF-8 byte order. Both sides of the fan-out use this comparator instead.
+  public static int CompareEventIdsUtf8(string? left, string? right)
+  {
+    if (ReferenceEquals(left, right))
+      return 0;
+    if (left is null)
+      return -1;
+    if (right is null)
+      return 1;
+    var leftBytes = Encoding.UTF8.GetBytes(left);
+    var rightBytes = Encoding.UTF8.GetBytes(right);
+    var shared = Math.Min(leftBytes.Length, rightBytes.Length);
+    for (var i = 0; i < shared; i++)
+    {
+      var diff = leftBytes[i] - rightBytes[i];
+      if (diff != 0)
+        return diff < 0 ? -1 : 1;
+    }
+    return leftBytes.Length.CompareTo(rightBytes.Length);
+  }
+
+  public static readonly IComparer<string> EventIdComparer =
+    Comparer<string>.Create((left, right) => CompareEventIdsUtf8(left, right));
+
   /// <summary>An episode row together with the instance whose database returned it.</summary>
   public sealed record RetentionEpisode(string FsId, RetentionEventRow Row);
 
@@ -74,8 +101,9 @@ public static class FsFanOutMerge
   public sealed record RetentionEventsPage(
     IReadOnlyList<RetentionEventGroup> Groups,
     bool HasMore,
-    bool MoreOnInstance,
-    DateTime? OldestFetched);
+    DateTime? CompletionBoundary,
+    DateTime? NextBeforeAlarmStart,
+    string? NextBeforeEventId);
 
   /// <param name="beforeAlarmStart">The previous page's last group's latest alarm start.</param>
   /// <param name="beforeEventId">
@@ -92,11 +120,19 @@ public static class FsFanOutMerge
     string? beforeEventId)
   {
     var episodes = new List<RetentionEpisode>();
-    var moreOnInstance = false;
+    RetentionEventRow? floorRow = null;
     foreach (var response in responses)
     {
-      if (response.Value.HasMore)
-        moreOnInstance = true;
+      // The common completeness floor is the newest last row among instances that stopped at
+      // their local limit. An instance's rows beyond its last row are unknown, so the page may
+      // not advance past the newest such boundary: otherwise a quiet instance's older rows
+      // would move the cursor past rows the busy instance has not returned yet.
+      if (response.Value.HasMore && response.Value.Events.Count > 0)
+      {
+        var last = response.Value.Events[^1];
+        if (floorRow is null || IsNewerBoundary(last, floorRow))
+          floorRow = last;
+      }
       episodes.AddRange(response.Value.Events
         .Where(e => cameraVisible(e.CameraId))
         .Select(e => new RetentionEpisode(response.FsId, e)));
@@ -106,17 +142,59 @@ public static class FsFanOutMerge
       .GroupBy(e => e.Row.EventId)
       .Select(g => new RetentionEventGroup(g.Key, OrderEpisodes(g)))
       .Where(g => FollowsCursor(g, beforeAlarmStart, beforeEventId))
+      .Where(g => floorRow is null || !IsAfterBoundary(g, floorRow))
       .OrderByDescending(g => g.LatestAlarmStart)
-      .ThenBy(g => g.EventId, StringComparer.Ordinal)
+      .ThenBy(g => g.EventId, EventIdComparer)
       .ToList();
 
     var groups = allGroups.Take(pageLimit).ToList();
-    var hasMore = moreOnInstance || allGroups.Count > pageLimit;
+    var hasMore = floorRow is not null || allGroups.Count > pageLimit;
+    // The cursor is built before the controller completes the shown groups: completion may add
+    // episodes newer than the fetched window and raise a group's LatestAlarmStart, which would
+    // send the next page back to a cursor it already moved past.
+    DateTime? nextBeforeAlarmStart = null;
+    string? nextBeforeEventId = null;
+    if (allGroups.Count > pageLimit)
+    {
+      var lastShown = groups[^1];
+      nextBeforeAlarmStart = lastShown.LatestAlarmStart;
+      nextBeforeEventId = lastShown.EventId;
+    }
+    else if (floorRow is not null)
+    {
+      nextBeforeAlarmStart = floorRow.AlarmStartTs.ToDateTime();
+      nextBeforeEventId = floorRow.EventId;
+    }
+
     return new RetentionEventsPage(
       groups,
       hasMore,
-      moreOnInstance,
-      episodes.Count == 0 ? null : episodes.Min(e => e.Row.AlarmStartTs.ToDateTime()));
+      floorRow?.AlarmStartTs.ToDateTime(),
+      nextBeforeAlarmStart,
+      nextBeforeEventId);
+  }
+
+  // Row order is (alarm_start_ts DESC, event_id ASC, event_uuid ASC): the newer boundary is the
+  // greater timestamp, or at the same timestamp the smaller event id.
+  private static bool IsNewerBoundary(RetentionEventRow candidate, RetentionEventRow current)
+  {
+    var ts = candidate.AlarmStartTs.ToDateTime().CompareTo(current.AlarmStartTs.ToDateTime());
+    if (ts != 0)
+      return ts > 0;
+    var eventId = CompareEventIdsUtf8(candidate.EventId, current.EventId);
+    if (eventId != 0)
+      return eventId < 0;
+    return string.CompareOrdinal(candidate.EventUuid, current.EventUuid) < 0;
+  }
+
+  // True when the group's key lies after the boundary in listing order and must wait for the
+  // next page: its instances may still hold unseen rows beyond the boundary.
+  private static bool IsAfterBoundary(RetentionEventGroup group, RetentionEventRow boundary)
+  {
+    var ts = group.LatestAlarmStart.CompareTo(boundary.AlarmStartTs.ToDateTime());
+    if (ts != 0)
+      return ts < 0;
+    return CompareEventIdsUtf8(group.EventId, boundary.EventId) > 0;
   }
 
   // True when the group comes after the cursor in the listing order (latest alarm start
@@ -135,6 +213,6 @@ public static class FsFanOutMerge
     if (latest > before)
       return false;
     return beforeEventId is not null
-      && string.CompareOrdinal(group.EventId, beforeEventId) > 0;
+      && CompareEventIdsUtf8(group.EventId, beforeEventId) > 0;
   }
 }

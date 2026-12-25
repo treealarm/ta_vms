@@ -136,8 +136,15 @@ public sealed class ClipStorage(
     var deliveryKey = req.HasDeliveryKey && !string.IsNullOrWhiteSpace(req.DeliveryKey)
       ? req.DeliveryKey.Trim()
       : null;
+    // Every advisory lock on a camera is keyed by its canonical lowercase UUID: camera_id read
+    // back from PostgreSQL is lowercase, while callers may send the same UUID in upper case.
+    // hashtext() of the two spellings differs, so a raw key here would not conflict with
+    // ClipCleaner's lock at all.
+    var cameraId = Guid.TryParse(req.CameraId, out var parsedCameraId)
+      ? parsedCameraId.ToString("D")
+      : req.CameraId;
     var eventId = string.IsNullOrWhiteSpace(req.EventId)
-      ? $"{req.CameraId}-{req.AlarmStartTs.ToDateTime().ToUniversalTime().Ticks}"
+      ? $"{cameraId}-{req.AlarmStartTs.ToDateTime().ToUniversalTime().Ticks}"
       : req.EventId.Trim();
 
     var alarmStart = req.AlarmStartTs.ToDateTime().ToUniversalTime();
@@ -155,7 +162,7 @@ public sealed class ClipStorage(
     // A caller that never heard of the field keeps today's behaviour: every episode is an alarm.
     var raiseAlarm = !req.HasRaiseAlarm || req.RaiseAlarm;
 
-    var config = await configCache.GetAsync(req.CameraId, ct);
+    var config = await configCache.GetAsync(cameraId, ct);
     var preSeconds  = config?.PreRecordSeconds  ?? 30;
     var postSeconds = config?.PostRecordSeconds ?? 30;
 
@@ -168,7 +175,7 @@ public sealed class ClipStorage(
     // transaction-scoped advisory lock covers that gap; it auto-releases on commit/rollback.
     await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtext($1))", conn, tx))
     {
-      lockCmd.Parameters.AddWithValue($"{eventId}|{req.CameraId}");
+      lockCmd.Parameters.AddWithValue($"{eventId}|{cameraId}");
       await lockCmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -179,7 +186,7 @@ public sealed class ClipStorage(
       "SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))", conn, tx))
     {
       cameraLock.Parameters.AddWithValue(CameraCleanupLockNamespace);
-      cameraLock.Parameters.AddWithValue(req.CameraId);
+      cameraLock.Parameters.AddWithValue(cameraId);
       await cameraLock.ExecuteNonQueryAsync(ct);
     }
 
@@ -230,7 +237,7 @@ public sealed class ClipStorage(
       """, conn, tx))
     {
       findCmd.Parameters.AddWithValue(eventId);
-      findCmd.Parameters.AddWithValue(req.CameraId);
+      findCmd.Parameters.AddWithValue(cameraId);
       await using var reader = await findCmd.ExecuteReaderAsync(ct);
       if (await reader.ReadAsync(ct))
       {
@@ -275,7 +282,7 @@ public sealed class ClipStorage(
         """, conn, tx);
       ins.Parameters.AddWithValue(eventUuid);
       ins.Parameters.AddWithValue(eventId);
-      ins.Parameters.AddWithValue(req.CameraId);
+      ins.Parameters.AddWithValue(cameraId);
       ins.Parameters.AddWithValue((object?)streamName ?? DBNull.Value);
       ins.Parameters.AddWithValue(alarmStart);
       ins.Parameters.AddWithValue(alarmEnd);
@@ -296,7 +303,7 @@ public sealed class ClipStorage(
         {streamFilter};
       """, conn, tx))
     {
-      retainClips.Parameters.AddWithValue(req.CameraId);
+      retainClips.Parameters.AddWithValue(cameraId);
       retainClips.Parameters.AddWithValue(alarmEnd);
       retainClips.Parameters.AddWithValue(alarmStart);
       retainClips.Parameters.AddWithValue(preSeconds);
@@ -1121,22 +1128,51 @@ public sealed class ClipStorage(
   // All episodes for the given event_id groups — used to complete groups whose episodes straddle the
   // gateway's paged window (so badge counts / earliest timestamps are accurate).
   public async Task<List<RetentionEventRow>> GetEpisodesByEventIdsAsync(
-    IReadOnlyList<string> eventIds, string? cameraId, CancellationToken ct)
+    IReadOnlyList<string> eventIds,
+    string? cameraId,
+    IReadOnlyCollection<string>? cameraIds,
+    CancellationToken ct)
   {
     if (eventIds.Count == 0)
       return [];
 
     // An event_id groups one object, which analytics may have tracked across several cameras, so a
-    // camera-scoped caller must be able to say so here as well.
-    var byCamera = !string.IsNullOrWhiteSpace(cameraId);
+    // camera-scoped caller must be able to say so here as well, including the rights-filter list
+    // the completion pass carries for an unscoped camera query.
+    var where = new List<string> { "event_id = ANY($1)" };
+    var values = new List<object> { eventIds.ToArray() };
+    if (!string.IsNullOrWhiteSpace(cameraId))
+    {
+      values.Add(cameraId);
+      where.Add($"camera_id = ${values.Count}::uuid");
+    }
+    if (cameraIds is { Count: > 0 })
+    {
+      values.Add(cameraIds
+        .Where(id => Guid.TryParse(id, out _))
+        .Select(Guid.Parse)
+        .Distinct()
+        .ToArray());
+      where.Add($"camera_id = ANY(${values.Count}::uuid[])");
+    }
+
     await using var cmd = dataSource.CreateCommand($"""
       SELECT event_id, camera_id::text, stream_name, alarm_start_ts, alarm_end_ts, event_uuid::text, object_id, trigger, raise_alarm
       FROM retention_events
-      WHERE event_id = ANY($1){(byCamera ? " AND camera_id = $2::uuid" : "")}
-      ORDER BY alarm_start_ts DESC, event_uuid DESC;
+      WHERE {string.Join(" AND ", where)}
+      ORDER BY alarm_start_ts DESC, event_id COLLATE "C" ASC, event_uuid ASC;
       """);
-    cmd.Parameters.AddWithValue(eventIds.ToArray());
-    if (byCamera) cmd.Parameters.AddWithValue(cameraId!);
+    foreach (var value in values)
+    {
+      if (value is Guid[] allowed)
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+          Value = allowed,
+          NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+        });
+      else
+        cmd.Parameters.AddWithValue(value);
+    }
 
     var events = new List<RetentionEventRow>();
     await using var reader = await cmd.ExecuteReaderAsync(ct);

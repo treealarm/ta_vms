@@ -586,12 +586,40 @@ C#-контракты не меняются. Около 5 коммитов по 
     `prepare-databases.sh` и `TaVmsHost` ошибкой; потеря `node.env`/`site.env` при уже
     инициализированном PostgreSQL останавливает `up`/установку с просьбой восстановить
     credentials; `tests.yml` запускает `VmsCfg.Tests` с `VMS_CFG_TEST_DSN`.
-- **Проверено:** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (80, с временным PostgreSQL),
-  `VmsCfg.Tests` (232, с PostgreSQL), `web_srv.Tests` (135, включая 7 тестов веера
-  `FsFanOutMergeTests`), `TaVmsHost.Tests` (91); `tsc -b` клиента; `docker compose config` для
-  профилей `node` и `core`; `prepare-databases.sh` — создание БД по блоку, `--check`, ошибка
-  отсутствия `CREATE DATABASE` и пустого `POSTGRES_FS_DB` на узле; живой стенд
-  `plan48_e2e.py` повторно пройден после исправлений ревью.
+- **Повторное ревью 2026-12-25 (остальные P1/P2/P3 исправлены):**
+  - групповой курсор веера retention events строится до completion pass; страница режется по
+    общей нижней границе (самой новой последней строке инстанса с `HasMore`) до фильтра прав,
+    курсор отдаётся и при пустой странице с `HasMore`; completion pass получает `camera_ids` и
+    фильтрует эпизоды скрытых камер на стороне VmsFs; пул `RetentionEventsPager` вынесен из
+    контроллера и покрыт тестами сквозного листания с многоэпизодными группами и двумя узлами;
+  - сравнение `event_id` согласовано с `COLLATE "C"` через UTF-8-байтовый компаратор
+    `CompareEventIdsUtf8`; добавлен индекс `idx_retention_events_listing` в
+    `0000_init.sql`; PostgreSQL-тест проверяет Unicode-порядок;
+  - `RetainEventAsync` канонизирует `camera_id` до lowercase UUID для всех advisory-lock'ов,
+    event_id по умолчанию и SQL; `ClipCleaner` изолирует ошибку одного клипа/камеры, чтобы
+    курсор двигался дальше; добавлен PostgreSQL-тест реальной сериализации `ClipCleaner` и
+    `RetainEvent` с файлами и блокировками;
+  - хранилище по умолчанию выбирается только среди не `disabled` и совместимых с узлом камеры
+    под теми же ownership-locks (`StorageDb.AssignDefaultStorageAsync`), с PostgreSQL-тестом;
+  - `edge_import_jobs` очищаются до раннего выхода `SweepAsync` за queued-работой;
+    `ListPendingAsync` фильтрует камеры узла до `LIMIT`;
+  - Linux-узел определяет инициализированный PostgreSQL 18 по каталогу
+    `data/postgres/*/docker`; `join` проверяет сохранённый блок до enrollment/создания
+    `data/distributed` и принимает его через `--node-env <file>`;
+  - Windows: при отсутствии `site.env` и существующем `PG_VERSION` установщик не угадывает роль
+    и не генерирует credentials; пустые `POSTGRES_FS_USER`/`POSTGRES_FS_PASSWORD` считаются
+    отсутствующими; `TaVmsHost join` отказывается генерировать блок поверх инициализированного
+    PostgreSQL и не пишет файлы до проверки;
+  - одиночный `cameraId` в `retention-events`, `gaps` и `RetainEvent` валидируется как UUID
+    (`400` на malformed).
+- **Проверено:** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (86, с PostgreSQL),
+  `VmsCfg.Tests` (233, с PostgreSQL), `web_srv.Tests` (139, включая 7 тестов веера
+  `FsFanOutMergeTests` и 2 сквозных теста пагинации `RetentionEventsPagingTests`),
+  `TaVmsHost.Tests` (93); `bash -n scripts/distributed.sh`; `tsc -b` клиента; `docker compose
+  config` для профилей `node` и `core`; `prepare-databases.sh` — создание БД по блоку,
+  `--check`, ошибка отсутствия `CREATE DATABASE` и пустого `POSTGRES_FS_DB` на узле; живой стенд
+  `plan48_e2e.py` повторно пройден после исправлений второго ревью (все проверки, включая
+  пагинацию same-timestamp событий через веер).
 - **Автоматическая живая проверка [tests/distributed/plan48_e2e.py](../../tests/distributed/plan48_e2e.py)
   (2026-12-25, пройдена):** изолированный стенд — core PostgreSQL с `ta_cfg_e2e`/`ta_state_e2e`,
   отдельные PostgreSQL узлов A и B с `ta_fs`, два `VmsFs` (A — локальный процесс, B — Docker),

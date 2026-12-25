@@ -73,11 +73,14 @@ public sealed partial class FsServiceImpl(
       var (eventUuid, until, raiseAlarm, applied) =
         await _storage.RetainEventAsync(request, context.CancellationToken);
       var streamName = request.HasStreamName && !string.IsNullOrWhiteSpace(request.StreamName) ? request.StreamName : null;
+      var cameraId = Guid.TryParse(request.CameraId, out var parsedCameraId)
+        ? parsedCameraId.ToString("D")
+        : request.CameraId;
       if (applied)
       {
-        _ = alarmRecording.TryActivateAsync(request.CameraId, streamName, until, CancellationToken.None);
+        _ = alarmRecording.TryActivateAsync(cameraId, streamName, until, CancellationToken.None);
         _retentionNotifier.NotifyCreated(
-          request.CameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
+          cameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
       }
       return new OperationStatus { Status = OperationStatus.Types.Status.Success, Message = "ok", EventUuid = eventUuid.ToString() };
     }
@@ -229,7 +232,10 @@ public sealed partial class FsServiceImpl(
       if (request.EventIds.Count > 0)
       {
         var all = await _storage.GetEpisodesByEventIdsAsync(
-          request.EventIds, request.HasCameraId ? request.CameraId : null, context.CancellationToken);
+          request.EventIds,
+          request.HasCameraId ? request.CameraId : null,
+          request.CameraIds.Count > 0 ? request.CameraIds.ToList() : null,
+          context.CancellationToken);
         var byIds = new ListRetentionEventsResponse { HasMore = false };
         byIds.Events.AddRange(all);
         return byIds;

@@ -117,6 +117,40 @@ public sealed class FsFanOutMergeTests
   }
 
   [Fact]
+  public void Retention_event_ids_order_like_postgres_collate_c_for_non_bmp_characters()
+  {
+    const string privateUse = "event-\uE000";
+    const string supplementary = "event-\U00010000";
+    var responses = new List<FsFanOutResult<ListRetentionEventsResponse>>
+    {
+      Events(FsA, Row(supplementary, CameraA, T10, Guid1), Row(privateUse, CameraA, T10, Guid2)),
+    };
+
+    var page1 = FsFanOutMerge.MergeRetentionEvents(responses, _ => true, pageLimit: 1, null, null);
+
+    Assert.Equal([privateUse], page1.Groups.Select(g => g.EventId));
+    Assert.Equal((T10, privateUse), (page1.NextBeforeAlarmStart!.Value, page1.NextBeforeEventId!));
+
+    var page2 = FsFanOutMerge.MergeRetentionEvents(
+      responses, _ => true, pageLimit: 1, page1.NextBeforeAlarmStart, page1.NextBeforeEventId);
+
+    Assert.Equal([supplementary], page2.Groups.Select(g => g.EventId));
+  }
+
+  [Fact]
+  public void Retention_events_keep_a_floor_cursor_when_rights_filter_removes_every_group()
+  {
+    var response = Events(FsA, Row("hidden-a", CameraA, T10, Guid1));
+    response.Value.HasMore = true;
+
+    var page = FsFanOutMerge.MergeRetentionEvents([response], _ => false, pageLimit: 50, null, null);
+
+    Assert.Empty(page.Groups);
+    Assert.True(page.HasMore);
+    Assert.Equal((T10, "hidden-a"), (page.NextBeforeAlarmStart!.Value, page.NextBeforeEventId!));
+  }
+
+  [Fact]
   public void Source_outages_take_the_global_limit_and_order_ties_by_fs_id_then_outage_uid()
   {
     var duplicate = Guid.NewGuid().ToString();

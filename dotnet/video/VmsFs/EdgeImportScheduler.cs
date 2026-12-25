@@ -178,18 +178,22 @@ public sealed class EdgeImportScheduler(
     var enabledStreams = await EnabledStreamsAsync(ct);
     var enabledCameras = enabledStreams.Select(k => k.Camera).Distinct().ToList();
 
+    // Cleanup runs before any queued work and regardless of whether a queued job is found: a
+    // steady stream of jobs for active cameras must not defer cancellation of jobs belonging to
+    // cameras that moved away or are no longer scheduled on this node.
+    await CleanupAsync(enabledCameras, ct);
+
     // Anything already queued comes first — including work a previous run of this process left
     // behind, which is now simply a job whose lease has lapsed.
     if (enabledCameras.Count > 0 && await RunQueuedAsync(enabledCameras, ct))
       return;
 
-    await CleanupAsync(enabledCameras, ct);
-
     var now = DateTime.UtcNow;
     // A pull has a hard deadline of JobTimeout; a row still marked as running well past that
-    // belongs to a process that is no longer here.
+    // belongs to a process that is no longer here. Filter by the node's enabled cameras before
+    // the limit so stale gaps of cameras that moved away cannot fill the whole batch.
     var pending = await outages.ListPendingAsync(
-      now - Settle, now - Lookback, now - JobTimeout, 20, ct);
+      now - Settle, now - Lookback, now - JobTimeout, 20, enabledCameras, ct);
     if (pending.Count == 0)
       return;
 

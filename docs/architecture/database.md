@@ -41,10 +41,17 @@ Linux and by `TaVmsHost` on Windows, before `vmsfs-<node>` starts; the mechanism
 Fan-out listings in `web_srv` (`retention-events`, `source-outages`, `fs activity`, exports) merge
 the independent node databases: the order is the key, then `fs_id`, then the row id, the limit is
 the merged limit, and the retention events cursor carries the boundary event id as well as the
-timestamp, which the local VmsFs query also applies before its own limit. Rights filters are pushed
-into each local query before that limit, so a restricted caller's page is not filled with rows the
-gateway would discard. Paging is keyset over the rows still present in each database, not a
-snapshot across them; the retention events group boundary may overlap rather than drop a group.
+timestamp, which the local VmsFs query also applies before its own limit. Event ids compare in
+UTF-8 byte order on both sides (`COLLATE "C"` locally, `CompareEventIdsUtf8` in the gateway).
+Rights filters are pushed into each local query before that limit, including the completion pass
+that re-fetches all episodes of the shown event groups, so a restricted caller's page is not
+filled with rows the gateway would discard. When an instance stopped at its local limit, the page
+is cut at the newest such boundary (the common floor) and the cursor is built before group
+completion, so a quiet instance's older rows cannot skip a busy instance's unseen groups and a
+completed group cannot move the cursor back. The cursor is still returned when the floor leaves
+no visible groups but more rows remain. Paging is keyset over the rows still present in each
+database, not a snapshot across them; the retention events group boundary may overlap rather than
+drop a group.
 
 The fan-out is best-effort: an unreachable `VmsFs` is skipped for a short cooldown and its rows
 are absent from merged answers until it answers again; the response carries no partial flag, so

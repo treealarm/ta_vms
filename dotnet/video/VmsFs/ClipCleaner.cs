@@ -85,57 +85,73 @@ public sealed class ClipCleaner : IHostedService, IDisposable
       {
         if (ct.IsCancellationRequested) return;
 
-        // The archive's metadata is all this node has after a camera moved away, was deleted or
-        // VmsCfg is unreachable. Without the camera's policy pre_record_seconds is unknown, and
-        // deleting by an arbitrary fallback could cut into what a real policy still retains: keep
-        // the clips until the configuration is known again.
-        var config = await _backend.GetCameraConfigAsync(group.Key, ct);
-        if (config is null)
+        try
         {
-          WarnConfigUnknown(group.Key);
-          continue;
-        }
-
-        // A new alarm starting now would reach back pre_record_seconds into the past,
-        // so only delete clips whose end_ts is older than that window.
-        var safeCutoff = DateTime.UtcNow.AddSeconds(-config.PreRecordSeconds);
-
-        foreach (var clip in group)
-        {
-          if (ct.IsCancellationRequested) return;
-          if (clip.EndTs >= safeCutoff)
-            continue;
-
-          if (string.IsNullOrEmpty(clip.StorageId))
+          // The archive's metadata is all this node has after a camera moved away, was deleted or
+          // VmsCfg is unreachable. Without the camera's policy pre_record_seconds is unknown, and
+          // deleting by an arbitrary fallback could cut into what a real policy still retains: keep
+          // the clips until the configuration is known again.
+          var config = await _backend.GetCameraConfigAsync(group.Key, ct);
+          if (config is null)
           {
-            _logger.LogWarning("ClipCleaner: clip {ClipUid} has no storageId — skipping", clip.ClipUid);
+            WarnConfigUnknown(group.Key);
             continue;
           }
 
-          var basePath = _backend.GetStorageRootPath(clip.StorageId);
-          if (basePath is null)
+          // A new alarm starting now would reach back pre_record_seconds into the past,
+          // so only delete clips whose end_ts is older than that window.
+          var safeCutoff = DateTime.UtcNow.AddSeconds(-config.PreRecordSeconds);
+
+          foreach (var clip in group)
           {
-            var now = DateTime.UtcNow;
-            if (!_storageNotFoundWarnedAt.TryGetValue(clip.StorageId, out var lastWarnedAt) || now - lastWarnedAt >= StorageNotFoundWarnInterval)
+            if (ct.IsCancellationRequested) return;
+            try
             {
-              _logger.LogWarning("ClipCleaner: storage '{StorageId}' not found in cache — skipping clip {ClipUid}", clip.StorageId, clip.ClipUid);
-              _storageNotFoundWarnedAt[clip.StorageId] = now;
+              if (clip.EndTs >= safeCutoff)
+                continue;
+
+              if (string.IsNullOrEmpty(clip.StorageId))
+              {
+                _logger.LogWarning("ClipCleaner: clip {ClipUid} has no storageId — skipping", clip.ClipUid);
+                continue;
+              }
+
+              var basePath = _backend.GetStorageRootPath(clip.StorageId);
+              if (basePath is null)
+              {
+                var now = DateTime.UtcNow;
+                if (!_storageNotFoundWarnedAt.TryGetValue(clip.StorageId, out var lastWarnedAt) || now - lastWarnedAt >= StorageNotFoundWarnInterval)
+                {
+                  _logger.LogWarning("ClipCleaner: storage '{StorageId}' not found in cache — skipping clip {ClipUid}", clip.StorageId, clip.ClipUid);
+                  _storageNotFoundWarnedAt[clip.StorageId] = now;
+                }
+                continue;
+              }
+
+              // RetainEvent takes the same camera cleanup lock while it marks clips retained. Check
+              // the window and the row again under it, so a retention event can neither slip in
+              // between the checks nor have its clip deleted after it commits.
+              await using var cameraLock = await _backend.TryLockCameraAsync(group.Key, ct);
+              if (cameraLock is null)
+                break;
+              if (await _backend.HasActiveRetentionWindowAsync(group.Key, ct))
+                break;
+              if (!await _backend.IsClipUnretainedAsync(clip.ClipUid, ct))
+                continue;
+
+              await _backend.TryRemoveAsync(clip, basePath, ct);
             }
-            continue;
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+              // One bad clip must not abort the batch and leave the cursor on it, repeating the
+              // same failure every cycle and starving the clips behind it.
+              _logger.LogWarning(ex, "ClipCleaner: clip {ClipUid} failed — skipping", clip.ClipUid);
+            }
           }
-
-          // RetainEvent takes the same camera cleanup lock while it marks clips retained. Check
-          // the window and the row again under it, so a retention event can neither slip in
-          // between the checks nor have its clip deleted after it commits.
-          await using var cameraLock = await _backend.TryLockCameraAsync(group.Key, ct);
-          if (cameraLock is null)
-            break;
-          if (await _backend.HasActiveRetentionWindowAsync(group.Key, ct))
-            break;
-          if (!await _backend.IsClipUnretainedAsync(clip.ClipUid, ct))
-            continue;
-
-          await _backend.TryRemoveAsync(clip, basePath, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+          _logger.LogWarning(ex, "ClipCleaner: camera '{CameraId}' failed — skipping its batch", group.Key);
         }
       }
 

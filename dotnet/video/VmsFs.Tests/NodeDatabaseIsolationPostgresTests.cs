@@ -234,6 +234,55 @@ public sealed class NodeDatabaseIsolationPostgresTests
     }
   }
 
+  [PostgresFact]
+  public async Task PendingOutagesFilterAllowedCamerasBeforeTheLimit()
+  {
+    var source = await PrepareAsync(Dsn!);
+    await using var _ = source;
+    var enabledCamera = Guid.NewGuid().ToString();
+    var movedCamera = Guid.NewGuid().ToString();
+    var now = DateTime.UtcNow;
+    try
+    {
+      await InsertPendingOutageAsync(source, Guid.NewGuid().ToString(), movedCamera,
+        now.AddHours(-3), now.AddHours(-3).AddMinutes(1));
+      await InsertPendingOutageAsync(source, Guid.NewGuid().ToString(), movedCamera,
+        now.AddHours(-2), now.AddHours(-2).AddMinutes(1));
+      await InsertPendingOutageAsync(source, Guid.NewGuid().ToString(), enabledCamera,
+        now.AddHours(-1), now.AddHours(-1).AddMinutes(1));
+
+      var store = new SourceOutageStore(source);
+      var pending = await store.ListPendingAsync(
+        now, now.AddDays(-1), now.AddMinutes(-30), 1, [enabledCamera], CancellationToken.None);
+
+      var only = Assert.Single(pending);
+      Assert.Equal(enabledCamera, only.CameraId);
+    }
+    finally
+    {
+      await using var delete = source.CreateCommand(
+        "DELETE FROM source_outages WHERE camera_id = ANY($1::uuid[]);");
+      delete.Parameters.AddWithValue(new[] { Guid.Parse(enabledCamera), Guid.Parse(movedCamera) });
+      await delete.ExecuteNonQueryAsync();
+    }
+  }
+
+  private static async Task InsertPendingOutageAsync(
+    NpgsqlDataSource source, string outageUid, string cameraId, DateTime startedTs, DateTime endedTs)
+  {
+    await using var cmd = source.CreateCommand("""
+      INSERT INTO source_outages (outage_uid, camera_id, stream_name, started_ts, ended_ts, cause)
+      VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6);
+      """);
+    cmd.Parameters.AddWithValue(outageUid);
+    cmd.Parameters.AddWithValue(cameraId);
+    cmd.Parameters.AddWithValue("main");
+    cmd.Parameters.AddWithValue(startedTs);
+    cmd.Parameters.AddWithValue(endedTs);
+    cmd.Parameters.AddWithValue("link_lost");
+    await cmd.ExecuteNonQueryAsync();
+  }
+
   private static async Task InsertOutageAsync(
     NpgsqlDataSource source, string outageUid, string cameraId, DateTime startedTs)
   {

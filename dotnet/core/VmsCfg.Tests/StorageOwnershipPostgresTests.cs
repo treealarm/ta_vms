@@ -149,6 +149,54 @@ public sealed class StorageOwnershipPostgresTests
   }
 
   [Fact]
+  public async Task DefaultStorageChoosesAnEnabledStorageCompatibleWithTheNode()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    // Unique node names isolate this test from storages other tests (or an earlier run on a
+    // persistent scratch database) assigned to the shared NodeA/NodeB ids.
+    var nodeA = $"{NodeA}-default-{Guid.NewGuid():N}";
+    var nodeB = $"{NodeB}-default-{Guid.NewGuid():N}";
+    var otherNodeStorage = await fixture.AddStorageAsync("root-other-node");
+    var disabledStorage = await fixture.AddStorageAsync("root-disabled", disabled: true);
+    var sameNodeStorage = await fixture.AddStorageAsync("root-same-node");
+    var freeStorage = await fixture.AddStorageAsync("root-free");
+    try
+    {
+      var cameraA = await fixture.AddCameraAsync(nodeA);
+      await fixture.StorageDb.SetCameraStoragesAsync(
+        cameraA, [Assign(otherNodeStorage)], CancellationToken.None);
+      var existingB = await fixture.AddCameraAsync(nodeB);
+      await fixture.StorageDb.SetCameraStoragesAsync(
+        existingB, [Assign(sameNodeStorage)], CancellationToken.None);
+      var cameraB = await fixture.AddCameraAsync(nodeB);
+
+      var expected = new[] { sameNodeStorage, freeStorage }
+        .OrderBy(id => id, StringComparer.Ordinal)
+        .First();
+      var chosen = await fixture.StorageDb.AssignDefaultStorageAsync(cameraB, CancellationToken.None);
+
+      Assert.Equal(expected, chosen);
+      Assert.NotEqual(otherNodeStorage, chosen);
+      Assert.NotEqual(disabledStorage, chosen);
+      var assigned = await fixture.StorageDb.GetCameraStoragesAsync(cameraB, CancellationToken.None);
+      var only = Assert.Single(assigned);
+      Assert.Equal(expected, only.StorageId);
+      Assert.Equal(0, only.Priority);
+
+      await fixture.DisableStorageAsync(sameNodeStorage);
+      await fixture.DisableStorageAsync(freeStorage);
+      var cameraB2 = await fixture.AddCameraAsync(nodeB);
+      Assert.Null(await fixture.StorageDb.AssignDefaultStorageAsync(cameraB2, CancellationToken.None));
+      Assert.Empty(await fixture.StorageDb.GetCameraStoragesAsync(cameraB2, CancellationToken.None));
+    }
+    finally
+    {
+      await fixture.DeleteStoragesAsync([otherNodeStorage, disabledStorage, sameNodeStorage, freeStorage]);
+    }
+  }
+
+  [Fact]
   public async Task MovingACameraWithItsOwnStorageToAnotherNodeIsAllowed()
   {
     if (Dsn is null) return;
@@ -281,15 +329,36 @@ public sealed class StorageOwnershipPostgresTests
       return new Fixture(new NpgsqlDataSourceBuilder(Dsn).Build());
     }
 
-    public async Task<string> AddStorageAsync(string name)
+    public async Task<string> AddStorageAsync(string name, bool disabled = false)
     {
       var storageId = Guid.NewGuid().ToString();
       await using var cmd = _source.CreateCommand(
-        "INSERT INTO storage (storage_id, root_path, reserved_bytes) VALUES ($1::uuid, $2, 0);");
+        "INSERT INTO storage (storage_id, root_path, reserved_bytes, disabled) VALUES ($1::uuid, $2, 0, $3);");
       cmd.Parameters.AddWithValue(storageId);
       cmd.Parameters.AddWithValue($"/{name}-{storageId}");
+      cmd.Parameters.AddWithValue(disabled);
       await cmd.ExecuteNonQueryAsync();
       return storageId;
+    }
+
+    public async Task DisableStorageAsync(string storageId)
+    {
+      await using var cmd = _source.CreateCommand(
+        "UPDATE storage SET disabled = true WHERE storage_id = $1::uuid;");
+      cmd.Parameters.AddWithValue(storageId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task DeleteStoragesAsync(IReadOnlyCollection<string> storageIds)
+    {
+      await using var cmd = _source.CreateCommand(
+        "DELETE FROM storage WHERE storage_id = ANY($1::uuid[]);");
+      cmd.Parameters.Add(new NpgsqlParameter
+      {
+        Value = storageIds.Select(id => Guid.Parse(id)).ToArray(),
+        NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid,
+      });
+      await cmd.ExecuteNonQueryAsync();
     }
 
     public async Task<string> AddCameraAsync(string serverId)

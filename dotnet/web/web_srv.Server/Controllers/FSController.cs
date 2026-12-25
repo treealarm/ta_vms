@@ -296,6 +296,8 @@ public sealed class FSController(
   {
     if (string.IsNullOrWhiteSpace(body.CameraId))
       return BadRequest(new { error = "cameraId is required" });
+    if (!Guid.TryParse(body.CameraId, out _))
+      return BadRequest(new { error = "cameraId must be a valid UUID" });
 
     var retainCam = await manager.Get(body.CameraId);
     if (retainCam is null)
@@ -373,6 +375,8 @@ public sealed class FSController(
     CancellationToken ct)
   {
     var eventScope = await access.ScopeAsync(User, RightActions.ViewArchive, ct);
+    if (!string.IsNullOrWhiteSpace(cameraId) && !Guid.TryParse(cameraId, out _))
+      return BadRequest(new { error = "cameraId must be a valid UUID" });
     if (!string.IsNullOrWhiteSpace(cameraId) && !eventScope.Contains(cameraId))
       return StatusCode(StatusCodes.Status403Forbidden);
 
@@ -425,30 +429,18 @@ public sealed class FSController(
     // A named camera lives on exactly one FS instance — ask it directly instead of fanning out to
     // every instance and discarding most of the answers.
     var responses = await ListEventsSourcesAsync(cameraId, grpcReq, ct);
-    var page = FsFanOutMerge.MergeRetentionEvents(
+    var listing = await RetentionEventsPager.BuildPageAsync(
       responses,
-      // Repeated here as a guard even though the scope is pushed into the local query: a mocked
-      // or older instance may still return episodes of cameras outside this caller's rights.
+      // Repeated here as a guard even though the scope is pushed into the local query: a mocked or
+      // older instance may still return episodes of cameras outside this caller's rights.
       id => eventScope.Contains(id),
       pageLimit,
       beforeUtc,
-      string.IsNullOrWhiteSpace(beforeEventId) ? null : beforeEventId);
-    var groups = page.Groups.Select(BuildGroup).ToList();
-    // hasMore must also honor an instance that had more rows beyond fetchLimit — otherwise, when the
-    // fetched episodes collapse into <= pageLimit groups, older events would become unreachable.
-    var hasMore = page.HasMore;
-
-    // A shown group whose oldest fetched episode sits at the fetch floor may have older episodes past
-    // the paged window, making its badge/earliest/episode-tree wrong. When that can happen, re-fetch
-    // the full episode set for exactly the shown groups and rebuild them complete. (Common case: no
-    // group touches the floor -> no extra round-trip.)
-    if (page.MoreOnInstance && groups.Count > 0 && page.OldestFetched is { } oldestFetched)
-    {
-      var incompleteIds = groups.Where(g => g.EarliestAlarmStart <= oldestFetched).Select(g => g.EventId).ToList();
-      if (incompleteIds.Count > 0)
+      string.IsNullOrWhiteSpace(beforeEventId) ? null : beforeEventId,
+      async (eventIds, token) =>
       {
         var fullReq = new ListRetentionEventsRequest();
-        fullReq.EventIds.AddRange(incompleteIds);
+        fullReq.EventIds.AddRange(eventIds);
         // An analytics event_id groups one physical object, which may have been seen by SEVERAL
         // cameras — so the completion pass has to carry the camera filter too, or a camera-scoped
         // query would come back with other cameras' episodes attached.
@@ -456,34 +448,19 @@ public sealed class FSController(
           fullReq.CameraId = cameraId;
         else if (!eventScope.All)
           fullReq.CameraIds.AddRange(scopeCameraIds);
-        var fullResponses = await ListEventsSourcesAsync(cameraId, fullReq, ct);
-        var episodesByEvent = fullResponses
-          .SelectMany(r => r.Value.Events
-            .Where(e => eventScope.Contains(e.CameraId))
-            .Select(e => new FsFanOutMerge.RetentionEpisode(r.FsId, e)))
-          .GroupBy(e => e.Row.EventId)
-          .ToDictionary(
-            g => g.Key,
-            g => new FsFanOutMerge.RetentionEventGroup(
-              g.Key,
-              FsFanOutMerge.OrderEpisodes(g)));
-        groups = groups
-          .Select(g => episodesByEvent.TryGetValue(g.EventId, out var eps) ? BuildGroup(eps) : g)
-          .ToList();
-      }
-    }
-
-    // Cursor by the last shown group's LATEST alarm_start and its event_id (consistent with the
-    // ordering). Using its EARLIEST would skip any group whose episodes fall between that earliest
-    // and latest. The trade-off is that a group straddling the boundary can reappear (partially) on
-    // the next page rather than be hidden — an overlap is far preferable to silently dropping
-    // events.
+        return await ListEventsSourcesAsync(cameraId, fullReq, token);
+      },
+      ct);
+    var groups = listing.Groups.Select(BuildGroup).ToList();
+    // The cursor comes from the merge before completion (monotonic across pages); HasMore may also
+    // be true with an empty page, when every group on it was filtered out by rights or the floor
+    // stopped the page, and the client still needs the cursor to continue.
     return Ok(new RetentionEventGroupsListDto
     {
-      HasMore = hasMore,
+      HasMore = listing.HasMore,
       Groups  = groups,
-      NextBeforeAlarmStart = hasMore && groups.Count > 0 ? groups[^1].LatestAlarmStart : null,
-      NextBeforeEventId = hasMore && groups.Count > 0 ? groups[^1].EventId : null,
+      NextBeforeAlarmStart = listing.HasMore ? listing.NextBeforeAlarmStart : null,
+      NextBeforeEventId = listing.HasMore ? listing.NextBeforeEventId : null,
     });
   }
 

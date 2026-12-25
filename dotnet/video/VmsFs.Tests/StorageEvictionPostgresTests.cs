@@ -505,6 +505,149 @@ public sealed class StorageEvictionPostgresTests
     }
   }
 
+  [PostgresFact]
+  public async Task RetainEventWaitsForCameraCleanupLockWhenCameraIdIsUpperCase()
+  {
+    var (source, _, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var cameraId = Guid.NewGuid().ToString();
+    var upperCameraId = cameraId.ToUpperInvariant();
+    var cameraLock = await storage.TryAcquireCameraCleanupLockAsync(cameraId, CancellationToken.None);
+    Assert.NotNull(cameraLock);
+
+    Task<(Guid EventUuid, DateTime OverrideUntil, bool RaiseAlarm, bool Applied)>? retainTask = null;
+    try
+    {
+      retainTask = storage.RetainEventAsync(new RetainEventRequest
+      {
+        EventId = "motion",
+        CameraId = upperCameraId,
+        AlarmStartTs = Timestamp.FromDateTime(DateTime.UtcNow),
+        TimeoutSeconds = 30,
+      }, CancellationToken.None);
+
+      await Assert.ThrowsAnyAsync<TimeoutException>(
+        () => retainTask.WaitAsync(TimeSpan.FromMilliseconds(200)));
+
+      await cameraLock.DisposeAsync();
+      cameraLock = null;
+
+      var retained = await retainTask.WaitAsync(TimeSpan.FromSeconds(5));
+      Assert.NotEqual(Guid.Empty, retained.EventUuid);
+      var listed = await storage.ListRetentionEventsAsync(
+        50, null, null, cameraId, null, null, null, CancellationToken.None);
+      Assert.Single(listed.Events);
+    }
+    finally
+    {
+      if (cameraLock is not null)
+        await cameraLock.DisposeAsync();
+    }
+  }
+
+  // Exercises the real ClipCleaner, ClipRemover, files on disk and both PostgreSQL locks together:
+  // while the cleaner holds the camera cleanup lock past its active-window check, RetainEvent (with
+  // the same camera UUID in upper case) must wait; the cleaner deletes the file and row first, and
+  // RetainEvent then commits a retention event without leaving a retained clip row without files.
+  [PostgresFact]
+  public async Task RealClipCleanerAndRetainEventAreSerializedByTheCameraLock()
+  {
+    var (source, factory, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var storageId = Guid.NewGuid().ToString();
+    var cameraId = Guid.NewGuid().ToString();
+    var clipUid = Guid.NewGuid();
+    var now = DateTime.UtcNow;
+    var videoFileName = $"{ClipPrefix}{clipUid:N}{VideoExtension}";
+    var temp = Directory.CreateTempSubdirectory(TempPrefix);
+    try
+    {
+      var video = Path.Combine(temp.FullName, videoFileName);
+      await File.WriteAllTextAsync(video, VideoContent);
+      await using (var db = await factory.CreateDbContextAsync())
+      {
+        db.Clips.Add(NewClip(clipUid, storageId, cameraId, retained: false,
+          start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: videoFileName));
+        await db.SaveChangesAsync();
+      }
+
+      var remover = new ClipRemover(storage, new FsActivityLog(), NullLogger<ClipRemover>.Instance);
+      var lockAcquired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+      var proceed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+      var backend = new SerializedCleanerBackend(
+        storage, remover, temp.FullName, cameraId, lockAcquired, proceed);
+      var cleaner = new ClipCleaner(backend, NullLogger<ClipCleaner>.Instance);
+
+      var cleanupTask = cleaner.CleanupAsync(CancellationToken.None);
+      await lockAcquired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+      var retainTask = storage.RetainEventAsync(new RetainEventRequest
+      {
+        EventId = "motion",
+        CameraId = cameraId.ToUpperInvariant(),
+        AlarmStartTs = Timestamp.FromDateTime(now.AddMinutes(-10)),
+        TimeoutSeconds = 30,
+      }, CancellationToken.None);
+
+      await Assert.ThrowsAnyAsync<TimeoutException>(
+        () => retainTask.WaitAsync(TimeSpan.FromMilliseconds(200)));
+
+      proceed.SetResult(true);
+      await cleanupTask.WaitAsync(TimeSpan.FromSeconds(5));
+      var retained = await retainTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+      Assert.NotEqual(Guid.Empty, retained.EventUuid);
+      Assert.False(File.Exists(video));
+      Assert.False(await storage.ExistsAsync(clipUid, CancellationToken.None));
+    }
+    finally
+    {
+      try { temp.Delete(recursive: true); } catch { }
+    }
+  }
+
+  private sealed class SerializedCleanerBackend(
+    ClipStorage storage,
+    ClipRemover remover,
+    string rootPath,
+    string cameraId,
+    TaskCompletionSource<bool> lockAcquired,
+    TaskCompletionSource<bool> proceed) : IClipCleanerBackend
+  {
+    public async Task<IReadOnlyList<ClipCleanupCandidate>> GetCandidatesAsync(
+      int minOlderThanSeconds, ClipCleanupCursor? after, int batchSize, CancellationToken ct) =>
+      (await storage.GetUnretainedCandidatesAsync(minOlderThanSeconds, after, batchSize, ct))
+        .Select(c => new ClipCleanupCandidate(c.ClipUid, c.FilePath, c.CameraId, c.StorageId, c.EndTs, c.StartTs))
+        .ToList();
+
+    public Task<CameraConfig?> GetCameraConfigAsync(string camera, CancellationToken ct) =>
+      Task.FromResult<CameraConfig?>(camera == cameraId
+        ? new CameraConfig(RecordingMode.RecordingContinuous, PreRecordSeconds: 0, PostRecordSeconds: 10)
+        : null);
+
+    public Task<IAsyncDisposable?> TryLockCameraAsync(string camera, CancellationToken ct) =>
+      storage.TryAcquireCameraCleanupLockAsync(camera, ct);
+
+    public async Task<bool> HasActiveRetentionWindowAsync(string camera, CancellationToken ct)
+    {
+      lockAcquired.TrySetResult(true);
+      await proceed.Task.WaitAsync(ct);
+      return await storage.HasActiveRetentionWindowAsync(camera, ct);
+    }
+
+    public Task<bool> IsClipUnretainedAsync(Guid clipUid, CancellationToken ct) =>
+      storage.IsClipUnretainedAsync(clipUid, ct);
+
+    public string? GetStorageRootPath(string storage) => rootPath;
+
+    public Task<bool> TryRemoveAsync(ClipCleanupCandidate clip, string basePath, CancellationToken ct) =>
+      remover.TryRemoveAsync(
+        clip.ClipUid, clip.CameraId, basePath, clip.FilePath, clip.EndTs, retained: false, ct,
+        unretainedOnly: true);
+  }
+
   private static async Task<(NpgsqlDataSource Source, IDbContextFactory<ClipsDbContext> Factory, ClipStorage Storage)>
     CreateStorageAsync()
   {

@@ -163,6 +163,88 @@ public class StorageDb(NpgsqlDataSource dataSource)
     await tx.CommitAsync(ct);
   }
 
+  /// <summary>
+  /// Gives a camera with no storage assignment the first non-disabled storage that is free or
+  /// already owned only by cameras of the same node; returns null when none is compatible or the
+  /// camera already has an assignment.
+  /// </summary>
+  /// <remarks>
+  /// Serialized through the same camera/storage ownership locks as an explicit assignment, so a
+  /// storage chosen here cannot be claimed by another node's camera between the check and the
+  /// insert. Disabled storages are never chosen.
+  /// </remarks>
+  public async Task<string?> AssignDefaultStorageAsync(string cameraId, CancellationToken ct)
+  {
+    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+
+    await StorageLocks.AcquireCameraAsync(connection, tx, cameraId, ct);
+
+    string? serverId;
+    await using (var serverCmd = new NpgsqlCommand(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", connection, tx))
+    {
+      serverCmd.Parameters.AddWithValue(cameraId);
+      serverId = await serverCmd.ExecuteScalarAsync(ct) as string;
+    }
+    if (string.IsNullOrWhiteSpace(serverId))
+      return null;
+
+    await using (var assignedCmd = new NpgsqlCommand(
+      "SELECT EXISTS (SELECT 1 FROM camera_storage WHERE camera_id = $1::uuid);", connection, tx))
+    {
+      assignedCmd.Parameters.AddWithValue(cameraId);
+      if ((bool)(await assignedCmd.ExecuteScalarAsync(ct))!)
+        return null;
+    }
+
+    // Lock every candidate storage in the shared order before choosing, matching SetCameraStorages
+    // and CameraStorage.SetupCameraAsync so the ownership check below cannot race another writer.
+    var storageIds = new List<string>();
+    await using (var listCmd = new NpgsqlCommand(
+      "SELECT storage_id::text FROM storage WHERE NOT disabled ORDER BY storage_id;", connection, tx))
+    {
+      await using var reader = await listCmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        storageIds.Add(reader.GetString(0));
+    }
+    await StorageLocks.AcquireStoragesAsync(connection, tx, storageIds, ct);
+
+    string? chosen = null;
+    await using (var pickCmd = new NpgsqlCommand("""
+      SELECT s.storage_id::text
+      FROM storage s
+      WHERE NOT s.disabled
+        AND NOT EXISTS (
+          SELECT 1
+          FROM camera_storage a
+          JOIN camera_setup cs ON cs.camera_id = a.camera_id
+          WHERE a.storage_id = s.storage_id
+            AND cs.server_id <> $1)
+      ORDER BY s.storage_id
+      LIMIT 1;
+      """, connection, tx))
+    {
+      pickCmd.Parameters.AddWithValue(serverId);
+      chosen = await pickCmd.ExecuteScalarAsync(ct) as string;
+    }
+    if (chosen is null)
+      return null;
+
+    await using (var insertCmd = new NpgsqlCommand("""
+      INSERT INTO camera_storage (camera_id, storage_id, priority)
+      VALUES ($1::uuid, $2::uuid, 0);
+      """, connection, tx))
+    {
+      insertCmd.Parameters.AddWithValue(cameraId);
+      insertCmd.Parameters.AddWithValue(chosen);
+      await insertCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    await tx.CommitAsync(ct);
+    return chosen;
+  }
+
   public async Task<List<CameraStorageAssignment>> GetCameraStoragesAsync(
     string cameraId,
     CancellationToken ct)

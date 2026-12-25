@@ -177,13 +177,16 @@ public sealed class CameraConfigService(
   }
 
   /// <summary>
-  /// Gives a camera with no storage assignment the first configured storage.
+  /// Gives a camera with no storage assignment the first non-disabled storage compatible with its
+  /// node: free, or already used only by cameras of the same node.
   /// </summary>
   /// <remarks>
   /// A camera without one silently records nothing and cannot receive an archive import — the
   /// failure only surfaces much later as "no writable storage", long after whoever added the
   /// camera has moved on. An explicit assignment is still respected: this only fills a gap, and
-  /// only when a storage exists to fill it with.
+  /// only when a storage exists to fill it with. A storage belongs to one node, so picking the
+  /// globally first entry could name a disk another node already owns and leave the new camera
+  /// with nothing; the compatible selection and the ownership check share one transaction.
   /// </remarks>
   internal async Task EnsureCameraHasStorageAsync(string cameraId, CancellationToken ct)
   {
@@ -193,23 +196,18 @@ public sealed class CameraConfigService(
       if (assigned.Count > 0)
         return;
 
-      var storages = await storageDb.ListStoragesAsync(ct);
-      if (storages.Count == 0)
+      var fallback = await storageDb.AssignDefaultStorageAsync(cameraId, ct);
+      if (fallback is null)
       {
         logger.LogWarning(
-          "Camera '{CameraId}' has no storage assigned and none is configured — it will record nothing",
+          "Camera '{CameraId}' has no storage assigned and no enabled storage is compatible with its node — it will record nothing",
           cameraId);
         return;
       }
 
-      var fallback = storages[0];
-      await storageDb.SetCameraStoragesAsync(
-        cameraId,
-        [new CameraStorageAssignment { StorageId = fallback.StorageId, Priority = 0 }],
-        ct);
       logger.LogInformation(
         "Camera '{CameraId}' had no storage assigned; defaulted it to '{StorageId}'",
-        cameraId, fallback.StorageId);
+        cameraId, fallback);
     }
     catch (Exception ex)
     {

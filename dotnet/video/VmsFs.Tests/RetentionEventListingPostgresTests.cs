@@ -87,6 +87,101 @@ public sealed class RetentionEventListingPostgresTests
     }
   }
 
+  [PostgresFact]
+  public async Task MultiEpisodeGroupAcrossTheLocalLimitIsReachableAndCompletionFiltersCameras()
+  {
+    var (source, storage) = await CreateStorageAsync();
+    await using var _ = source;
+    var visibleCamera = Guid.NewGuid();
+    var hiddenCamera = Guid.NewGuid();
+    const string longEvent = "long-event";
+    const int otherEvents = 200;
+    var otherStart = AlarmStart.AddSeconds(-1);
+    try
+    {
+      await InsertEventAsync(source, visibleCamera, longEvent, AlarmStart);
+      for (var i = 0; i < otherEvents; i++)
+        await InsertEventAsync(source, visibleCamera, $"other-{i:D3}", otherStart.AddSeconds(-i));
+      await InsertEventAsync(source, visibleCamera, longEvent, AlarmStart.AddMinutes(-10));
+      await InsertEventAsync(source, hiddenCamera, longEvent, AlarmStart.AddMinutes(-5));
+
+      var first = await storage.ListRetentionEventsAsync(
+        PageSize, null, null, visibleCamera.ToString(), null, null, null, CancellationToken.None);
+
+      Assert.Equal(PageSize, first.Events.Count);
+      Assert.True(first.HasMore);
+      Assert.Contains(first.Events, e => e.EventId == longEvent && e.CameraId == visibleCamera.ToString());
+
+      var last = first.Events[^1];
+      var second = await storage.ListRetentionEventsAsync(
+        PageSize,
+        last.AlarmStartTs,
+        last.EventId,
+        visibleCamera.ToString(),
+        null,
+        null,
+        null,
+        CancellationToken.None);
+      Assert.Contains(second.Events, e => e.EventId == longEvent && e.CameraId == visibleCamera.ToString());
+
+      var completedForVisible = await storage.GetEpisodesByEventIdsAsync(
+        [longEvent], null, [visibleCamera.ToString()], CancellationToken.None);
+      Assert.Equal(2, completedForVisible.Count);
+      Assert.All(completedForVisible, e => Assert.Equal(visibleCamera.ToString(), e.CameraId));
+
+      var completedScoped = await storage.GetEpisodesByEventIdsAsync(
+        [longEvent], visibleCamera.ToString(), null, CancellationToken.None);
+      Assert.Equal(2, completedScoped.Count);
+
+      var completedForHidden = await storage.GetEpisodesByEventIdsAsync(
+        [longEvent], null, [hiddenCamera.ToString()], CancellationToken.None);
+      var hidden = Assert.Single(completedForHidden);
+      Assert.Equal(hiddenCamera.ToString(), hidden.CameraId);
+    }
+    finally
+    {
+      await DeleteEventsAsync(source, visibleCamera);
+      await DeleteEventsAsync(source, hiddenCamera);
+    }
+  }
+
+  [PostgresFact]
+  public async Task EventIdsOrderLikeCollateCForNonBmpCharacters()
+  {
+    var (source, storage) = await CreateStorageAsync();
+    await using var _ = source;
+    var cameraId = Guid.NewGuid();
+    const string privateUse = "event-\uE000";
+    const string supplementary = "event-\U00010000";
+    try
+    {
+      await InsertEventAsync(source, cameraId, supplementary, AlarmStart);
+      await InsertEventAsync(source, cameraId, privateUse, AlarmStart);
+
+      var first = await storage.ListRetentionEventsAsync(
+        1, null, null, cameraId.ToString(), null, null, null, CancellationToken.None);
+      var firstRow = Assert.Single(first.Events);
+      Assert.Equal(privateUse, firstRow.EventId);
+      Assert.True(first.HasMore);
+
+      var second = await storage.ListRetentionEventsAsync(
+        1,
+        firstRow.AlarmStartTs,
+        firstRow.EventId,
+        cameraId.ToString(),
+        null,
+        null,
+        null,
+        CancellationToken.None);
+      var secondRow = Assert.Single(second.Events);
+      Assert.Equal(supplementary, secondRow.EventId);
+    }
+    finally
+    {
+      await DeleteEventsAsync(source, cameraId);
+    }
+  }
+
   private static string EventIdOf(int index) => $"{EventPrefix}{index:D3}";
 
   private static async Task InsertEventsAsync(
