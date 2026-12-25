@@ -76,28 +76,23 @@ await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 
 app.MapGrpcService<FsServiceImpl>();
 
-// Resolve own paired server_id from VmsCfg in the background so startup is not blocked.
+// Resolve this node's pairing in VmsCfg in the background so startup is not blocked.
 if (!string.IsNullOrWhiteSpace(ownAppId))
 {
   var cfg = app.Services.GetRequiredService<CfgService.CfgServiceClient>();
-  var clipCleaner = app.Services.GetRequiredService<ClipCleaner>();
-  var storageSpaceCleaner = app.Services.GetRequiredService<StorageSpaceCleaner>();
   _ = Task.Run(async () =>
   {
     var (ownServerId, onvifAppId, roiAppId) = await ResolveOwnNodeAsync(cfg, ownAppId);
-    clipCleaner.OwnServerId = ownServerId;
-    // Both VmsFs instances share one ta_fs database, so every background service must scope itself
-    // to its own node or they would fight over each other's cameras.
-    storageSpaceCleaner.SetScope(ownServerId);
+    // The node's server_id still says which cameras are this node's to enumerate in VmsCfg and
+    // which local ONVIF service to ask; ta_fs itself is this node's own database.
     app.Services.GetRequiredService<LivenessSweeper>().SetScope(ownServerId);
     app.Services.GetRequiredService<EdgeImportScheduler>().SetScope(ownServerId, onvifAppId);
-    app.Services.GetRequiredService<RoiTranscodeScheduler>().SetScope(ownServerId, roiAppId);
+    app.Services.GetRequiredService<RoiTranscodeScheduler>().SetScope(roiAppId);
   });
 }
 else
 {
   // No APP_ID means no pairing to resolve — a single FS instance owning everything.
-  app.Services.GetRequiredService<StorageSpaceCleaner>().SetScope(null);
   app.Services.GetRequiredService<LivenessSweeper>().SetScope(null);
   // No node either for edge import: the ONVIF service it would ask is the one next to this node's
   // cameras, and without a pairing there is none.
@@ -105,7 +100,7 @@ else
   // Without a pairing there is no node, and therefore no roi service that is *this* node's. The
   // pass stays off rather than guessing: handing a local path to whichever instance Dapr resolves
   // is how one node overwrites another's clip.
-  app.Services.GetRequiredService<RoiTranscodeScheduler>().SetScope(null, null);
+  app.Services.GetRequiredService<RoiTranscodeScheduler>().SetScope(null);
 }
 
 app.Run();

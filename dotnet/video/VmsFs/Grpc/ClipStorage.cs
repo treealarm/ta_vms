@@ -658,7 +658,7 @@ public sealed class ClipStorage(
   /// <summary>
   /// Tries to take the per-storage cleanup lock for one eviction pass. The session advisory lock
   /// is held by a dedicated connection until the returned handle is disposed; null means another
-  /// VmsFs instance is already cleaning this storage.
+  /// pass in this database is already cleaning this storage.
   /// </summary>
   public Task<IAsyncDisposable?> TryAcquireStorageCleanupLockAsync(string storageId, CancellationToken ct) =>
     TryAcquireSessionLockAsync(StorageCleanupLockNamespace, storageId, ct);

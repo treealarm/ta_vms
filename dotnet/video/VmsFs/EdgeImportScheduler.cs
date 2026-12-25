@@ -117,7 +117,7 @@ public sealed class EdgeImportScheduler(
   private readonly CancellationTokenSource _cts = new();
   private Task? _task;
 
-  /// <summary>Only this node's cameras; the two VmsFs instances share one database.</summary>
+  /// <summary>Only this node's cameras are enumerated in VmsCfg; the queue is this node's own DB.</summary>
   public string? OwnServerId { get; private set; }
   private OnvifService.OnvifServiceClient? _onvif;
   private bool _disabledLogged;

@@ -127,6 +127,30 @@ public class CameraStorage(
     NpgsqlTransaction tx,
     CancellationToken ct)
   {
+    // A camera moving to another node must not carry a storage assignment shared with cameras of
+    // its previous node: the storage root is one node's disk, and the old node keeps cleaning it.
+    await using (var conflictCmd = new NpgsqlCommand("""
+      SELECT a.storage_id::text, other.camera_id::text, other.server_id
+      FROM camera_storage a
+      JOIN camera_storage shared ON shared.storage_id = a.storage_id AND shared.camera_id <> a.camera_id
+      JOIN camera_setup other ON other.camera_id = shared.camera_id
+      WHERE a.camera_id = $1::uuid
+        AND other.server_id <> $2
+      LIMIT 1;
+      """, connection, tx))
+    {
+      conflictCmd.Parameters.AddWithValue(camera.CameraId);
+      conflictCmd.Parameters.AddWithValue(camera.ServerId ?? string.Empty);
+      await using var reader = await conflictCmd.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+      {
+        throw new InvalidOperationException(
+          $"Storage '{reader.GetString(0)}' is assigned to camera '{reader.GetString(1)}' on node " +
+          $"'{reader.GetString(2)}'; a storage belongs to one node, so camera '{camera.CameraId}' " +
+          $"cannot move to node '{camera.ServerId}' while using it");
+      }
+    }
+
     Guid? mediaMtxServerId = !string.IsNullOrEmpty(camera.MediaMtxServerId)
       && Guid.TryParse(camera.MediaMtxServerId, out var parsedMmx) ? parsedMmx : null;
 

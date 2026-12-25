@@ -22,20 +22,12 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
   private readonly Dictionary<string, DateTime> _storageWarnedAt = new();
   private readonly Dictionary<string, DateTime> _shortfallWarnedAt = new();
 
-  // Until the node is known every camera looks like one of ours. The two VmsFs instances share one
-  // database, so deleting then would remove clips over the other node's filesystem. SetScope
-  // (even with null, when there is no APP_ID and hence a single instance) opens the gate.
-  private volatile bool _scopeReady;
-
-  public string? OwnServerId { get; private set; }
-
   public StorageSpaceCleaner(
     ClipStorage clips,
     StorageListCache storageListCache,
-    CameraSetupCache setupCache,
     ClipRemover remover,
     ILogger<StorageSpaceCleaner> logger)
-    : this(new ClipSpaceCleanerBackend(clips, storageListCache, setupCache, remover), logger)
+    : this(new ClipSpaceCleanerBackend(clips, storageListCache, remover), logger)
   {
   }
 
@@ -43,16 +35,6 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
   {
     _backend = backend;
     _logger = logger;
-  }
-
-  /// <summary>
-  /// Declares which node this instance serves; cleanup does not delete anything until it is
-  /// called. Pass null when the deployment has no APP_ID and there is only one FS instance.
-  /// </summary>
-  public void SetScope(string? serverId)
-  {
-    OwnServerId = serverId;
-    _scopeReady = true;
   }
 
   private readonly CancellationTokenSource _cts = new();
@@ -83,9 +65,6 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
 
   internal async Task CleanupAsync(CancellationToken ct)
   {
-    if (!_scopeReady)
-      return;
-
     try
     {
       var storages = await _backend.GetStoragesAsync(ct);
@@ -119,8 +98,8 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
     if (freeBefore >= storage.ReservedBytes)
       return;
 
-    // One pass per storage across every VmsFs instance sharing this database: a second instance
-    // skips a storage that is already being cleaned instead of racing it for the same clips.
+    // One pass per storage at a time: a pass that finds the storage locked skips it instead of
+    // racing another pass (or an operator action) for the same clips.
     await using var storageLock = await _backend.TryLockStorageAsync(storage.StorageId, ct);
     if (storageLock is null)
       return;
@@ -137,11 +116,11 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
       return;
 
     var closedBefore = DateTime.UtcNow - ClosedGrace;
-    // Camera ownership is asked at most once per camera in this pass; otherwise a 100k-camera
-    // storage would issue one extra query per clip. Retention windows are NOT cached: a new alarm
-    // can open one mid-pass, so each clip is checked under its camera lock before removal.
-    var cameraOwnership = new Dictionary<string, bool>(StringComparer.Ordinal);
-    var freeAfter = await EvictAsync(storage, closedBefore, cameraOwnership, freeBefore, ct);
+    // Free space is enforced regardless of the camera's current configuration or placement: clips
+    // on this node's storage stay this node's to evict after the camera moved away or was deleted.
+    // Retention windows are NOT cached: a new alarm can open one mid-pass, so each clip is checked
+    // under its camera lock before removal.
+    var freeAfter = await EvictAsync(storage, closedBefore, freeBefore, ct);
     if (ct.IsCancellationRequested)
       return;
 
@@ -163,7 +142,6 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
   private async Task<ulong?> EvictAsync(
     Storage storage,
     DateTime closedBefore,
-    Dictionary<string, bool> cameraOwnership,
     ulong free,
     CancellationToken ct)
   {
@@ -184,12 +162,7 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
         // Advance before any check so a skipped or failed row cannot be returned forever.
         cursor = new ClipEvictionCursor(clip.Retained, clip.StartTs, clip.ClipUid);
 
-        if (!cameraOwnership.TryGetValue(clip.CameraId, out var owned))
-        {
-          owned = await _backend.IsCameraOwnedAsync(clip.CameraId, OwnServerId, ct);
-          cameraOwnership[clip.CameraId] = owned;
-        }
-        if (!owned || blockedCameras.Contains(clip.CameraId))
+        if (blockedCameras.Contains(clip.CameraId))
           continue;
 
         try
@@ -298,7 +271,6 @@ internal interface ISpaceCleanerBackend
     ClipEvictionCursor? after,
     int batchSize,
     CancellationToken ct);
-  Task<bool> IsCameraOwnedAsync(string cameraId, string? ownServerId, CancellationToken ct);
   Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct);
   Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct);
   Task<bool> RemoveClipAsync(Storage storage, ClipEvictionCandidate clip, CancellationToken ct);
@@ -307,7 +279,6 @@ internal interface ISpaceCleanerBackend
 internal sealed class ClipSpaceCleanerBackend(
   ClipStorage clips,
   StorageListCache storageListCache,
-  CameraSetupCache setupCache,
   ClipRemover remover) : ISpaceCleanerBackend
 {
   public Task<IReadOnlyList<Storage>> GetStoragesAsync(CancellationToken ct) =>
@@ -326,14 +297,6 @@ internal sealed class ClipSpaceCleanerBackend(
     int batchSize,
     CancellationToken ct) =>
     clips.GetSpaceEvictionCandidatesAsync(storageId, closedBefore, after, batchSize, ct);
-
-  public async Task<bool> IsCameraOwnedAsync(string cameraId, string? ownServerId, CancellationToken ct)
-  {
-    var setup = await setupCache.GetAsync(cameraId, ct);
-    if (setup is null)
-      return false;
-    return ownServerId is null || setup.ServerId == ownServerId;
-  }
 
   public Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct) =>
     clips.TryAcquireCameraCleanupLockAsync(cameraId, ct);

@@ -77,7 +77,14 @@ public class StorageServiceImpl(StorageDb db, DaprClient daprClient, ILogger<Sto
     if (!Guid.TryParse(request.CameraId, out _))
       return new OperationStatus { Success = false, Message = "camera_id must be a UUID" };
 
-    await db.SetCameraStoragesAsync(request.CameraId, request.Assignments, context.CancellationToken);
+    try
+    {
+      await db.SetCameraStoragesAsync(request.CameraId, request.Assignments, context.CancellationToken);
+    }
+    catch (InvalidOperationException ex)
+    {
+      return new OperationStatus { Success = false, Message = ex.Message };
+    }
     logger.LogInformation("Camera '{CameraId}' storage assignments updated ({Count} entries)", request.CameraId, request.Assignments.Count);
     PublishStorageChanged(request.CameraId);
     return new OperationStatus { Success = true };

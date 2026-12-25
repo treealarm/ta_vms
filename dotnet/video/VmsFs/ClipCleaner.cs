@@ -1,12 +1,14 @@
 namespace VmsFs;
 
-public sealed class ClipCleaner(
-  ClipStorage storage,
-  CameraConfigCache configCache,
-  CameraSetupCache setupCache,
-  StorageListCache storageListCache,
-  ClipRemover remover,
-  ILogger<ClipCleaner> logger) : IHostedService, IDisposable
+/// <summary>One unretained, closed clip ClipCleaner may delete.</summary>
+internal sealed record ClipCleanupCandidate(
+  Guid ClipUid,
+  string FilePath,
+  string CameraId,
+  string? StorageId,
+  DateTime EndTs);
+
+public sealed class ClipCleaner : IHostedService, IDisposable
 {
   // Conservative lower bound: SQL pre-filters clips older than this many seconds.
   // Per-camera pre_record_seconds is then applied in code as the authoritative check.
@@ -14,15 +16,31 @@ public sealed class ClipCleaner(
   private const int BatchSize = 100;
   private static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
   private static readonly TimeSpan StorageNotFoundWarnInterval = TimeSpan.FromMinutes(1);
+  private static readonly TimeSpan ConfigUnknownWarnInterval = TimeSpan.FromMinutes(1);
 
+  private readonly IClipCleanerBackend _backend;
+  private readonly ILogger<ClipCleaner> _logger;
   private readonly Dictionary<string, DateTime> _storageNotFoundWarnedAt = new();
-
-  // When set, only clean up clips for cameras on this server (prevents cross-instance interference).
-  // Set by Program.cs after resolving the paired server_id from VmsCfg.
-  public string? OwnServerId { get; set; }
+  private readonly Dictionary<string, DateTime> _configUnknownWarnedAt = new();
 
   private readonly CancellationTokenSource _cts = new();
   private Task? _task;
+
+  public ClipCleaner(
+    ClipStorage storage,
+    CameraConfigCache configCache,
+    StorageListCache storageListCache,
+    ClipRemover remover,
+    ILogger<ClipCleaner> logger)
+    : this(new ClipCleanerBackend(storage, configCache, storageListCache, remover), logger)
+  {
+  }
+
+  internal ClipCleaner(IClipCleanerBackend backend, ILogger<ClipCleaner> logger)
+  {
+    _backend = backend;
+    _logger = logger;
+  }
 
   public Task StartAsync(CancellationToken cancellationToken)
   {
@@ -43,15 +61,15 @@ public sealed class ClipCleaner(
     catch (OperationCanceledException) { }
     catch (Exception ex)
     {
-      logger.LogError(ex, "ClipCleaner fatal error");
+      _logger.LogError(ex, "ClipCleaner fatal error");
     }
   }
 
-  private async Task CleanupAsync(CancellationToken ct)
+  internal async Task CleanupAsync(CancellationToken ct)
   {
     try
     {
-      var candidates = await storage.GetUnretainedCandidatesAsync(SqlMinOlderThanSeconds, BatchSize, ct);
+      var candidates = await _backend.GetCandidatesAsync(SqlMinOlderThanSeconds, BatchSize, ct);
       if (candidates.Count == 0)
         return;
 
@@ -61,57 +79,68 @@ public sealed class ClipCleaner(
       {
         if (ct.IsCancellationRequested) return;
 
-        // In multi-instance deployments, each VmsFs only cleans up its own server's cameras.
-        if (OwnServerId is not null)
+        // The archive's metadata is all this node has after a camera moved away, was deleted or
+        // VmsCfg is unreachable. Without the camera's policy pre_record_seconds is unknown, and
+        // deleting by an arbitrary fallback could cut into what a real policy still retains: keep
+        // the clips until the configuration is known again.
+        var config = await _backend.GetCameraConfigAsync(group.Key, ct);
+        if (config is null)
         {
-          var cameraSetup = await setupCache.GetAsync(group.Key, ct);
-          if (cameraSetup?.ServerId != OwnServerId)
-            continue;
+          WarnConfigUnknown(group.Key);
+          continue;
         }
 
         // Skip entire camera if an alarm is active right now — a RetainEvent may arrive soon.
-        if (await storage.HasActiveRetentionWindowAsync(group.Key, ct))
+        if (await _backend.HasActiveRetentionWindowAsync(group.Key, ct))
           continue;
 
-        var config = await configCache.GetAsync(group.Key, ct);
-        var preSeconds = config?.PreRecordSeconds ?? 30;
         // A new alarm starting now would reach back pre_record_seconds into the past,
         // so only delete clips whose end_ts is older than that window.
-        var safeCutoff = DateTime.UtcNow.AddSeconds(-preSeconds);
+        var safeCutoff = DateTime.UtcNow.AddSeconds(-config.PreRecordSeconds);
 
-        foreach (var (clipUid, filePath, _, storageId, endTs) in group)
+        foreach (var clip in group)
         {
           if (ct.IsCancellationRequested) return;
-          if (endTs >= safeCutoff)
+          if (clip.EndTs >= safeCutoff)
             continue;
 
-          if (string.IsNullOrEmpty(storageId))
+          if (string.IsNullOrEmpty(clip.StorageId))
           {
-            logger.LogWarning("ClipCleaner: clip {ClipUid} has no storageId — skipping", clipUid);
+            _logger.LogWarning("ClipCleaner: clip {ClipUid} has no storageId — skipping", clip.ClipUid);
             continue;
           }
 
-          var basePath = storageListCache.TryGetRootPath(storageId);
+          var basePath = _backend.GetStorageRootPath(clip.StorageId);
           if (basePath is null)
           {
             var now = DateTime.UtcNow;
-            if (!_storageNotFoundWarnedAt.TryGetValue(storageId, out var lastWarnedAt) || now - lastWarnedAt >= StorageNotFoundWarnInterval)
+            if (!_storageNotFoundWarnedAt.TryGetValue(clip.StorageId, out var lastWarnedAt) || now - lastWarnedAt >= StorageNotFoundWarnInterval)
             {
-              logger.LogWarning("ClipCleaner: storage '{StorageId}' not found in cache — skipping clip {ClipUid}", storageId, clipUid);
-              _storageNotFoundWarnedAt[storageId] = now;
+              _logger.LogWarning("ClipCleaner: storage '{StorageId}' not found in cache — skipping clip {ClipUid}", clip.StorageId, clip.ClipUid);
+              _storageNotFoundWarnedAt[clip.StorageId] = now;
             }
             continue;
           }
 
-          await remover.TryRemoveAsync(
-            clipUid, group.Key, basePath, filePath, endTs, retained: false, ct);
+          await _backend.TryRemoveAsync(clip, basePath, ct);
         }
       }
     }
     catch (Exception ex) when (!ct.IsCancellationRequested)
     {
-      logger.LogError(ex, "ClipCleaner cleanup cycle error");
+      _logger.LogError(ex, "ClipCleaner cleanup cycle error");
     }
+  }
+
+  private void WarnConfigUnknown(string cameraId)
+  {
+    var now = DateTime.UtcNow;
+    if (_configUnknownWarnedAt.TryGetValue(cameraId, out var last) && now - last < ConfigUnknownWarnInterval)
+      return;
+    _configUnknownWarnedAt[cameraId] = now;
+    _logger.LogWarning(
+      "ClipCleaner: configuration for camera '{CameraId}' is unavailable — keeping its clips until it is known",
+      cameraId);
   }
 
   public async Task StopAsync(CancellationToken _)
@@ -125,4 +154,41 @@ public sealed class ClipCleaner(
   // after the host's StopAsync has already ended the loop. Cancelling here again threw on the
   // second call and crashed every shutdown; Dispose alone is idempotent.
   public void Dispose() => _cts.Dispose();
+}
+
+/// <summary>The I/O side of ClipCleaner, kept behind a small seam so the cleanup loop can be tested.</summary>
+internal interface IClipCleanerBackend
+{
+  Task<IReadOnlyList<ClipCleanupCandidate>> GetCandidatesAsync(
+    int minOlderThanSeconds, int batchSize, CancellationToken ct);
+  Task<CameraConfig?> GetCameraConfigAsync(string cameraId, CancellationToken ct);
+  Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct);
+  string? GetStorageRootPath(string storageId);
+  Task<bool> TryRemoveAsync(ClipCleanupCandidate clip, string basePath, CancellationToken ct);
+}
+
+internal sealed class ClipCleanerBackend(
+  ClipStorage storage,
+  CameraConfigCache configCache,
+  StorageListCache storageListCache,
+  ClipRemover remover) : IClipCleanerBackend
+{
+  public async Task<IReadOnlyList<ClipCleanupCandidate>> GetCandidatesAsync(
+    int minOlderThanSeconds, int batchSize, CancellationToken ct) =>
+    (await storage.GetUnretainedCandidatesAsync(minOlderThanSeconds, batchSize, ct))
+      .Select(c => new ClipCleanupCandidate(c.ClipUid, c.FilePath, c.CameraId, c.StorageId, c.EndTs))
+      .ToList();
+
+  public Task<CameraConfig?> GetCameraConfigAsync(string cameraId, CancellationToken ct) =>
+    configCache.GetAsync(cameraId, ct);
+
+  public Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct) =>
+    storage.HasActiveRetentionWindowAsync(cameraId, ct);
+
+  public string? GetStorageRootPath(string storageId) =>
+    storageListCache.TryGetRootPath(storageId);
+
+  public Task<bool> TryRemoveAsync(ClipCleanupCandidate clip, string basePath, CancellationToken ct) =>
+    remover.TryRemoveAsync(
+      clip.ClipUid, clip.CameraId, basePath, clip.FilePath, clip.EndTs, retained: false, ct);
 }

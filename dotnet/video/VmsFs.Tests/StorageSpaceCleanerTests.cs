@@ -1,9 +1,6 @@
-using Dapr.Client;
-using Grpc.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Cfg;
 using VmsFs;
-using CfgSetup = Vms.Cfg.CameraSetup;
 
 namespace VmsFs.Tests;
 
@@ -11,11 +8,8 @@ public sealed class StorageSpaceCleanerTests
 {
   private const string StorageId = "storage-1";
   private const string SecondStorageId = "storage-2";
-  private const string NodeId = "node-1";
-  private const string OtherNodeId = "node-2";
   private const string CameraA = "camera-a";
   private const string CameraB = "camera-b";
-  private const string UnknownCamera = "unknown-camera";
   private const ulong ReservedBytes = 100;
   private const ulong InitialFreeBytes = 50;
   private const ulong FreedPerClip = 30;
@@ -149,23 +143,6 @@ public sealed class StorageSpaceCleanerTests
   }
 
   [Fact]
-  public async Task CleanupDeletesNothingBeforeScopeIsSet()
-  {
-    var backend = new FakeBackend { FreeBytes = InitialFreeBytes };
-    backend.Storages.Add(NewStorage(ReservedBytes));
-    backend.CandidateSource = (_, _) => Task.FromResult(new List<ClipEvictionCandidate>
-    {
-      Candidate(CameraA, retained: true, start: BaseStart),
-    });
-    var cleaner = new StorageSpaceCleaner(backend, NullLogger<StorageSpaceCleaner>.Instance);
-
-    await cleaner.CleanupAsync(CancellationToken.None);
-
-    Assert.Equal(0, backend.LockCalls);
-    Assert.Equal(0, backend.CandidateCalls);
-  }
-
-  [Fact]
   public async Task FailedRemovalIsSkippedAndNextCandidateIsRemoved()
   {
     var failing = Candidate(CameraA, retained: true, start: BaseStart);
@@ -187,43 +164,27 @@ public sealed class StorageSpaceCleanerTests
     Assert.Equal(new[] { next.ClipUid }, backend.RemovedClipUids);
   }
 
+  // A clip still on this node's storage is evicted by reserved_bytes even when its camera is no
+  // longer configured here: the space cleaner does not consult the camera's server or policy.
   [Fact]
-  public async Task ForeignCamerasAreSkippedAndOwnershipIsCachedPerCamera()
+  public async Task ClipsOfMovedOrDeletedCamerasAreEvictedByReservedBytes()
   {
-    var foreignFirst = Candidate(CameraA, retained: true, start: BaseStart);
-    var foreignSecond = Candidate(CameraA, retained: true, start: BaseStart.AddMinutes(1));
-    var eligibleClip = Candidate(CameraB, retained: true, start: BaseStart.AddMinutes(2));
+    const string movedCamera = "camera-moved";
+    var retainedClip = Candidate(movedCamera, retained: true, start: BaseStart);
     var backend = new FakeBackend
     {
       FreeBytes = InitialFreeBytes,
       FreedPerRemovedClip = ReservedBytes,
       CandidateSource = (after, _) => Task.FromResult(after is null
-        ? new List<ClipEvictionCandidate> { foreignFirst, foreignSecond, eligibleClip }
+        ? new List<ClipEvictionCandidate> { retainedClip }
         : new List<ClipEvictionCandidate>()),
     };
-    backend.Owned[CameraA] = false;
-    backend.Owned[CameraB] = true;
     backend.Storages.Add(NewStorage(ReservedBytes));
     var cleaner = NewCleaner(backend);
 
     await cleaner.CleanupAsync(CancellationToken.None);
 
-    Assert.Equal(1, backend.OwnershipCalls[CameraA]);
-    Assert.Equal(1, backend.OwnershipCalls[CameraB]);
-    Assert.Equal(new[] { eligibleClip.ClipUid }, backend.RemovedClipUids);
-  }
-
-  [Fact]
-  public async Task OwnershipDistinguishesUnknownForeignAndSingleInstanceCameras()
-  {
-    const string knownCamera = "known-camera";
-    var setupCache = new CameraSetupCache(new FixedCameraCfg(knownCamera, NodeId));
-    var backend = new ClipSpaceCleanerBackend(null!, null!, setupCache, null!);
-
-    Assert.False(await backend.IsCameraOwnedAsync(UnknownCamera, NodeId, CancellationToken.None));
-    Assert.True(await backend.IsCameraOwnedAsync(knownCamera, NodeId, CancellationToken.None));
-    Assert.False(await backend.IsCameraOwnedAsync(knownCamera, OtherNodeId, CancellationToken.None));
-    Assert.True(await backend.IsCameraOwnedAsync(knownCamera, null, CancellationToken.None));
+    Assert.Equal(new[] { retainedClip.ClipUid }, backend.RemovedClipUids);
   }
 
   [Fact]
@@ -303,7 +264,7 @@ public sealed class StorageSpaceCleanerTests
   [Fact]
   public async Task SkippedRowsAdvanceCursorSoLaterCandidatesAreReached()
   {
-    var foreign = Candidate(CameraA, retained: true, start: BaseStart);
+    var skipped = Candidate(CameraA, retained: true, start: BaseStart);
     var eligibleClip = Candidate(CameraB, retained: true, start: BaseStart.AddMinutes(1));
     var backend = new FakeBackend
     {
@@ -312,14 +273,13 @@ public sealed class StorageSpaceCleanerTests
       CandidateSource = (after, _) =>
       {
         if (after is null)
-          return Task.FromResult(new List<ClipEvictionCandidate> { foreign });
-        if (after.ClipUid == foreign.ClipUid)
+          return Task.FromResult(new List<ClipEvictionCandidate> { skipped });
+        if (after.ClipUid == skipped.ClipUid)
           return Task.FromResult(new List<ClipEvictionCandidate> { eligibleClip });
         return Task.FromResult(new List<ClipEvictionCandidate>());
       },
     };
-    backend.Owned[CameraA] = false;
-    backend.Owned[CameraB] = true;
+    backend.ActiveRetention[CameraA] = true;
     backend.Storages.Add(NewStorage(ReservedBytes));
     var cleaner = NewCleaner(backend);
 
@@ -397,12 +357,8 @@ public sealed class StorageSpaceCleanerTests
     Assert.All(backend.CameraLocks, l => Assert.True(l.Disposed));
   }
 
-  private static StorageSpaceCleaner NewCleaner(FakeBackend backend)
-  {
-    var cleaner = new StorageSpaceCleaner(backend, NullLogger<StorageSpaceCleaner>.Instance);
-    cleaner.SetScope(NodeId);
-    return cleaner;
-  }
+  private static StorageSpaceCleaner NewCleaner(FakeBackend backend) =>
+    new(backend, NullLogger<StorageSpaceCleaner>.Instance);
 
   private static Storage NewStorage(ulong reservedBytes, bool disabled = false, string storageId = StorageId) =>
     new()
@@ -435,8 +391,6 @@ public sealed class StorageSpaceCleanerTests
     public bool CameraLockAvailable { get; set; } = true;
     public int CameraLockCalls { get; private set; }
     public List<FakeLock> CameraLocks { get; } = new();
-    public Dictionary<string, bool> Owned { get; } = new();
-    public Dictionary<string, int> OwnershipCalls { get; } = new();
     public Dictionary<string, bool> ActiveRetention { get; } = new();
     public Dictionary<string, int> RetentionCalls { get; } = new();
     public ulong FreedPerRemovedClip { get; set; }
@@ -494,12 +448,6 @@ public sealed class StorageSpaceCleanerTests
         : CandidateSource(after, ct);
     }
 
-    public Task<bool> IsCameraOwnedAsync(string cameraId, string? ownServerId, CancellationToken ct)
-    {
-      OwnershipCalls[cameraId] = OwnershipCalls.GetValueOrDefault(cameraId) + 1;
-      return Task.FromResult(Owned.GetValueOrDefault(cameraId, true));
-    }
-
     public Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct)
     {
       RetentionCalls[cameraId] = RetentionCalls.GetValueOrDefault(cameraId) + 1;
@@ -527,28 +475,6 @@ public sealed class StorageSpaceCleanerTests
     {
       Disposed = true;
       return ValueTask.CompletedTask;
-    }
-  }
-
-  private sealed class FixedCameraCfg(string cameraId, string serverId) : CfgService.CfgServiceClient(
-    DaprClient.CreateInvocationInvoker("no-such-cfg"))
-  {
-    public override AsyncUnaryCall<GetDeviceResponse> GetDeviceAsync(
-      GetDeviceRequest request, CallOptions options)
-    {
-      var found = request.Id == cameraId;
-      var answer = new GetDeviceResponse { Found = found };
-      if (found)
-      {
-        answer.Device = new Device
-        {
-          Summary = new DeviceSummary { Id = cameraId, Kind = "camera", Enabled = true },
-          Camera = new CfgSetup { CameraId = cameraId, ServerId = serverId },
-        };
-      }
-      return new AsyncUnaryCall<GetDeviceResponse>(
-        Task.FromResult(answer), Task.FromResult(new Metadata()),
-        () => Status.DefaultSuccess, () => [], () => { });
     }
   }
 }

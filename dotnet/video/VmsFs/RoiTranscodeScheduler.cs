@@ -112,21 +112,19 @@ public sealed class RoiTranscodeScheduler(
   private string? _roiAppId;
   private bool _disabledLogged;
 
-  // Only this node's cameras. Until it arrives every tick is skipped: both VmsFs
-  // instances share one database, and without the scope one would re-encode the
-  // other's clips over a filesystem it cannot see.
+  // Until the ROI service is resolved every tick is skipped: the pass reads
+  // and replaces clips on this node's disk, and only the paired local instance
+  // can see the same files.
   private volatile bool _scopeReady;
-  public string? OwnServerId { get; private set; }
 
   /// <summary>
-  /// This node and the ROI service that sits on it. Both arrive together, from the
-  /// pairing, because the pass may only ever talk to the instance that can see the
-  /// same disk: it hands over absolute paths to local clips, and any other instance
-  /// would either find nothing there or find a different node's file and overwrite it.
+  /// The ROI service that sits on this node, from the pairing. The pass may only
+  /// ever talk to the instance that can see the same disk: it hands over absolute
+  /// paths to local clips, and any other instance would either find nothing there
+  /// or find a different node's file and overwrite it.
   /// </summary>
-  public void SetScope(string? serverId, string? roiAppId)
+  public void SetScope(string? roiAppId)
   {
-    OwnServerId = serverId;
     _roiAppId = roiAppId;
     _scopeReady = true;
   }
@@ -263,11 +261,11 @@ public sealed class RoiTranscodeScheduler(
     var enabled = new List<RoiCameraSettings>();
     foreach (var cameraId in ids)
     {
+      // The candidate comes from a clip already in this node's database and on its disk, so it
+      // stays this node's to process even after the camera moved to another node: only the
+      // current ROI settings are taken from VmsCfg, not the camera's placement.
       var setup = await cameras.GetAsync(cameraId, ct);
       if (setup is null || !setup.RoiTranscode)
-        continue;
-      if (!string.IsNullOrEmpty(OwnServerId)
-        && !string.Equals(setup.ServerId, OwnServerId, StringComparison.OrdinalIgnoreCase))
         continue;
       enabled.Add(new RoiCameraSettings(
         cameraId, setup.RoiDelayHours, setup.RoiMinCoverage, setup.RoiMaxCoverage));

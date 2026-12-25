@@ -31,12 +31,12 @@ public sealed class LivenessSweeper(
     int.TryParse(Environment.GetEnvironmentVariable("VMS_OUTAGE_RETENTION_DAYS"), out var d) && d > 0
       ? d : 90);
 
-  /// <summary>Only this node's cameras. The two VmsFs instances share one database.</summary>
+  /// <summary>Only this node's cameras are enumerated in VmsCfg.</summary>
   public string? OwnServerId { get; private set; }
 
   // Until the node is known, every camera in the system looks like one of ours — and every stream
-  // the OTHER node reads looks silent, because its heartbeats go to the other VmsFs. Sweeping then
-  // would fabricate an outage for every camera of every other node.
+  // the other nodes read looks silent, because their heartbeats go to their own VmsFs. Sweeping
+  // then would fabricate an outage for every camera of every other node.
   private volatile bool _scopeReady;
 
   /// <summary>
@@ -92,9 +92,8 @@ public sealed class LivenessSweeper(
     List<CameraDevice> devices;
     try
     {
-      // Scoped in the request rather than after the fact: the two VmsFs instances share one
-      // database, and a sweeper acting on the other node's cameras would invent outages for streams
-      // it never hears from by design.
+      // Scoped in the request rather than after the fact: a sweeper acting on another node's
+      // cameras would invent outages for streams it never hears from by design.
       devices = await CameraDevices.ListAsync(cfg, OwnServerId, ct);
     }
     catch (Exception ex)
@@ -161,12 +160,8 @@ public sealed class LivenessSweeper(
     var expectedSet = expected.ToHashSet();
     tracker.PruneTo(expectedSet);
     videoTracker.PruneTo(expectedSet);
-    var ownCameras = cameras.Select(c => c.CameraId).ToHashSet();
     foreach (var (camera, stream) in await outages.ListOpenAsync(ct))
     {
-      // Rows of the other node's cameras live in the same table; leave them to their own sweeper.
-      if (OwnServerId is not null && !ownCameras.Contains(camera))
-        continue;
       if (!expectedSet.Contains(SourceLivenessTracker.Key(camera, stream)))
         await tracker.ForgetAsync(camera, stream, ct);
     }

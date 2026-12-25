@@ -86,6 +86,42 @@ public class StorageDb(NpgsqlDataSource dataSource)
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var tx = await connection.BeginTransactionAsync(ct);
 
+    // A storage is one node's disk: every camera assigned to it must belong to the same node,
+    // or one node's cleaners would delete files over another node's filesystem.
+    string? cameraServerId = null;
+    await using (var serverCmd = new NpgsqlCommand(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", connection, tx))
+    {
+      serverCmd.Parameters.AddWithValue(cameraId);
+      cameraServerId = await serverCmd.ExecuteScalarAsync(ct) as string;
+    }
+    if (cameraServerId is not null)
+    {
+      foreach (var a in assignments)
+      {
+        await using var conflictCmd = new NpgsqlCommand("""
+          SELECT cs.camera_id::text, cs.server_id
+          FROM camera_storage a
+          JOIN camera_setup cs ON cs.camera_id = a.camera_id
+          WHERE a.storage_id = $1::uuid
+            AND cs.camera_id <> $2::uuid
+            AND cs.server_id <> $3
+          LIMIT 1;
+          """, connection, tx);
+        conflictCmd.Parameters.AddWithValue(a.StorageId);
+        conflictCmd.Parameters.AddWithValue(cameraId);
+        conflictCmd.Parameters.AddWithValue(cameraServerId);
+        await using var reader = await conflictCmd.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+          throw new InvalidOperationException(
+            $"Storage '{a.StorageId}' is already assigned to camera '{reader.GetString(0)}' on node " +
+            $"'{reader.GetString(1)}'; a storage belongs to one node and cannot be assigned to camera " +
+            $"'{cameraId}' on node '{cameraServerId}'");
+        }
+      }
+    }
+
     await using (var del = new NpgsqlCommand(
       "DELETE FROM camera_storage WHERE camera_id = $1::uuid;", connection, tx))
     {
