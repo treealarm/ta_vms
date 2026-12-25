@@ -172,6 +172,18 @@ public sealed class NodePackageTests
     Assert.DoesNotContain("WEB_VMS_PORT", coreEnv);
   }
 
+  // The node owns ta_fs on its own PostgreSQL: it must not receive the core's database name and
+  // must not fall back to the core's ta_fs.
+  [Fact]
+  public void It_does_not_carry_the_cores_filesystem_database()
+  {
+    var coreEnv = Build().Files["core.env"].Text;
+
+    Assert.DoesNotContain("POSTGRES_FS_DB", coreEnv);
+    Assert.DoesNotContain("POSTGRES_FS_", coreEnv);
+    Assert.Contains("POSTGRES_STATE_DB=ta_state\n", coreEnv);
+  }
+
   [Fact]
   public void A_core_without_a_value_every_node_needs_makes_no_package()
   {

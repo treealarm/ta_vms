@@ -27,10 +27,11 @@ builder.Services.AddSingleton<StorageSpaceCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageSpaceCleaner>());
 builder.Services.AddSingleton<AlarmRecordingService>();
 builder.Services.AddSingleton<IRetentionEventNotifier, DaprRetentionEventNotifier>();
-var postgresConnStr = BuildPostgresConnectionString();
-builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
+var database = FsDatabaseConnection.Resolve(Environment.GetEnvironmentVariable);
+Console.Error.WriteLine($"VmsFs: using {database.Describe()}");
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database.ConnectionString));
 builder.Services.AddDbContextFactory<ClipsDbContext>(options =>
-  options.UseNpgsql(postgresConnStr));
+  options.UseNpgsql(database.ConnectionString));
 builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
 builder.Services.AddSingleton(_ =>
@@ -144,15 +145,3 @@ static int RequirePort(string name) =>
   int.TryParse(Environment.GetEnvironmentVariable(name), out var p)
     ? p
     : throw new InvalidOperationException($"Required environment variable '{name}' must be a valid integer");
-
-static string BuildPostgresConnectionString()
-{
-  var dsn = Environment.GetEnvironmentVariable("VMS_FS_POSTGRES_DSN")
-    ?? Environment.GetEnvironmentVariable("POSTGRES_DSN");
-  if (!string.IsNullOrWhiteSpace(dsn))
-    return dsn;
-
-  return $"Host={Require("POSTGRES_HOST")};Port={Require("POSTGRES_PORT")};" +
-    $"Database={Require("POSTGRES_FS_DB")};Username={Require("POSTGRES_USER")};" +
-    $"Password={Require("POSTGRES_PASSWORD")}";
-}
