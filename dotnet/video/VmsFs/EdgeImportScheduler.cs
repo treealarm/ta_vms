@@ -183,7 +183,7 @@ public sealed class EdgeImportScheduler(
     if (enabledCameras.Count > 0 && await RunQueuedAsync(enabledCameras, ct))
       return;
 
-    await CleanupAsync(ct);
+    await CleanupAsync(enabledCameras, ct);
 
     var now = DateTime.UtcNow;
     // A pull has a hard deadline of JobTimeout; a row still marked as running well past that
@@ -398,11 +398,20 @@ public sealed class EdgeImportScheduler(
     return true;
   }
 
-  private async Task CleanupAsync(CancellationToken ct)
+  private async Task CleanupAsync(IReadOnlyCollection<string> enabledCameras, CancellationToken ct)
   {
     if (DateTime.UtcNow - _lastCleanup < CleanupInterval)
       return;
     _lastCleanup = DateTime.UtcNow;
+
+    var cancelled = await jobs.CancelForCamerasNotInAsync(
+      enabledCameras,
+      "camera is no longer configured for edge backfill on this node",
+      ct);
+    if (cancelled > 0)
+      logger.LogInformation(
+        "Cancelled {Count} edge import job(s) for cameras no longer scheduled on this node",
+        cancelled);
 
     var removed = await jobs.DeleteFinishedOlderThanAsync(DateTime.UtcNow - JobRetention, ct);
     if (removed > 0)

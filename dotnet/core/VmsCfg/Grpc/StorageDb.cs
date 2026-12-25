@@ -86,6 +86,10 @@ public class StorageDb(NpgsqlDataSource dataSource)
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var tx = await connection.BeginTransactionAsync(ct);
 
+    // Serialise with every other write that decides storage ownership, including a camera moving
+    // to another node, before reading the assignments the check below depends on.
+    await StorageLocks.AcquireCameraAsync(connection, tx, cameraId, ct);
+
     // A storage is one node's disk: every camera assigned to it must belong to the same node,
     // or one node's cleaners would delete files over another node's filesystem.
     string? cameraServerId = null;
@@ -95,6 +99,21 @@ public class StorageDb(NpgsqlDataSource dataSource)
       serverCmd.Parameters.AddWithValue(cameraId);
       cameraServerId = await serverCmd.ExecuteScalarAsync(ct) as string;
     }
+
+    // The write adds these storages and takes this camera off its previous ones; lock all of
+    // them so a concurrent assignment or move cannot pass its check against a stale view.
+    var storageIds = new List<string>();
+    await using (var existingCmd = new NpgsqlCommand(
+      "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid;", connection, tx))
+    {
+      existingCmd.Parameters.AddWithValue(cameraId);
+      await using var reader = await existingCmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        storageIds.Add(reader.GetString(0));
+    }
+    storageIds.AddRange(assignments.Select(a => a.StorageId));
+    await StorageLocks.AcquireStoragesAsync(connection, tx, storageIds, ct);
+
     if (cameraServerId is not null)
     {
       foreach (var a in assignments)

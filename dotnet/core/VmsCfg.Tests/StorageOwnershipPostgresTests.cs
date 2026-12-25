@@ -16,6 +16,9 @@ public sealed class StorageOwnershipPostgresTests
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_CFG_TEST_DSN");
   private const string NodeA = "node-a";
   private const string NodeB = "node-b";
+  private const string StorageLockNamespace = "storage_ownership";
+  private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(10);
+  private static readonly TimeSpan LockPollInterval = TimeSpan.FromMilliseconds(20);
 
   [Fact]
   public async Task AssigningOneStorageToCamerasOfDifferentNodesIsRefused()
@@ -80,6 +83,71 @@ public sealed class StorageOwnershipPostgresTests
     Assert.Contains(NodeB, error.Message);
   }
 
+  // Two nodes assigning the same storage concurrently must not both pass the ownership check
+  // before either insert commits. Holding the shared storage lock makes both writers wait at the
+  // same point; releasing it lets exactly one through, and the other must see the committed row.
+  [Fact]
+  public async Task ConcurrentAssignmentsOfOneStorageToDifferentNodesAssignItOnce()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+
+    var storageId = await fixture.AddStorageAsync("root-concurrent");
+    var cameraA = await fixture.AddCameraAsync(NodeA);
+    var cameraB = await fixture.AddCameraAsync(NodeB);
+
+    await using var heldLock = await fixture.HoldStorageOwnershipLockAsync(storageId);
+    var first = fixture.StorageDb.SetCameraStoragesAsync(
+      cameraA, [Assign(storageId)], CancellationToken.None);
+    var second = fixture.StorageDb.SetCameraStoragesAsync(
+      cameraB, [Assign(storageId)], CancellationToken.None);
+
+    Assert.True(
+      await WaitForStorageLockWaitersAsync(fixture, storageId, count: 2),
+      "both assignments must wait on the shared storage ownership lock");
+    await heldLock.ReleaseAsync();
+
+    var outcomes = await Task.WhenAll(CaptureAsync(first), CaptureAsync(second));
+    Assert.Equal(1, outcomes.Count(o => o is null));
+    var error = Assert.Single(outcomes.OfType<InvalidOperationException>());
+    Assert.Contains(storageId, error.Message);
+    Assert.Equal(1, await fixture.CountCameraStoragesAsync(storageId));
+  }
+
+  // Moving a camera to another node and assigning its storage to a camera of the old node are
+  // two decisions about one storage. Serialized, one of them always refuses; without the shared
+  // lock both checks could read the pre-write state and leave one storage on two nodes.
+  [Fact]
+  public async Task MovingACameraAndAssigningItsStorageToAnotherCameraAreSerialized()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+
+    var storageId = await fixture.AddStorageAsync("root-move-race");
+    var moved = await fixture.AddCameraAsync(NodeA);
+    var staying = await fixture.AddCameraAsync(NodeA);
+    await fixture.StorageDb.SetCameraStoragesAsync(
+      moved, [Assign(storageId)], CancellationToken.None);
+
+    await using var heldLock = await fixture.HoldStorageOwnershipLockAsync(storageId);
+    var move = fixture.Camera.SetupCameraAsync(
+      new CameraSetup { CameraId = moved, ServerId = NodeB }, CancellationToken.None);
+    var assign = fixture.StorageDb.SetCameraStoragesAsync(
+      staying, [Assign(storageId)], CancellationToken.None);
+
+    Assert.True(
+      await WaitForStorageLockWaitersAsync(fixture, storageId, count: 2),
+      "the move and the assignment must wait on the shared storage ownership lock");
+    await heldLock.ReleaseAsync();
+
+    var outcomes = await Task.WhenAll(CaptureAsync(move), CaptureAsync(assign));
+    Assert.Equal(1, outcomes.Count(o => o is null));
+    Assert.Single(outcomes.OfType<InvalidOperationException>());
+
+    var owners = await fixture.ListStorageCameraNodesAsync(storageId);
+    Assert.Single(owners.Select(x => x.ServerId).Distinct());
+  }
+
   [Fact]
   public async Task MovingACameraWithItsOwnStorageToAnotherNodeIsAllowed()
   {
@@ -98,6 +166,48 @@ public sealed class StorageOwnershipPostgresTests
     Assert.Equal(NodeB, setup!.ServerId);
   }
 
+  private static CameraStorageAssignment Assign(string storageId) =>
+    new() { StorageId = storageId, Priority = 0 };
+
+  private static async Task<Exception?> CaptureAsync(Task task)
+  {
+    try
+    {
+      await task;
+      return null;
+    }
+    catch (Exception ex)
+    {
+      return ex;
+    }
+  }
+
+  private static async Task<bool> WaitForStorageLockWaitersAsync(
+    Fixture fixture, string storageId, int count)
+  {
+    var deadline = DateTime.UtcNow + LockWaitTimeout;
+    while (DateTime.UtcNow < deadline)
+    {
+      await using var command = fixture.Source.CreateCommand("""
+        SELECT count(*)
+        FROM pg_locks l
+        WHERE l.locktype = 'advisory'
+          AND NOT l.granted
+          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND l.classid = hashtext($1)::oid
+          AND l.objid = hashtext($2)::oid
+          AND l.objsubid = 2;
+        """);
+      command.Parameters.AddWithValue(StorageLockNamespace);
+      command.Parameters.AddWithValue(storageId);
+      if ((long)(await command.ExecuteScalarAsync() ?? 0L) >= count)
+        return true;
+
+      await Task.Delay(LockPollInterval);
+    }
+    return false;
+  }
+
   private sealed class Fixture : IAsyncDisposable
   {
     private readonly NpgsqlDataSource _source;
@@ -111,6 +221,54 @@ public sealed class StorageOwnershipPostgresTests
 
     public StorageDb StorageDb { get; }
     public CameraStorage Camera { get; }
+    public NpgsqlDataSource Source => _source;
+
+    public async Task<HeldStorageLock> HoldStorageOwnershipLockAsync(string storageId)
+    {
+      var connection = await _source.OpenConnectionAsync();
+      var transaction = await connection.BeginTransactionAsync();
+      try
+      {
+        await using var command = new NpgsqlCommand(
+          "SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text));",
+          connection, transaction);
+        command.Parameters.AddWithValue(StorageLockNamespace);
+        command.Parameters.AddWithValue(storageId);
+        await command.ExecuteNonQueryAsync();
+        return new HeldStorageLock(connection, transaction);
+      }
+      catch
+      {
+        await transaction.DisposeAsync();
+        await connection.DisposeAsync();
+        throw;
+      }
+    }
+
+    public async Task<long> CountCameraStoragesAsync(string storageId)
+    {
+      await using var command = _source.CreateCommand(
+        "SELECT count(*) FROM camera_storage WHERE storage_id = $1::uuid;");
+      command.Parameters.AddWithValue(storageId);
+      return (long)(await command.ExecuteScalarAsync() ?? 0L);
+    }
+
+    public async Task<List<(string CameraId, string ServerId)>> ListStorageCameraNodesAsync(
+      string storageId)
+    {
+      await using var command = _source.CreateCommand("""
+        SELECT cs.camera_id::text, cs.server_id
+        FROM camera_storage a
+        JOIN camera_setup cs ON cs.camera_id = a.camera_id
+        WHERE a.storage_id = $1::uuid;
+        """);
+      command.Parameters.AddWithValue(storageId);
+      var result = new List<(string, string)>();
+      await using var reader = await command.ExecuteReaderAsync();
+      while (await reader.ReadAsync())
+        result.Add((reader.GetString(0), reader.GetString(1)));
+      return result;
+    }
 
     public static async Task<Fixture> OpenAsync()
     {
@@ -157,5 +315,28 @@ public sealed class StorageOwnershipPostgresTests
     }
 
     public async ValueTask DisposeAsync() => await _source.DisposeAsync();
+
+    public sealed class HeldStorageLock(
+      NpgsqlConnection connection, NpgsqlTransaction transaction) : IAsyncDisposable
+    {
+      private bool _released;
+
+      public async Task ReleaseAsync()
+      {
+        if (_released) return;
+        _released = true;
+        await transaction.CommitAsync();
+      }
+
+      public async ValueTask DisposeAsync()
+      {
+        if (!_released)
+        {
+          try { await transaction.RollbackAsync(); } catch { }
+        }
+        await transaction.DisposeAsync();
+        await connection.DisposeAsync();
+      }
+    }
   }
 }

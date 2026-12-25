@@ -112,9 +112,19 @@ public sealed class ArchiveGapsController(
     if (!string.IsNullOrWhiteSpace(cameraId) && !scope.Contains(cameraId))
       return StatusCode(StatusCodes.Status403Forbidden);
 
+    string[] scopeCameraIds = scope.All
+      ? []
+      : scope.Ids.Where(id => Guid.TryParse(id, out _)).ToArray();
+    if (string.IsNullOrWhiteSpace(cameraId) && !scope.All && scopeCameraIds.Length == 0)
+      return Ok(Array.Empty<SourceOutageDto>());
+
     var req = new ListSourceOutagesRequest { Limit = (uint)Math.Clamp(limit ?? 200, 1, 1000) };
     if (!string.IsNullOrWhiteSpace(cameraId))
       req.CameraId = cameraId;
+    else if (!scope.All)
+      // Push the caller's rights down so a limited local page is not filled with rows the merge
+      // below would discard, hiding visible gaps behind them.
+      req.CameraIds.AddRange(scopeCameraIds);
     if (!string.IsNullOrWhiteSpace(from))
     {
       if (!DateTime.TryParse(from, null, System.Globalization.DateTimeStyles.RoundtripKind, out var f))
@@ -133,8 +143,8 @@ public sealed class ArchiveGapsController(
     // union and orders ties by fs_id and outage_uid so the page is deterministic.
     var outages = FsFanOutMerge.MergeSourceOutages(
         responses,
-        // Filtered after the query rather than inside VmsFs, so an instance never has to know which
-        // cameras this particular caller may see.
+        // Kept as a guard as well: the scope is pushed into the query, but a mocked or older
+        // instance may still return rows outside the caller's rights.
         o => scope.Contains(o.CameraId),
         (int)req.Limit)
       .Select(x => ToDto(x.Outage))

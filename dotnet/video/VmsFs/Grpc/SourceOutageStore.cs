@@ -252,8 +252,18 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
 
   public async Task<List<SourceOutage>> ListAsync(
     string? cameraId, DateTime? fromTs, DateTime? toTs, int limit, CancellationToken ct,
-    Guid? outageUid = null)
+    Guid? outageUid = null, IReadOnlyCollection<string>? cameraIds = null)
   {
+    Guid[]? allowed = null;
+    if (cameraIds is { Count: > 0 })
+    {
+      allowed = cameraIds
+        .Where(id => Guid.TryParse(id, out _))
+        .Select(Guid.Parse)
+        .Distinct()
+        .ToArray();
+    }
+
     await using var cmd = dataSource.CreateCommand("""
       SELECT outage_uid, camera_id::text, stream_name, started_ts, ended_ts, cause,
              state, filled_ms, attempts, message
@@ -262,6 +272,7 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
         AND ($2::timestamptz IS NULL OR COALESCE(ended_ts, now()) >= $2)
         AND ($3::timestamptz IS NULL OR started_ts <= $3)
         AND ($5::uuid IS NULL OR outage_uid = $5)
+        AND ($6::uuid[] IS NULL OR camera_id = ANY($6::uuid[]))
       ORDER BY started_ts DESC, outage_uid ASC
       LIMIT $4;
       """);
@@ -270,6 +281,11 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)toTs ?? DBNull.Value);
     cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, limit <= 0 ? 200 : limit);
     cmd.Parameters.AddWithValue(NpgsqlDbType.Uuid, (object?)outageUid ?? DBNull.Value);
+    cmd.Parameters.Add(new NpgsqlParameter
+    {
+      Value = (object?)allowed ?? DBNull.Value,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
 
     var result = new List<SourceOutage>();
     await using var reader = await cmd.ExecuteReaderAsync(ct);

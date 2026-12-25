@@ -63,17 +63,17 @@ public sealed class NodeDatabaseIsolationPostgresTests
       await jobsA.EnqueueAsync(CameraId, StreamName, now.AddMinutes(-10), now.AddMinutes(-9), null, CancellationToken.None);
 
       // Node B's cleaner candidates and import claim see none of node A's rows.
-      Assert.Empty(await storageB.GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
+      Assert.Empty(await storageB.GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None));
       Assert.Null(await jobsB.ClaimAsync([CameraId], Lease, CancellationToken.None));
       Assert.False(await storageB.DeleteClipRecordAsync(clipUid, CancellationToken.None));
 
       // Node A still sees and removes its own clip and job.
-      var candidates = await storageA.GetUnretainedCandidatesAsync(60, 100, CancellationToken.None);
+      var candidates = await storageA.GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None);
       Assert.Equal([clipUid], candidates.Select(c => c.ClipUid));
       var claimed = await jobsA.ClaimAsync([CameraId], Lease, CancellationToken.None);
       Assert.NotNull(claimed);
       Assert.True(await storageA.DeleteClipRecordAsync(clipUid, CancellationToken.None));
-      Assert.Empty(await storageA.GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
+      Assert.Empty(await storageA.GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None));
     }
     finally
     {
@@ -133,16 +133,16 @@ public sealed class NodeDatabaseIsolationPostgresTests
       // The same clip UUID and timestamp exist in all three databases; each answers with its own row.
       for (var i = 0; i < storages.Count; i++)
       {
-        var candidates = await storages[i].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None);
+        var candidates = await storages[i].GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None);
         var only = Assert.Single(candidates);
         Assert.Equal(clipUid, only.ClipUid);
         Assert.Equal($"node-{i}.mp4", only.FilePath);
       }
 
       Assert.True(await storages[0].DeleteClipRecordAsync(clipUid, CancellationToken.None));
-      Assert.Empty(await storages[0].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
-      Assert.Single(await storages[1].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
-      Assert.Single(await storages[2].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
+      Assert.Empty(await storages[0].GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None));
+      Assert.Single(await storages[1].GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None));
+      Assert.Single(await storages[2].GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None));
 
       // Equal outage timestamps order deterministically by outage_uid; another database's rows
       // are not visible here.
@@ -167,6 +167,70 @@ public sealed class NodeDatabaseIsolationPostgresTests
         await source.DisposeAsync();
       foreach (var name in names)
         await DropDatabaseAsync(baseBuilder, name);
+    }
+  }
+
+  [PostgresFact]
+  public async Task EdgeImportJobsForCamerasNoLongerScheduledAreCancelled()
+  {
+    var source = await PrepareAsync(Dsn!);
+    await using var _ = source;
+    var moved = Guid.NewGuid().ToString();
+    var kept = Guid.NewGuid().ToString();
+    var start = DateTime.UtcNow.AddHours(-1);
+    var store = new EdgeImportJobStore(source);
+    try
+    {
+      await store.EnqueueAsync(
+        moved, StreamName, start, start.AddMinutes(1), null, CancellationToken.None);
+      await store.EnqueueAsync(
+        kept, StreamName, start, start.AddMinutes(1), null, CancellationToken.None);
+
+      var cancelled = await store.CancelForCamerasNotInAsync(
+        [kept], "camera moved", CancellationToken.None);
+
+      Assert.True(cancelled >= 1);
+      Assert.Null(await store.ClaimAsync([moved], Lease, CancellationToken.None));
+      var claimed = await store.ClaimAsync([kept], Lease, CancellationToken.None);
+      Assert.NotNull(claimed);
+      Assert.Equal(kept, claimed!.CameraId);
+    }
+    finally
+    {
+      await using var delete = source.CreateCommand(
+        "DELETE FROM edge_import_jobs WHERE camera_id = ANY($1::uuid[]);");
+      delete.Parameters.AddWithValue(new[] { Guid.Parse(moved), Guid.Parse(kept) });
+      await delete.ExecuteNonQueryAsync();
+    }
+  }
+
+  [PostgresFact]
+  public async Task OutageListFiltersAllowedCamerasBeforeTheLimit()
+  {
+    var source = await PrepareAsync(Dsn!);
+    await using var _ = source;
+    var visibleCamera = Guid.NewGuid().ToString();
+    var hiddenCamera = Guid.NewGuid().ToString();
+    var started = DateTime.UtcNow.AddMinutes(-10);
+    try
+    {
+      await InsertOutageAsync(source, Guid.NewGuid().ToString(), hiddenCamera, started.AddMinutes(2));
+      await InsertOutageAsync(source, Guid.NewGuid().ToString(), hiddenCamera, started.AddMinutes(1));
+      await InsertOutageAsync(source, Guid.NewGuid().ToString(), visibleCamera, started);
+
+      var store = new SourceOutageStore(source);
+      var listed = await store.ListAsync(
+        null, null, null, 1, CancellationToken.None, null, [visibleCamera]);
+
+      var only = Assert.Single(listed);
+      Assert.Equal(visibleCamera, only.CameraId);
+    }
+    finally
+    {
+      await using var delete = source.CreateCommand(
+        "DELETE FROM source_outages WHERE camera_id = ANY($1::uuid[]);");
+      delete.Parameters.AddWithValue(new[] { Guid.Parse(visibleCamera), Guid.Parse(hiddenCamera) });
+      await delete.ExecuteNonQueryAsync();
     }
   }
 

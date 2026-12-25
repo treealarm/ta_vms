@@ -127,6 +127,21 @@ public class CameraStorage(
     NpgsqlTransaction tx,
     CancellationToken ct)
   {
+    // Serialise with storage assignments and other camera writes before reading the assignments
+    // the ownership check below depends on.
+    await StorageLocks.AcquireCameraAsync(connection, tx, camera.CameraId, ct);
+
+    var storageIds = new List<string>();
+    await using (var existingCmd = new NpgsqlCommand(
+      "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid;", connection, tx))
+    {
+      existingCmd.Parameters.AddWithValue(camera.CameraId);
+      await using var reader = await existingCmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        storageIds.Add(reader.GetString(0));
+    }
+    await StorageLocks.AcquireStoragesAsync(connection, tx, storageIds, ct);
+
     // A camera moving to another node must not carry a storage assignment shared with cameras of
     // its previous node: the storage root is one node's disk, and the old node keeps cleaning it.
     await using (var conflictCmd = new NpgsqlCommand("""

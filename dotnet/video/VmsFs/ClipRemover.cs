@@ -41,12 +41,18 @@ public sealed class ClipRemover
     string relativeFilePath,
     DateTime? endTs,
     bool retained,
-    CancellationToken ct)
+    CancellationToken ct,
+    bool unretainedOnly = false)
   {
+    // The caller holds the camera cleanup lock, so RetainEvent cannot flip the row while files
+    // are deleted. Re-check before touching the disk: the candidate was read before that lock.
+    if (unretainedOnly && !await _storage.IsClipUnretainedAsync(clipUid, ct))
+      return false;
+
     if (!TryDeleteAssociatedFiles(basePath, relativeFilePath))
       return false;
 
-    var rowDeleted = await _storage.DeleteClipRecordAsync(clipUid, ct);
+    var rowDeleted = await _storage.DeleteClipRecordAsync(clipUid, ct, unretainedOnly);
     if (!rowDeleted)
       return true; // another cleaner got there first; the files are gone either way
 

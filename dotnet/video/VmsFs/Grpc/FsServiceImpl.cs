@@ -238,7 +238,9 @@ public sealed partial class FsServiceImpl(
       var (events, hasMore, nextBefore) = await _storage.ListRetentionEventsAsync(
         request.Limit,
         request.BeforeAlarmStartTs,
+        request.HasBeforeEventId ? request.BeforeEventId : null,
         request.HasCameraId ? request.CameraId : null,
+        request.CameraIds.Count > 0 ? request.CameraIds.ToList() : null,
         request.FromAlarmStartTs,
         request.EndingAfter,
         context.CancellationToken);

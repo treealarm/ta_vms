@@ -77,7 +77,7 @@ public sealed class RetentionRaiseAlarmPostgresTests
     Assert.Equal(first.EventUuid, renewal.EventUuid);
     Assert.False(renewal.RaiseAlarm);
 
-    var listed = await storage.ListRetentionEventsAsync(50, null, cameraId, null, null, default);
+    var listed = await storage.ListRetentionEventsAsync(50, null, null, cameraId, null, null, null, default);
     var row = Assert.Single(listed.Events);
     Assert.True(row.HasRaiseAlarm);
     Assert.False(row.RaiseAlarm);

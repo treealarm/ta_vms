@@ -298,6 +298,13 @@ message ListRetentionEventsRequest {
   // started an hour ago and is still going is found here, where a window on the start would miss
   // it. What the operator's map asks "what is alarming now, and lately" with.
   optional google.protobuf.Timestamp ending_after = 6;
+  // The event-id part of the composite (alarm_start_ts, event_id) cursor. With
+  // before_alarm_start_ts set, rows at the same timestamp whose event_id is not greater are
+  // skipped, so more equal-timestamp groups than one local LIMIT can page without loss.
+  optional string before_event_id = 7;
+  // Cameras the caller may see, pushed down by the gateway so a limited local query is not filled
+  // with rows the caller's rights filter would discard. Empty means no camera filter.
+  repeated string camera_ids = 8;
 }
 
 message ListRetentionEventsResponse {
@@ -589,6 +596,9 @@ message ListSourceOutagesRequest {
   optional google.protobuf.Timestamp from_ts = 2;
   optional google.protobuf.Timestamp to_ts = 3;
   uint32 limit = 4;
+  // Cameras the caller may see, pushed down by the gateway so a limited local query is not filled
+  // with rows the caller's rights filter would discard. Empty means no camera filter.
+  repeated string camera_ids = 6;
 }
 
 message ListSourceOutagesResponse {

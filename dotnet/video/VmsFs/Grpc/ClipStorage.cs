@@ -22,6 +22,9 @@ public sealed record ClipEvictionCandidate(
 /// <summary>The last row of a keyset page, for the next page to continue after.</summary>
 public sealed record ClipEvictionCursor(bool Retained, DateTime StartTs, Guid ClipUid);
 
+/// <summary>The last unretained row ClipCleaner processed, for the next scan to continue after.</summary>
+public sealed record ClipCleanupCursor(DateTime StartTs, Guid ClipUid);
+
 /// <summary>A clip a dead run left open, and the moment the archive picked up again.</summary>
 public sealed record AbandonedClip(
   string CameraId,
@@ -594,22 +597,40 @@ public sealed class ClipStorage(
     return rows.Select(ToRecording).ToList();
   }
 
-  public async Task<List<(Guid ClipUid, string FilePath, string CameraId, string? StorageId, DateTime EndTs)>> GetUnretainedCandidatesAsync(
+  public async Task<List<(Guid ClipUid, string FilePath, string CameraId, string? StorageId, DateTime EndTs, DateTime StartTs)>> GetUnretainedCandidatesAsync(
     int minOlderThanSeconds,
+    ClipCleanupCursor? after,
     int batchSize,
     CancellationToken ct)
   {
     var threshold = DateTime.UtcNow.AddSeconds(-minOlderThanSeconds);
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
-    var rows = await db.Clips
-      .Where(c => !c.Retained && c.EndTs != null && c.EndTs < threshold)
+    var q = db.Clips
+      .Where(c => !c.Retained && c.EndTs != null && c.EndTs < threshold);
+
+    if (after is not null)
+    {
+      var afterStart = after.StartTs;
+      var afterUid = after.ClipUid;
+      q = q.Where(c => c.StartTs > afterStart
+        || (c.StartTs == afterStart && c.ClipUid.CompareTo(afterUid) > 0));
+    }
+
+    var rows = await q
       .OrderBy(c => c.StartTs)
+      .ThenBy(c => c.ClipUid)
       .Take(batchSize)
-      .Select(c => new { c.ClipUid, c.FilePath, c.CameraId, c.StorageId, EndTs = c.EndTs!.Value })
+      .Select(c => new
+      {
+        c.ClipUid, c.FilePath, c.CameraId, c.StorageId,
+        EndTs = c.EndTs!.Value, c.StartTs
+      })
       .ToListAsync(ct);
 
-    return rows.Select(r => (r.ClipUid, r.FilePath, r.CameraId, r.StorageId, r.EndTs)).ToList();
+    return rows
+      .Select(r => (r.ClipUid, r.FilePath, r.CameraId, r.StorageId, r.EndTs, r.StartTs))
+      .ToList();
   }
 
   /// <summary>
@@ -847,10 +868,24 @@ public sealed class ClipStorage(
     return rows.Select(ToRecording).ToList();
   }
 
-  /// <returns>False when another cleaner had already deleted the row.</returns>
-  public async Task<bool> DeleteClipRecordAsync(Guid clipUid, CancellationToken ct)
+  /// <summary>Whether the clip row still exists and is still unretained.</summary>
+  public async Task<bool> IsClipUnretainedAsync(Guid clipUid, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
+    return await db.Clips.AnyAsync(c => c.ClipUid == clipUid && !c.Retained, ct);
+  }
+
+  /// <returns>False when another cleaner had already deleted the row.</returns>
+  public async Task<bool> DeleteClipRecordAsync(
+    Guid clipUid, CancellationToken ct, bool unretainedOnly = false)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    if (unretainedOnly)
+    {
+      return await db.Clips
+        .Where(c => c.ClipUid == clipUid && !c.Retained)
+        .ExecuteDeleteAsync(ct) > 0;
+    }
     return await db.Clips.Where(c => c.ClipUid == clipUid).ExecuteDeleteAsync(ct) > 0;
   }
 
@@ -1127,7 +1162,9 @@ public sealed class ClipStorage(
   public async Task<(List<RetentionEventRow> Events, bool HasMore, Timestamp? NextBefore)> ListRetentionEventsAsync(
     uint limit,
     Timestamp? beforeAlarmStart,
+    string? beforeEventId,
     string? cameraId,
+    IReadOnlyCollection<string>? cameraIds,
     Timestamp? fromAlarmStart,
     Timestamp? endingAfter,
     CancellationToken ct)
@@ -1142,12 +1179,33 @@ public sealed class ClipStorage(
     if (beforeAlarmStart is not null)
     {
       values.Add(beforeAlarmStart.ToDateTime());
-      where.Add($"alarm_start_ts < ${values.Count}");
+      var ts = $"${values.Count}";
+      if (!string.IsNullOrWhiteSpace(beforeEventId))
+      {
+        values.Add(beforeEventId);
+        // The listing order is (alarm_start_ts DESC, event_id ASC); the event-id tie-break lets
+        // a limited page advance through a timestamp shared by more rows than the limit.
+        where.Add($$"""(alarm_start_ts < {{ts}} OR (alarm_start_ts = {{ts}} AND event_id COLLATE "C" > ${{values.Count}}))""");
+      }
+      else
+      {
+        where.Add($"alarm_start_ts < {ts}");
+      }
     }
     if (!string.IsNullOrWhiteSpace(cameraId))
     {
       values.Add(cameraId);
       where.Add($"camera_id = ${values.Count}::uuid");
+    }
+    if (cameraIds is { Count: > 0 })
+    {
+      var allowed = cameraIds
+        .Where(id => Guid.TryParse(id, out _))
+        .Select(Guid.Parse)
+        .Distinct()
+        .ToArray();
+      values.Add(allowed);
+      where.Add($"camera_id = ANY(${values.Count}::uuid[])");
     }
     if (fromAlarmStart is not null)
     {
@@ -1165,12 +1223,22 @@ public sealed class ClipStorage(
       SELECT event_id, camera_id::text, stream_name, alarm_start_ts, alarm_end_ts, event_uuid::text, object_id, trigger, raise_alarm
       FROM retention_events
       {(where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "")}
-      ORDER BY alarm_start_ts DESC, event_uuid DESC
+      ORDER BY alarm_start_ts DESC, event_id COLLATE "C" ASC, event_uuid ASC
       LIMIT ${values.Count};
       """;
 
     await using var cmd = dataSource.CreateCommand(sql);
-    foreach (var v in values) cmd.Parameters.AddWithValue(v);
+    foreach (var v in values)
+    {
+      if (v is Guid[] allowed)
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+          Value = allowed,
+          NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+        });
+      else
+        cmd.Parameters.AddWithValue(v);
+    }
 
     var events = new List<RetentionEventRow>();
     await using var reader = await cmd.ExecuteReaderAsync(ct);

@@ -77,7 +77,8 @@ public sealed partial class FsServiceImpl
       request.ToTs?.ToDateTime(),
       (int)request.Limit,
       context.CancellationToken,
-      outageUid);
+      outageUid,
+      request.CameraIds.Count > 0 ? request.CameraIds.ToList() : null);
 
     var response = new ListSourceOutagesResponse();
     foreach (var r in rows)

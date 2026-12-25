@@ -150,6 +150,34 @@ public sealed class EdgeImportJobStore(NpgsqlDataSource dataSource)
   }
 
   /// <summary>
+  /// Cancels queued or running jobs of cameras that are no longer scheduled for edge backfill on
+  /// this node. After a camera moves away its old jobs would otherwise stay queued in this node's
+  /// database forever, since no claim on this node will ever name that camera again.
+  /// </summary>
+  public async Task<int> CancelForCamerasNotInAsync(
+    IReadOnlyCollection<string> cameraIds, string message, CancellationToken ct)
+  {
+    var keep = cameraIds
+      .Where(id => Guid.TryParse(id, out _))
+      .Select(Guid.Parse)
+      .Distinct()
+      .ToArray();
+    await using var cmd = dataSource.CreateCommand("""
+      UPDATE edge_import_jobs
+      SET state = 'cancelled', lease_until = NULL, message = $2, updated_ts = now()
+      WHERE state IN ('queued', 'running')
+        AND NOT (camera_id = ANY($1::uuid[]));
+      """);
+    cmd.Parameters.Add(new NpgsqlParameter
+    {
+      Value = keep,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, message ?? string.Empty);
+    return await cmd.ExecuteNonQueryAsync(ct);
+  }
+
+  /// <summary>
   /// Removes finished jobs that have aged out. Queued and running ones are never touched, however
   /// old: a job with no runner is recovered by its expired lease, not by being deleted.
   /// </summary>

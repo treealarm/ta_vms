@@ -361,12 +361,6 @@ public sealed class FSController(
     return await registry.FanOutFsAsync((c, o) => c.ListRetentionEventsAsync(grpcReq, o).ResponseAsync, ct);
   }
 
-  // The composite cursor includes the event id, so the next request may need episodes whose
-  // alarm_start_ts equals the cursor's timestamp: a timestamp is stored with microsecond
-  // precision, and asking strictly below it would skip groups sharing the boundary second.
-  private static DateTime InclusiveRetentionBoundary(DateTime before, string? beforeEventId) =>
-    beforeEventId is null ? before : before.AddTicks(10);
-
   // cameraId is an optional filter here; without it the action scopes the fan-out itself.
   [RequiresRight(RightActions.ViewArchive, Source = RightSource.Action)]
   [HttpGet("retention-events")]
@@ -382,6 +376,12 @@ public sealed class FSController(
     if (!string.IsNullOrWhiteSpace(cameraId) && !eventScope.Contains(cameraId))
       return StatusCode(StatusCodes.Status403Forbidden);
 
+    string[] scopeCameraIds = eventScope.All
+      ? []
+      : eventScope.Ids.Where(id => Guid.TryParse(id, out _)).ToArray();
+    if (string.IsNullOrWhiteSpace(cameraId) && !eventScope.All && scopeCameraIds.Length == 0)
+      return Ok(new RetentionEventGroupsListDto { HasMore = false, Groups = [] });
+
     var pageLimit = Math.Clamp(limit ?? 50, 1, 200);
     // Over-fetch episodes per instance so we can assemble reasonably complete groups from a fan-out
     // where one group's episodes may live on different FS instances. Pagination stays group-granular.
@@ -393,8 +393,9 @@ public sealed class FSController(
       if (!DateTime.TryParse(before, null, System.Globalization.DateTimeStyles.RoundtripKind, out var bt))
         return BadRequest(new { error = "before must be RFC3339" });
       beforeUtc = ToUtc(bt);
-      grpcReq.BeforeAlarmStartTs = Timestamp.FromDateTime(
-        InclusiveRetentionBoundary(beforeUtc.Value, string.IsNullOrWhiteSpace(beforeEventId) ? null : beforeEventId));
+      grpcReq.BeforeAlarmStartTs = Timestamp.FromDateTime(beforeUtc.Value);
+      if (!string.IsNullOrWhiteSpace(beforeEventId))
+        grpcReq.BeforeEventId = beforeEventId;
     }
     if (!string.IsNullOrWhiteSpace(from))
     {
@@ -404,6 +405,10 @@ public sealed class FSController(
     }
     if (!string.IsNullOrWhiteSpace(cameraId))
       grpcReq.CameraId = cameraId;
+    else if (!eventScope.All)
+      // Push the caller's rights down so a limited local page is not filled with rows the merge
+      // below would discard, hiding older events the caller may see.
+      grpcReq.CameraIds.AddRange(scopeCameraIds);
 
     static EventGroupDto BuildGroup(FsFanOutMerge.RetentionEventGroup group) => new()
     {
@@ -422,8 +427,8 @@ public sealed class FSController(
     var responses = await ListEventsSourcesAsync(cameraId, grpcReq, ct);
     var page = FsFanOutMerge.MergeRetentionEvents(
       responses,
-      // Filtered after the fan-out rather than pushed into the VmsFs query, so a caller who may see
-      // few of many cameras can get short pages — correctness first, page fill second.
+      // Repeated here as a guard even though the scope is pushed into the local query: a mocked
+      // or older instance may still return episodes of cameras outside this caller's rights.
       id => eventScope.Contains(id),
       pageLimit,
       beforeUtc,
@@ -449,6 +454,8 @@ public sealed class FSController(
         // query would come back with other cameras' episodes attached.
         if (!string.IsNullOrWhiteSpace(cameraId))
           fullReq.CameraId = cameraId;
+        else if (!eventScope.All)
+          fullReq.CameraIds.AddRange(scopeCameraIds);
         var fullResponses = await ListEventsSourcesAsync(cameraId, fullReq, ct);
         var episodesByEvent = fullResponses
           .SelectMany(r => r.Value.Events

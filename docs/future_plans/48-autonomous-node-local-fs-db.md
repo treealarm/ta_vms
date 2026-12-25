@@ -6,8 +6,9 @@
 БД `ta_fs` разводятся, и узел получает собственную базу файловой подсистемы на локальном
 PostgreSQL. Реализация затрагивает два репозитория — `ta_vms` и `../ta_install`; в обоих ветка
 называется так же. **Статус на 2026-12-25:** шаги 0–4 реализованы в ветке
-`autonomous-nodes/local-fs-db` (см. «Статус реализации и аудит» ниже); живая проверка A без Core
-и установка Windows-узла на тестовой машине ещё не выполнены. Файл остаётся в `future_plans/` до
+`autonomous-nodes/local-fs-db` (см. «Статус реализации и аудит» ниже); живая проверка A1/A2 на
+локальном PostgreSQL без Core выполнена, установка Windows-узла на тестовой машине и
+`distributed.sh` на реальном Linux-узле ещё не выполнены. Файл остаётся в `future_plans/` до
 слияния ветки.
 
 По итогам ревью 2026-12-25 из первого шага убраны: внешний общий PostgreSQL (отложен),
@@ -564,11 +565,33 @@ C#-контракты не меняются. Около 5 коммитов по 
   валидация владения хранилищем в `VmsCfg`; локальный PostgreSQL узла в Linux compose и
   Windows-установщике, раздельное ожидание в `Supervisor`; детерминированное веерное слияние в
   `FsFanOutMerge` с составным курсором `retention-events`.
-- **Проверено:** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (72, с временным PostgreSQL),
-  `VmsCfg.Tests` (230, с PostgreSQL), `web_srv.Tests` (135, включая 7 тестов веера
-  `FsFanOutMergeTests`), `TaVmsHost.Tests` (90); `tsc -b` клиента; `docker compose config` для
+- **Ревью 2026-12-25 (P1 закрыты, полезные P2/P3 исправлены):**
+  - гонка владения хранилищем закрыта общим транзакционным advisory-lock по камере и
+    отсортированным блокировкам `storage_id` в `SetCameraStoragesAsync` и `SetupCameraAsync`;
+    добавлены конкурентные PostgreSQL-тесты на две камеры разных узлов и на перенос камеры против
+    назначения хранилища;
+  - `ClipCleaner` берёт camera cleanup lock перед проверкой окна и удалением, повторно проверяет
+    активное retention-окно и `retained` под блокировкой, а `ClipRemover` при
+    `unretainedOnly` проверяет строку до удаления файлов и удаляет запись условно
+    `retained = false`; выборка кандидатов переведена на keyset-курсор `(start_ts, clip_uid)`,
+    чтобы пропущенные клипы неизвестной политики не занимали голову каждой страницы;
+  - локальный `ListRetentionEvents` упорядочен как глобальный курсор
+    (`alarm_start_ts DESC, event_id ASC, event_uuid ASC`, `COLLATE "C"`), получил
+    `before_event_id` и advance по составному курсору; PostgreSQL-тест покрывает 201 событие с
+    одинаковым `alarm_start_ts` и противоположным порядком `event_id`/`event_uuid`;
+  - фильтр прав `camera_ids` передаётся в локальные запросы `ListRetentionEvents` и
+    `ListSourceOutages` до `LIMIT`; добавлены PostgreSQL-тесты на скрытые камеры в начале выдачи;
+  - зависшие `edge_import_jobs` камер, выведенных из edge-backfill на узле, отменяются в
+    `EdgeImportJobStore.CancelForCamerasNotInAsync`; пустой `POSTGRES_FS_DB` на узле завершает
+    `prepare-databases.sh` и `TaVmsHost` ошибкой; потеря `node.env`/`site.env` при уже
+    инициализированном PostgreSQL останавливает `up`/установку с просьбой восстановить
+    credentials; `tests.yml` запускает `VmsCfg.Tests` с `VMS_CFG_TEST_DSN`.
+- **Проверено:** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (80, с временным PostgreSQL),
+  `VmsCfg.Tests` (232, с PostgreSQL), `web_srv.Tests` (135, включая 7 тестов веера
+  `FsFanOutMergeTests`), `TaVmsHost.Tests` (91); `tsc -b` клиента; `docker compose config` для
   профилей `node` и `core`; `prepare-databases.sh` — создание БД по блоку, `--check`, ошибка
-  отсутствия `CREATE DATABASE`.
+  отсутствия `CREATE DATABASE` и пустого `POSTGRES_FS_DB` на узле; живой стенд
+  `plan48_e2e.py` повторно пройден после исправлений ревью.
 - **Автоматическая живая проверка [tests/distributed/plan48_e2e.py](../../tests/distributed/plan48_e2e.py)
   (2026-12-25, пройдена):** изолированный стенд — core PostgreSQL с `ta_cfg_e2e`/`ta_state_e2e`,
   отдельные PostgreSQL узлов A и B с `ta_fs`, два `VmsFs` (A — локальный процесс, B — Docker),
@@ -578,6 +601,13 @@ C#-контракты не меняются. Около 5 коммитов по 
   с одинаковым временем, пролистанные через составной курсор по одному; продолжение записи обоими
   узлами при остановленном core PostgreSQL и восстановление веера после его возврата. Стенд не
   заменяет проверку `distributed.sh join`/`up` на реальном Linux-узле и Windows-установки.
+- **Ограничения, осознанно не входившие в этот шаг:** при недоступном `VmsCfg`/холодном старте
+  без конфигурации камеры `RetainEventAsync` и проверка активного окна используют fallback
+  `pre/post = 30 s`; корректная политика retention при отсутствии `VmsCfg` требует локального
+  снимка конфигурации (этапы 3–4 плана 47) / решения из
+  [future_plans/49](49-clip-cleanup-without-camera-policy.md). Веер `web_srv` остаётся
+  best-effort: недоступный `Fs` пропускается на cooldown, и его строки отсутствуют в выдаче без
+  отдельного признака неполноты — контракт зафиксирован в `docs/architecture/database.md`.
 - **Осталось выполнить вручную (критерии 4, 5, 6):** `distributed.sh join`/`up` на реальном
   Linux-узле, установка `Role=node` на тестовой Windows-машине с перезагрузкой, живая проверка
   A1/A2 на Windows.

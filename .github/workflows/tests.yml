@@ -1,8 +1,9 @@
 # The C# tests that need a real PostgreSQL. The Windows workflow cannot provide one on its runner,
-# so without VMS_MAP_TEST_DSN, VMS_FS_TEST_DSN and VMS_ANALYTICS_TEST_DSN those PostgreSQL tests
-# are skipped — a green Windows run says nothing about the advisory-lock races in VmsMap.Tests,
-# VmsFs.Tests or VmsAnalytics.Tests. This job builds the dev PostGIS + pgvector image,
-# starts it, creates the scratch databases and points each DSN at its own, so the spatial,
+# so without VMS_MAP_TEST_DSN, VMS_CFG_TEST_DSN, VMS_FS_TEST_DSN and VMS_ANALYTICS_TEST_DSN those
+# PostgreSQL tests are skipped — a green Windows run says nothing about the advisory-lock races
+# in VmsMap.Tests, the storage-ownership checks in VmsCfg.Tests, VmsFs.Tests or
+# VmsAnalytics.Tests. This job builds the dev PostGIS + pgvector image, starts it, creates the
+# scratch databases and points each DSN at its own, so the spatial, storage-ownership,
 # clip-storage and analytics identity/search tests actually run.
 #
 # The scratch databases are emptied and re-created by the tests themselves; nothing here needs a
@@ -38,6 +39,7 @@ jobs:
     timeout-minutes: 30
     env:
       VMS_MAP_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_map_test;Username=postgres;Password=postgres"
+      VMS_CFG_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_cfg_test;Username=postgres;Password=postgres"
       VMS_FS_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_fs_test;Username=postgres;Password=postgres"
       VMS_ANALYTICS_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_analytics_test;Username=postgres;Password=postgres"
     steps:
@@ -63,11 +65,15 @@ jobs:
       - name: Create the scratch databases
         run: |
           PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE ta_map_test'
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE ta_cfg_test'
           PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE ta_fs_test'
           PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE ta_analytics_test'
 
       - name: Test
         run: dotnet test dotnet/core/VmsMap.Tests/VmsMap.Tests.csproj --nologo
+
+      - name: Test VmsCfg
+        run: dotnet test dotnet/core/VmsCfg.Tests/VmsCfg.Tests.csproj --nologo
 
       - name: Test VmsFs
         run: dotnet test dotnet/video/VmsFs.Tests/VmsFs.Tests.csproj --nologo

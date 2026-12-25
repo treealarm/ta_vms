@@ -376,6 +376,46 @@ public sealed class StorageEvictionPostgresTests
     Assert.False(await storage.ExistsAsync(clipUid, CancellationToken.None));
   }
 
+  // ClipCleaner removes only unretained rows. Re-checking that under the camera lock and before
+  // touching the file is what keeps a clip retained after the candidate query from losing its file.
+  [PostgresFact]
+  public async Task ClipRemoverWithUnretainedOnlyKeepsARetainedClipAndItsFile()
+  {
+    var (source, factory, storage) = await CreateStorageAsync();
+    await using var _ = source;
+
+    var storageId = Guid.NewGuid().ToString();
+    var cameraId = Guid.NewGuid().ToString();
+    var clipUid = Guid.NewGuid();
+    var now = DateTime.UtcNow;
+    var videoFileName = $"{ClipPrefix}{clipUid:N}{VideoExtension}";
+    var temp = Directory.CreateTempSubdirectory(TempPrefix);
+    try
+    {
+      var video = Path.Combine(temp.FullName, videoFileName);
+      await File.WriteAllTextAsync(video, VideoContent);
+      await using (var db = await factory.CreateDbContextAsync())
+      {
+        db.Clips.Add(NewClip(clipUid, storageId, cameraId, retained: true,
+          start: now.AddMinutes(-10), end: now.AddMinutes(-5), filePath: videoFileName));
+        await db.SaveChangesAsync();
+      }
+
+      var remover = new ClipRemover(storage, new FsActivityLog(), NullLogger<ClipRemover>.Instance);
+      var removed = await remover.TryRemoveAsync(
+        clipUid, cameraId, temp.FullName, videoFileName, now.AddMinutes(-5), retained: true,
+        CancellationToken.None, unretainedOnly: true);
+
+      Assert.False(removed);
+      Assert.True(File.Exists(video));
+      Assert.True(await storage.ExistsAsync(clipUid, CancellationToken.None));
+    }
+    finally
+    {
+      try { temp.Delete(recursive: true); } catch { }
+    }
+  }
+
   [PostgresFact]
   public async Task StorageCleanupLockIsExclusivePerStorageAndReleasedOnDispose()
   {

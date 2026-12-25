@@ -106,6 +106,61 @@ public sealed class ClipCleanerTests
     Assert.Equal([knownStorage.ClipUid], backend.RemovedClipUids);
   }
 
+  [Fact]
+  public async Task CameraLockHeldByRetentionEventDefersRemoval()
+  {
+    var clip = Candidate(CameraA, DateTime.UtcNow.AddMinutes(-5));
+    var backend = new FakeBackend { CameraLockAvailable = false };
+    backend.Configs[CameraA] = Config(preRecordSeconds: 0);
+    backend.Candidates.Add(clip);
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Empty(backend.RemovedClipUids);
+    Assert.Equal(0, backend.RetentionCalls);
+  }
+
+  [Fact]
+  public async Task ClipAlreadyRetainedAfterTheCandidateReadIsNotRemoved()
+  {
+    var clip = Candidate(CameraA, DateTime.UtcNow.AddMinutes(-5));
+    var backend = new FakeBackend();
+    backend.Configs[CameraA] = Config(preRecordSeconds: 0);
+    backend.Candidates.Add(clip);
+    backend.Unretained[clip.ClipUid] = false;
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Empty(backend.RemovedClipUids);
+    Assert.All(backend.CameraLocks, lockHandle => Assert.True(lockHandle.Disposed));
+  }
+
+  [Fact]
+  public async Task SkippedUnknownPolicyBatchDoesNotStarveLaterCameras()
+  {
+    var unknown = Enumerable.Range(0, ClipCleanerBatchSize)
+      .Select(i => Candidate(CameraA, DateTime.UtcNow.AddHours(-2).AddSeconds(i)))
+      .ToList();
+    var later = Candidate(CameraB, DateTime.UtcNow.AddMinutes(-5));
+    var backend = new FakeBackend();
+    backend.Configs[CameraB] = Config(preRecordSeconds: 0);
+    backend.Candidates.AddRange(unknown);
+    backend.Candidates.Add(later);
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Empty(backend.RemovedClipUids);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Equal([later.ClipUid], backend.RemovedClipUids);
+  }
+
+  // Mirrors ClipCleaner's own batch size: one full batch of skipped clips must move the cursor
+  // past them, not return them again.
+  private const int ClipCleanerBatchSize = 100;
+
   private static ClipCleaner NewCleaner(FakeBackend backend) =>
     new(backend, NullLogger<ClipCleaner>.Instance);
 
@@ -113,25 +168,54 @@ public sealed class ClipCleanerTests
     new(RecordingMode.RecordingContinuous, preRecordSeconds, 10);
 
   private static ClipCleanupCandidate Candidate(string cameraId, DateTime endTs, string storageId = StorageId) =>
-    new(Guid.NewGuid(), $"{cameraId}-{endTs:O}.mp4", cameraId, storageId, endTs);
+    new(Guid.NewGuid(), $"{cameraId}-{endTs:O}.mp4", cameraId, storageId, endTs, endTs.AddSeconds(-10));
 
   private sealed class FakeBackend : IClipCleanerBackend
   {
     public List<ClipCleanupCandidate> Candidates { get; } = [];
     public Dictionary<string, CameraConfig> Configs { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, bool> ActiveRetention { get; } = new(StringComparer.Ordinal);
+    public Dictionary<Guid, bool> Unretained { get; } = [];
     public Dictionary<string, string> RootPaths { get; } = new() { [StorageId] = RootPath };
     public List<Guid> RemovedClipUids { get; } = [];
+    public bool CameraLockAvailable { get; set; } = true;
+    public List<FakeLock> CameraLocks { get; } = [];
+    public int RetentionCalls { get; private set; }
 
     public Task<IReadOnlyList<ClipCleanupCandidate>> GetCandidatesAsync(
-      int minOlderThanSeconds, int batchSize, CancellationToken ct) =>
-      Task.FromResult<IReadOnlyList<ClipCleanupCandidate>>(Candidates);
+      int minOlderThanSeconds, ClipCleanupCursor? after, int batchSize, CancellationToken ct)
+    {
+      var page = Candidates
+        .Where(c => after is null
+          || c.StartTs > after.StartTs
+          || (c.StartTs == after.StartTs && c.ClipUid.CompareTo(after.ClipUid) > 0))
+        .OrderBy(c => c.StartTs)
+        .ThenBy(c => c.ClipUid)
+        .Take(batchSize)
+        .ToList();
+      return Task.FromResult<IReadOnlyList<ClipCleanupCandidate>>(page);
+    }
 
     public Task<CameraConfig?> GetCameraConfigAsync(string cameraId, CancellationToken ct) =>
       Task.FromResult(Configs.GetValueOrDefault(cameraId));
 
-    public Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct) =>
-      Task.FromResult(ActiveRetention.GetValueOrDefault(cameraId));
+    public Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct)
+    {
+      if (!CameraLockAvailable)
+        return Task.FromResult<IAsyncDisposable?>(null);
+      var lockHandle = new FakeLock();
+      CameraLocks.Add(lockHandle);
+      return Task.FromResult<IAsyncDisposable?>(lockHandle);
+    }
+
+    public Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct)
+    {
+      RetentionCalls++;
+      return Task.FromResult(ActiveRetention.GetValueOrDefault(cameraId));
+    }
+
+    public Task<bool> IsClipUnretainedAsync(Guid clipUid, CancellationToken ct) =>
+      Task.FromResult(Unretained.GetValueOrDefault(clipUid, true));
 
     public string? GetStorageRootPath(string storageId) =>
       RootPaths.GetValueOrDefault(storageId);
@@ -140,6 +224,16 @@ public sealed class ClipCleanerTests
     {
       RemovedClipUids.Add(clip.ClipUid);
       return Task.FromResult(true);
+    }
+  }
+
+  private sealed class FakeLock : IAsyncDisposable
+  {
+    public bool Disposed { get; private set; }
+    public ValueTask DisposeAsync()
+    {
+      Disposed = true;
+      return ValueTask.CompletedTask;
     }
   }
 }
