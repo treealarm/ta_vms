@@ -1,7 +1,7 @@
 # Работоспособность сайдкара проверяется ответом metrics-сервера, а не TCP-коннектом
 
 > План по будущей задаче `32-sidecar-health-tcp-only.md` (файл перенесён в
-> [legacy](../../future_plans/legacy/32-sidecar-health-tcp-only.md)) — дефект найден 2026-11-29
+> [legacy](32-sidecar-health-tcp-only.md)) — дефект найден 2026-11-29
 > при живой проверке восстановления сайдкара. Ветка: `fix/dev-stack-sidecar-health` от `master` в
 > `ta_vms`. Составлен и выполнен 2026-11-30. Sibling-репозитории не затронуты.
 

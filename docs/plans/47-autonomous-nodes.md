@@ -10,7 +10,7 @@
 Core → Site → Node (раздел «Трёхуровневая модель данных: Core → Site → Node»), где Node хранит
 рабочую копию конфигурации, полученную сверху. Этап 0 (граница автономности) зафиксирован 2026-12-24 в этом файле; этап 1 (инвентаризация
 зависимостей контура записи) выполнен 2026-12-24 — результат в
-[`autonomous-node-dependency-inventory.md`](../plans/archive/autonomous-node-dependency-inventory.md).
+[`autonomous-node-dependency-inventory.md`](archive/autonomous-node-dependency-inventory.md).
 Код не начат. Когда начнётся реализация — файл переезжает в план/PR и удаляется отсюда.
 
 ## Главный принцип
@@ -408,7 +408,7 @@ Core. Правило ручного разрешения конфликтов н
    слепой сервер, обслуживающий своё оборудование; запись, расписания и тревоги работают из
    локальной копии конфигурации после перезагрузки; пользователи и вход на узле не нужны.
 1. **Инвентаризация — сделана 2026-12-24 по контуру записи**:
-   [`autonomous-node-dependency-inventory.md`](../plans/archive/autonomous-node-dependency-inventory.md).
+   [`autonomous-node-dependency-inventory.md`](archive/autonomous-node-dependency-inventory.md).
    По каждому звену (`VmsOnvif`, `video_srv`, `VmsFs`, `VmsAnalytics`) — к чему оно обращается
    в Core в рантайме и что нужно узлу для объявленной границы автономности; остальные сервисы
    (`VmsLogger`, `web_srv`, `VmsMap`, `VmsUtils`) в срез пока не входили.
@@ -435,7 +435,7 @@ Core. Правило ручного разрешения конфликтов н
 
 - [45](45-retail-chain-requirements.md) — мотивация: 1800 магазинов как автономные узлы, 3
   центральных сервера как Core.
-- [15](../future_plans/legacy/15-distributed-analytics.md) (legacy) — аналитика уже шардирована по
+- [15](archive/15-distributed-analytics.md) (архив) — аналитика уже шардирована по
   узлам, но `ta_analytics` с идентичностью, поиском и журналом доставки живёт на Core; в этой
   модели её узловая часть должна стать локальной.
 - [34](34-remote-alarm-archive-byos.md) — внешняя копия тревог уже устроена как «узел +

@@ -3,7 +3,7 @@
 **Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-worker-protocol` от свежего `master`
 (`ta_vms`) и от `main` (`video_a`), смержена в `master` (`ta_vms`) и `main` (`video_a`)
 2026-12-23. Это этап 5 плана
-[`docs/future_plans/legacy/15-distributed-analytics.md`](../../future_plans/legacy/15-distributed-analytics.md);
+[`docs/future_plans/legacy/15-distributed-analytics.md`](15-distributed-analytics.md);
 этапы 1–4 закрыты и лежат в
 [`archive/analytics-pg-identity.md`](analytics-pg-identity.md),
 [`archive/analytics-pg-search.md`](analytics-pg-search.md),

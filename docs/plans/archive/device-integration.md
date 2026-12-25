@@ -7,8 +7,8 @@
 > `master`.
 >
 > Источники — прежний план BACnet-панели (сведён сюда), §3–4
-> [11-devices.md](../../future_plans/legacy/11-devices.md), «Первый эксперимент» и «Стенд»
-> [13-fire-alarm-integration.md](../../future_plans/legacy/13-fire-alarm-integration.md), ревью UX
+> [11-devices.md](11-devices.md), «Первый эксперимент» и «Стенд»
+> [13-fire-alarm-integration.md](13-fire-alarm-integration.md), ревью UX
 > от 2026-12-08 и архитектурное решение от 2026-12-09: VmsCfg — управление конфигурацией,
 > VmsMap — представление устройства на карте, протокольные сервисы — связь и управление.
 >

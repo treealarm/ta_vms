@@ -2,7 +2,7 @@
 
 **Начат 2026-12-24. Закрыт 2026-12-24.** Ветка `autonomous-nodes/dependency-inventory` от
 свежего `master`. Это этап 1 плана
-[`docs/future_plans/47-autonomous-nodes.md`](../../future_plans/47-autonomous-nodes.md); граница
+[`docs/future_plans/47-autonomous-nodes.md`](../47-autonomous-nodes.md); граница
 автономности (этап 0) зафиксирована в самом плане 47. Этап 1 — только карта зависимостей,
 кода нет.
 

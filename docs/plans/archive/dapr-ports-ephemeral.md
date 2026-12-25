@@ -48,7 +48,7 @@ Linux-ephemeral (32768–60999) и Windows-dynamic (49152–65535); защита
   проверяя pid-файл, процесс и metrics-порт; итог `sidecars: N/M answering`.
 - `docs/architecture/distributed.md` — политика портов; будущий план 26 удалён; найденное
   ограничение `start()` при мёртвом сайдкаре записано в
-  [30-dev-stack-dead-sidecar-restart.md](../../future_plans/30-dev-stack-dead-sidecar-restart.md).
+  [30-dev-stack-dead-sidecar-restart.md](dev-stack-dead-sidecar-restart.md).
 
 **ta_install** (`88ba889`, `39e2e85`):
 
@@ -83,5 +83,5 @@ Linux-ephemeral (32768–60999) и Windows-dynamic (49152–65535); защита
 ## Связано
 
 [docs/architecture/distributed.md](../../architecture/distributed.md) — политика портов и loopback;
-[docs/future_plans/30-dev-stack-dead-sidecar-restart.md](../../future_plans/30-dev-stack-dead-sidecar-restart.md) —
+[docs/future_plans/30-dev-stack-dead-sidecar-restart.md](dev-stack-dead-sidecar-restart.md) —
 найденный по пути дефект `start()`.

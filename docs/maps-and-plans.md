@@ -239,4 +239,4 @@ Each part is its own file, so a change to one of them does not need the others.
 | [locks.md](maps/locks.md) | the advisory locks behind the write paths: the one acquisition order and the operation → lock matrix |
 | [demo.md](maps/demo.md) | the optional `umd-datacenter` demo world and how it is installed |
 | [calibration.md](maps/calibration.md) | PTZ landmark calibration, fixed-camera ground calibration, master/slave aiming, and the algorithms behind them |
-| [25-ptz-mounts-and-self-guidance.md](future_plans/25-ptz-mounts-and-self-guidance.md) | what the fit and the guidance loop do not cover yet |
+| [25-ptz-mounts-and-self-guidance.md](plans/25-ptz-mounts-and-self-guidance.md) | what the fit and the guidance loop do not cover yet |

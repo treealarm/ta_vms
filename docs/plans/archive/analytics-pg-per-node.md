@@ -2,7 +2,7 @@
 
 **Начат 2026-12-23. Закрыт 2026-12-23.** Ветка `analytics-pg-per-node` от свежего `master`,
 смержена в `master` 2026-12-23. Это этап 4 плана
-[`docs/future_plans/legacy/15-distributed-analytics.md`](../../future_plans/legacy/15-distributed-analytics.md);
+[`docs/future_plans/legacy/15-distributed-analytics.md`](15-distributed-analytics.md);
 этапы 1–3 закрыты и лежат в
 [`archive/analytics-pg-identity.md`](analytics-pg-identity.md),
 [`archive/analytics-pg-search.md`](analytics-pg-search.md) и

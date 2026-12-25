@@ -24,7 +24,7 @@
   Даже тогда группа не обязана влиять на охрану. Пакетная постановка на несколько выделенных
   объектов — отдельная маленькая задача, а не новая модель.
 - **Политика по классу устройства** — `always`/`never` для пожарных зон, `device_class`,
-  `arm_policy` — [13-fire-alarm-integration.md](../13-fire-alarm-integration.md).
+  `arm_policy` — [13-fire-alarm-integration.md](13-fire-alarm-integration.md).
 - **Панельная логика** — задержки входа/выхода, шлейфы, повторяющееся расписание —
   [12-event-routing-followups.md](../12-event-routing-followups.md).
 - **Адресация не-камерных источников**: `device_node` и вызовы уже принимают `source_kind`, но

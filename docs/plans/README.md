@@ -3,36 +3,66 @@
 An open plan is written here, in Russian. A finished plan moves to [archive/](archive/) — history, not
 a task.
 
-Open plans: none.
+## Open plans
+
+A problem found while doing something else, which needs doing but not next, is written here too:
+one file per topic, recorded when it was found, with what was established and what remains. These
+are not commitments and not a priority backlog: the files keep knowledge between sessions.
+
+When work on a topic starts, its plan moves into the work (a plan file, a PR), and the file here is
+deleted or cut down to what is left. Closed plans are kept in [archive/](archive/) as the history
+of resolved topics; they are not in the table below.
+
+**The number in a file name is the order of estimated simplicity, not importance:** `01` is what is
+cheapest to start with, `17` is what needs several machines, hardware or outside decisions. The
+order is approximate: topics overlap, and dependencies are named in the files themselves. When the
+order is reconsidered the files are renumbered and references to them corrected — look them up by
+name, not by number. **Numbers of open plans and of [archive/](archive/) do not overlap:** a closed
+plan keeps its number in history, and a new one takes a free number even if it is above the last
+one.
+
+| Файл | Тема | Объём |
+|---|---|---|
+| [17-scale-bench-100k.md](17-scale-bench-100k.md) | Полный стенд на 100 000 камер — распределённое развёртывание; что проверено локально и что осталось | очень крупный, несколько машин |
+| [25-ptz-mounts-and-self-guidance.md](25-ptz-mounts-and-self-guidance.md) | Наведение PTZ на наклонном, боковом или перевёрнутом креплении (модель с полным поворотом вместо двух прямых) и самоведение без калибровки, которое сейчас может уходить в разнос (добавлено позже, номер не по порядку) | средне-крупный, нужен стенд |
+| [34-remote-alarm-archive-byos.md](34-remote-alarm-archive-byos.md) | Внешняя копия тревог на собственных VPS пользователя, только MVP: пул S3-совместимых узлов в режиме failover (строгий приоритет, одна копия на клип), раздел `Remote VPS` — подключение готового хранилища или установка на чистый VPS и смена настроек (срок хранения, максимальная заполненность, резерв), двухфазная публикация с SHA-256 и правами только на запись и чтение, несколько установок на одном узле с каталогом и наглядным обзором «объект → регистратор → камера → дни», опциональное освобождение локального места после подтверждённой копии, раздел «Удалённый архив» в VMS для просмотра и восстановления без локальной базы (добавлено позже, номер не по порядку) | крупный |
+| [44-automation-platform.md](44-automation-platform.md) | Automation: Python-скрипты с учётной записью и правами VMS, декларативные подписки сценариев в VmsCfg, ScriptEventDispatcher в потоке EventRouter (best-effort по stdin), ScriptRunner в VmsSingleton со служебным каналом токена (Named Pipe / Unix Socket), существующий API web_srv, Python SDK, Script Manager (добавлено позже, номер не по порядку) | крупный |
+| [45-retail-chain-requirements.md](45-retail-chain-requirements.md) | Требования сети магазинов: аналитика по лицам, возрасту, одежде и полу, поиск и отчёты, тепловые карты, двустороннее аудио, tampering detector, резервные копии конфигурации, интеграция с кассами; 1800 магазинов и 3 центральных сервера (текст запроса как есть) | очень крупный |
+| [46-intercam-reid-integration-test.md](46-intercam-reid-integration-test.md) | Сквозной тест межкамерного re-id на двух виртуальных камерах с подготовленными записями двух людей: A с A, B с B, без ложных объединений, события и поиск по архиву, устойчивость к перезапуску и повторной доставке; приёмка плана 15 (добавлено позже, номер не по порядку) | средний |
+| [47-autonomous-nodes.md](47-autonomous-nodes.md) | Автономный узел и единая распределённая система: узел работает без Core (конфигурация, запись, архив, аналитика, вход), подключение к Core расширяет возможности; 12 пунктов оператора, трёхуровневая модель данных Core → Site → Node (необязательный Site, конфигурация вниз, состояние и предложения вверх, Node хранит рабочую копию), уточнение про локальное поддерево конфигурации со ссылками на удалённые ресурсы, логическое владение и физическое размещение БД, Service Discovery; анализ зависимостей от Core, дополнения (локальный вход и права, владение конфигурацией, версии, исходящее соединение, время, границы автономии, тест отключения), предлагаемые решения по открытым вопросам (предложения вместо офлайн-правки, локальный администратор, ручное разрешение конфликтов, связь узлов площадки через общую БД, локальное доверие) и этапность с определения границы автономности; мотивация — план 45 (добавлено позже, номер не по порядку) | очень крупный |
+| [48-autonomous-node-local-fs-db.md](48-autonomous-node-local-fs-db.md) | Децентрализация базы файловой системы: `ta_fs` становится узловой БД (`VmsFs` каждого узла владеет своей БД; размещение — локальный PostgreSQL узла с `ta_fs` или общий PostgreSQL площадки с `ta_fs_<node>`); блок подключения `POSTGRES_FS_*`, создание узловой БД тем же механизмом, снятие скоупинга общей БД в `VmsFs`, установка на Linux и Windows; не переносит конфигурацию из `VmsCfg` и не делает узел автономным само по себе (добавлено позже, номер не по порядку) | средний |
+| [49-clip-cleanup-without-camera-policy.md](49-clip-cleanup-without-camera-policy.md) | Очистка неудерживаемых клипов после удаления камеры из `VmsCfg`: локальные pre/post-секунды не сохраняются, консервативный `ClipCleaner` оставляет такие клипы; где хранить снимок политики и как чистить архив без конфигурации (добавлено позже, номер не по порядку) | средний |
+
+## Closed plans
 
 Closed plans: the autonomous-node dependency inventory plan closed on 2026-12-24,
 [`autonomous-node-dependency-inventory.md`](archive/autonomous-node-dependency-inventory.md) —
-этап 1 плана [`47-autonomous-nodes.md`](../future_plans/47-autonomous-nodes.md): карта
+этап 1 плана [`47-autonomous-nodes.md`](47-autonomous-nodes.md): карта
 зависимостей контура записи (`VmsOnvif` → `video_srv` → `VmsFs` → диск) от Core — конфигурация,
 расписания, alarm override, RabbitMQ, PostgreSQL `ta_fs`/`ta_state`, Sentry/placement, — что из
 этого нужно для границы автономности и что должно быть у узла; the analytics worker protocol
 plan closed on 2026-12-23,
 [`analytics-worker-protocol.md`](archive/analytics-worker-protocol.md) — этап 5 плана
-[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): протокол
+[`15-distributed-analytics.md`](archive/15-distributed-analytics.md): протокол
 воркера (`embedding` только при `embedding_is_fresh`, кропы только у кадров-кандидатов,
 `event_interval_sec`/`event_candidate`/`embedding_slot`, кэш последнего свежего вектора в
 `VmsAnalytics`); the per-node analytics plan closed on 2026-12-23,
 [`analytics-pg-per-node.md`](archive/analytics-pg-per-node.md) — этап 4 плана
-[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): аналитика на узел
+[`15-distributed-analytics.md`](archive/15-distributed-analytics.md): аналитика на узел
 (`VmsAnalytics`, `OWN_SERVER_ID`, узловые app id и воркеры, фильтр `container_ids`, маршрутизация
 VmsOnvif/PTZ/web_srv, веер живых потоков, владение строками и кропами); the analytics detection grouping and idempotent save plan closed on 2026-12-23,
 [`analytics-pg-idempotency.md`](archive/analytics-pg-idempotency.md) — этап 3 плана
-[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): `ObjectSessionService`
+[`15-distributed-analytics.md`](archive/15-distributed-analytics.md): `ObjectSessionService`
 в PostgreSQL и идемпотентность всей операции сохранения детекции (ключ доставки, журнал этапов,
 кроп через `.tmp`+rename, идемпотентный `RetainEvent`, очистка, проверка на двух независимых
 базах); the analytics pgvector archive search plan closed on 2026-12-23,
 [`analytics-pg-search.md`](archive/analytics-pg-search.md) — этап 2 плана
-[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): поиск по архиву
+[`15-distributed-analytics.md`](archive/15-distributed-analytics.md): поиск по архиву
 аналитики через pgvector (HNSW-индексы по модели/размерности, SQL-поиск с фильтрами по времени
 и камерам, диверсификация по камерам, бюджет поиска и замер на 1 000 000 векторов); the analytics
 PostgreSQL identity plan closed on 2026-12-23,
 [`analytics-pg-identity.md`](archive/analytics-pg-identity.md) — этап 1 плана
-[`15-distributed-analytics.md`](../future_plans/legacy/15-distributed-analytics.md): идентичность
+[`15-distributed-analytics.md`](archive/15-distributed-analytics.md): идентичность
 объектов аналитики в PostgreSQL (pgvector, `object_merges`, внешний `uid` детекции,
 `PostgresObjectIdentityResolver`); the device trash and history retention plan closed on 2026-12-22,
 [`37-device-history-retention.md`](archive/37-device-history-retention.md) — корзина устройств и

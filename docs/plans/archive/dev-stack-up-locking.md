@@ -1,7 +1,7 @@
 # Одновременные `up`/`stop` одного сервиса сериализованы локом
 
 > План по будущей задаче `33-concurrent-up-locking.md` (файл перенесён в
-> [legacy](../../future_plans/legacy/33-concurrent-up-locking.md)) — найдено 2026-11-29 при ревью
+> [legacy](33-concurrent-up-locking.md)) — найдено 2026-11-29 при ревью
 > follow-up к восстановлению сайдкара. Ветка: `fix/dev-stack-up-locking` от `master` в `ta_vms`.
 > Составлен и выполнен 2026-11-30. Sibling-репозитории не затронуты.
 

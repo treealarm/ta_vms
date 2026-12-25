@@ -81,13 +81,14 @@ not fetched at deploy time: `video_a` bakes them into its image, and its CI take
 root `docker-compose.yml` is **dev only** (build-from-source).
 Never re-grow a prod compose inside ta_vms.
 
-## Findings for later: docs/future_plans
+## Plans and findings for later: docs/plans
 
-A problem found while doing something else, which needs doing but not next, goes into
-`docs/future_plans/` — one file per topic, listed in its README — rather than only into a chat or a
-commit message. When work on it starts, the file is deleted or cut down to what is left.
+An open plan is written in `docs/plans/`. A problem found while doing something else, which needs
+doing but not next, goes there too — one file per topic, listed in its README — rather than only
+into a chat or a commit message. When work on it starts, the file is deleted or cut down to what is
+left; a finished plan moves to `docs/plans/archive/`.
 
-Write an idea into a plan or into `docs/future_plans/` **only when the operator proposes it and
+Write an idea into a plan or into `docs/plans/` **only when the operator proposes it and
 gives permission**. Do not add plans or future-plan files on your own initiative: a finding noticed
 in passing is mentioned in the reply and left out of the plans until the operator decides to record
 it.
@@ -330,7 +331,7 @@ GUI. A new kind of map node, placement, region, rule, right or setting is not fi
 be created from the browser — the demo is the proof by construction, because its seeder writes
 through the ordinary services, and `tests/demo/gui` checks a GUI-built world against it
 ([tests/demo/gui/README.md](tests/demo/gui/README.md)). A review asks for the GUI path; one that is
-deliberately absent is recorded as such in `docs/future_plans/`, not left unstated.
+deliberately absent is recorded as such in `docs/plans/`, not left unstated.
 
 ## Database columns — no speculative additions
 
