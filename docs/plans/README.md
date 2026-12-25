@@ -5,9 +5,11 @@ a task.
 
 ## Open plans
 
-A problem found while doing something else, which needs doing but not next, is written here too:
-one file per topic, recorded when it was found, with what was established and what remains. These
-are not commitments and not a priority backlog: the files keep knowledge between sessions.
+A problem found while doing something else is written here only when the operator agrees to record
+it: one file per topic, with what was established and what remains. A small finding in the area
+being worked on is fixed along the way instead; a larger one is raised in the reply first, and no
+file is created until the operator says so. These files are not commitments and not a priority
+backlog: they keep knowledge between sessions.
 
 When work on a topic starts, its plan moves into the work (a plan file, a PR), and the file here is
 deleted or cut down to what is left. Closed plans are kept in [archive/](archive/) as the history

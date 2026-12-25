@@ -83,15 +83,18 @@ Never re-grow a prod compose inside ta_vms.
 
 ## Plans and findings for later: docs/plans
 
-An open plan is written in `docs/plans/`. A problem found while doing something else, which needs
-doing but not next, goes there too — one file per topic, listed in its README — rather than only
-into a chat or a commit message. When work on it starts, the file is deleted or cut down to what is
-left; a finished plan moves to `docs/plans/archive/`.
+An open plan is written in `docs/plans/`. A finished plan moves to `docs/plans/archive/`; when work
+on a plan starts, its file is deleted or cut down to what is left.
 
-Write an idea into a plan or into `docs/plans/` **only when the operator proposes it and
-gives permission**. Do not add plans or future-plan files on your own initiative: a finding noticed
-in passing is mentioned in the reply and left out of the plans until the operator decides to record
-it.
+Write an idea into a plan or into `docs/plans/` **only when the operator proposes it and gives
+permission**. Never create a new plan or findings file automatically, on your own initiative, or
+silently — at minimum raise the question in the reply and wait for an explicit yes, and do not
+create the file while waiting.
+
+A small finding noticed while working in the affected area is normally fixed along the way as part
+of the current change, with no plan for the future. Only a finding too large or out of scope for the
+current task is worth asking about; mention it in the reply and leave it out of `docs/plans/` until
+the operator agrees to record it.
 
 ## ta-deps is shared with video_a
 
