@@ -721,7 +721,7 @@
                 { "name": "DAPR_UTILS_APP_ID", "value": "vmsutils" },
                 { "name": "DAPR_STATE_STORE_NAME", "value": "statestore" },
                 { "name": "PUBSUB_NAME", "value": "orderpubsub" },
-                { "name": "VMS_WEBRTC_RTSP_BASE_URL", "value": "rtsp://localhost:8554" },
+                { "name": "VMS_WEBRTC_RTSP_BASE_URL", "value": "rtsp://vms_publish:dev_publish_pass@127.0.0.1:8554" },
                 { "name": "VMS_SOURCE_LIVENESS_PERIOD_SECONDS", "value": "15" },
                 { "name": "VMS_STREAM_STATS_PERIOD_SECONDS", "value": "15" },
                 { "name": "VMS_DEBUG_ENTITY_STATE_SECONDS", "value": "0" },

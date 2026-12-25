@@ -516,7 +516,7 @@ def app_env(key: str, launch_name: str) -> dict[str, str]:
             "PUBSUB_NAME": "orderpubsub",
             "VMS_STORAGE_BASE_PATH": str(WORK / "node-a/archive"),
             "VMS_EXPORT_BASE_PATH": str(WORK / "node-a/exports"),
-            "VMS_WEBRTC_RTSP_BASE_URL": f"rtsp://{lan}:8554",
+            "VMS_WEBRTC_RTSP_BASE_URL": f"rtsp://vms_publish:dev_publish_pass@{lan}:8554",
             "VMS_MTX_HOST": lan,
             "VMS_SOURCE_LIVENESS_PERIOD_SECONDS": "15",
             "VMS_STREAM_STATS_PERIOD_SECONDS": "15",
@@ -663,13 +663,19 @@ def node_b_sidecars_up() -> None:
         if not port_is_free(proxy_port):
             raise Failed(f"port {proxy_port} for the node-2 sidecar proxy is already in use")
         log_file = (WORK / "logs" / f"socat-{app_id}.log").open("ab")
+        # Do not expose the proxy port until the F5 process is actually listening: Dapr treats an
+        # open app port as "application discovered" and would initialise without its subscriptions.
+        script = (
+            f"while ! timeout 0.2 bash -c '</dev/tcp/127.0.0.1/{app_port_value}' 2>/dev/null; "
+            "do sleep 0.2; done; "
+            f"exec socat TCP-LISTEN:{proxy_port},bind=0.0.0.0,reuseaddr,fork "
+            f"TCP:127.0.0.1:{app_port_value}"
+        )
         proc = subprocess.Popen(
-            ["socat", f"TCP-LISTEN:{proxy_port},bind=0.0.0.0,reuseaddr,fork",
-             f"TCP:127.0.0.1:{app_port_value}"],
+            ["bash", "-c", script],
             stdout=log_file, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True)
         (WORK / "node-b" / f"{app_id}.socat.pid").write_text(str(proc.pid))
-        wait_port(proxy_port)
 
     for app_id, spec in NODE_B_SERVICES.items():
         container = f"{PREFIX}node-b-{app_id}"
@@ -729,6 +735,13 @@ def configure_cameras() -> None:
         None)
     require(continuous is not None, "built-in Continuous recording profile is missing")
 
+    mtx_servers = http_json("GET", "/api/media-mtx/servers")
+    require(isinstance(mtx_servers, list) and mtx_servers,
+            f"no MediaMTX server is configured: {mtx_servers}")
+    mtx = next((s for s in mtx_servers if not s.get("serverId")), mtx_servers[0])
+    mtx_id = mtx.get("id")
+    require(bool(mtx_id), f"MediaMTX server has no id: {mtx}")
+
     storage_a = "11111111-1111-4111-8111-111111111111"
     storage_b = "22222222-2222-4222-8222-222222222222"
     for storage_id, root in (
@@ -762,6 +775,7 @@ def configure_cameras() -> None:
                 "xaddr": f"http://{onvif_host}:{onvif_port}/onvif/device_service",
             },
             "cred": {"user": "admin", "pass": "admin"},
+            "mediaMtxServerId": mtx_id,
             "hasTelemetry": False,
             "streams": [{
                 "streamName": "main",
