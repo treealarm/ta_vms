@@ -54,45 +54,50 @@ This is a live end-to-end check of the node-local FS behaviour, not a test of
 
 # Plan 48 visual stand
 
-`plan48_stand.py` is the interactive counterpart: a full Docker system (core + node A) and a
-second node (node B) started from VS Code with F5 under the debugger. Both write to their own
-archive directory and their own PostgreSQL `ta_fs`; both share the core configuration database in
-Docker. It reuses the running dev infrastructure (`ta_vms-postgres-1`, `ta_vms-rabbitmq-1`,
-`ta_vms-mediamtx-1`), starting them if needed, and uses the stand-only databases `ta_cfg_stand`,
-`ta_map_stand` and `ta_state_stand` so the regular dev databases are left alone.
+`plan48_stand.py` is the interactive counterpart: the standard VS Code compound `Full stack (F5)`
+(core + node A on the host) and a second node (node B) in Docker. Both nodes write to their own
+archive directory and their own PostgreSQL `ta_fs`; both share the core configuration database
+`ta_cfg`, the state store `ta_state`, and the dev RabbitMQ. It reuses the running dev
+infrastructure (`ta_vms-postgres-1`, `ta_vms-rabbitmq-1`, `ta_vms-mediamtx-1`), starting them if
+needed.
 
 ```
-Docker system (core + node A)
-  ta_cfg_stand / ta_map_stand / ta_state_stand  on ta_vms-postgres-1 :5432
-  VmsCfg, VmsMap, VmsUtils, VmsLogger, VmsSingleton, VmsPtzTrackingSingleton, web_srv
-  VmsFs, video_srv, VmsOnvif, VmsOnvifActors    (app containers + their Dapr sidecars)
-  node A PostgreSQL container :55532   ta_fs
-  archive <work>/node-a/archive
+Host (compound "Full stack (F5)")
+  core: VmsCfg, VmsMap, VmsUtils, VmsLogger, VmsSingleton, VmsPtzTrackingSingleton, web_srv
+  node A ("vms"): VmsFs, video_srv, VmsOnvif, VmsOnvifActors, VmsLogger, VmsAnalytics
+  ta_cfg / ta_map / ta_state / ta_fs on ta_vms-postgres-1 :5432 (dev databases)
+  archive <repo>/../media_storage
 
-F5 node B (compound "Plan 48 node 2 (F5)")
+Docker node B (containers on ta_vms_default, sidecars sharing each app's network namespace)
   VmsFs-2, video_srv-2, VmsOnvif-2, VmsOnvifActors-2, VmsLogger-2
   node B PostgreSQL container :55533   ta_fs
   archive <work>/node-b/archive
-  Dapr sidecars are containers on ta_vms_default; host socat proxies connect them to the
-  F5 processes' loopback ports.
+
+Consul on :8500 resolves sidecars across the host/Docker boundary (the same resolver a real
+distributed deployment uses). While the stand is prepared, F5's sidecars run from
+<work>/f5/dapr.yaml with DAPR_HOST_IP set to the host LAN address; `down` removes that setup.
 
 OnvifSim in Docker: master -> node A, master2 -> node B; OnvifSim API on :8090.
 ```
 
-Run with the local Debug builds present (once `dotnet build dotnet/ta_vms.sln` and the
-`video_srv` build):
+Run with the local Debug builds present (the F5 compound builds them; the images
+`mcr.microsoft.com/dotnet/aspnet:10.0`, `daprio/daprd:latest`, `treealarm/vms:latest`,
+`postgis/postgis:latest` and `hashicorp/consul:latest` must be present):
 
 ```
 python3 tests/distributed/plan48_stand.py up
-# Open http://127.0.0.1:5134, then press F5 and choose "Plan 48 node 2 (F5)"
+# press F5 and choose "Full stack (F5)" when prompted
 python3 tests/distributed/plan48_stand.py check --wait 120
 python3 tests/distributed/plan48_stand.py down
 ```
 
-`up` starts OnvifSim, resets and creates the stand databases, starts the Docker apps and their
-sidecars, provisions one storage and one camera per node, waits for node A's first clip, and
-prepares the node B sidecars. The compound's `prepare: node2` task builds the solution and runs
-`plan48_stand.py node-b-sidecars up` before starting the F5 processes; `plan48_stand.py down`
-stops the stand containers, sidecars and host proxies (OnvifSim and the dev infrastructure are
-left running; use `tests/onvifsim/onvifsim_lab.py down` to stop the simulator). Work files live
-in `../plan48-stand` (override with `PLAN48_STAND_DIR`).
+`up` backs up the dev databases to a timestamped directory under `<work>/backup`, resets and
+recreates them, writes the stand's sidecar configuration, starts Consul, node B's PostgreSQL and
+OnvifSim, and waits for the standard F5 full stack. Once VmsCfg and web_srv answer (logged in as
+the dev Keycloak's `admin`/`admin`), it provisions one storage and one camera per node, starts node
+B's containers, and waits for both nodes' first clips. If `up` times out before F5 starts, the
+stand is still prepared: press F5 and run `plan48_stand.py complete`. `plan48_stand.py down` stops
+node B, removes the stand's Consul and F5 run file once F5 has been stopped, and restores the dev
+databases from the backup taken by `up` (OnvifSim and the dev infrastructure are left running; use
+`tests/onvifsim/onvifsim_lab.py down` to stop the simulator). Work files live in
+`../plan48-stand` (override with `PLAN48_STAND_DIR`).

@@ -5,13 +5,11 @@
             "label": "dapr: sidecars up",
             // See "prepare: stack": never stop to ask which instance to terminate.
             "runOptions": { "instancePolicy": "terminateOldest" },
-            "detail": "Every sidecar at once, from dotnet/dapr.yaml. The file declares no `command`, so the services themselves are started by the debugger. About 90 MB per sidecar.",
+            "detail": "Every sidecar at once, from dotnet/dapr.yaml. The file declares no `command`, so the services themselves are started by the debugger. About 90 MB per sidecar. When the Plan 48 visual stand is prepared, runs its Consul-bound copy instead.",
             "type": "shell",
-            "command": "dapr",
+            "command": "python3",
             "args": [
-                "run",
-                "-f",
-                "."
+                "${workspaceFolder}/scripts/dapr_sidecars.py", "up"
             ],
             "options": {
                 "cwd": "${workspaceFolder}/dotnet",
@@ -72,6 +70,12 @@
                     // leaves it active, and an active instance is what the next F5 trips over.
                     "endsPattern": "^.+$"
                 }
+            },
+            "windows": {
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/dapr_sidecars.py", "up"
+                ]
             }
         },
         {
@@ -80,14 +84,18 @@
             "runOptions": { "instancePolicy": "terminateOldest" },
             "detail": "Stops everything started by 'dapr: sidecars up'.",
             "type": "shell",
-            "command": "dapr",
+            "command": "python3",
             "args": [
-                "stop",
-                "-f",
-                "."
+                "${workspaceFolder}/scripts/dapr_sidecars.py", "down"
             ],
             "options": {
                 "cwd": "${workspaceFolder}/dotnet"
+            },
+            "windows": {
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/dapr_sidecars.py", "down"
+                ]
             },
             "presentation": {
                 "reveal": "silent",
@@ -1543,51 +1551,6 @@
                 "$gcc",
                 "$msCompile"
             ]
-        },
-        {
-            "label": "plan48: node2 sidecars up",
-            "detail": "Starts node 2's Dapr sidecar containers on the ta_vms_default network and the host socat proxies for the F5 processes. Requires tests/distributed/plan48_stand.py up to have run first.",
-            "type": "process",
-            "command": "python3",
-            "args": [
-                "${workspaceFolder}/tests/distributed/plan48_stand.py", "node-b-sidecars", "up"
-            ],
-            "options": {
-                "cwd": "${workspaceFolder}"
-            },
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated"
-            },
-            "problemMatcher": []
-        },
-        {
-            "label": "plan48: node2 sidecars down",
-            "detail": "Stops node 2's Dapr sidecar containers and host socat proxies.",
-            "type": "process",
-            "command": "python3",
-            "args": [
-                "${workspaceFolder}/tests/distributed/plan48_stand.py", "node-b-sidecars", "down"
-            ],
-            "options": {
-                "cwd": "${workspaceFolder}"
-            },
-            "presentation": {
-                "reveal": "silent",
-                "panel": "dedicated"
-            },
-            "problemMatcher": []
-        },
-        {
-            "label": "prepare: node2",
-            "detail": "Builds everything, then prepares the node-2 sidecars for the Plan 48 visual stand.",
-            "runOptions": { "instancePolicy": "terminateOldest" },
-            "dependsOrder": "sequence",
-            "dependsOn": [
-                "build:all",
-                "plan48: node2 sidecars up"
-            ],
-            "problemMatcher": []
         },
         {
             "label": "build:all",
