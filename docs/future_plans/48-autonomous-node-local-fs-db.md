@@ -534,7 +534,10 @@ C#-контракты не меняются. Около 5 коммитов по 
   (`CameraConfigCache`, `CameraSetupCache`, `StorageListCache`, `CameraStorageCache`),
   `ResolveOwnNodeAsync`, нотификаторы (`DaprRetentionEventNotifier`, `DaprSourceVideoNotifier`,
   `AlarmRecordingService`) и ожидание Core в `Supervisor` на Windows (ограничено таймаутом).
-  Живой запуск процесса без Core (критерий 4, A1/A2) ещё не выполнялся.
+  Живой запуск A1/A2 выполнен (2026-12-25): процесс `VmsFs` в роли `node` на отдельном
+  PostgreSQL без Core и sidecar стартовал, применил миграции, обслужил `GetRecordings`,
+  `IngestClip`, `RetainEvent`, `GetFsActivity` и пережил перезапуск при остановленном core
+  PostgreSQL; общий `ta_fs` ядра при этом остался пустым.
 - **Аудит RPC `FsService` по UID/группе/пути без `camera_id`:**
 
   | RPC | Кто вызывает | Маршрутизация / владелец |
@@ -566,9 +569,18 @@ C#-контракты не меняются. Около 5 коммитов по 
   `FsFanOutMergeTests`), `TaVmsHost.Tests` (90); `tsc -b` клиента; `docker compose config` для
   профилей `node` и `core`; `prepare-databases.sh` — создание БД по блоку, `--check`, ошибка
   отсутствия `CREATE DATABASE`.
-- **Осталось выполнить вручную (критерии 4, 5, 6):** живая проверка A1/A2 процесса `VmsFs` без
-  Core (Linux и Windows), `distributed.sh join`/`up` на реальном узле, установка `Role=node` на
-  тестовой Windows-машине с перезагрузкой.
+- **Автоматическая живая проверка [tests/distributed/plan48_e2e.py](../../tests/distributed/plan48_e2e.py)
+  (2026-12-25, пройдена):** изолированный стенд — core PostgreSQL с `ta_cfg_e2e`/`ta_state_e2e`,
+  отдельные PostgreSQL узлов A и B с `ta_fs`, два `VmsFs` (A — локальный процесс, B — Docker),
+  два `video_srv` (A — локальный, B — Docker) и OnvifSim в Docker как источник H.264. Проверены:
+  запись клипов каждым узлом только в свою БД и свой корень архива (в core PostgreSQL нет `ta_fs`);
+  адресные запросы `web_srv` по камере; общий список активности с обеих БД; два retention-события
+  с одинаковым временем, пролистанные через составной курсор по одному; продолжение записи обоими
+  узлами при остановленном core PostgreSQL и восстановление веера после его возврата. Стенд не
+  заменяет проверку `distributed.sh join`/`up` на реальном Linux-узле и Windows-установки.
+- **Осталось выполнить вручную (критерии 4, 5, 6):** `distributed.sh join`/`up` на реальном
+  Linux-узле, установка `Role=node` на тестовой Windows-машине с перезагрузкой, живая проверка
+  A1/A2 на Windows.
 
 ## Риски и обратная совместимость
 
