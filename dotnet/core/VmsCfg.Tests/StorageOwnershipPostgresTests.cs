@@ -19,6 +19,8 @@ public sealed class StorageOwnershipPostgresTests
   private const string NodeA = "node-a";
   private const string NodeB = "node-b";
   private const string StorageLockNamespace = "storage_ownership";
+  private const string StorageCatalogLockNamespace = "storage_catalog";
+  private const string StorageCatalogLockKey = "catalog";
   private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromSeconds(10);
   private static readonly TimeSpan LockPollInterval = TimeSpan.FromMilliseconds(20);
 
@@ -295,6 +297,49 @@ public sealed class StorageOwnershipPostgresTests
   }
 
   [Fact]
+  public async Task ConcurrentRemovalsOfDifferentStoragesCannotEmptyTheCatalog()
+  {
+    if (Dsn is null) return;
+    var baseBuilder = new NpgsqlConnectionStringBuilder(Dsn);
+    var database = $"ta_cfg_delete_{Guid.NewGuid():N}";
+    await CreateDatabaseAsync(baseBuilder, database);
+    try
+    {
+      var fixture = await Fixture.OpenAsync(DatabaseDsn(baseBuilder, database));
+      try
+      {
+        var storageA = await fixture.AddStorageAsync("root-delete-a");
+        var storageB = await fixture.AddStorageAsync("root-delete-b");
+
+        await using var held = await fixture.HoldCatalogLockAsync();
+        var first = fixture.StorageDb.RemoveStorageAsync(storageA, CancellationToken.None);
+        var second = fixture.StorageDb.RemoveStorageAsync(storageB, CancellationToken.None);
+
+        Assert.True(
+          await WaitForLockWaitersAsync(
+            fixture, StorageCatalogLockNamespace, StorageCatalogLockKey, count: 2),
+          "both removals must wait on the shared storage catalog lock");
+        await held.ReleaseAsync();
+
+        var outcomes = await Task.WhenAll(CaptureRemovalAsync(first), CaptureRemovalAsync(second));
+        var removed = Assert.Single(outcomes, o => o.Removed);
+        Assert.True(removed.Removed);
+        var error = Assert.Single(outcomes, o => o.Error is not null).Error;
+        Assert.IsType<InvalidOperationException>(error);
+        Assert.Single(await fixture.StorageDb.ListStoragesAsync(CancellationToken.None));
+      }
+      finally
+      {
+        await fixture.DisposeAsync();
+      }
+    }
+    finally
+    {
+      await DropDatabaseAsync(baseBuilder, database);
+    }
+  }
+
+  [Fact]
   public async Task MovingACameraWithItsOwnStorageToAnotherNodeIsAllowed()
   {
     if (Dsn is null) return;
@@ -328,8 +373,24 @@ public sealed class StorageOwnershipPostgresTests
     }
   }
 
-  private static async Task<bool> WaitForStorageLockWaitersAsync(
-    Fixture fixture, string storageId, int count)
+  private static async Task<(bool Removed, Exception? Error)> CaptureRemovalAsync(Task<bool> task)
+  {
+    try
+    {
+      return (await task, null);
+    }
+    catch (Exception ex)
+    {
+      return (false, ex);
+    }
+  }
+
+  private static Task<bool> WaitForStorageLockWaitersAsync(
+    Fixture fixture, string storageId, int count) =>
+    WaitForLockWaitersAsync(fixture, StorageLockNamespace, storageId, count);
+
+  private static async Task<bool> WaitForLockWaitersAsync(
+    Fixture fixture, string lockNamespace, string lockKey, int count)
   {
     var deadline = DateTime.UtcNow + LockWaitTimeout;
     while (DateTime.UtcNow < deadline)
@@ -344,14 +405,39 @@ public sealed class StorageOwnershipPostgresTests
           AND l.objid = hashtext($2)::oid
           AND l.objsubid = 2;
         """);
-      command.Parameters.AddWithValue(StorageLockNamespace);
-      command.Parameters.AddWithValue(storageId);
+      command.Parameters.AddWithValue(lockNamespace);
+      command.Parameters.AddWithValue(lockKey);
       if ((long)(await command.ExecuteScalarAsync() ?? 0L) >= count)
         return true;
 
       await Task.Delay(LockPollInterval);
     }
     return false;
+  }
+
+  private static string DatabaseDsn(NpgsqlConnectionStringBuilder baseBuilder, string database) =>
+    new NpgsqlConnectionStringBuilder(baseBuilder.ConnectionString)
+    {
+      Database = database,
+      Pooling = false,
+    }.ConnectionString;
+
+  private static async Task CreateDatabaseAsync(
+    NpgsqlConnectionStringBuilder baseBuilder, string database)
+  {
+    await using var conn = new NpgsqlConnection(DatabaseDsn(baseBuilder, "postgres"));
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{database}\";", conn);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private static async Task DropDatabaseAsync(
+    NpgsqlConnectionStringBuilder baseBuilder, string database)
+  {
+    await using var conn = new NpgsqlConnection(DatabaseDsn(baseBuilder, "postgres"));
+    await conn.OpenAsync();
+    await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);", conn);
+    await cmd.ExecuteNonQueryAsync();
   }
 
   private sealed class Fixture : IAsyncDisposable
@@ -371,7 +457,13 @@ public sealed class StorageOwnershipPostgresTests
     public CameraStorage Camera { get; }
     public NpgsqlDataSource Source => _source;
 
-    public async Task<HeldStorageLock> HoldStorageOwnershipLockAsync(string storageId)
+    public Task<HeldStorageLock> HoldStorageOwnershipLockAsync(string storageId) =>
+      HoldLockAsync(StorageLockNamespace, storageId);
+
+    public Task<HeldStorageLock> HoldCatalogLockAsync() =>
+      HoldLockAsync(StorageCatalogLockNamespace, StorageCatalogLockKey);
+
+    private async Task<HeldStorageLock> HoldLockAsync(string lockNamespace, string lockKey)
     {
       var connection = await _source.OpenConnectionAsync();
       var transaction = await connection.BeginTransactionAsync();
@@ -380,8 +472,8 @@ public sealed class StorageOwnershipPostgresTests
         await using var command = new NpgsqlCommand(
           "SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text));",
           connection, transaction);
-        command.Parameters.AddWithValue(StorageLockNamespace);
-        command.Parameters.AddWithValue(storageId);
+        command.Parameters.AddWithValue(lockNamespace);
+        command.Parameters.AddWithValue(lockKey);
         await command.ExecuteNonQueryAsync();
         return new HeldStorageLock(connection, transaction);
       }
@@ -425,15 +517,16 @@ public sealed class StorageOwnershipPostgresTests
       return result;
     }
 
-    public static async Task<Fixture> OpenAsync()
+    public static async Task<Fixture> OpenAsync(string? dsn = null)
     {
-      await using (var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build())
+      var connectionString = dsn ?? Dsn!;
+      await using (var migrationSource = new NpgsqlDataSourceBuilder(connectionString).Build())
       {
         await new VmsDbMigrator(
           migrationSource, "VmsCfgTest", AppContext.BaseDirectory,
           "hashtext('ta_vms_schema_migrations')").MigrateAsync();
       }
-      return new Fixture(new NpgsqlDataSourceBuilder(Dsn).Build());
+      return new Fixture(new NpgsqlDataSourceBuilder(connectionString).Build());
     }
 
     public async Task<string> AddStorageAsync(

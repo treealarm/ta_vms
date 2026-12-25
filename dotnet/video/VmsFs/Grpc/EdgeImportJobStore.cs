@@ -53,28 +53,37 @@ public sealed class EdgeImportJobStore(NpgsqlDataSource dataSource)
   }
 
   /// <summary>
-  /// Takes the oldest runnable job for one of <paramref name="cameraIds"/> and leases it, or returns
+  /// Takes the oldest runnable job for one of <paramref name="streams"/> and leases it, or returns
   /// null when there is nothing to do.
   /// </summary>
   /// <remarks>
   /// A job whose lease has expired is runnable again: the process that held it is gone. This is what
-  /// makes a restart mid-pull recoverable — the work is a row, not a stack frame.
+  /// makes a restart mid-pull recoverable — the work is a row, not a stack frame. Only the currently
+  /// selected (camera, stream) pairs are claimable, so a job for a stream the camera no longer uses
+  /// cannot run after the config changed.
   /// </remarks>
   public async Task<EdgeImportJob?> ClaimAsync(
-    IReadOnlyCollection<string> cameraIds, TimeSpan lease, CancellationToken ct)
+    IReadOnlyCollection<(string CameraId, string StreamName)> streams,
+    TimeSpan lease,
+    CancellationToken ct)
   {
-    if (cameraIds.Count == 0)
+    var (cameras, streamNames) = PairArrays(streams);
+    if (cameras.Length == 0)
       return null;
 
     await using var cmd = dataSource.CreateCommand("""
       UPDATE edge_import_jobs SET
         state       = 'running',
-        lease_until = now() + $2::interval,
+        lease_until = now() + $3::interval,
         attempts    = attempts + 1,
         updated_ts  = now()
       WHERE job_uid = (
         SELECT job_uid FROM edge_import_jobs
-        WHERE camera_id = ANY($1::uuid[])
+        WHERE EXISTS (
+                SELECT 1
+                FROM unnest($1::uuid[], $2::text[]) AS allowed(camera_id, stream_name)
+                WHERE allowed.camera_id = edge_import_jobs.camera_id
+                  AND allowed.stream_name = edge_import_jobs.stream_name)
           AND (state = 'queued'
                OR (state = 'running' AND (lease_until IS NULL OR lease_until <= now())))
         ORDER BY range_start_ts
@@ -84,7 +93,16 @@ public sealed class EdgeImportJobStore(NpgsqlDataSource dataSource)
       RETURNING job_uid, camera_id::text, stream_name, range_start_ts, range_end_ts, outage_uid,
                 state, attempts, media_job_id, message;
       """);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, cameraIds.ToArray());
+    cmd.Parameters.Add(new NpgsqlParameter
+    {
+      Value = cameras,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    cmd.Parameters.Add(new NpgsqlParameter
+    {
+      Value = streamNames,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+    });
     cmd.Parameters.AddWithValue(NpgsqlDbType.Interval, lease);
 
     await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -102,6 +120,19 @@ public sealed class EdgeImportJobStore(NpgsqlDataSource dataSource)
       reader.GetInt32(7),
       reader.GetString(8),
       reader.GetString(9));
+  }
+
+  private static (Guid[] Cameras, string[] Streams) PairArrays(
+    IReadOnlyCollection<(string CameraId, string StreamName)> streams)
+  {
+    var valid = new List<(Guid Camera, string Stream)>();
+    foreach (var pair in streams)
+    {
+      if (Guid.TryParse(pair.CameraId, out var camera))
+        valid.Add((camera, pair.StreamName ?? string.Empty));
+    }
+    var distinct = valid.Distinct().ToArray();
+    return (distinct.Select(p => p.Camera).ToArray(), distinct.Select(p => p.Stream).ToArray());
   }
 
   /// <summary>Remembers which media-server job is doing the work, so a resumed runner can find it.</summary>
@@ -150,28 +181,36 @@ public sealed class EdgeImportJobStore(NpgsqlDataSource dataSource)
   }
 
   /// <summary>
-  /// Cancels queued or running jobs of cameras that are no longer scheduled for edge backfill on
-  /// this node. After a camera moves away its old jobs would otherwise stay queued in this node's
-  /// database forever, since no claim on this node will ever name that camera again.
+  /// Cancels queued or running jobs whose (camera, stream) pair is no longer selected for edge
+  /// backfill on this node. After a camera moves away or its selected stream changes, old jobs
+  /// would otherwise stay queued in this node's database forever, since no claim on this node will
+  /// ever name that pair again.
   /// </summary>
-  public async Task<int> CancelForCamerasNotInAsync(
-    IReadOnlyCollection<string> cameraIds, string message, CancellationToken ct)
+  public async Task<int> CancelForStreamsNotInAsync(
+    IReadOnlyCollection<(string CameraId, string StreamName)> streams,
+    string message,
+    CancellationToken ct)
   {
-    var keep = cameraIds
-      .Where(id => Guid.TryParse(id, out _))
-      .Select(Guid.Parse)
-      .Distinct()
-      .ToArray();
+    var (cameras, streamNames) = PairArrays(streams);
     await using var cmd = dataSource.CreateCommand("""
       UPDATE edge_import_jobs
-      SET state = 'cancelled', lease_until = NULL, message = $2, updated_ts = now()
+      SET state = 'cancelled', lease_until = NULL, message = $3, updated_ts = now()
       WHERE state IN ('queued', 'running')
-        AND NOT (camera_id = ANY($1::uuid[]));
+        AND NOT EXISTS (
+          SELECT 1
+          FROM unnest($1::uuid[], $2::text[]) AS allowed(camera_id, stream_name)
+          WHERE allowed.camera_id = edge_import_jobs.camera_id
+            AND allowed.stream_name = edge_import_jobs.stream_name);
       """);
     cmd.Parameters.Add(new NpgsqlParameter
     {
-      Value = keep,
+      Value = cameras,
       NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    cmd.Parameters.Add(new NpgsqlParameter
+    {
+      Value = streamNames,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
     });
     cmd.Parameters.AddWithValue(NpgsqlDbType.Text, message ?? string.Empty);
     return await cmd.ExecuteNonQueryAsync(ct);

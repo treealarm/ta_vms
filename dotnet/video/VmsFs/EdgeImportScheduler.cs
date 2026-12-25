@@ -176,19 +176,17 @@ public sealed class EdgeImportScheduler(
   private async Task SweepAsync(CancellationToken ct)
   {
     var enabledStreams = await EnabledStreamsAsync(ct);
-    var enabledCameras = enabledStreams.Select(k => k.Camera).Distinct().ToList();
 
     // Cleanup runs before any queued work and regardless of whether a queued job is found: a
-    // steady stream of jobs for active cameras must not defer cancellation of jobs belonging to
-    // cameras that moved away or are no longer scheduled on this node.
-    await CleanupAsync(enabledCameras, ct);
+    // steady stream of jobs for active streams must not defer cancellation of jobs belonging to
+    // cameras or streams that moved away or are no longer selected on this node.
+    await CleanupAsync(enabledStreams, ct);
+    if (enabledStreams.Count == 0)
+      return;
 
     // Anything already queued comes first — including work a previous run of this process left
     // behind, which is now simply a job whose lease has lapsed.
-    if (enabledCameras.Count > 0 && await RunQueuedAsync(enabledCameras, ct))
-      return;
-
-    if (enabledStreams.Count == 0)
+    if (await RunQueuedAsync(enabledStreams, ct))
       return;
 
     var now = DateTime.UtcNow;
@@ -229,26 +227,27 @@ public sealed class EdgeImportScheduler(
   /// it (GetRecordingJobs comes back empty on the devices tested). Filling both of our streams from
   /// it would store the same footage twice under two different qualities.
   /// </remarks>
-  private async Task<HashSet<(string Camera, string Stream)>> EnabledStreamsAsync(CancellationToken ct)
+  private async Task<HashSet<(string CameraId, string StreamName)>> EnabledStreamsAsync(CancellationToken ct)
   {
     var devices = await CameraDevices.ListAsync(cfg, OwnServerId, ct);
-    var result = new HashSet<(string, string)>();
+    var result = new HashSet<(string CameraId, string StreamName)>();
     foreach (var device in devices)
     {
       if (!device.Enabled)
         continue;
       var camera = device.Setup;
-      if (string.IsNullOrWhiteSpace(camera.EdgeBackfillStream))
+      if (!SelectsStream(camera, camera.EdgeBackfillStream))
         continue;
 
-      var stream = camera.Streams.FirstOrDefault(s => s.StreamName == camera.EdgeBackfillStream);
-      if (stream is null || (stream.HasDisabled && stream.Disabled))
-        continue;
-
-      result.Add((camera.CameraId, stream.StreamName));
+      result.Add((camera.CameraId, camera.EdgeBackfillStream));
     }
     return result;
   }
+
+  private static bool SelectsStream(Vms.Cfg.CameraSetup setup, string streamName) =>
+    !string.IsNullOrWhiteSpace(streamName)
+    && setup.EdgeBackfillStream == streamName
+    && setup.Streams.Any(s => s.StreamName == streamName && !(s.HasDisabled && s.Disabled));
 
   private async Task AttemptAsync(SourceOutage outage, CancellationToken ct)
   {
@@ -351,9 +350,10 @@ public sealed class EdgeImportScheduler(
   /// there — the camera serves one replay at a time and there is no point planning more work while
   /// a pull is in flight.
   /// </summary>
-  private async Task<bool> RunQueuedAsync(IReadOnlyCollection<string> cameras, CancellationToken ct)
+  private async Task<bool> RunQueuedAsync(
+    IReadOnlyCollection<(string CameraId, string StreamName)> streams, CancellationToken ct)
   {
-    var job = await jobs.ClaimAsync(cameras, JobLease, ct);
+    var job = await jobs.ClaimAsync(streams, JobLease, ct);
     if (job is null)
       return false;
 
@@ -403,19 +403,20 @@ public sealed class EdgeImportScheduler(
     return true;
   }
 
-  private async Task CleanupAsync(IReadOnlyCollection<string> enabledCameras, CancellationToken ct)
+  private async Task CleanupAsync(
+    IReadOnlyCollection<(string CameraId, string StreamName)> enabledStreams, CancellationToken ct)
   {
     if (DateTime.UtcNow - _lastCleanup < CleanupInterval)
       return;
     _lastCleanup = DateTime.UtcNow;
 
-    var cancelled = await jobs.CancelForCamerasNotInAsync(
-      enabledCameras,
-      "camera is no longer configured for edge backfill on this node",
+    var cancelled = await jobs.CancelForStreamsNotInAsync(
+      enabledStreams,
+      "camera or stream is no longer configured for edge backfill on this node",
       ct);
     if (cancelled > 0)
       logger.LogInformation(
-        "Cancelled {Count} edge import job(s) for cameras no longer scheduled on this node",
+        "Cancelled {Count} edge import job(s) for streams no longer scheduled on this node",
         cancelled);
 
     var removed = await jobs.DeleteFinishedOlderThanAsync(DateTime.UtcNow - JobRetention, ct);
@@ -435,6 +436,22 @@ public sealed class EdgeImportScheduler(
   /// <summary>Runs one import and waits for it, because the camera can only serve one at a time.</summary>
   private async Task<bool> PullAsync(EdgeImportJob job, CancellationToken ct)
   {
+    var camera = await CameraDevices.GetAsync(cfg, job.CameraId, ct);
+    if (camera is null || !camera.Enabled
+        || string.IsNullOrWhiteSpace(camera.Setup.ServerId))
+      return false;
+    var setup = camera.Setup;
+
+    // The selection can change between claim and pull; do not import an archive under a stream
+    // the camera no longer uses.
+    if (!SelectsStream(setup, job.StreamName))
+    {
+      logger.LogInformation(
+        "Edge backfill: job {JobUid} skipped — camera {CameraId} no longer selects stream {StreamName}",
+        job.JobUid, job.CameraId, job.StreamName);
+      return false;
+    }
+
     // Which recording holds this stretch is asked for now rather than remembered from planning:
     // replay URIs are commonly single-use, and a queued job may be run much later than it was made.
     var onCamera = await OnCameraAsync(job.CameraId,
@@ -442,12 +459,6 @@ public sealed class EdgeImportScheduler(
     if (onCamera is null || onCamera.Count == 0)
       return false;
     var piece = onCamera[0];
-
-    var camera = await CameraDevices.GetAsync(cfg, job.CameraId, ct);
-    if (camera is null || !camera.Enabled
-        || string.IsNullOrWhiteSpace(camera.Setup.ServerId))
-      return false;
-    var setup = camera.Setup;
 
     // Resolved immediately before use: devices commonly hand out single-use replay URIs.
     var replay = await Onvif.GetEdgeReplayUriAsync(new EdgeReplayUriRequest

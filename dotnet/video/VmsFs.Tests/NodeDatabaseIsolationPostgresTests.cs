@@ -18,6 +18,7 @@ public sealed class NodeDatabaseIsolationPostgresTests
   private static readonly string CameraId = Guid.NewGuid().ToString();
   private static readonly string StorageId = Guid.NewGuid().ToString();
   private const string StreamName = "main";
+  private const string OtherStreamName = "sub";
   private static readonly TimeSpan Lease = TimeSpan.FromMinutes(1);
 
   [PostgresFact]
@@ -64,13 +65,13 @@ public sealed class NodeDatabaseIsolationPostgresTests
 
       // Node B's cleaner candidates and import claim see none of node A's rows.
       Assert.Empty(await storageB.GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None));
-      Assert.Null(await jobsB.ClaimAsync([CameraId], Lease, CancellationToken.None));
+      Assert.Null(await jobsB.ClaimAsync([(CameraId, StreamName)], Lease, CancellationToken.None));
       Assert.False(await storageB.DeleteClipRecordAsync(clipUid, CancellationToken.None));
 
       // Node A still sees and removes its own clip and job.
       var candidates = await storageA.GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None);
       Assert.Equal([clipUid], candidates.Select(c => c.ClipUid));
-      var claimed = await jobsA.ClaimAsync([CameraId], Lease, CancellationToken.None);
+      var claimed = await jobsA.ClaimAsync([(CameraId, StreamName)], Lease, CancellationToken.None);
       Assert.NotNull(claimed);
       Assert.True(await storageA.DeleteClipRecordAsync(clipUid, CancellationToken.None));
       Assert.Empty(await storageA.GetUnretainedCandidatesAsync(60, null, 100, CancellationToken.None));
@@ -186,12 +187,12 @@ public sealed class NodeDatabaseIsolationPostgresTests
       await store.EnqueueAsync(
         kept, StreamName, start, start.AddMinutes(1), null, CancellationToken.None);
 
-      var cancelled = await store.CancelForCamerasNotInAsync(
-        [kept], "camera moved", CancellationToken.None);
+      var cancelled = await store.CancelForStreamsNotInAsync(
+        [(kept, StreamName)], "camera moved", CancellationToken.None);
 
       Assert.True(cancelled >= 1);
-      Assert.Null(await store.ClaimAsync([moved], Lease, CancellationToken.None));
-      var claimed = await store.ClaimAsync([kept], Lease, CancellationToken.None);
+      Assert.Null(await store.ClaimAsync([(moved, StreamName)], Lease, CancellationToken.None));
+      var claimed = await store.ClaimAsync([(kept, StreamName)], Lease, CancellationToken.None);
       Assert.NotNull(claimed);
       Assert.Equal(kept, claimed!.CameraId);
     }
@@ -200,6 +201,55 @@ public sealed class NodeDatabaseIsolationPostgresTests
       await using var delete = source.CreateCommand(
         "DELETE FROM edge_import_jobs WHERE camera_id = ANY($1::uuid[]);");
       delete.Parameters.AddWithValue(new[] { Guid.Parse(moved), Guid.Parse(kept) });
+      await delete.ExecuteNonQueryAsync();
+    }
+  }
+
+  [PostgresFact]
+  public async Task EdgeImportJobsForAStreamNoLongerSelectedAreNotClaimedAndAreCancelled()
+  {
+    var source = await PrepareAsync(Dsn!);
+    await using var _ = source;
+    var camera = Guid.NewGuid().ToString();
+    var start = DateTime.UtcNow.AddHours(-1);
+    var store = new EdgeImportJobStore(source);
+    try
+    {
+      await store.EnqueueAsync(
+        camera, StreamName, start, start.AddMinutes(1), null, CancellationToken.None);
+      await store.EnqueueAsync(
+        camera, OtherStreamName, start.AddMinutes(2), start.AddMinutes(3), null,
+        CancellationToken.None);
+
+      // The old stream's job is older, but only the currently selected pair may be claimed.
+      var claimed = await store.ClaimAsync(
+        [(camera, OtherStreamName)], Lease, CancellationToken.None);
+      Assert.NotNull(claimed);
+      Assert.Equal(OtherStreamName, claimed!.StreamName);
+
+      var cancelled = await store.CancelForStreamsNotInAsync(
+        [(camera, OtherStreamName)], "stream changed", CancellationToken.None);
+      Assert.True(cancelled >= 1);
+      Assert.Null(await store.ClaimAsync([(camera, StreamName)], Lease, CancellationToken.None));
+
+      await using (var states = source.CreateCommand("""
+        SELECT stream_name, state FROM edge_import_jobs WHERE camera_id = $1::uuid;
+        """))
+      {
+        states.Parameters.AddWithValue(camera);
+        var byStream = new Dictionary<string, string>();
+        await using var reader = await states.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+          byStream[reader.GetString(0)] = reader.GetString(1);
+        Assert.Equal("cancelled", byStream[StreamName]);
+        Assert.Equal("running", byStream[OtherStreamName]);
+      }
+    }
+    finally
+    {
+      await using var delete = source.CreateCommand(
+        "DELETE FROM edge_import_jobs WHERE camera_id = $1::uuid;");
+      delete.Parameters.AddWithValue(camera);
       await delete.ExecuteNonQueryAsync();
     }
   }

@@ -12,8 +12,10 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-    // Serialise catalog changes with automatic assignment: disabling or re-pointing a storage while
-    // a camera is choosing one must not let the choice use a stale view of the catalog.
+    // Serialise catalog changes with each other, then with automatic assignment of this storage:
+    // disabling or re-pointing a storage while a camera is choosing one must not let the choice
+    // use a stale view of the catalog.
+    await StorageLocks.AcquireCatalogAsync(db, ct);
     await StorageLocks.AcquireStorageAsync(db, storage.StorageId, ct);
 
     var existing = await db.Storages.FirstOrDefaultAsync(s => s.StorageId == storage.StorageId, ct);
@@ -49,8 +51,11 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-    // Hold the storage's ownership lock while deleting it, so a concurrent assignment either sees
-    // the row before the delete or not at all, and never inserts an assignment into a gone storage.
+    // Serialise catalog mutations so two removals cannot both see more than one storage and delete
+    // both. Then hold the storage's ownership lock while deleting it, so a concurrent assignment
+    // either sees the row before the delete or not at all, and never inserts an assignment into a
+    // gone storage.
+    await StorageLocks.AcquireCatalogAsync(db, ct);
     await StorageLocks.AcquireStorageAsync(db, storageId, ct);
 
     if (await db.Storages.CountAsync(ct) <= 1)

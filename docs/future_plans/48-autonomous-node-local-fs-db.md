@@ -638,15 +638,23 @@ C#-контракты не меняются. Около 5 коммитов по 
     установку, а намеренно пустой `BACNET_LOCAL_IP=` не считается отсутствующим;
   - Linux: `--node-env` разрешается относительно каталога вызова скрипта, а пустые значения в
     кавычках (`KEY=""`, `KEY=''`, пробельные) отклоняются валидацией.
-- **Проверено (после третьего ревью):** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (88, с
-  PostgreSQL), `VmsCfg.Tests` (235, с PostgreSQL), `web_srv.Tests` (142, включая тесты веера
-  `FsFanOutMergeTests` и сквозной пагинации `RetentionEventsPagingTests`), `TaVmsHost.Tests`
-  (93); `bash -n scripts/distributed.sh` и проверка валидации `node.env` на пустых/кавычковых
-  значениях; `tsc -b` клиента; `docker compose config` для профилей `node` и `core`;
-  `prepare-databases.sh` — создание БД по блоку, `--check`, ошибка отсутствия
-  `CREATE DATABASE` и пустого `POSTGRES_FS_DB` на узле; живой стенд `plan48_e2e.py` повторно
-  пройден после исправлений третьего ревью — `ALL CHECKS PASSED` (включая пагинацию
-  same-timestamp событий через веер).
+- **Четвёртое ревью 2026-12-25 (P1/P2 исправлены):**
+  - изменения каталога storage (`AddStorageAsync`/`RemoveStorageAsync`) сериализованы общим
+    advisory-lock `storage_catalog`, взятым до lock'а конкретного хранилища; два одновременных
+    удаления разных хранилищ больше не могут оба пройти проверку последнего. PostgreSQL-тест на
+    изолированной БД проверяет ожидание catalog-lock и ровно одно оставшееся хранилище;
+  - `EdgeImportJobStore` очищает и захватывает задания по паре `(camera_id, stream_name)`, а
+    `EdgeImportScheduler.PullAsync` перед импортом повторно проверяет, что камера всё ещё выбрала
+    этот поток; задание старого потока не захватывается и отменяется cleanup'ом. Добавлен
+    PostgreSQL-тест на фильтр до `LIMIT` и отмену сменённого потока.
+- **Проверено (после четвёртого ревью):** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (89,
+  с PostgreSQL), `VmsCfg.Tests` (236, с PostgreSQL), `web_srv.Tests` (142, включая тесты веера
+  `FsFanOutMergeTests` и сквозной пагинации `RetentionEventsPagingTests`); `bash -n
+  scripts/distributed.sh` и проверка валидации `node.env` на пустых/кавычковых значениях;
+  `tsc -b` клиента; `docker compose config` для профилей `node` и `core`; `prepare-databases.sh`
+  — создание БД по блоку, `--check`, ошибка отсутствия `CREATE DATABASE` и пустого
+  `POSTGRES_FS_DB` на узле; живой стенд `plan48_e2e.py` повторно пройден после исправлений
+  четвёртого ревью — `ALL CHECKS PASSED` (включая пагинацию same-timestamp событий через веер).
 - **Автоматическая живая проверка [tests/distributed/plan48_e2e.py](../../tests/distributed/plan48_e2e.py)
   (2026-12-25, пройдена):** изолированный стенд — core PostgreSQL с `ta_cfg_e2e`/`ta_state_e2e`,
   отдельные PostgreSQL узлов A и B с `ta_fs`, два `VmsFs` (A — локальный процесс, B — Docker),

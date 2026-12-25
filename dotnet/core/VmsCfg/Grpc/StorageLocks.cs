@@ -9,8 +9,28 @@ namespace VmsCfg;
 // without a shared lock two transactions can both pass the read before either commits.
 internal static class StorageLocks
 {
+  private const string Catalog = "storage_catalog";
+  private const string CatalogKey = "catalog";
   private const string Camera = "camera_storage_ownership";
   private const string Storage = "storage_ownership";
+
+  // Catalog mutations take this lock before any storage lock, so two removals cannot both pass
+  // the last-storage check and leave the catalog empty. It is never taken after a storage lock,
+  // keeping the order catalog -> camera -> sorted storage ids.
+  public static async Task AcquireCatalogAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand(
+      "SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text));", connection, transaction);
+    command.Parameters.AddWithValue(Catalog);
+    command.Parameters.AddWithValue(CatalogKey);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  public static Task AcquireCatalogAsync(VmsCfgDbContext db, CancellationToken ct) =>
+    AcquireCatalogAsync(Connection(db), Transaction(db), ct);
 
   // A lock on the camera serialises every ownership write for that camera. Taking it before any
   // storage lock gives all callers one order: camera first, then storage ids sorted, so two moves
