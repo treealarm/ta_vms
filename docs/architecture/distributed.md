@@ -61,12 +61,20 @@
 ## Distributed layout: a core and nodes
 
 A deployment is one **core** and any number of **nodes**, and one machine may be both.
-- The core holds the shared infrastructure and everything system-wide: PostgreSQL, RabbitMQ, Dapr
-  placement, Keycloak, `VmsCfg`, `VmsUtils` and the singletons.
+- The core holds the shared infrastructure and everything system-wide: PostgreSQL (with the shared
+  `ta_cfg`, `ta_state`, `ta_analytics`, ... databases and the archive database `ta_fs` of the core's
+  own node), RabbitMQ, Dapr placement, Keycloak, `VmsCfg`, `VmsUtils` and the singletons.
 - A node holds what is pinned to its own disk and subnet: its `vms`↔`vmsfs` pair, `vmsonvif`,
   `vmsonvif-actors`, `vmslogger`, `vmsanalytics` (with its analytics worker on Linux), each with app
   ids and an `OWN_SERVER_ID` of its own and an entry in VmsCfg's node registry. A node may run
-  Linux (compose) or Windows (the installer).
+  Linux (compose) or Windows (the installer). It also runs its own local PostgreSQL on the loopback
+  for its `ta_fs` archive database (`POSTGRES_FS_*`, created by `node-db-init` on Linux and by
+  `TaVmsHost` on Windows): a node's archive metadata survives the failure of the core and of other
+  machines. `VmsFs`'s background work owns all rows in its node's `ta_fs`; cameras that moved away
+  keep their old archive on the old node, which continues to retain and clean it. Fan-out listings
+  in `web_srv` merge the node databases with a deterministic order (key, `fs_id`, id), a global
+  limit and a composite cursor; placement history and routing old archive to a previous node are a
+  later step.
 - **Every machine runs a `web_srv`** (`web-vms-<node>` on a node): an operator opens any of them and
   sees the whole deployment as one system, logged in at the core's Keycloak, which therefore
   listens on the core's address. Realm users are managed from any machine's web under
@@ -94,7 +102,8 @@ HashiCorp Consul, and talk over mutual TLS with certificates from Dapr Sentry on
 signs one only against a token for that app id (`../ta_install/scripts/distributed.sh`,
 `../ta_install/windows/TaVmsHost/Distributed.cs`). A node takes from its core only the credentials
 and ports of its PostgreSQL, RabbitMQ, MediaMTX and Keycloak and the WHEP session key (`core.env`
-in the package), never the core's whole environment: a Windows core's holds Windows paths. Dapr's
+in the package), never the core's whole environment: a Windows core's holds Windows paths. The
+node's own `POSTGRES_FS_DB` is not in the package. Dapr's
 other resolvers do not fit: `mdns` has no settings at all, so two installations on one LAN share
 every app id, and `nameformat` returns a host name without a port, while on Windows every sidecar
 has a port of its own. Consul and Sentry exist only in a deployment over several machines; one

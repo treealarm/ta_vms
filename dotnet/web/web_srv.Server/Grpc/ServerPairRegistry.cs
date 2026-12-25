@@ -69,7 +69,10 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
     }
   }
 
-  public FsService.FsServiceClient GetFsClient(string? serverId)
+  public FsService.FsServiceClient GetFsClient(string? serverId) =>
+    new(Invoker(GetFsId(serverId)));
+
+  public string GetFsId(string? serverId)
   {
     var map = _serverToFs ?? throw new ServiceNotReadyException(
       "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError);
@@ -80,7 +83,7 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
     if (!map.TryGetValue(serverId, out var fsId) || string.IsNullOrWhiteSpace(fsId))
       throw new InvalidOperationException($"No FS paired for server '{serverId}'");
 
-    return new FsService.FsServiceClient(Invoker(fsId));
+    return fsId;
   }
 
   // One invoker per app id, kept for the process lifetime. Each CreateInvocationInvoker builds a
@@ -195,7 +198,11 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
   public IReadOnlyCollection<string> AllFsIds =>
     (_serverToFs ?? throw new ServiceNotReadyException(
       "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError))
-      .Values.Distinct().ToList();
+      .Values
+      .Where(id => !string.IsNullOrWhiteSpace(id))
+      .Distinct(StringComparer.OrdinalIgnoreCase)
+      .OrderBy(id => id, StringComparer.Ordinal)
+      .ToList();
 
   // Queries every FS instance in parallel with a short deadline and returns the results that came
   // back in time, each paired with the client that produced it (callers like the HLS playlist
@@ -240,6 +247,12 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
       }
     });
 
-    return (await Task.WhenAll(tasks)).Where(r => r is not null).Select(r => r!).ToList();
+    // Ordered by app id so tie-breaks and owner selection over fan-out answers never depend on
+    // completion order or on the order VmsCfg named the servers.
+    return (await Task.WhenAll(tasks))
+      .Where(r => r is not null)
+      .Select(r => r!)
+      .OrderBy(r => r.FsId, StringComparer.Ordinal)
+      .ToList();
   }
 }

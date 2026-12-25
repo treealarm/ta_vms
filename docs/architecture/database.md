@@ -21,6 +21,29 @@ list is wrong by construction.
 `DbMigrator` migrates the schema *inside* an existing database; it does not create one. A missing
 database now fails fast with a message naming it, instead of retrying "Postgres not ready" forever.
 
+## A database on its own server: `POSTGRES_<NAME>_*`, and the node's `ta_fs`
+
+A database named by `POSTGRES_<NAME>_DB` is created on the server of its own block when
+`POSTGRES_<NAME>_HOST/PORT/USER/PASSWORD` are set, and on the shared `POSTGRES_*` server otherwise.
+On a node (`TAVMS_ROLE=node`) the block for `ta_fs` — `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB` — is
+required in full and the shared block is never a fallback: on a node `POSTGRES_*` remains the core's
+server for `ta_cfg`, `ta_state`, `ta_analytics` and the rest, while `POSTGRES_FS_*` points at the
+node's own PostgreSQL on the loopback. The block is written at join into `data/distributed/node.env`
+(Linux) or `site.env` (Windows) and is never a DSN; the node package does not carry `POSTGRES_FS_DB`.
+`VmsFs` resolves its connection as `VMS_FS_POSTGRES_DSN` → `POSTGRES_DSN` → block/shared on a core
+or standalone, and on a node as the explicit `VMS_FS_POSTGRES_DSN` override or the complete
+`POSTGRES_FS_*` block (`POSTGRES_DSN` is refused there).
+
+The node's `ta_fs` is created by `node-db-init` (`prepare-databases.sh`, given only `node.env`) on
+Linux and by `TaVmsHost` on Windows, before `vmsfs-<node>` starts; the mechanism resolves each
+`POSTGRES_*_DB` through its block and creates only the databases present in its environment.
+
+Fan-out listings in `web_srv` (`retention-events`, `source-outages`, `fs activity`, exports) merge
+the independent node databases: the order is the key, then `fs_id`, then the row id, the limit is
+the merged limit, and the retention events cursor carries the boundary event id as well as the
+timestamp. Paging is keyset over the rows still present in each database, not a snapshot across
+them; the retention events group boundary may overlap rather than drop a group.
+
 ## Schema files: folded into the baseline until the first commercial release
 
 There has been no commercial release yet, so no database outside a development machine carries a

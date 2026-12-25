@@ -4,8 +4,11 @@
 `autonomous-nodes/local-fs-db` от свежего `master`. Это первый шаг этапов 2–3 плана
 [`47-autonomous-nodes.md`](47-autonomous-nodes.md): логическое владение и физическое размещение
 БД `ta_fs` разводятся, и узел получает собственную базу файловой подсистемы на локальном
-PostgreSQL. Код не начат: файл лежит в `future_plans/` до старта реализации. Реализация
-затрагивает два репозитория — `ta_vms` и `../ta_install`; в обоих ветка называется так же.
+PostgreSQL. Реализация затрагивает два репозитория — `ta_vms` и `../ta_install`; в обоих ветка
+называется так же. **Статус на 2026-12-25:** шаги 0–4 реализованы в ветке
+`autonomous-nodes/local-fs-db` (см. «Статус реализации и аудит» ниже); живая проверка A без Core
+и установка Windows-узла на тестовой машине ещё не выполнены. Файл остаётся в `future_plans/` до
+слияния ветки.
 
 По итогам ревью 2026-12-25 из первого шага убраны: внешний общий PostgreSQL (отложен),
 обобщённый механизм подключений для всех будущих БД, передача узлового env-файла через
@@ -517,6 +520,55 @@ preview-HLS, timeline) идут в `Fs` текущего узла и стары�
 заметная часть — удаление скоупинга и комментариев. Основная трудоёмкость — установка
 PostgreSQL на двух платформах и веерные запросы `web_srv`. Протоколы, схема БД, публичные API и
 C#-контракты не меняются. Около 5 коммитов по шагам выше; шаги 1–2 можно вести раньше шага 3.
+
+## Статус реализации и аудит (2026-12-25)
+
+Реализовано в ветке `autonomous-nodes/local-fs-db` (коммиты `ta_vms` `edfd40ab`, `6dfab302`,
+последующий шаг 4; `ta_install` `9d295c9`, `6921bf8`):
+
+- **Шаг 0 (аудит зависимостей VmsFs от Core).** Статически подтверждено: единственный прямой
+  потребитель `ta_fs` — `VmsFs`; остальные сервисы ходят через `FsService`. Блокируют старт
+  процесса `VmsFs` только разбор/подключение его БД и `VmsDbMigrator` (обеспечение БД —
+  `node-db-init`/`TaVmsHost`); недоступность Core отключает функциональность: Dapr pub/sub
+  подписки (`CameraConfigSubscriber`, `CameraStorageSubscriber`), кэши `VmsCfg`
+  (`CameraConfigCache`, `CameraSetupCache`, `StorageListCache`, `CameraStorageCache`),
+  `ResolveOwnNodeAsync`, нотификаторы (`DaprRetentionEventNotifier`, `DaprSourceVideoNotifier`,
+  `AlarmRecordingService`) и ожидание Core в `Supervisor` на Windows (ограничено таймаутом).
+  Живой запуск процесса без Core (критерий 4, A1/A2) ещё не выполнялся.
+- **Аудит RPC `FsService` по UID/группе/пути без `camera_id`:**
+
+  | RPC | Кто вызывает | Маршрутизация / владелец |
+  |---|---|---|
+  | `GetRecordingByUid` | `web_srv` (`ArchController.Hls`) | веер по всем `Fs`, владелец по ответу; результаты упорядочены по `fs_id` |
+  | `GetClipsForEvent` | `web_srv` (`FSController`, `ArchController.Hls`, `HlsArchiveService`) | веер по всем `Fs`, первый непустой ответ в порядке `fs_id` |
+  | `GetClipIndexes` | `HlsArchiveService` | клиент того `Fs`, у которого уже получены клипы события/камеры |
+  | `StatArchiveTs` / `ReadArchiveTs` | `ArchiveTsStreamer`, `FSController` (frame-jpeg) | stat — веер и владелец по `Exists` в порядке `fs_id`, чтение — тем же клиентом; frame-jpeg — `camera_id → fs_id` |
+  | `ListSourceOutages` / `UpdateSourceOutage` | `ArchiveGapsController` | по `camera_id → fs_id` или веер с общим лимитом; `outage_uid` — веер `FindAsync`, затем update владельцу |
+  | `ListRetentionEvents` (`event_ids`) | `web_srv` | по `camera_id → fs_id` или веер; курсор `(latest_alarm_start, event_id)` |
+  | `ListExportFiles` | `EdgeArchiveController` | веер по всем `Fs` (фильтр `camera_id`), общий детерминированный порядок |
+  | `StatExportFile` / `ReadExportFile` | `EdgeArchiveController` | stat — веер, владелец по `Exists` в порядке `fs_id`, чтение — тем же клиентом |
+  | `DeleteExportFile` | нет вызовов в `web_srv` | RPC существует, маршрутизировать пока нечего |
+  | `GetFsActivity` | `FSController` | веер с общим лимитом и детерминированным порядком |
+  | `ListSourceStates` | `VmsMap` | по текущему `server_id` камеры → `fs_id` (без веера; старый архив после переезда — отложенная история размещения) |
+
+  Неоднозначных локальных не-UUID ключей в API нет: `clip_uid`, `event_uuid`, `outage_uid`,
+  `job_uid` — UUID; `event_id` — глобальная метка группы; `rel_path` экспорта начинается с
+  `camera_id`; `clip_metadata_chunks.chunk_id` наружу не адресуется. DTO/API идентификаторов не
+  менялись.
+- **Шаги 1–4:** блок `POSTGRES_FS_*`, разрешение блоков в `prepare-databases.sh`/`TaVmsHost` и
+  пакет узла без `POSTGRES_FS_DB`; снятие скоупинга общей БД и консервативный `ClipCleaner` при
+  неизвестной политике (пробел вынесен в [future_plans/49](49-clip-cleanup-without-camera-policy.md));
+  валидация владения хранилищем в `VmsCfg`; локальный PostgreSQL узла в Linux compose и
+  Windows-установщике, раздельное ожидание в `Supervisor`; детерминированное веерное слияние в
+  `FsFanOutMerge` с составным курсором `retention-events`.
+- **Проверено:** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (72, с временным PostgreSQL),
+  `VmsCfg.Tests` (230, с PostgreSQL), `web_srv.Tests` (135, включая 7 тестов веера
+  `FsFanOutMergeTests`), `TaVmsHost.Tests` (90); `tsc -b` клиента; `docker compose config` для
+  профилей `node` и `core`; `prepare-databases.sh` — создание БД по блоку, `--check`, ошибка
+  отсутствия `CREATE DATABASE`.
+- **Осталось выполнить вручную (критерии 4, 5, 6):** живая проверка A1/A2 процесса `VmsFs` без
+  Core (Linux и Windows), `distributed.sh join`/`up` на реальном узле, установка `Role=node` на
+  тестовой Windows-машине с перезагрузкой.
 
 ## Риски и обратная совместимость
 

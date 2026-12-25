@@ -51,7 +51,9 @@ public partial class ArchController
     var results = await registry.FanOutFsAsync(
       (c, o) => c.GetMetadataSamplesAsync(request, o).ResponseAsync, ct);
 
-    var bySource = new Dictionary<string, List<ArchiveMetadataFrameDto>>();
+    // Frames keep a deterministic order across instances: by timestamp, then by the fs_id of the
+    // instance that answered, then by the instance's own frame order (which is ascending by ts).
+    var bySource = new Dictionary<string, List<(string FsId, ArchiveMetadataFrameDto Frame)>>();
     foreach (var result in results)
     {
       foreach (var source in result.Value.Sources)
@@ -60,19 +62,24 @@ public partial class ArchController
           bySource[source.Source] = frames = [];
         foreach (var frame in source.Frames)
         {
-          frames.Add(new ArchiveMetadataFrameDto(
+          frames.Add((result.FsId, new ArchiveMetadataFrameDto(
             frame.Ts.ToDateTime(),
             frame.Boxes.Select(b => new ArchiveMetadataBoxDto(
               b.TrackId, b.Kind, b.Confidence, b.X, b.Y, b.Width, b.Height,
               b.HasLabel ? b.Label : null,
-              b.HasPlateText ? b.PlateText : null)).ToList()));
+              b.HasPlateText ? b.PlateText : null)).ToList())));
         }
       }
     }
 
     return Ok(new ArchiveMetadataResponseDto(
       bySource
-        .Select(kv => new ArchiveMetadataSourceDto(kv.Key, kv.Value.OrderBy(f => f.Ts).ToList()))
+        .Select(kv => new ArchiveMetadataSourceDto(
+          kv.Key,
+          kv.Value.OrderBy(f => f.Frame.Ts)
+            .ThenBy(f => f.FsId, StringComparer.Ordinal)
+            .Select(f => f.Frame)
+            .ToList()))
         .ToList()));
   }
 

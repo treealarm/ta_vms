@@ -163,6 +163,7 @@ public sealed class HlsArchiveService(
       .Where(r => fromTs is null || r.StartTs.ToDateTime().ToUniversalTime() >= fromTs)
       .Where(r => toTs is null || r.StartTs.ToDateTime().ToUniversalTime() <= toTs)
       .OrderBy(r => r.StartTs.ToDateTime())
+      .ThenBy(r => r.ClipUid, StringComparer.Ordinal)
       .ToList();
 
     if (clips.Count == 0)

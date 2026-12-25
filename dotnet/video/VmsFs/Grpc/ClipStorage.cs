@@ -880,7 +880,7 @@ public sealed class ClipStorage(
         AND c.start_ts <= re.alarm_end_ts + ($2 * interval '1 second')
         AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - ($3 * interval '1 second')
       WHERE c.retained = TRUE
-      ORDER BY c.stream_name, c.start_ts;
+      ORDER BY c.stream_name, c.start_ts, c.clip_uid;
       """);
     cmd.Parameters.AddWithValue(eventUuid);
     cmd.Parameters.AddWithValue(post);

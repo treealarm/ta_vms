@@ -32,6 +32,12 @@ public sealed class FsActivityLog
   public IReadOnlyList<FsActivityEntry> GetRecent(int limit)
   {
     lock (_lock)
-      return _queue.TakeLast(Math.Clamp(limit, 1, Max)).ToList();
+      return _queue
+        .OrderByDescending(e => e.OccurredAt)
+        .ThenBy(e => e.ClipUid)
+        .ThenBy(e => e.FilePath, StringComparer.Ordinal)
+        .ThenBy(e => e.EventType, StringComparer.Ordinal)
+        .Take(Math.Clamp(limit, 1, Max))
+        .ToList();
   }
 }

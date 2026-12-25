@@ -350,9 +350,10 @@ public sealed class FSController(
       var cam = await manager.Get(cameraId, ct);
       if (cam?.ServerId is { } serverId)
       {
+        var fsId = registry.GetFsId(serverId);
         var client = registry.GetFsClient(serverId);
         var resp = await client.ListRetentionEventsAsync(grpcReq, cancellationToken: ct);
-        return [new FsFanOutResult<ListRetentionEventsResponse>(serverId, client, resp)];
+        return [new FsFanOutResult<ListRetentionEventsResponse>(fsId, client, resp)];
       }
       return [];
     }
@@ -360,12 +361,19 @@ public sealed class FSController(
     return await registry.FanOutFsAsync((c, o) => c.ListRetentionEventsAsync(grpcReq, o).ResponseAsync, ct);
   }
 
+  // The composite cursor includes the event id, so the next request may need episodes whose
+  // alarm_start_ts equals the cursor's timestamp: a timestamp is stored with microsecond
+  // precision, and asking strictly below it would skip groups sharing the boundary second.
+  private static DateTime InclusiveRetentionBoundary(DateTime before, string? beforeEventId) =>
+    beforeEventId is null ? before : before.AddTicks(10);
+
   // cameraId is an optional filter here; without it the action scopes the fan-out itself.
   [RequiresRight(RightActions.ViewArchive, Source = RightSource.Action)]
   [HttpGet("retention-events")]
   public async Task<IActionResult> ListRetentionEvents(
     [FromQuery] int? limit,
     [FromQuery] string? before,
+    [FromQuery] string? beforeEventId,
     [FromQuery] string? cameraId,
     [FromQuery] string? from,
     CancellationToken ct)
@@ -379,11 +387,14 @@ public sealed class FSController(
     // where one group's episodes may live on different FS instances. Pagination stays group-granular.
     var fetchLimit = (uint)Math.Min(200, pageLimit * 5);
     var grpcReq = new ListRetentionEventsRequest { Limit = fetchLimit };
+    DateTime? beforeUtc = null;
     if (!string.IsNullOrWhiteSpace(before))
     {
       if (!DateTime.TryParse(before, null, System.Globalization.DateTimeStyles.RoundtripKind, out var bt))
         return BadRequest(new { error = "before must be RFC3339" });
-      grpcReq.BeforeAlarmStartTs = Timestamp.FromDateTime(ToUtc(bt));
+      beforeUtc = ToUtc(bt);
+      grpcReq.BeforeAlarmStartTs = Timestamp.FromDateTime(
+        InclusiveRetentionBoundary(beforeUtc.Value, string.IsNullOrWhiteSpace(beforeEventId) ? null : beforeEventId));
     }
     if (!string.IsNullOrWhiteSpace(from))
     {
@@ -394,53 +405,40 @@ public sealed class FSController(
     if (!string.IsNullOrWhiteSpace(cameraId))
       grpcReq.CameraId = cameraId;
 
-    static EventGroupDto BuildGroup(string eventId, List<EpisodeDto> eps)
+    static EventGroupDto BuildGroup(FsFanOutMerge.RetentionEventGroup group) => new()
     {
-      var ordered = eps.OrderBy(e => e.AlarmStartTs).ToList();
-      return new EventGroupDto
-      {
-        EventId                = eventId,
-        ObjectId               = ordered.Select(e => e.ObjectId).FirstOrDefault(o => o is not null),
-        RepresentativeCameraId = ordered[0].CameraId,
-        EarliestAlarmStart     = ordered[0].AlarmStartTs,
-        LatestAlarmStart       = ordered[^1].AlarmStartTs,
-        Episodes               = ordered,
-      };
-    }
+      EventId                = group.EventId,
+      ObjectId               = group.Episodes.Select(e => e.Row.HasObjectId ? e.Row.ObjectId : null).FirstOrDefault(o => o is not null),
+      RepresentativeCameraId = group.Episodes[0].Row.CameraId,
+      EarliestAlarmStart     = group.EarliestAlarmStart,
+      LatestAlarmStart       = group.LatestAlarmStart,
+      Episodes               = group.Episodes.Select(e => ToEpisode(e.Row)).ToList(),
+    };
 
     // Fan-out to all FS instances, then group the merged episodes by event_id (the group label
     // minted by the single-DB VmsAnalytics, so it is globally consistent across instances).
-    var episodes = new List<EpisodeDto>();
-    var moreOnInstance = false;
     // A named camera lives on exactly one FS instance — ask it directly instead of fanning out to
     // every instance and discarding most of the answers.
     var responses = await ListEventsSourcesAsync(cameraId, grpcReq, ct);
-    foreach (var resp in responses.Select(r => r.Value))
-    {
-      if (resp.HasMore) moreOnInstance = true;
+    var page = FsFanOutMerge.MergeRetentionEvents(
+      responses,
       // Filtered after the fan-out rather than pushed into the VmsFs query, so a caller who may see
       // few of many cameras can get short pages — correctness first, page fill second.
-      episodes.AddRange(resp.Events.Select(ToEpisode).Where(e => eventScope.Contains(e.CameraId)));
-    }
-
-    var allGroups = episodes
-      .GroupBy(e => e.EventId)
-      .Select(g => BuildGroup(g.Key, g.ToList()))
-      .OrderByDescending(g => g.LatestAlarmStart)
-      .ToList();
-
-    var groups = allGroups.Take(pageLimit).ToList();
+      id => eventScope.Contains(id),
+      pageLimit,
+      beforeUtc,
+      string.IsNullOrWhiteSpace(beforeEventId) ? null : beforeEventId);
+    var groups = page.Groups.Select(BuildGroup).ToList();
     // hasMore must also honor an instance that had more rows beyond fetchLimit — otherwise, when the
     // fetched episodes collapse into <= pageLimit groups, older events would become unreachable.
-    var hasMore = moreOnInstance || allGroups.Count > pageLimit;
+    var hasMore = page.HasMore;
 
     // A shown group whose oldest fetched episode sits at the fetch floor may have older episodes past
     // the paged window, making its badge/earliest/episode-tree wrong. When that can happen, re-fetch
     // the full episode set for exactly the shown groups and rebuild them complete. (Common case: no
     // group touches the floor -> no extra round-trip.)
-    if (moreOnInstance && groups.Count > 0)
+    if (page.MoreOnInstance && groups.Count > 0 && page.OldestFetched is { } oldestFetched)
     {
-      var oldestFetched = episodes.Min(e => e.AlarmStartTs);
       var incompleteIds = groups.Where(g => g.EarliestAlarmStart <= oldestFetched).Select(g => g.EventId).ToList();
       if (incompleteIds.Count > 0)
       {
@@ -453,26 +451,32 @@ public sealed class FSController(
           fullReq.CameraId = cameraId;
         var fullResponses = await ListEventsSourcesAsync(cameraId, fullReq, ct);
         var episodesByEvent = fullResponses
-          .SelectMany(r => r.Value.Events)
-          .Select(ToEpisode)
-          .Where(e => eventScope.Contains(e.CameraId))
-          .GroupBy(e => e.EventId)
-          .ToDictionary(g => g.Key, g => g.ToList());
+          .SelectMany(r => r.Value.Events
+            .Where(e => eventScope.Contains(e.CameraId))
+            .Select(e => new FsFanOutMerge.RetentionEpisode(r.FsId, e)))
+          .GroupBy(e => e.Row.EventId)
+          .ToDictionary(
+            g => g.Key,
+            g => new FsFanOutMerge.RetentionEventGroup(
+              g.Key,
+              FsFanOutMerge.OrderEpisodes(g)));
         groups = groups
-          .Select(g => episodesByEvent.TryGetValue(g.EventId, out var eps) ? BuildGroup(g.EventId, eps) : g)
+          .Select(g => episodesByEvent.TryGetValue(g.EventId, out var eps) ? BuildGroup(eps) : g)
           .ToList();
       }
     }
 
-    // Cursor by the last shown group's LATEST alarm_start (consistent with the ordering). Using its
-    // EARLIEST would skip any group whose episodes fall between that earliest and latest. The trade-off
-    // is that a group straddling the boundary can reappear (partially) on the next page rather than be
-    // hidden — an overlap is far preferable to silently dropping events.
+    // Cursor by the last shown group's LATEST alarm_start and its event_id (consistent with the
+    // ordering). Using its EARLIEST would skip any group whose episodes fall between that earliest
+    // and latest. The trade-off is that a group straddling the boundary can reappear (partially) on
+    // the next page rather than be hidden — an overlap is far preferable to silently dropping
+    // events.
     return Ok(new RetentionEventGroupsListDto
     {
       HasMore = hasMore,
       Groups  = groups,
       NextBeforeAlarmStart = hasMore && groups.Count > 0 ? groups[^1].LatestAlarmStart : null,
+      NextBeforeEventId = hasMore && groups.Count > 0 ? groups[^1].EventId : null,
     });
   }
 
@@ -604,6 +608,7 @@ public sealed class FSController(
     var clips = clipsResp.Recordings
       .Select(ToRecordingDto)
       .OrderBy(c => c.StartTime)
+      .ThenBy(c => c.ClipUid, StringComparer.Ordinal)
       .ToList();
 
     return Ok(new EventClipsResponseDto { Clips = clips });
@@ -614,27 +619,20 @@ public sealed class FSController(
   public async Task<IActionResult> GetFsActivity([FromQuery] int? limit, CancellationToken ct)
   {
     var lim = (uint)(limit ?? 100);
-    var allEvents = new List<FsFileEventDto>();
     var responses = await registry.FanOutFsAsync((c, o) => c.GetFsActivityAsync(new GetFsActivityRequest { Limit = lim }, o).ResponseAsync, ct);
-    foreach (var resp in responses.Select(r => r.Value))
-    {
-      allEvents.AddRange(resp.Events.Select(e => new FsFileEventDto
+    var sorted = FsFanOutMerge.MergeFsActivity(responses, (int)lim)
+      .Select(x => new FsFileEventDto
       {
-        ClipUid    = e.ClipUid,
-        FilePath   = e.FilePath,
-        CameraId   = e.CameraId,
-        StreamName = e.StreamName,
-        Retained   = e.Retained,
-        SizeBytes  = e.SizeBytes,
-        OccurredAt = e.OccurredAt.ToDateTime(),
-        EventType  = e.EventType,
-        EndTs      = e.EndTs?.ToDateTime(),
-      }));
-    }
-
-    var sorted = allEvents
-      .OrderByDescending(e => e.OccurredAt)
-      .Take((int)lim)
+        ClipUid    = x.Event.ClipUid,
+        FilePath   = x.Event.FilePath,
+        CameraId   = x.Event.CameraId,
+        StreamName = x.Event.StreamName,
+        Retained   = x.Event.Retained,
+        SizeBytes  = x.Event.SizeBytes,
+        OccurredAt = x.Event.OccurredAt.ToDateTime(),
+        EventType  = x.Event.EventType,
+        EndTs      = x.Event.EndTs?.ToDateTime(),
+      })
       .ToList();
 
     return Ok(new FsActivityResponseDto { Events = sorted });

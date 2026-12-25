@@ -40,6 +40,7 @@ export const fetchWallEvents = createAsyncThunk('wallEvents/fetch', async (q: Wa
   const limit = q.limit ?? 200
   const merged: RetentionEventGroupsListDto = { groups: [], hasMore: false }
   let before = q.toUtc
+  let beforeEventId: string | undefined
 
   for (let page = 0; page < MAX_PAGES; page++) {
     // cameraId goes to the server rather than being filtered here: a global "newest N" page is
@@ -50,6 +51,7 @@ export const fetchWallEvents = createAsyncThunk('wallEvents/fetch', async (q: Wa
       before,
       limit: String(limit),
     })
+    if (beforeEventId) params.set('beforeEventId', beforeEventId)
     const response = await fetch(`/api/fs/retention-events?${params.toString()}`)
     const dto = await parseJson<RetentionEventGroupsListDto>(response)
 
@@ -58,8 +60,9 @@ export const fetchWallEvents = createAsyncThunk('wallEvents/fetch', async (q: Wa
     // Reached back past the window we care about.
     if (Date.parse(dto.nextBeforeAlarmStart) <= Date.parse(q.fromUtc)) break
     // No forward progress — stop rather than request the same page again.
-    if (dto.nextBeforeAlarmStart === before) break
+    if (dto.nextBeforeAlarmStart === before && dto.nextBeforeEventId === beforeEventId) break
     before = dto.nextBeforeAlarmStart
+    beforeEventId = dto.nextBeforeEventId
   }
 
   return merged

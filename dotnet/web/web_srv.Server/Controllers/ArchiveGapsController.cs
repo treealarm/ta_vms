@@ -80,7 +80,7 @@ public sealed class ArchiveGapsController(
 
   // A named camera lives on exactly one FS instance — ask it directly. Without one the query has to
   // fan out, same as retention events.
-  private async Task<List<ListSourceOutagesResponse>> QueryAsync(
+  private async Task<IReadOnlyList<FsFanOutResult<ListSourceOutagesResponse>>> QueryAsync(
     string? cameraId, ListSourceOutagesRequest req, CancellationToken ct)
   {
     if (!string.IsNullOrWhiteSpace(cameraId))
@@ -88,13 +88,14 @@ public sealed class ArchiveGapsController(
       var cam = await manager.Get(cameraId, ct);
       if (cam?.ServerId is not { } serverId)
         return [];
+      var fsId = registry.GetFsId(serverId);
       var client = registry.GetFsClient(serverId);
-      return [await client.ListSourceOutagesAsync(req, cancellationToken: ct)];
+      var resp = await client.ListSourceOutagesAsync(req, cancellationToken: ct);
+      return [new FsFanOutResult<ListSourceOutagesResponse>(fsId, client, resp)];
     }
 
-    var results = await registry.FanOutFsAsync(
+    return await registry.FanOutFsAsync(
       (c, o) => c.ListSourceOutagesAsync(req, o).ResponseAsync, ct);
-    return results.Select(r => r.Value).ToList();
   }
 
   /// <summary>Outages overlapping the window, newest first.</summary>
@@ -128,13 +129,15 @@ public sealed class ArchiveGapsController(
     }
 
     var responses = await QueryAsync(cameraId, req, ct);
-    var outages = responses
-      .SelectMany(r => r.Outages)
-      // Filtered after the query rather than inside VmsFs, so an instance never has to know which
-      // cameras this particular caller may see.
-      .Where(o => scope.Contains(o.CameraId))
-      .Select(ToDto)
-      .OrderByDescending(o => o.StartedTs)
+    // Each instance answered its own top `limit`; the merged listing applies the limit to the
+    // union and orders ties by fs_id and outage_uid so the page is deterministic.
+    var outages = FsFanOutMerge.MergeSourceOutages(
+        responses,
+        // Filtered after the query rather than inside VmsFs, so an instance never has to know which
+        // cameras this particular caller may see.
+        o => scope.Contains(o.CameraId),
+        (int)req.Limit)
+      .Select(x => ToDto(x.Outage))
       .ToList();
 
     return Ok(outages);

@@ -471,6 +471,7 @@ export type RetentionEventsListDto = {
   events: RetentionEventRowDto[]
   hasMore: boolean
   nextBeforeAlarmStart?: string
+  nextBeforeEventId?: string
 }
 
 // One episode = one retention open->close cycle. Selected by the user; archive/details load by eventUuid.
@@ -505,6 +506,7 @@ export type RetentionEventGroupsListDto = {
   groups: EventGroupDto[]
   hasMore: boolean
   nextBeforeAlarmStart?: string
+  nextBeforeEventId?: string
 }
 
 export type EventClipsResponseDto = {

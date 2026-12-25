@@ -138,6 +138,7 @@ namespace web_srv.Types.Dto
     public List<RetentionEventRowDto> Events { get; set; } = [];
     public bool HasMore { get; set; }
     public DateTime? NextBeforeAlarmStart { get; set; }
+    public string? NextBeforeEventId { get; set; }
   }
 
   // One episode = one retention open->close cycle (one retention_events row). The user selects an
@@ -172,6 +173,11 @@ namespace web_srv.Types.Dto
     public List<EventGroupDto> Groups { get; set; } = [];
     public bool HasMore { get; set; }
     public DateTime? NextBeforeAlarmStart { get; set; }
+    /// <summary>
+    /// The event id of the last group shown: with NextBeforeAlarmStart it is the composite cursor
+    /// of the next page, so groups sharing the boundary timestamp are neither lost nor reordered.
+    /// </summary>
+    public string? NextBeforeEventId { get; set; }
   }
 
   /// <summary>An alarm episode as the operator's map sees it.</summary>

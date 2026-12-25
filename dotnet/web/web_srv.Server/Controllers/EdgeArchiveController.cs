@@ -432,16 +432,14 @@ public sealed class EdgeArchiveController(
       (client, options) => client.ListExportFilesAsync(new ListExportFilesRequest { CameraId = cameraId }, options).ResponseAsync,
       ct);
 
-    return Ok(results
-      .SelectMany(r => r.Value.Files)
-      .Select(f => new EdgeExportDto
+    return Ok(FsFanOutMerge.MergeExportFiles(results)
+      .Select(x => new EdgeExportDto
       {
-        RelPath = f.RelPath,
-        CameraId = f.CameraId,
-        SizeBytes = f.SizeBytes,
-        CreatedAt = f.CreatedTs?.ToDateTime(),
+        RelPath = x.File.RelPath,
+        CameraId = x.File.CameraId,
+        SizeBytes = x.File.SizeBytes,
+        CreatedAt = x.File.CreatedTs?.ToDateTime(),
       })
-      .OrderByDescending(f => f.CreatedAt)
       .ToList());
   }
 

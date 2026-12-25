@@ -262,7 +262,7 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
         AND ($2::timestamptz IS NULL OR COALESCE(ended_ts, now()) >= $2)
         AND ($3::timestamptz IS NULL OR started_ts <= $3)
         AND ($5::uuid IS NULL OR outage_uid = $5)
-      ORDER BY started_ts DESC
+      ORDER BY started_ts DESC, outage_uid ASC
       LIMIT $4;
       """);
     cmd.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)cameraId ?? DBNull.Value);

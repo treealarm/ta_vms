@@ -82,6 +82,109 @@ public sealed class NodeDatabaseIsolationPostgresTests
     }
   }
 
+  [PostgresFact]
+  public async Task ThreeIndependentDatabasesKeepDuplicateUuidsAndEqualTimestampsSeparate()
+  {
+    var baseBuilder = new NpgsqlConnectionStringBuilder(Dsn);
+    var names = new[]
+    {
+      $"ta_fs_iso3_a_{Guid.NewGuid():N}",
+      $"ta_fs_iso3_b_{Guid.NewGuid():N}",
+      $"ta_fs_iso3_c_{Guid.NewGuid():N}",
+    };
+    var sources = new List<NpgsqlDataSource>();
+    try
+    {
+      var factories = new List<PooledDbContextFactory<ClipsDbContext>>();
+      var storages = new List<ClipStorage>();
+      foreach (var name in names)
+      {
+        await CreateDatabaseAsync(baseBuilder, name);
+        var source = await PrepareAsync(DatabaseDsn(baseBuilder, name));
+        sources.Add(source);
+        var factory = Factory(source);
+        factories.Add(factory);
+        storages.Add(Storage(factory, source));
+      }
+
+      var clipUid = Guid.NewGuid();
+      var cameraId = Guid.NewGuid().ToString();
+      var storageId = Guid.NewGuid().ToString();
+      var started = DateTime.UtcNow.AddMinutes(-10);
+      for (var i = 0; i < factories.Count; i++)
+      {
+        await using var db = await factories[i].CreateDbContextAsync();
+        db.Clips.Add(new DbClip
+        {
+          ClipUid = clipUid,
+          FilePath = $"node-{i}.mp4",
+          CameraId = cameraId,
+          StreamName = "",
+          StorageId = storageId,
+          StartTs = started,
+          EndTs = started.AddMinutes(1),
+          SizeBytes = 0,
+          Retained = false,
+          Origin = "live",
+        });
+        await db.SaveChangesAsync();
+      }
+
+      // The same clip UUID and timestamp exist in all three databases; each answers with its own row.
+      for (var i = 0; i < storages.Count; i++)
+      {
+        var candidates = await storages[i].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None);
+        var only = Assert.Single(candidates);
+        Assert.Equal(clipUid, only.ClipUid);
+        Assert.Equal($"node-{i}.mp4", only.FilePath);
+      }
+
+      Assert.True(await storages[0].DeleteClipRecordAsync(clipUid, CancellationToken.None));
+      Assert.Empty(await storages[0].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
+      Assert.Single(await storages[1].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
+      Assert.Single(await storages[2].GetUnretainedCandidatesAsync(60, 100, CancellationToken.None));
+
+      // Equal outage timestamps order deterministically by outage_uid; another database's rows
+      // are not visible here.
+      const string outageLow = "00000000-0000-0000-0000-000000000001";
+      const string outageHigh = "00000000-0000-0000-0000-000000000002";
+      var outageCamera = Guid.NewGuid().ToString();
+      var otherOutageCamera = Guid.NewGuid().ToString();
+      await InsertOutageAsync(sources[0], outageHigh, otherOutageCamera, started);
+      await InsertOutageAsync(sources[0], outageLow, outageCamera, started);
+      await InsertOutageAsync(sources[1], outageLow, outageCamera, started);
+
+      var storeA = new SourceOutageStore(sources[0]);
+      var storeB = new SourceOutageStore(sources[1]);
+      var listA = await storeA.ListAsync(null, null, null, 10, CancellationToken.None);
+      Assert.Equal([outageLow, outageHigh], listA.Select(o => o.OutageUid.ToString()));
+      var listB = await storeB.ListAsync(null, null, null, 10, CancellationToken.None);
+      Assert.Equal([outageLow], listB.Select(o => o.OutageUid.ToString()));
+    }
+    finally
+    {
+      foreach (var source in sources)
+        await source.DisposeAsync();
+      foreach (var name in names)
+        await DropDatabaseAsync(baseBuilder, name);
+    }
+  }
+
+  private static async Task InsertOutageAsync(
+    NpgsqlDataSource source, string outageUid, string cameraId, DateTime startedTs)
+  {
+    await using var cmd = source.CreateCommand("""
+      INSERT INTO source_outages (outage_uid, camera_id, stream_name, started_ts, cause)
+      VALUES ($1::uuid, $2::uuid, $3, $4, $5);
+      """);
+    cmd.Parameters.AddWithValue(outageUid);
+    cmd.Parameters.AddWithValue(cameraId);
+    cmd.Parameters.AddWithValue("main");
+    cmd.Parameters.AddWithValue(startedTs);
+    cmd.Parameters.AddWithValue("link_lost");
+    await cmd.ExecuteNonQueryAsync();
+  }
+
   private static PooledDbContextFactory<ClipsDbContext> Factory(NpgsqlDataSource source)
   {
     var options = new DbContextOptionsBuilder<ClipsDbContext>().UseNpgsql(source).Options;
