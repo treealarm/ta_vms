@@ -1545,6 +1545,51 @@
             ]
         },
         {
+            "label": "plan48: node2 sidecars up",
+            "detail": "Starts node 2's Dapr sidecar containers on the ta_vms_default network and the host socat proxies for the F5 processes. Requires tests/distributed/plan48_stand.py up to have run first.",
+            "type": "process",
+            "command": "python3",
+            "args": [
+                "${workspaceFolder}/tests/distributed/plan48_stand.py", "node-b-sidecars", "up"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "plan48: node2 sidecars down",
+            "detail": "Stops node 2's Dapr sidecar containers and host socat proxies.",
+            "type": "process",
+            "command": "python3",
+            "args": [
+                "${workspaceFolder}/tests/distributed/plan48_stand.py", "node-b-sidecars", "down"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "prepare: node2",
+            "detail": "Builds everything, then prepares the node-2 sidecars for the Plan 48 visual stand.",
+            "runOptions": { "instancePolicy": "terminateOldest" },
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "build:all",
+                "plan48: node2 sidecars up"
+            ],
+            "problemMatcher": []
+        },
+        {
             "label": "build:all",
             // See "prepare: stack": never stop to ask which instance to terminate.
             "runOptions": { "instancePolicy": "terminateOldest" },

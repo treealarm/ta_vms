@@ -51,3 +51,48 @@ production Linux compose keeps using host networking.
 This is a live end-to-end check of the node-local FS behaviour, not a test of
 `../ta_install/scripts/distributed.sh` or of the production `docker-compose.distributed.yml`
 (whose core and node profiles assume separate hosts).
+
+# Plan 48 visual stand
+
+`plan48_stand.py` is the interactive counterpart: a full Docker system (core + node A) and a
+second node (node B) started from VS Code with F5 under the debugger. Both write to their own
+archive directory and their own PostgreSQL `ta_fs`; both share the core configuration database in
+Docker. It reuses the running dev infrastructure (`ta_vms-postgres-1`, `ta_vms-rabbitmq-1`,
+`ta_vms-mediamtx-1`), starting them if needed, and uses the stand-only databases `ta_cfg_stand`,
+`ta_map_stand` and `ta_state_stand` so the regular dev databases are left alone.
+
+```
+Docker system (core + node A)
+  ta_cfg_stand / ta_map_stand / ta_state_stand  on ta_vms-postgres-1 :5432
+  VmsCfg, VmsMap, VmsUtils, VmsLogger, VmsSingleton, VmsPtzTrackingSingleton, web_srv
+  VmsFs, video_srv, VmsOnvif, VmsOnvifActors    (app containers + their Dapr sidecars)
+  node A PostgreSQL container :55532   ta_fs
+  archive <work>/node-a/archive
+
+F5 node B (compound "Plan 48 node 2 (F5)")
+  VmsFs-2, video_srv-2, VmsOnvif-2, VmsOnvifActors-2, VmsLogger-2
+  node B PostgreSQL container :55533   ta_fs
+  archive <work>/node-b/archive
+  Dapr sidecars are containers on ta_vms_default; host socat proxies connect them to the
+  F5 processes' loopback ports.
+
+OnvifSim in Docker: master -> node A, master2 -> node B; OnvifSim API on :8090.
+```
+
+Run with the local Debug builds present (once `dotnet build dotnet/ta_vms.sln` and the
+`video_srv` build):
+
+```
+python3 tests/distributed/plan48_stand.py up
+# Open http://127.0.0.1:5134, then press F5 and choose "Plan 48 node 2 (F5)"
+python3 tests/distributed/plan48_stand.py check --wait 120
+python3 tests/distributed/plan48_stand.py down
+```
+
+`up` starts OnvifSim, resets and creates the stand databases, starts the Docker apps and their
+sidecars, provisions one storage and one camera per node, waits for node A's first clip, and
+prepares the node B sidecars. The compound's `prepare: node2` task builds the solution and runs
+`plan48_stand.py node-b-sidecars up` before starting the F5 processes; `plan48_stand.py down`
+stops the stand containers, sidecars and host proxies (OnvifSim and the dev infrastructure are
+left running; use `tests/onvifsim/onvifsim_lab.py down` to stop the simulator). Work files live
+in `../plan48-stand` (override with `PLAN48_STAND_DIR`).
