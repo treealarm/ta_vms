@@ -106,7 +106,7 @@ public class DeviceRegistryPostgresTests
     var cameraConfig = new CameraConfigService(
       storage,
       new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance),
-      new StorageDb(source),
+      new StorageDb(factory),
       factory,
       deviceEvents,
       NullLogger<CameraConfigService>.Instance);

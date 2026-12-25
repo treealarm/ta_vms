@@ -23,6 +23,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbDeviceSettings> DeviceSettings { get; set; }
   public DbSet<DbAlarmDefinition> AlarmDefinitions { get; set; }
   public DbSet<DbStorage> Storages { get; set; }
+  public DbSet<DbCameraStorage> CameraStorages { get; set; }
   public DbSet<DbAnalyticsWatch> AnalyticsWatches { get; set; }
   public DbSet<DbPtzCalibration> PtzCalibrations { get; set; }
   public DbSet<DbPtzTrackingPolicy> PtzTrackingPolicies { get; set; }
@@ -114,6 +115,16 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.StorageId).HasColumnName("storage_id").HasConversion(UuidText);
       e.Property(x => x.RootPath).HasColumnName("root_path");
       e.Property(x => x.ReservedBytes).HasColumnName("reserved_bytes");
+      e.Property(x => x.Disabled).HasColumnName("disabled");
+    });
+
+    modelBuilder.Entity<DbCameraStorage>(e =>
+    {
+      e.ToTable("camera_storage");
+      e.HasKey(x => new { x.CameraId, x.StorageId });
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.StorageId).HasColumnName("storage_id").HasConversion(UuidText);
+      e.Property(x => x.Priority).HasColumnName("priority");
     });
 
     modelBuilder.Entity<DbAnalyticsWatch>(e =>
@@ -402,6 +413,14 @@ public sealed class DbStorage
   public string StorageId { get; set; } = string.Empty;
   public string RootPath { get; set; } = string.Empty;
   public long ReservedBytes { get; set; }
+  public bool Disabled { get; set; }
+}
+
+public sealed class DbCameraStorage
+{
+  public string CameraId { get; set; } = string.Empty;
+  public string StorageId { get; set; } = string.Empty;
+  public int Priority { get; set; }
 }
 
 public sealed class DbAnalyticsWatch

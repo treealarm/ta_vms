@@ -42,6 +42,90 @@ public sealed class RetentionEventsPagingTests
   }
 
   [Fact]
+  public async Task CompletionFetchesEveryShownGroupEvenWhenItsFetchedEpisodesAreNewerThanTheFloor()
+  {
+    // A hides its older G episode behind the local limit while every fetched G episode is newer
+    // than the common floor set by B. The old EarliestAlarmStart <= floor test skipped completion
+    // and returned an incomplete group on the first page.
+    var instanceA = new LocalInstance(FsA, [
+      Row("G", 0, Base, "g-new"),
+      Row("filler-a", 0, Base.AddMinutes(-20), "filler-a"),
+      Row("G", 0, Base.AddHours(-3), "g-hidden"),
+    ]);
+    var instanceB = new LocalInstance(FsB, [
+      Row("filler-b", 0, Base.AddMinutes(-1), "filler-b"),
+      Row("floor-b", 0, Base.AddMinutes(-2), "floor-b"),
+      Row("older-b", 0, Base.AddMinutes(-6), "older-b"),
+    ]);
+    var responses = new[]
+    {
+      instanceA.List(null, null, limit: 2),
+      instanceB.List(null, null, limit: 2),
+    };
+
+    var listing = await RetentionEventsPager.BuildPageAsync(
+      responses,
+      _ => true,
+      pageLimit: 1,
+      null,
+      null,
+      (eventIds, _) =>
+      {
+        Assert.Contains("G", eventIds);
+        IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>> completed =
+          [instanceA.Complete(eventIds), instanceB.Complete(eventIds)];
+        return Task.FromResult(completed);
+      },
+      CancellationToken.None);
+
+    var group = Assert.Single(listing.Groups);
+    Assert.Equal("G", group.EventId);
+    Assert.Equal(2, group.Episodes.Count);
+    Assert.Contains(group.Episodes, e => e.Row.EventUuid == "g-hidden");
+  }
+
+  [Fact]
+  public async Task CompletionKeepsEpisodesFromAnInstanceMissingFromTheSecondAnswer()
+  {
+    var instanceA = new LocalInstance(FsA, [
+      Row("G", 0, Base, "a-1"),
+      Row("G", 0, Base.AddMinutes(-10), "a-2"),
+      Row("G", 0, Base.AddMinutes(-20), "a-3"),
+    ]);
+    var instanceB = new LocalInstance(FsB, [
+      Row("G", 0, Base.AddMinutes(-2), "b-1"),
+      Row("G", 0, Base.AddMinutes(-4), "b-2"),
+    ]);
+    var responses = new[]
+    {
+      instanceA.List(null, null, limit: 2),
+      instanceB.List(null, null, limit: 2),
+    };
+
+    var listing = await RetentionEventsPager.BuildPageAsync(
+      responses,
+      _ => true,
+      pageLimit: 1,
+      null,
+      null,
+      (eventIds, _) =>
+      {
+        // B does not answer the completion fan-out; its already fetched episodes must survive.
+        IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>> completed =
+          [instanceA.Complete(eventIds)];
+        return Task.FromResult(completed);
+      },
+      CancellationToken.None);
+
+    var group = Assert.Single(listing.Groups);
+    Assert.Equal("G", group.EventId);
+    Assert.Equal(5, group.Episodes.Count);
+    Assert.Contains(group.Episodes, e => e.FsId == FsA && e.Row.EventUuid == "a-3");
+    Assert.Contains(group.Episodes, e => e.FsId == FsB && e.Row.EventUuid == "b-1");
+    Assert.Contains(group.Episodes, e => e.FsId == FsB && e.Row.EventUuid == "b-2");
+  }
+
+  [Fact]
   public async Task QuietInstanceOlderEventsDoNotSkipTheBusyInstanceGroups()
   {
     const int busyGroups = 100;
@@ -153,11 +237,11 @@ public sealed class RetentionEventsPagingTests
     public FsFanOutResult<ListRetentionEventsResponse> List(
       DateTime? beforeAlarmStart, string? beforeEventId, int limit)
     {
-      var page = _rows
+      var matching = _rows
         .Where(r => FollowsRowCursor(r, beforeAlarmStart, beforeEventId))
-        .Take(limit)
         .ToList();
-      var response = new ListRetentionEventsResponse { HasMore = page.Count == limit && limit > 0 };
+      var page = matching.Take(limit).ToList();
+      var response = new ListRetentionEventsResponse { HasMore = matching.Count > limit && limit > 0 };
       response.Events.AddRange(page);
       return new FsFanOutResult<ListRetentionEventsResponse>(_fsId, DummyClient, response);
     }

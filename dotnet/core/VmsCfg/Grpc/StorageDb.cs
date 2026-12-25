@@ -1,27 +1,33 @@
-using Npgsql;
+using Microsoft.EntityFrameworkCore;
 using Vms.Cfg;
 
 namespace VmsCfg;
 
-public class StorageDb(NpgsqlDataSource dataSource)
+public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
 {
-  private readonly NpgsqlDataSource _dataSource = dataSource;
+  private readonly IDbContextFactory<VmsCfgDbContext> _dbFactory = dbFactory;
 
   public async Task AddStorageAsync(Storage storage, CancellationToken ct)
   {
-    await using var command = _dataSource.CreateCommand("""
-      INSERT INTO storage (storage_id, root_path, reserved_bytes, disabled)
-      VALUES ($1::uuid, $2, $3, $4)
-      ON CONFLICT (storage_id) DO UPDATE SET
-        root_path      = EXCLUDED.root_path,
-        reserved_bytes = EXCLUDED.reserved_bytes,
-        disabled       = EXCLUDED.disabled;
-      """);
-    command.Parameters.AddWithValue(storage.StorageId);
-    command.Parameters.AddWithValue(storage.RootPath);
-    command.Parameters.AddWithValue((long)storage.ReservedBytes);
-    command.Parameters.AddWithValue(storage.Disabled);
-    await command.ExecuteNonQueryAsync(ct);
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+    // Serialise catalog changes with automatic assignment: disabling or re-pointing a storage while
+    // a camera is choosing one must not let the choice use a stale view of the catalog.
+    await StorageLocks.AcquireStorageAsync(db, storage.StorageId, ct);
+
+    var existing = await db.Storages.FirstOrDefaultAsync(s => s.StorageId == storage.StorageId, ct);
+    if (existing is null)
+    {
+      existing = new DbStorage { StorageId = storage.StorageId };
+      db.Storages.Add(existing);
+    }
+    existing.RootPath = storage.RootPath;
+    existing.ReservedBytes = (long)storage.ReservedBytes;
+    existing.Disabled = storage.Disabled;
+
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
   }
 
   /// <summary>
@@ -40,42 +46,50 @@ public class StorageDb(NpgsqlDataSource dataSource)
   /// </remarks>
   public async Task<bool> RemoveStorageAsync(string storageId, CancellationToken ct)
   {
-    await using (var count = _dataSource.CreateCommand("SELECT count(*) FROM storage;"))
-    {
-      if (Convert.ToInt64(await count.ExecuteScalarAsync(ct) ?? 0L) <= 1)
-        throw new InvalidOperationException(
-          "The last storage cannot be removed — without one nothing records. Disable it instead.");
-    }
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-    await using var command = _dataSource.CreateCommand(
-      "DELETE FROM storage WHERE storage_id = $1::uuid;");
-    command.Parameters.AddWithValue(storageId);
-    return await command.ExecuteNonQueryAsync(ct) > 0;
+    // Hold the storage's ownership lock while deleting it, so a concurrent assignment either sees
+    // the row before the delete or not at all, and never inserts an assignment into a gone storage.
+    await StorageLocks.AcquireStorageAsync(db, storageId, ct);
+
+    if (await db.Storages.CountAsync(ct) <= 1)
+      throw new InvalidOperationException(
+        "The last storage cannot be removed — without one nothing records. Disable it instead.");
+
+    var storage = await db.Storages.FirstOrDefaultAsync(s => s.StorageId == storageId, ct);
+    if (storage is null)
+      return false;
+
+    db.Storages.Remove(storage);
+    await db.SaveChangesAsync(ct);
+    await tx.CommitAsync(ct);
+    return true;
   }
 
   public async Task<List<Storage>> ListStoragesAsync(CancellationToken ct)
   {
-    await using var command = _dataSource.CreateCommand("""
-      SELECT s.storage_id::text, s.root_path, s.reserved_bytes, s.disabled,
-             (SELECT count(*) FROM camera_storage cs WHERE cs.storage_id = s.storage_id)
-      FROM storage s
-      ORDER BY s.storage_id;
-      """);
-
-    var result = new List<Storage>();
-    await using var reader = await command.ExecuteReaderAsync(ct);
-    while (await reader.ReadAsync(ct))
-    {
-      result.Add(new Storage
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    var rows = await db.Storages.AsNoTracking()
+      .OrderBy(s => s.StorageId)
+      .Select(s => new
       {
-        StorageId     = reader.GetString(0),
-        RootPath      = reader.GetString(1),
-        ReservedBytes = (ulong)reader.GetInt64(2),
-        Disabled      = reader.GetBoolean(3),
-        CameraCount   = (uint)reader.GetInt64(4)
-      });
-    }
-    return result;
+        s.StorageId,
+        s.RootPath,
+        s.ReservedBytes,
+        s.Disabled,
+        CameraCount = db.CameraStorages.Count(cs => cs.StorageId == s.StorageId),
+      })
+      .ToListAsync(ct);
+
+    return rows.Select(s => new Storage
+    {
+      StorageId = s.StorageId,
+      RootPath = s.RootPath,
+      ReservedBytes = (ulong)s.ReservedBytes,
+      Disabled = s.Disabled,
+      CameraCount = (uint)s.CameraCount,
+    }).ToList();
   }
 
   public async Task SetCameraStoragesAsync(
@@ -83,83 +97,60 @@ public class StorageDb(NpgsqlDataSource dataSource)
     IReadOnlyList<CameraStorageAssignment> assignments,
     CancellationToken ct)
   {
-    await using var connection = await _dataSource.OpenConnectionAsync(ct);
-    await using var tx = await connection.BeginTransactionAsync(ct);
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
 
     // Serialise with every other write that decides storage ownership, including a camera moving
     // to another node, before reading the assignments the check below depends on.
-    await StorageLocks.AcquireCameraAsync(connection, tx, cameraId, ct);
+    await StorageLocks.AcquireCameraAsync(db, cameraId, ct);
 
     // A storage is one node's disk: every camera assigned to it must belong to the same node,
     // or one node's cleaners would delete files over another node's filesystem.
-    string? cameraServerId = null;
-    await using (var serverCmd = new NpgsqlCommand(
-      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", connection, tx))
-    {
-      serverCmd.Parameters.AddWithValue(cameraId);
-      cameraServerId = await serverCmd.ExecuteScalarAsync(ct) as string;
-    }
+    var cameraServerId = await db.CameraSetups.AsNoTracking()
+      .Where(c => c.CameraId == cameraId)
+      .Select(c => c.ServerId)
+      .FirstOrDefaultAsync(ct);
 
     // The write adds these storages and takes this camera off its previous ones; lock all of
     // them so a concurrent assignment or move cannot pass its check against a stale view.
-    var storageIds = new List<string>();
-    await using (var existingCmd = new NpgsqlCommand(
-      "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid;", connection, tx))
-    {
-      existingCmd.Parameters.AddWithValue(cameraId);
-      await using var reader = await existingCmd.ExecuteReaderAsync(ct);
-      while (await reader.ReadAsync(ct))
-        storageIds.Add(reader.GetString(0));
-    }
+    var storageIds = await db.CameraStorages.AsNoTracking()
+      .Where(cs => cs.CameraId == cameraId)
+      .Select(cs => cs.StorageId)
+      .ToListAsync(ct);
     storageIds.AddRange(assignments.Select(a => a.StorageId));
-    await StorageLocks.AcquireStoragesAsync(connection, tx, storageIds, ct);
+    await StorageLocks.AcquireStoragesAsync(db, storageIds, ct);
 
     if (cameraServerId is not null)
     {
       foreach (var a in assignments)
       {
-        await using var conflictCmd = new NpgsqlCommand("""
-          SELECT cs.camera_id::text, cs.server_id
-          FROM camera_storage a
-          JOIN camera_setup cs ON cs.camera_id = a.camera_id
-          WHERE a.storage_id = $1::uuid
-            AND cs.camera_id <> $2::uuid
-            AND cs.server_id <> $3
-          LIMIT 1;
-          """, connection, tx);
-        conflictCmd.Parameters.AddWithValue(a.StorageId);
-        conflictCmd.Parameters.AddWithValue(cameraId);
-        conflictCmd.Parameters.AddWithValue(cameraServerId);
-        await using var reader = await conflictCmd.ExecuteReaderAsync(ct);
-        if (await reader.ReadAsync(ct))
+        var storageId = a.StorageId;
+        var conflict = await (
+          from cs in db.CameraStorages.AsNoTracking()
+          join setup in db.CameraSetups.AsNoTracking() on cs.CameraId equals setup.CameraId
+          where cs.StorageId == storageId
+            && setup.CameraId != cameraId
+            && setup.ServerId != cameraServerId
+          select new { setup.CameraId, setup.ServerId }
+        ).FirstOrDefaultAsync(ct);
+        if (conflict is not null)
         {
           throw new InvalidOperationException(
-            $"Storage '{a.StorageId}' is already assigned to camera '{reader.GetString(0)}' on node " +
-            $"'{reader.GetString(1)}'; a storage belongs to one node and cannot be assigned to camera " +
+            $"Storage '{storageId}' is already assigned to camera '{conflict.CameraId}' on node " +
+            $"'{conflict.ServerId}'; a storage belongs to one node and cannot be assigned to camera " +
             $"'{cameraId}' on node '{cameraServerId}'");
         }
       }
     }
 
-    await using (var del = new NpgsqlCommand(
-      "DELETE FROM camera_storage WHERE camera_id = $1::uuid;", connection, tx))
+    await db.CameraStorages.Where(cs => cs.CameraId == cameraId).ExecuteDeleteAsync(ct);
+    db.CameraStorages.AddRange(assignments.Select(a => new DbCameraStorage
     {
-      del.Parameters.AddWithValue(cameraId);
-      await del.ExecuteNonQueryAsync(ct);
-    }
-
-    foreach (var a in assignments)
-    {
-      await using var ins = new NpgsqlCommand("""
-        INSERT INTO camera_storage (camera_id, storage_id, priority)
-        VALUES ($1::uuid, $2::uuid, $3);
-        """, connection, tx);
-      ins.Parameters.AddWithValue(cameraId);
-      ins.Parameters.AddWithValue(a.StorageId);
-      ins.Parameters.AddWithValue(a.Priority);
-      await ins.ExecuteNonQueryAsync(ct);
-    }
-
+      CameraId = cameraId,
+      StorageId = a.StorageId,
+      Priority = a.Priority,
+    }));
+    await db.SaveChangesAsync(ct);
     await tx.CommitAsync(ct);
   }
 
@@ -169,78 +160,81 @@ public class StorageDb(NpgsqlDataSource dataSource)
   /// camera already has an assignment.
   /// </summary>
   /// <remarks>
-  /// Serialized through the same camera/storage ownership locks as an explicit assignment, so a
-  /// storage chosen here cannot be claimed by another node's camera between the check and the
-  /// insert. Disabled storages are never chosen.
+  /// Serialized through the same camera/storage ownership locks as an explicit assignment. The
+  /// candidate set is fixed before its storages are locked and the pick is restricted to those
+  /// locked ids: a storage added concurrently is left for the next camera, and a catalog change of
+  /// an existing candidate waits on its lock, so the check cannot race another writer. A storage
+  /// already used by this node is preferred over a free one. Disabled storages are never chosen.
   /// </remarks>
   public async Task<string?> AssignDefaultStorageAsync(string cameraId, CancellationToken ct)
   {
-    await using var connection = await _dataSource.OpenConnectionAsync(ct);
-    await using var tx = await connection.BeginTransactionAsync(ct);
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-    await StorageLocks.AcquireCameraAsync(connection, tx, cameraId, ct);
+    await StorageLocks.AcquireCameraAsync(db, cameraId, ct);
 
-    string? serverId;
-    await using (var serverCmd = new NpgsqlCommand(
-      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", connection, tx))
-    {
-      serverCmd.Parameters.AddWithValue(cameraId);
-      serverId = await serverCmd.ExecuteScalarAsync(ct) as string;
-    }
+    var serverId = await db.CameraSetups.AsNoTracking()
+      .Where(c => c.CameraId == cameraId)
+      .Select(c => c.ServerId)
+      .FirstOrDefaultAsync(ct);
     if (string.IsNullOrWhiteSpace(serverId))
       return null;
 
-    await using (var assignedCmd = new NpgsqlCommand(
-      "SELECT EXISTS (SELECT 1 FROM camera_storage WHERE camera_id = $1::uuid);", connection, tx))
-    {
-      assignedCmd.Parameters.AddWithValue(cameraId);
-      if ((bool)(await assignedCmd.ExecuteScalarAsync(ct))!)
-        return null;
-    }
+    if (await db.CameraStorages.AsNoTracking().AnyAsync(cs => cs.CameraId == cameraId, ct))
+      return null;
 
     // Lock every candidate storage in the shared order before choosing, matching SetCameraStorages
     // and CameraStorage.SetupCameraAsync so the ownership check below cannot race another writer.
-    var storageIds = new List<string>();
-    await using (var listCmd = new NpgsqlCommand(
-      "SELECT storage_id::text FROM storage WHERE NOT disabled ORDER BY storage_id;", connection, tx))
-    {
-      await using var reader = await listCmd.ExecuteReaderAsync(ct);
-      while (await reader.ReadAsync(ct))
-        storageIds.Add(reader.GetString(0));
-    }
-    await StorageLocks.AcquireStoragesAsync(connection, tx, storageIds, ct);
-
-    string? chosen = null;
-    await using (var pickCmd = new NpgsqlCommand("""
-      SELECT s.storage_id::text
-      FROM storage s
-      WHERE NOT s.disabled
-        AND NOT EXISTS (
-          SELECT 1
-          FROM camera_storage a
-          JOIN camera_setup cs ON cs.camera_id = a.camera_id
-          WHERE a.storage_id = s.storage_id
-            AND cs.server_id <> $1)
-      ORDER BY s.storage_id
-      LIMIT 1;
-      """, connection, tx))
-    {
-      pickCmd.Parameters.AddWithValue(serverId);
-      chosen = await pickCmd.ExecuteScalarAsync(ct) as string;
-    }
-    if (chosen is null)
+    var candidateIds = await db.Storages.AsNoTracking()
+      .Where(s => !s.Disabled)
+      .Select(s => s.StorageId)
+      .ToListAsync(ct);
+    await StorageLocks.AcquireStoragesAsync(db, candidateIds, ct);
+    if (candidateIds.Count == 0)
       return null;
 
-    await using (var insertCmd = new NpgsqlCommand("""
-      INSERT INTO camera_storage (camera_id, storage_id, priority)
-      VALUES ($1::uuid, $2::uuid, 0);
-      """, connection, tx))
-    {
-      insertCmd.Parameters.AddWithValue(cameraId);
-      insertCmd.Parameters.AddWithValue(chosen);
-      await insertCmd.ExecuteNonQueryAsync(ct);
-    }
+    // Re-read only what was locked: a newly inserted storage is not a candidate for this camera,
+    // and a storage disabled while we waited on its lock is now seen as disabled.
+    var enabledIds = await db.Storages.AsNoTracking()
+      .Where(s => candidateIds.Contains(s.StorageId) && !s.Disabled)
+      .Select(s => s.StorageId)
+      .ToListAsync(ct);
+    if (enabledIds.Count == 0)
+      return null;
 
+    var owners = await db.CameraStorages.AsNoTracking()
+      .Where(cs => enabledIds.Contains(cs.StorageId))
+      .Join(
+        db.CameraSetups.AsNoTracking(),
+        cs => cs.CameraId,
+        setup => setup.CameraId,
+        (cs, setup) => new { cs.StorageId, setup.ServerId })
+      .ToListAsync(ct);
+
+    var incompatible = owners
+      .Where(o => o.ServerId != serverId)
+      .Select(o => o.StorageId)
+      .ToHashSet(StringComparer.Ordinal);
+    var compatible = enabledIds
+      .Where(id => !incompatible.Contains(id))
+      .OrderBy(id => id, StringComparer.Ordinal)
+      .ToList();
+    if (compatible.Count == 0)
+      return null;
+
+    var ownedByNode = owners
+      .Where(o => o.ServerId == serverId)
+      .Select(o => o.StorageId)
+      .ToHashSet(StringComparer.Ordinal);
+    var chosen = compatible.FirstOrDefault(ownedByNode.Contains) ?? compatible[0];
+
+    db.CameraStorages.Add(new DbCameraStorage
+    {
+      CameraId = cameraId,
+      StorageId = chosen,
+      Priority = 0,
+    });
+    await db.SaveChangesAsync(ct);
     await tx.CommitAsync(ct);
     return chosen;
   }
@@ -249,25 +243,16 @@ public class StorageDb(NpgsqlDataSource dataSource)
     string cameraId,
     CancellationToken ct)
   {
-    await using var command = _dataSource.CreateCommand("""
-      SELECT camera_id::text, storage_id::text, priority
-      FROM camera_storage
-      WHERE camera_id = $1::uuid
-      ORDER BY priority ASC;
-      """);
-    command.Parameters.AddWithValue(cameraId);
-
-    var result = new List<CameraStorageAssignment>();
-    await using var reader = await command.ExecuteReaderAsync(ct);
-    while (await reader.ReadAsync(ct))
-    {
-      result.Add(new CameraStorageAssignment
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    return await db.CameraStorages.AsNoTracking()
+      .Where(cs => cs.CameraId == cameraId)
+      .OrderBy(cs => cs.Priority)
+      .Select(cs => new CameraStorageAssignment
       {
-        CameraId  = reader.GetString(0),
-        StorageId = reader.GetString(1),
-        Priority  = reader.GetInt32(2)
-      });
-    }
-    return result;
+        CameraId = cs.CameraId,
+        StorageId = cs.StorageId,
+        Priority = cs.Priority,
+      })
+      .ToListAsync(ct);
   }
 }

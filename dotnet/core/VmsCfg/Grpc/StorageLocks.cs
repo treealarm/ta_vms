@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace VmsCfg;
@@ -46,6 +48,31 @@ internal static class StorageLocks
       await command.ExecuteNonQueryAsync(ct);
     }
   }
+
+  public static Task AcquireCameraAsync(
+    VmsCfgDbContext db,
+    string cameraId,
+    CancellationToken ct) =>
+    AcquireCameraAsync(Connection(db), Transaction(db), cameraId, ct);
+
+  public static Task AcquireStorageAsync(
+    VmsCfgDbContext db,
+    string storageId,
+    CancellationToken ct) =>
+    AcquireStoragesAsync(Connection(db), Transaction(db), [storageId], ct);
+
+  public static Task AcquireStoragesAsync(
+    VmsCfgDbContext db,
+    IEnumerable<string> storageIds,
+    CancellationToken ct) =>
+    AcquireStoragesAsync(Connection(db), Transaction(db), storageIds, ct);
+
+  private static NpgsqlConnection Connection(VmsCfgDbContext db) =>
+    (NpgsqlConnection)db.Database.GetDbConnection();
+
+  private static NpgsqlTransaction Transaction(VmsCfgDbContext db) =>
+    (NpgsqlTransaction)(db.Database.CurrentTransaction?.GetDbTransaction()
+      ?? throw new InvalidOperationException("Storage locks require an active transaction"));
 
   private static string Normalize(string id) =>
     Guid.TryParse(id, out var guid) ? guid.ToString("D") : id;

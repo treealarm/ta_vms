@@ -22,6 +22,8 @@ public sealed record RetentionEventsListing(
 /// </remarks>
 public static class RetentionEventsPager
 {
+  private const int CompletionBatchSize = 50;
+
   public delegate Task<IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>>> FetchEpisodes(
     IReadOnlyList<string> eventIds, CancellationToken ct);
 
@@ -38,34 +40,52 @@ public static class RetentionEventsPager
       responses, cameraVisible, pageLimit, beforeAlarmStart, beforeEventId);
     var groups = page.Groups.ToList();
 
-    // A shown group whose oldest fetched episode sits at or below the common floor may have older
-    // episodes beyond the local limit, making its badge/earliest/episode-tree wrong. Re-fetch the
-    // full episode set for exactly those shown groups. When no group reaches the floor, no extra
-    // round-trip is needed.
-    if (page.CompletionBoundary is { } boundary && groups.Count > 0)
+    // Whenever an instance stopped at its local limit, any shown group may have older episodes
+    // hidden behind that limit — even when every episode already fetched for it is newer than the
+    // floor. Re-fetch every shown group, not only those whose earliest fetched episode reaches
+    // the floor. The work is batched so a large page does not put all groups into one gRPC
+    // response, and fetched episodes are merged by (FsId, EventUuid): if a node does not answer
+    // the completion fan-out, episodes already obtained from it remain in the group.
+    if (page.CompletionBoundary is not null && groups.Count > 0)
     {
-      var incompleteIds = groups
-        .Where(g => g.EarliestAlarmStart <= boundary)
+      var eventIds = groups
         .Select(g => g.EventId)
         .Distinct(StringComparer.Ordinal)
         .ToList();
-      if (incompleteIds.Count > 0)
+      var fetchedByEvent = new Dictionary<string, List<FsFanOutMerge.RetentionEpisode>>(
+        StringComparer.Ordinal);
+      for (var offset = 0; offset < eventIds.Count; offset += CompletionBatchSize)
       {
-        var fullResponses = await fetchEpisodes(incompleteIds, ct);
-        var episodesByEvent = fullResponses
-          .SelectMany(r => r.Value.Events
-            .Where(e => cameraVisible(e.CameraId))
-            .Select(e => new FsFanOutMerge.RetentionEpisode(r.FsId, e)))
-          .GroupBy(e => e.Row.EventId)
-          .ToDictionary(
-            g => g.Key,
-            g => new FsFanOutMerge.RetentionEventGroup(
-              g.Key,
-              FsFanOutMerge.OrderEpisodes(g)));
-        groups = groups
-          .Select(g => episodesByEvent.TryGetValue(g.EventId, out var complete) ? complete : g)
-          .ToList();
+        var batch = eventIds.Skip(offset).Take(CompletionBatchSize).ToList();
+        var fullResponses = await fetchEpisodes(batch, ct);
+        foreach (var episode in fullResponses.SelectMany(r => r.Value.Events
+          .Where(e => cameraVisible(e.CameraId))
+          .Select(e => new FsFanOutMerge.RetentionEpisode(r.FsId, e))))
+        {
+          if (!fetchedByEvent.TryGetValue(episode.Row.EventId, out var episodes))
+          {
+            episodes = [];
+            fetchedByEvent[episode.Row.EventId] = episodes;
+          }
+          episodes.Add(episode);
+        }
       }
+
+      groups = groups
+        .Select(g =>
+        {
+          if (!fetchedByEvent.TryGetValue(g.EventId, out var fresh) || fresh.Count == 0)
+            return g;
+          var merged = new Dictionary<(string FsId, string EventUuid),
+            FsFanOutMerge.RetentionEpisode>();
+          foreach (var episode in g.Episodes)
+            merged[(episode.FsId, episode.Row.EventUuid)] = episode;
+          foreach (var episode in fresh)
+            merged[(episode.FsId, episode.Row.EventUuid)] = episode;
+          return new FsFanOutMerge.RetentionEventGroup(
+            g.EventId, FsFanOutMerge.OrderEpisodes(merged.Values));
+        })
+        .ToList();
     }
 
     return new RetentionEventsListing(

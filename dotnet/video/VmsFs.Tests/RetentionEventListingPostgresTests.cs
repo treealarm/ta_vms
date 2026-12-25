@@ -61,6 +61,31 @@ public sealed class RetentionEventListingPostgresTests
   }
 
   [PostgresFact]
+  public async Task PageWithExactlyTheLimitRowsHasNoMore()
+  {
+    var (source, storage) = await CreateStorageAsync();
+    await using var _ = source;
+    const int exactPageSize = 2;
+    var cameraId = Guid.NewGuid();
+    try
+    {
+      await InsertEventAsync(source, cameraId, "event-exact-a", AlarmStart);
+      await InsertEventAsync(source, cameraId, "event-exact-b", AlarmStart.AddMinutes(-1));
+
+      var listed = await storage.ListRetentionEventsAsync(
+        exactPageSize, null, null, cameraId.ToString(), null, null, null, CancellationToken.None);
+
+      Assert.Equal(exactPageSize, listed.Events.Count);
+      Assert.False(listed.HasMore);
+      Assert.Null(listed.NextBefore);
+    }
+    finally
+    {
+      await DeleteEventsAsync(source, cameraId);
+    }
+  }
+
+  [PostgresFact]
   public async Task AllowedCameraIdsFilterBeforeTheLimitKeepsVisibleOlderEvents()
   {
     var (source, storage) = await CreateStorageAsync();

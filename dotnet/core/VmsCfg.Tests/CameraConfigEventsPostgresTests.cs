@@ -163,7 +163,7 @@ public class CameraConfigEventsPostgresTests
       source, factory, null!, null!, NullLogger<CameraStorage>.Instance);
     var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
     var scheduleDb = new ScheduleDb(factory);
-    var storageDb = new StorageDb(source);
+    var storageDb = new StorageDb(factory);
     var integrations = new IntegrationRegistry(source, factory, NullLogger<IntegrationRegistry>.Instance);
     await integrations.EnsureBuiltinAsync(default);
 

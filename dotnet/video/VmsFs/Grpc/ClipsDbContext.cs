@@ -7,6 +7,7 @@ public sealed class ClipsDbContext(DbContextOptions<ClipsDbContext> options) : D
 {
   public DbSet<DbClip> Clips { get; set; }
   public DbSet<DbClipMetadataChunk> MetadataChunks { get; set; }
+  public DbSet<DbRetentionEvent> RetentionEvents { get; set; }
 
   // Camera and storage ids are UUID columns; the gRPC contract and this service's own code carry
   // them as strings (a UUID formatted as text). The conversion lives here, at the one boundary

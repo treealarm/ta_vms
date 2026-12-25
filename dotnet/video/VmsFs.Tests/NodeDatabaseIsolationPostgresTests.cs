@@ -253,7 +253,8 @@ public sealed class NodeDatabaseIsolationPostgresTests
 
       var store = new SourceOutageStore(source);
       var pending = await store.ListPendingAsync(
-        now, now.AddDays(-1), now.AddMinutes(-30), 1, [enabledCamera], CancellationToken.None);
+        now, now.AddDays(-1), now.AddMinutes(-30), 1,
+        [(enabledCamera, StreamName)], CancellationToken.None);
 
       var only = Assert.Single(pending);
       Assert.Equal(enabledCamera, only.CameraId);
@@ -267,8 +268,43 @@ public sealed class NodeDatabaseIsolationPostgresTests
     }
   }
 
+  [PostgresFact]
+  public async Task PendingOutagesFilterByStreamPairBeforeTheLimit()
+  {
+    var source = await PrepareAsync(Dsn!);
+    await using var _ = source;
+    var camera = Guid.NewGuid().ToString();
+    var now = DateTime.UtcNow;
+    try
+    {
+      await InsertPendingOutageAsync(source, Guid.NewGuid().ToString(), camera,
+        now.AddHours(-3), now.AddHours(-3).AddMinutes(1), streamName: "sub");
+      await InsertPendingOutageAsync(source, Guid.NewGuid().ToString(), camera,
+        now.AddHours(-2), now.AddHours(-2).AddMinutes(1), streamName: "sub");
+      await InsertPendingOutageAsync(source, Guid.NewGuid().ToString(), camera,
+        now.AddHours(-1), now.AddHours(-1).AddMinutes(1), streamName: StreamName);
+
+      var store = new SourceOutageStore(source);
+      var pending = await store.ListPendingAsync(
+        now, now.AddDays(-1), now.AddMinutes(-30), 1,
+        [(camera, StreamName)], CancellationToken.None);
+
+      var only = Assert.Single(pending);
+      Assert.Equal(camera, only.CameraId);
+      Assert.Equal(StreamName, only.StreamName);
+    }
+    finally
+    {
+      await using var delete = source.CreateCommand(
+        "DELETE FROM source_outages WHERE camera_id = $1::uuid;");
+      delete.Parameters.AddWithValue(camera);
+      await delete.ExecuteNonQueryAsync();
+    }
+  }
+
   private static async Task InsertPendingOutageAsync(
-    NpgsqlDataSource source, string outageUid, string cameraId, DateTime startedTs, DateTime endedTs)
+    NpgsqlDataSource source, string outageUid, string cameraId, DateTime startedTs, DateTime endedTs,
+    string streamName = StreamName)
   {
     await using var cmd = source.CreateCommand("""
       INSERT INTO source_outages (outage_uid, camera_id, stream_name, started_ts, ended_ts, cause)
@@ -276,7 +312,7 @@ public sealed class NodeDatabaseIsolationPostgresTests
       """);
     cmd.Parameters.AddWithValue(outageUid);
     cmd.Parameters.AddWithValue(cameraId);
-    cmd.Parameters.AddWithValue("main");
+    cmd.Parameters.AddWithValue(streamName);
     cmd.Parameters.AddWithValue(startedTs);
     cmd.Parameters.AddWithValue(endedTs);
     cmd.Parameters.AddWithValue("link_lost");

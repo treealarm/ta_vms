@@ -1136,63 +1136,34 @@ public sealed class ClipStorage(
     if (eventIds.Count == 0)
       return [];
 
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var query = db.RetentionEvents.AsNoTracking()
+      .Where(e => eventIds.Contains(e.EventId));
+
     // An event_id groups one object, which analytics may have tracked across several cameras, so a
     // camera-scoped caller must be able to say so here as well, including the rights-filter list
     // the completion pass carries for an unscoped camera query.
-    var where = new List<string> { "event_id = ANY($1)" };
-    var values = new List<object> { eventIds.ToArray() };
     if (!string.IsNullOrWhiteSpace(cameraId))
     {
-      values.Add(cameraId);
-      where.Add($"camera_id = ${values.Count}::uuid");
+      var camera = Guid.Parse(cameraId);
+      query = query.Where(e => e.CameraId == camera);
     }
     if (cameraIds is { Count: > 0 })
     {
-      values.Add(cameraIds
+      var allowed = cameraIds
         .Where(id => Guid.TryParse(id, out _))
         .Select(Guid.Parse)
         .Distinct()
-        .ToArray());
-      where.Add($"camera_id = ANY(${values.Count}::uuid[])");
+        .ToArray();
+      query = query.Where(e => allowed.Contains(e.CameraId));
     }
 
-    await using var cmd = dataSource.CreateCommand($"""
-      SELECT event_id, camera_id::text, stream_name, alarm_start_ts, alarm_end_ts, event_uuid::text, object_id, trigger, raise_alarm
-      FROM retention_events
-      WHERE {string.Join(" AND ", where)}
-      ORDER BY alarm_start_ts DESC, event_id COLLATE "C" ASC, event_uuid ASC;
-      """);
-    foreach (var value in values)
-    {
-      if (value is Guid[] allowed)
-        cmd.Parameters.Add(new NpgsqlParameter
-        {
-          Value = allowed,
-          NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
-        });
-      else
-        cmd.Parameters.AddWithValue(value);
-    }
-
-    var events = new List<RetentionEventRow>();
-    await using var reader = await cmd.ExecuteReaderAsync(ct);
-    while (await reader.ReadAsync(ct))
-    {
-      var row = new RetentionEventRow
-      {
-        EventId      = reader.GetString(0),
-        CameraId     = reader.GetString(1),
-        AlarmStartTs = Timestamp.FromDateTime(reader.GetDateTime(3).ToUniversalTime()),
-        EventUuid    = reader.GetString(5)
-      };
-      if (!reader.IsDBNull(2)) row.StreamName = reader.GetString(2);
-      if (!reader.IsDBNull(4)) row.AlarmEndTs = Timestamp.FromDateTime(reader.GetDateTime(4).ToUniversalTime());
-      if (!reader.IsDBNull(6)) row.ObjectId = reader.GetString(6);
-      if (!reader.IsDBNull(7)) row.Trigger = reader.GetString(7);
-      row.RaiseAlarm = reader.GetBoolean(8);
-      events.Add(row);
-    }
-    return events;
+    var rows = await query
+      .OrderByDescending(e => e.AlarmStartTs)
+      .ThenBy(e => EF.Functions.Collate(e.EventId, "C"))
+      .ThenBy(e => e.EventUuid)
+      .ToListAsync(ct);
+    return rows.Select(ToRetentionEventRow).ToList();
   }
 
   public async Task<(List<RetentionEventRow> Events, bool HasMore, Timestamp? NextBefore)> ListRetentionEventsAsync(
@@ -1206,32 +1177,34 @@ public sealed class ClipStorage(
     CancellationToken ct)
   {
     var lim = limit == 0 || limit > 200 ? 50 : (int)limit;
-
-    // Built up rather than written out: the filter combinations the timeline and the events
-    // tab need would otherwise be near-identical literals. Values stay parameterized.
-    var where = new List<string>();
-    var values = new List<object>();
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var query = db.RetentionEvents.AsNoTracking().AsQueryable();
 
     if (beforeAlarmStart is not null)
     {
-      values.Add(beforeAlarmStart.ToDateTime());
-      var ts = $"${values.Count}";
+      var before = beforeAlarmStart.ToDateTime();
       if (!string.IsNullOrWhiteSpace(beforeEventId))
       {
-        values.Add(beforeEventId);
+        var beforeId = beforeEventId;
         // The listing order is (alarm_start_ts DESC, event_id ASC); the event-id tie-break lets
-        // a limited page advance through a timestamp shared by more rows than the limit.
-        where.Add($$"""(alarm_start_ts < {{ts}} OR (alarm_start_ts = {{ts}} AND event_id COLLATE "C" > ${{values.Count}}))""");
+        // a limited page advance through a timestamp shared by more rows than the limit. The
+        // explicit timestamp bound keeps the composite index range-scannable: an OR alone makes
+        // PostgreSQL scan from the start of the index.
+        query = query.Where(e =>
+          e.AlarmStartTs <= before
+          && (e.AlarmStartTs < before
+            || (e.AlarmStartTs == before
+              && EF.Functions.Collate(e.EventId, "C").CompareTo(beforeId) > 0)));
       }
       else
       {
-        where.Add($"alarm_start_ts < {ts}");
+        query = query.Where(e => e.AlarmStartTs < before);
       }
     }
     if (!string.IsNullOrWhiteSpace(cameraId))
     {
-      values.Add(cameraId);
-      where.Add($"camera_id = ${values.Count}::uuid");
+      var camera = Guid.Parse(cameraId);
+      query = query.Where(e => e.CameraId == camera);
     }
     if (cameraIds is { Count: > 0 })
     {
@@ -1240,67 +1213,54 @@ public sealed class ClipStorage(
         .Select(Guid.Parse)
         .Distinct()
         .ToArray();
-      values.Add(allowed);
-      where.Add($"camera_id = ANY(${values.Count}::uuid[])");
+      query = query.Where(e => allowed.Contains(e.CameraId));
     }
     if (fromAlarmStart is not null)
     {
-      values.Add(fromAlarmStart.ToDateTime());
-      where.Add($"alarm_start_ts >= ${values.Count}");
+      var from = fromAlarmStart.ToDateTime();
+      query = query.Where(e => e.AlarmStartTs >= from);
     }
     if (endingAfter is not null)
     {
-      values.Add(endingAfter.ToDateTime());
-      where.Add($"alarm_end_ts >= ${values.Count}");
+      var after = endingAfter.ToDateTime();
+      query = query.Where(e => e.AlarmEndTs >= after);
     }
 
-    values.Add(lim);
-    var sql = $"""
-      SELECT event_id, camera_id::text, stream_name, alarm_start_ts, alarm_end_ts, event_uuid::text, object_id, trigger, raise_alarm
-      FROM retention_events
-      {(where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "")}
-      ORDER BY alarm_start_ts DESC, event_id COLLATE "C" ASC, event_uuid ASC
-      LIMIT ${values.Count};
-      """;
+    // Ask for one extra row so a page that exactly fills the limit reports HasMore = false.
+    var rows = await query
+      .OrderByDescending(e => e.AlarmStartTs)
+      .ThenBy(e => EF.Functions.Collate(e.EventId, "C"))
+      .ThenBy(e => e.EventUuid)
+      .Take(lim + 1)
+      .ToListAsync(ct);
 
-    await using var cmd = dataSource.CreateCommand(sql);
-    foreach (var v in values)
-    {
-      if (v is Guid[] allowed)
-        cmd.Parameters.Add(new NpgsqlParameter
-        {
-          Value = allowed,
-          NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
-        });
-      else
-        cmd.Parameters.AddWithValue(v);
-    }
+    var hasMore = rows.Count > lim;
+    if (hasMore)
+      rows.RemoveAt(rows.Count - 1);
 
-    var events = new List<RetentionEventRow>();
-    await using var reader = await cmd.ExecuteReaderAsync(ct);
-    while (await reader.ReadAsync(ct))
-    {
-      var row = new RetentionEventRow
-      {
-        EventId      = reader.GetString(0),
-        CameraId     = reader.GetString(1),
-        AlarmStartTs = Timestamp.FromDateTime(reader.GetDateTime(3).ToUniversalTime()),
-        EventUuid    = reader.GetString(5)
-      };
-      if (!reader.IsDBNull(2)) row.StreamName = reader.GetString(2);
-      if (!reader.IsDBNull(4)) row.AlarmEndTs = Timestamp.FromDateTime(reader.GetDateTime(4).ToUniversalTime());
-      if (!reader.IsDBNull(6)) row.ObjectId = reader.GetString(6);
-      if (!reader.IsDBNull(7)) row.Trigger = reader.GetString(7);
-      row.RaiseAlarm = reader.GetBoolean(8);
-      events.Add(row);
-    }
-
-    var hasMore = events.Count == lim && lim > 0;
+    var events = rows.Select(ToRetentionEventRow).ToList();
     Timestamp? nextBefore = null;
     if (hasMore && events.Count > 0)
       nextBefore = events[^1].AlarmStartTs;
 
     return (events, hasMore, nextBefore);
+  }
+
+  private static RetentionEventRow ToRetentionEventRow(DbRetentionEvent row)
+  {
+    var result = new RetentionEventRow
+    {
+      EventId      = row.EventId,
+      CameraId     = row.CameraId.ToString("D"),
+      AlarmStartTs = Timestamp.FromDateTime(row.AlarmStartTs.ToUniversalTime()),
+      EventUuid    = row.EventUuid.ToString("D"),
+      AlarmEndTs   = Timestamp.FromDateTime(row.AlarmEndTs.ToUniversalTime()),
+      RaiseAlarm   = row.RaiseAlarm,
+    };
+    if (row.StreamName is not null) result.StreamName = row.StreamName;
+    if (row.ObjectId is not null) result.ObjectId = row.ObjectId;
+    if (row.Trigger is not null) result.Trigger = row.Trigger;
+    return result;
   }
 
   private async Task<List<RecordingWithEvents>> GetRecordingsWithEventsAsync(

@@ -188,16 +188,17 @@ public sealed class EdgeImportScheduler(
     if (enabledCameras.Count > 0 && await RunQueuedAsync(enabledCameras, ct))
       return;
 
-    var now = DateTime.UtcNow;
-    // A pull has a hard deadline of JobTimeout; a row still marked as running well past that
-    // belongs to a process that is no longer here. Filter by the node's enabled cameras before
-    // the limit so stale gaps of cameras that moved away cannot fill the whole batch.
-    var pending = await outages.ListPendingAsync(
-      now - Settle, now - Lookback, now - JobTimeout, 20, enabledCameras, ct);
-    if (pending.Count == 0)
+    if (enabledStreams.Count == 0)
       return;
 
-    if (enabledStreams.Count == 0)
+    var now = DateTime.UtcNow;
+    // A pull has a hard deadline of JobTimeout; a row still marked as running well past that
+    // belongs to a process that is no longer here. Filter by the node's enabled (camera, stream)
+    // pairs before the limit: stale gaps of moved cameras or the other stream of the same camera
+    // must not fill the batch and starve the gaps this node can actually recover.
+    var pending = await outages.ListPendingAsync(
+      now - Settle, now - Lookback, now - JobTimeout, 20, enabledStreams, ct);
+    if (pending.Count == 0)
       return;
 
     // One camera per sweep at most: the device has very few RTSP sessions, and a second job would be
@@ -207,9 +208,9 @@ public sealed class EdgeImportScheduler(
     {
       if (ct.IsCancellationRequested)
         return;
-      var key = (outage.CameraId, outage.StreamName ?? string.Empty);
-      if (!enabledStreams.Contains(key) || !busyCameras.Add(outage.CameraId))
+      if (busyCameras.Contains(outage.CameraId))
         continue;
+      busyCameras.Add(outage.CameraId);
 
       // Spaced regardless of the outcome, so a failing camera is retried on a schedule rather than
       // as fast as the loop can go, and the spacing widens with each fruitless attempt.

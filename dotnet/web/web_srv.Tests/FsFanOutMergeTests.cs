@@ -138,7 +138,7 @@ public sealed class FsFanOutMergeTests
   }
 
   [Fact]
-  public void Retention_events_keep_a_floor_cursor_when_rights_filter_removes_every_group()
+  public void Retention_events_do_not_disclose_hidden_rows_through_the_floor_cursor()
   {
     var response = Events(FsA, Row("hidden-a", CameraA, T10, Guid1));
     response.Value.HasMore = true;
@@ -146,8 +146,27 @@ public sealed class FsFanOutMergeTests
     var page = FsFanOutMerge.MergeRetentionEvents([response], _ => false, pageLimit: 50, null, null);
 
     Assert.Empty(page.Groups);
+    Assert.False(page.HasMore);
+    Assert.Null(page.NextBeforeAlarmStart);
+    Assert.Null(page.NextBeforeEventId);
+  }
+
+  [Fact]
+  public void Retention_events_take_the_floor_from_the_last_visible_row_only()
+  {
+    var response = Events(
+      FsA,
+      Row("visible-a", CameraA, T10, Guid1),
+      Row("hidden-b", CameraB, T9, Guid2));
+    response.Value.HasMore = true;
+
+    var page = FsFanOutMerge.MergeRetentionEvents(
+      [response], id => id == CameraA, pageLimit: 50, null, null);
+
+    var group = Assert.Single(page.Groups);
+    Assert.Equal("visible-a", group.EventId);
     Assert.True(page.HasMore);
-    Assert.Equal((T10, "hidden-a"), (page.NextBeforeAlarmStart!.Value, page.NextBeforeEventId!));
+    Assert.Equal((T10, "visible-a"), (page.NextBeforeAlarmStart!.Value, page.NextBeforeEventId!));
   }
 
   [Fact]

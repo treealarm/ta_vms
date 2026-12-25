@@ -612,14 +612,41 @@ C#-контракты не меняются. Около 5 коммитов по 
     PostgreSQL и не пишет файлы до проверки;
   - одиночный `cameraId` в `retention-events`, `gaps` и `RetainEvent` валидируется как UUID
     (`400` на malformed).
-- **Проверено:** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (86, с PostgreSQL),
-  `VmsCfg.Tests` (233, с PostgreSQL), `web_srv.Tests` (139, включая 7 тестов веера
-  `FsFanOutMergeTests` и 2 сквозных теста пагинации `RetentionEventsPagingTests`),
-  `TaVmsHost.Tests` (93); `bash -n scripts/distributed.sh`; `tsc -b` клиента; `docker compose
-  config` для профилей `node` и `core`; `prepare-databases.sh` — создание БД по блоку,
-  `--check`, ошибка отсутствия `CREATE DATABASE` и пустого `POSTGRES_FS_DB` на узле; живой стенд
-  `plan48_e2e.py` повторно пройден после исправлений второго ревью (все проверки, включая
-  пагинацию same-timestamp событий через веер).
+- **Третье ревью 2026-12-25 (замечания разобраны скептически, полезные исправлены):**
+  - completion pass запускается при любой локальной обрезке и достраивает все показанные группы
+    (батчами по 50 `event_id`), объединяя эпизоды по `(FsId, EventUuid)`, а не заменяя группу
+    целиком; тесты покрывают группу, все полученные эпизоды которой новее общего `floor`, и
+    пропавший инстанс во втором ответе;
+  - общий `floor` и курсор строятся только по видимым строкам: скрытый `event_id`/timestamp
+    больше не раскрывается через курсор, а ответ только со скрытыми строками не поднимает
+    `HasMore`;
+  - каталог storage синхронизирован с автоматическим назначением: `AddStorageAsync` и
+    `RemoveStorageAsync` берут storage advisory-lock, `AssignDefaultStorageAsync` выбирает только
+    из уже заблокированного снимка кандидатов и предпочитает хранилище, уже используемое узлом;
+    конкурентные PostgreSQL-тесты проверяют добавление storage после снимка кандидатов и
+    ожидание lock при disable;
+  - `ListPendingAsync` фильтрует пары `(camera_id, stream_name)` до `LIMIT`, поэтому outages
+    другого потока камеры не занимают batch; добавлен PostgreSQL-тест;
+  - локальный `ListRetentionEvents` использует `LIMIT + 1` для точного `HasMore` и явную
+    границу `alarm_start_ts <= ...` рядом с составным условием курсора для index range scan;
+    добавлен тест страницы ровно из `LIMIT` строк;
+  - `StorageDb` и запросы `retention_events` переведены на EF Core LINQ; точечные raw-SQL
+    advisory-lock'и и upsert'ы существующих raw-SQL репозиториев (`ClipStorage`, `SourceOutageStore`)
+    оставлены там, где EF их не выражает;
+  - Windows: при инициализированном PostgreSQL проверяются все пять `POSTGRES_FS_*`, частично
+    восстановленный `site.env` без `TAVMS_ROLE` при наличии `distributed\shared.env` останавливает
+    установку, а намеренно пустой `BACNET_LOCAL_IP=` не считается отсутствующим;
+  - Linux: `--node-env` разрешается относительно каталога вызова скрипта, а пустые значения в
+    кавычках (`KEY=""`, `KEY=''`, пробельные) отклоняются валидацией.
+- **Проверено (после третьего ревью):** `dotnet build dotnet/ta_vms.sln`; `VmsFs.Tests` (88, с
+  PostgreSQL), `VmsCfg.Tests` (235, с PostgreSQL), `web_srv.Tests` (142, включая тесты веера
+  `FsFanOutMergeTests` и сквозной пагинации `RetentionEventsPagingTests`), `TaVmsHost.Tests`
+  (93); `bash -n scripts/distributed.sh` и проверка валидации `node.env` на пустых/кавычковых
+  значениях; `tsc -b` клиента; `docker compose config` для профилей `node` и `core`;
+  `prepare-databases.sh` — создание БД по блоку, `--check`, ошибка отсутствия
+  `CREATE DATABASE` и пустого `POSTGRES_FS_DB` на узле; живой стенд `plan48_e2e.py` повторно
+  пройден после исправлений третьего ревью — `ALL CHECKS PASSED` (включая пагинацию
+  same-timestamp событий через веер).
 - **Автоматическая живая проверка [tests/distributed/plan48_e2e.py](../../tests/distributed/plan48_e2e.py)
   (2026-12-25, пройдена):** изолированный стенд — core PostgreSQL с `ta_cfg_e2e`/`ta_state_e2e`,
   отдельные PostgreSQL узлов A и B с `ta_fs`, два `VmsFs` (A — локальный процесс, B — Docker),

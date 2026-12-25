@@ -321,16 +321,22 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
   /// </param>
   public async Task<List<SourceOutage>> ListPendingAsync(
     DateTime settledBefore, DateTime notOlderThan, DateTime abandonedBefore, int limit,
-    IReadOnlyCollection<string>? cameraIds, CancellationToken ct)
+    IReadOnlyCollection<(string CameraId, string StreamName)>? enabledStreams, CancellationToken ct)
   {
-    Guid[]? allowed = null;
-    if (cameraIds is not null)
+    Guid[]? allowedCameras = null;
+    string[]? allowedStreams = null;
+    if (enabledStreams is not null)
     {
-      allowed = cameraIds
-        .Where(id => Guid.TryParse(id, out _))
-        .Select(Guid.Parse)
+      var pairs = enabledStreams
+        .Select(p => (
+          CameraId: Guid.TryParse(p.CameraId, out var id) ? id : (Guid?)null,
+          StreamName: p.StreamName ?? string.Empty))
+        .Where(p => p.CameraId.HasValue)
+        .Select(p => (CameraId: p.CameraId!.Value, p.StreamName))
         .Distinct()
-        .ToArray();
+        .ToList();
+      allowedCameras = pairs.Select(p => p.CameraId).ToArray();
+      allowedStreams = pairs.Select(p => p.StreamName).ToArray();
     }
 
     await using var cmd = dataSource.CreateCommand("""
@@ -344,7 +350,8 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
           (state = 'open' AND (next_retry_ts IS NULL OR next_retry_ts <= now()))
           OR (state = 'filling' AND next_retry_ts IS NOT NULL AND next_retry_ts <= $4)
         )
-        AND ($5::uuid[] IS NULL OR camera_id = ANY($5::uuid[]))
+        AND ($5::uuid[] IS NULL OR (camera_id, stream_name) IN (
+          SELECT c, s FROM unnest($5::uuid[], $6::text[]) AS allowed(c, s)))
       ORDER BY started_ts
       LIMIT $3;
       """);
@@ -354,8 +361,13 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, abandonedBefore);
     cmd.Parameters.Add(new NpgsqlParameter
     {
-      Value = (object?)allowed ?? DBNull.Value,
+      Value = (object?)allowedCameras ?? DBNull.Value,
       NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    cmd.Parameters.Add(new NpgsqlParameter
+    {
+      Value = (object?)allowedStreams ?? DBNull.Value,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
     });
 
     var result = new List<SourceOutage>();

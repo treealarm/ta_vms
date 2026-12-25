@@ -123,19 +123,25 @@ public static class FsFanOutMerge
     RetentionEventRow? floorRow = null;
     foreach (var response in responses)
     {
-      // The common completeness floor is the newest last row among instances that stopped at
-      // their local limit. An instance's rows beyond its last row are unknown, so the page may
-      // not advance past the newest such boundary: otherwise a quiet instance's older rows
-      // would move the cursor past rows the busy instance has not returned yet.
-      if (response.Value.HasMore && response.Value.Events.Count > 0)
+      // Rights filtering happens before the floor as well as before grouping: a hidden row must
+      // not become the floor cursor returned to the client, since that would disclose its
+      // event_id and timestamp. In the normal path VmsFs applies camera_ids before its limit, so
+      // this only matters for an older or mocked instance that returned extra rows.
+      var visible = response.Value.Events
+        .Where(e => cameraVisible(e.CameraId))
+        .ToList();
+
+      // The common completeness floor is the newest last visible row among instances that
+      // stopped at their local limit. An instance's rows beyond its last row are unknown, so the
+      // page may not advance past the newest such boundary: otherwise a quiet instance's older
+      // rows would move the cursor past rows the busy instance has not returned yet.
+      if (response.Value.HasMore && visible.Count > 0)
       {
-        var last = response.Value.Events[^1];
+        var last = visible[^1];
         if (floorRow is null || IsNewerBoundary(last, floorRow))
           floorRow = last;
       }
-      episodes.AddRange(response.Value.Events
-        .Where(e => cameraVisible(e.CameraId))
-        .Select(e => new RetentionEpisode(response.FsId, e)));
+      episodes.AddRange(visible.Select(e => new RetentionEpisode(response.FsId, e)));
     }
 
     var allGroups = episodes

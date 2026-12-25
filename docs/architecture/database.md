@@ -43,15 +43,19 @@ the independent node databases: the order is the key, then `fs_id`, then the row
 the merged limit, and the retention events cursor carries the boundary event id as well as the
 timestamp, which the local VmsFs query also applies before its own limit. Event ids compare in
 UTF-8 byte order on both sides (`COLLATE "C"` locally, `CompareEventIdsUtf8` in the gateway).
-Rights filters are pushed into each local query before that limit, including the completion pass
-that re-fetches all episodes of the shown event groups, so a restricted caller's page is not
-filled with rows the gateway would discard. When an instance stopped at its local limit, the page
-is cut at the newest such boundary (the common floor) and the cursor is built before group
-completion, so a quiet instance's older rows cannot skip a busy instance's unseen groups and a
-completed group cannot move the cursor back. The cursor is still returned when the floor leaves
-no visible groups but more rows remain. Paging is keyset over the rows still present in each
-database, not a snapshot across them; the retention events group boundary may overlap rather than
-drop a group.
+Rights filters are pushed into each local query before that limit, and the gateway applies its own
+visibility guard before both grouping and choosing the floor, so a hidden row can neither fill a
+page nor become the returned cursor. Whenever an instance stopped at its local limit, all shown
+groups are re-fetched in batches by the completion pass (also carrying the camera filter) and
+their episodes are merged by `(fs_id, event_uuid)`, so a group is complete on first display even
+when older episodes were behind the local limit, and an instance absent from the second fan-out
+does not erase episodes already fetched. The local query asks for `limit + 1` rows so `HasMore`
+is exact. The page is cut at the newest last visible row among instances that stopped at their
+local limit (the common floor), and the cursor is built before group completion, so a quiet
+instance's older rows cannot skip a busy instance's unseen groups and a completed group cannot
+move the cursor back. The cursor is still returned when the floor leaves no visible groups but
+more rows remain. Paging is keyset over the rows still present in each database, not a snapshot
+across them; the retention events group boundary may overlap rather than drop a group.
 
 The fan-out is best-effort: an unreachable `VmsFs` is skipped for a short cooldown and its rows
 are absent from merged answers until it answers again; the response carries no partial flag, so
