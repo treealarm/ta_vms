@@ -1,11 +1,17 @@
 # 48 — Децентрализация базы файловой системы: `ta_fs` на узле
 
-**Подготовлен 2026-12-24; уточнён по итогам ревью 2026-12-24.** Ветка
+**Подготовлен 2026-12-24; упрощён по итогам ревью 2026-12-25.** Ветка
 `autonomous-nodes/local-fs-db` от свежего `master`. Это первый шаг этапов 2–3 плана
 [`47-autonomous-nodes.md`](47-autonomous-nodes.md): логическое владение и физическое размещение
-БД `ta_fs` разводятся, и узел получает собственную базу файловой подсистемы. Код не начат: файл
-лежит в `future_plans/` до старта реализации. Реализация затрагивает два репозитория — `ta_vms`
-и `../ta_install`; в обоих ветка называется так же.
+БД `ta_fs` разводятся, и узел получает собственную базу файловой подсистемы на локальном
+PostgreSQL. Код не начат: файл лежит в `future_plans/` до старта реализации. Реализация
+затрагивает два репозитория — `ta_vms` и `../ta_install`; в обоих ветка называется так же.
+
+По итогам ревью 2026-12-25 из первого шага убраны: внешний общий PostgreSQL (отложен),
+обобщённый механизм подключений для всех будущих БД, передача узлового env-файла через
+`--env-file` во все вызовы Compose и переписывание `Supervisor` целиком. Оставлены все
+требования безопасности: запрет fallback на БД ядра, fail-fast, безопасная очистка архива,
+валидация владения хранилищем и проверка веерных запросов.
 
 ## Цель и границы
 
@@ -13,23 +19,30 @@
 а не ядро. Каждый узел ведёт метаданные своего архива, тревог, обрывов и импорта в собственной
 базе; экземпляры `VmsFs` больше не делят одну `ta_fs` между ядром и узлами.
 
-**Физическое размещение отдельно от владения.** Один и тот же код и одна и та же конфигурация
-подключения должны работать в двух вариантах:
+**Размещение в этом шаге — локальный PostgreSQL узла.** Один и тот же код `VmsFs` и одна и та
+же конфигурация подключения работают на всех машинах:
 
-| Размещение | Имя БД | Доступность при отказе других машин | Роль в плане 47 |
-|---|---|---|---|
-| **Собственный PostgreSQL узла** (рекомендуемое для автономного узла) | `ta_fs` | Данные узла живы, пока жив сам узел; отказ ядра или соседней машины их не затрагивает | Решение 8, п. 18: критические данные переживают отказ других компьютеров |
-| **Внешний общий PostgreSQL-сервер** (например, сервер площадки) | `ta_fs_<node>` (уникальное имя узла на общем сервере) | Данные переживают отказ сервисов ядра на другой машине, но не отказ машины с этим PostgreSQL | Допустимо, если БД площадки отказоустойчива или оператор принимает эту общую точку отказа |
+| Машина | Где живёт `ta_fs` | Доступность при отказе других машин |
+|---|---|---|
+| Ядро / standalone / dev | PostgreSQL ядра на дев-стеке (общий блок `POSTGRES_*`), как сейчас | — |
+| Узел (`TAVMS_ROLE=node`), Linux | Свой PostgreSQL узла: compose-сервис `node-postgres` в профиле `node`, слушает loopback | Данные узла живы, пока жив сам узел; отказ ядра или соседней машины их не затрагивает |
+| Узел, Windows | PostgreSQL из поставки установщика на loopback (ставится и для `Role=node`) | То же |
 
-Логический владелец в обоих случаях — узел: имя `ta_fs_<node>` только разводит базы разных
-узлов на одном сервере, а не переносит владение на площадку. Вариант «внешний общий сервер» —
-это размещение, а не архитектурный уровень Site: Site остаётся логической группой узлов и не
-обязан иметь отдельный PostgreSQL; возможны также несколько узлов на одном физическом
-PostgreSQL-сервере. Правило «один узел = одна БД» не вводится: узел указывает, к какой БД и
-каким таблицам обращается его `VmsFs`; завтра так же может быть вынесена другая узловая БД. По
-умолчанию для узла разворачивается локальный PostgreSQL (Linux — compose-сервис в профиле
-`node`, Windows — уже поставляемый установщиком PostgreSQL на loopback); вариант с внешним
-общим сервером — те же переменные с другим хостом.
+Выбор локального PostgreSQL закрывает решение 8, п. 18 плана 47: критические данные узла
+переживают отказ других компьютеров. Логический владелец всегда — узел; имя БД остаётся
+`ta_fs` на каждом узле.
+
+**Внешний общий PostgreSQL (сервер площадки) в этот шаг не входит.** Блок `POSTGRES_FS_*`
+оставляет такую возможность на будущее (тот же код с другим хостом), но в шаге 48 она не
+реализуется и не тестируется: внешний сервер снова создаёт общую точку отказа и лишние
+сценарии настройки прав. Это отложенная задача, а не запрет архитектуры.
+
+**Почему отдельный блок `POSTGRES_FS_*`, а не общие `POSTGRES_*`.** На узле общие
+`POSTGRES_HOST/PORT/USER/PASSWORD` продолжают указывать на PostgreSQL ядра: от них зависят
+Dapr state store, `VmsAnalytics` узла (общая `ta_analytics`) и другие сервисы. Подменять их на
+локальный PostgreSQL было бы нельзя, а fallback с `POSTGRES_FS_*` на общие дал бы ровно
+запрещённое молчаливое подключение к `ta_fs` ядра. Отдельные имена дают и нужную адресацию, и
+проверяемый fail-fast: нет полного блока на узле — `VmsFs` не стартует.
 
 **Что этот шаг НЕ делает.** См. отдельный раздел ниже: конфигурация из `VmsCfg` остаётся на
 ядре, узел после этого шага **не становится автономным**.
@@ -39,15 +52,13 @@ PostgreSQL-сервере. Правило «один узел = одна БД» 
 ### Текущее состояние `VmsFs`
 
 - Единственный процесс, который подключается к `ta_fs` напрямую, — `VmsFs`. Остальные сервисы
-  ходят только через gRPC `FsService`. Повторная проверка по репозиторию подтверждает: прямых
-  подключений к `ta_fs` у `VmsMap`, `VmsAnalytics`, `web_srv`, `VmsOnvif`, `VmsSingleton`,
-  `VmsUtils` нет (в `VmsAnalytics` есть только комментарии о полях `retention_events.event_id` /
-  `event_uuid`, это не подключение). Тесты `VmsFs.Tests` используют отдельную scratch-БД
-  `VMS_FS_TEST_DSN`.
+  ходят только через gRPC `FsService`. Прямых подключений к `ta_fs` у `VmsMap`, `VmsAnalytics`,
+  `web_srv`, `VmsOnvif`, `VmsSingleton`, `VmsUtils` нет. Тесты `VmsFs.Tests` используют
+  отдельную scratch-БД `VMS_FS_TEST_DSN`.
 - Таблицы `ta_fs`: `clips`, `retention_events`, `retention_event_deliveries`, `source_outages`,
   `edge_import_jobs`, `clip_metadata_chunks` (`Grpc/migrations/0000_init.sql`,
   `0001_retain_event_deliveries.sql`). Поля `server_id` в таблицах нет.
-- `VmsFs` строит одно подключение в `Program.cs`: `VMS_FS_POSTGRES_DSN` → `POSTGRES_DSN` →
+- Цепочка подключения в `Program.cs`: `VMS_FS_POSTGRES_DSN` → `POSTGRES_DSN` →
   `POSTGRES_HOST/PORT/USER/PASSWORD` + `POSTGRES_FS_DB`. Это подключение используется и для
   `NpgsqlDataSource`, и для EF `ClipsDbContext`. Миграции `VmsDbMigrator` выполняются на старте
   до `app.Run()`, с advisory-lock; при отсутствии БД падают сразу с именем базы.
@@ -76,8 +87,8 @@ PostgreSQL-сервере. Правило «один узел = одна БД» 
   `HlsArchiveService`, `ArchiveTsStreamer`, `StorageController`).
 
 Значит, разделение БД по узлам в основном совпадает с существующей маршрутизацией; отдельно
-нужно проверить глобальные веерные запросы `web_srv` (лимиты, пагинация и сортировка при
-объединении ответов нескольких узлов) — это входит в шаги ниже.
+нужно проверить существующие глобальные веерные запросы `web_srv` (лимиты, пагинация и
+сортировка при объединении ответов нескольких узлов) — это входит в шаги ниже.
 
 ### Текущее состояние установки узла
 
@@ -86,91 +97,108 @@ PostgreSQL-сервере. Правило «один узел = одна БД» 
   `POSTGRES_*_DB`, включая `POSTGRES_FS_DB=ta_fs`, а в `RequiredCoreKeys` требует
   `POSTGRES_FS_DB`. Узел получает пароль и адрес PostgreSQL ядра и подключается к его `ta_fs`.
 - Linux-узел (`../ta_install/docker-compose.distributed.yml`, `scripts/distributed.sh`):
-  `distributed.env` задаёт `POSTGRES_HOST=<core>`; сервис `postgres` и `db-init` есть только в
-  профиле `core`, на узле своего PostgreSQL нет. `prepare-databases.sh` есть в двух копиях:
-  `ta_vms/scripts/prepare-databases.sh` и `../ta_install/scripts/prepare-databases.sh` (сейчас
-  идентичны — менять обе).
+  **все сервисы работают с `network_mode: host`**, поэтому имён Compose-сервисов для
+  DNS-разрешения нет — локальный PostgreSQL доступен по `127.0.0.1`. `distributed.env` задаёт
+  `POSTGRES_HOST=<core>`; сервис `postgres` и `db-init` есть только в профиле `core`, на узле
+  своего PostgreSQL нет. `distributed.env` уже передаётся как `--env-file` во все вызовы
+  Compose (`COMPOSE`, `sidecars()`) и как `env_file` в `x-app`. `prepare-databases.sh` есть в
+  двух копиях: `ta_vms/scripts/prepare-databases.sh` и `../ta_install/scripts/prepare-databases.sh`
+  (сейчас идентичны — менять обе).
 - Windows-узел: установщик (`windows/scripts/Install-TaVms.ps1`) для `Role=node` не ставит
   PostgreSQL, RabbitMQ и Keycloak; `TaVmsHost` на узле ждёт PostgreSQL ядра и баз не создаёт
   (`Supervisor`: «A node's databases and broker are the core's»). При этом бинарники PostgreSQL
-  в установку уже входят. `services.json` отдельной записи для `vmsfs` с env не имеет — ему
-  хватает общих `POSTGRES_*`; это нужно будет отразить в слое окружения узла, а не в списке
-  сервисов.
+  в установку уже входят, а `Install-Postgres` уже умеет initdb, службу `TaVms.Postgres` и
+  `listen_addresses='localhost'`. `services.json` отдельной записи для `vmsfs` с env не имеет —
+  ему хватает общих `POSTGRES_*`; блок узла должен приходить через `site.env`.
 - Dev/standalone (`ta_vms/.env`, `docker-compose.yml`, `.vscode/launch.json`): одна `ta_fs` на
   PostgreSQL дев-стека; для standalone/ядра это поведение должно остаться.
 
 ## Целевая конфигурация подключения
 
-Вводится **блок подключения на базу** — расширение существующего правила
-`docs/architecture/database.md` («имя БД называется переменной `POSTGRES_<NAME>_DB`»):
+Вводится **один именованный блок для файловой БД** — `POSTGRES_FS_*`:
 
-- `POSTGRES_<NAME>_DB` — имя БД (как сейчас).
-- Необязательные `POSTGRES_<NAME>_HOST`, `POSTGRES_<NAME>_PORT`, `POSTGRES_<NAME>_USER`,
-  `POSTGRES_<NAME>_PASSWORD` — где эта БД живёт; любое отсутствующее значение берётся из
-  общего `POSTGRES_HOST/PORT/USER/PASSWORD`.
+- `POSTGRES_FS_DB` — имя БД (как сейчас, `ta_fs`).
+- `POSTGRES_FS_HOST`, `POSTGRES_FS_PORT`, `POSTGRES_FS_USER`, `POSTGRES_FS_PASSWORD` — где эта
+  БД живёт.
 
-Для `ta_fs` это блок `POSTGRES_FS_DB` + `POSTGRES_FS_HOST/PORT/USER/PASSWORD`. Приоритет в
-`VmsFs`: `VMS_FS_POSTGRES_DSN` (остаётся явным override для dev/тестов/нестандартных установок)
-→ блок `POSTGRES_FS_*` → общий `POSTGRES_*` + `POSTGRES_FS_DB` (якорь/standalone). В
-развёртывании используется именованный блок, а не DSN: имя базы должно быть видно механизму
-создания БД, а DSN его прячет.
+Обобщённого механизма `POSTGRES_<NAME>_*` для всех будущих БД не вводим: сегодня блок нужен
+только `ta_fs`. При этом механизм создания БД сохраняет существующее правило «какая
+`POSTGRES_*_DB` есть в окружении — та и создаётся» и не хардкодит имя `ta_fs`: разрешение
+параметров идёт по префиксу переменной (`POSTGRES_<NAME>_DB` → `POSTGRES_<NAME>_HOST/...`,
+если они заданы; недостающие — из общего `POSTGRES_*`).
 
-Правила на узле:
+**Приоритет в `VmsFs`:**
 
-- **Никакого молчаливого отката на `ta_fs` ядра.** На узле (`TAVMS_ROLE=node`) общий
-  `POSTGRES_*` **не используется как fallback для `ta_fs` вообще**: все параметры узлового
-  блока — `POSTGRES_FS_HOST`, `POSTGRES_FS_PORT`, `POSTGRES_FS_USER`, `POSTGRES_FS_PASSWORD`,
-  `POSTGRES_FS_DB` — должны быть заданы явно в слое узла. Отсутствие любого из них — падение
-  `VmsFs` на старте с именем переменной и без попытки подключиться к `POSTGRES_HOST`.
-  `VMS_FS_POSTGRES_DSN` остаётся отдельным явным override (нестандартный режим/dev/тесты) и не
-  является заменой установочному блоку по умолчанию. Из `core.env` узла `POSTGRES_FS_DB` ядра
+- Ядро/standalone/dev (`TAVMS_ROLE` не `node`): существующее поведение сохраняется —
+  `VMS_FS_POSTGRES_DSN` → `POSTGRES_DSN` → блок `POSTGRES_FS_*` (если задан, перекрывает
+  соответствующие общие значения) → общий `POSTGRES_*` + `POSTGRES_FS_DB`. Новых обязательных
+  переменных у них нет, нестандартные dev-развёртывания с `POSTGRES_DSN` не ломаются.
+- Узел (`TAVMS_ROLE=node`): `VMS_FS_POSTGRES_DSN` — только явный override для нестандартного
+  режима/dev/тестов (установка его никогда не пишет); при его наличии он перекрывает блок.
+  `POSTGRES_DSN` на узле задан — ошибка старта с указанием, что общий DSN ядра на узле не
+  используется и нужен блок `POSTGRES_FS_*` (или явный `VMS_FS_POSTGRES_DSN`). Иначе обязательны
+  все пять переменных `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB`; отсутствие любой — падение
+  `VmsFs` на старте с именем переменной и **без попытки подключиться к общему
+  `POSTGRES_HOST`**. Никакого fallback на общие `POSTGRES_*` на узле нет.
+- **Логирование.** На старте пишутся только хост и имя БД; пароль и полный DSN (в том числе в
+  строке исключения) не логируются.
+
+Правила слоя узла:
+
+- **Никакого молчаливого отката на `ta_fs` ядра.** Из `core.env` узла `POSTGRES_FS_DB`
   убирается (и из `RequiredCoreKeys`), но `.env` в checkout узла всё ещё содержит
-  `POSTGRES_FS_DB=ta_fs`, поэтому нужна проверка роли и явный приоритет слоя узла.
-- Ядро/standalone продолжает использовать общий `POSTGRES_*` + `POSTGRES_FS_DB=ta_fs`; новых
-  обязательных переменных у них нет.
-- Слой окружения узла (Windows — `site.env`; Linux — отдельный узел-собственный env-файл,
-  писать его один раз при `join`/установке, а не перегенерировать на каждом `up`) хранит
-  `POSTGRES_FS_*` и пароль локального PostgreSQL узла. Пароль генерируется на узле, а не
-  берётся из пакета ядра.
-- Для размещения на внешнем общем PostgreSQL-сервере в этом же слое задаются хост/порт/учётные
-  данные сервера и `POSTGRES_FS_DB=ta_fs_<node>`; локальный PostgreSQL узла тогда не нужен.
-- **DSN — только явный override.** Установочное окружение узла (`join`/установщик/`site.env`)
-  никогда не генерирует и не записывает `VMS_FS_POSTGRES_DSN`; при его наличии он перекрывает
-  блок `POSTGRES_FS_*` и используется только в нестандартной/dev-конфигурации. В лог на старте
-  пишутся только хост и имя БД — никогда пароль и не полный DSN.
-- **Docker Compose: `--env-file`, а не только `env_file`.** Узловой env-файл должен попадать в
-  переменные интерполяции Compose, иначе `${POSTGRES_FS_PORT}` и подобные в
-  `docker-compose.distributed.yml` не увидят его: `env_file` сервиса действует только внутри
-  контейнера. Поэтому `scripts/distributed.sh` добавляет узловой env-файл во все вызовы
-  `docker compose` (`COMPOSE`-массив, `sidecars()`, `write_sidecars` и прочие вызовы
-  `config`/`up`) через `--env-file`, после `--env-file distributed.env`, чтобы узловые значения
-  перекрывали общие. Проверяется отдельно: сервис PostgreSQL и `VmsFs` получают один и тот же
-  порт/хост.
+  `POSTGRES_FS_DB=ta_fs`, а `core.env` содержит `POSTGRES_HOST=<core>`; поэтому нужна проверка
+  роли и явное требование полного блока `POSTGRES_FS_*`, а не наследование общих значений.
+- **Linux.** Узел-собственный файл `data/distributed/node.env` (права `0600`, пишется один раз
+  при `join`, не перегенерируется на каждом `up`) хранит пять переменных:
+  `POSTGRES_FS_HOST=127.0.0.1`, `POSTGRES_FS_PORT=5432`, `POSTGRES_FS_USER=postgres`,
+  `POSTGRES_FS_PASSWORD=<сгенерированный на узле пароль>`, `POSTGRES_FS_DB=ta_fs`.
+  `write_machine_env` при `role=node` дописывает содержимое `node.env` в конец
+  `data/distributed/distributed.env`. Этого достаточно: `distributed.env` уже передаётся как
+  `--env-file` в `COMPOSE`/`sidecars()` и как `env_file` в `x-app`, поэтому блок виден и
+  сервисам узла, и интерполяции Compose — **без новых `--env-file` во все вызовы `distributed.sh`**.
+  Для уже присоединённого dev-узла без `node.env` — дописать/сгенерировать при `up`
+  (миграция данных не нужна, обратной совместимости нет).
+- **Windows.** Блок пишется в уже существующий `site.env` (`New-SiteEnv`): для `Role=node`
+  генерируются `POSTGRES_FS_HOST=127.0.0.1`, `POSTGRES_FS_USER=postgres`,
+  `POSTGRES_FS_DB=ta_fs`, `POSTGRES_FS_PASSWORD`, `POSTGRES_FS_PORT` (`Get-FreePort 5432` —
+  обычно 5432, при занятости свободный порт записывается в `site.env`). Пароль генерируется на
+  узле, а не берётся из пакета ядра. `TaVmsHost` читает его из `site.env` как раньше.
+- **DSN — только явный override.** Установочное окружение узла (`join`/установщик/`node.env`/
+  `site.env`) никогда не генерирует и не записывает `VMS_FS_POSTGRES_DSN`.
+- **Порт 5432 на Linux — стандартный порт локального PostgreSQL узла.** На узле профиль `core`
+  не запускается, своего PostgreSQL ядра на этой машине нет, поэтому конфликта нет;
+  нестандартный порт, при необходимости, задаётся в `node.env` (интерполяция уже видит его
+  через `distributed.env`). Обращение к узлу — по `127.0.0.1`: контейнеры в host-сети, имён
+  Compose-сервисов нет.
 
 **Создание БД.** Оба существующих механизма — `scripts/prepare-databases.sh` (обе копии) и
-`TaVmsHost.Infrastructure` — переделываются так, чтобы для каждой `POSTGRES_<NAME>_DB`:
-определить её блок подключения, подключиться к соответствующему PostgreSQL (maintenance-БД этого
-сервера), проверить наличие базы, при необходимости создать её и убедиться, что подключение к
-самой созданной/существующей БД работает. На узле механизм запускается с **узловой частью
-окружения** (только блок `POSTGRES_FS_*`), поэтому создаёт ровно ту БД, которой владеет узел, —
-`ta_fs` на локальном сервере или `ta_fs_<node>` на внешнем сервере, — и не трогает базы ядра.
-Список имён нигде не хардкодится: по-прежнему «какая `POSTGRES_*_DB` есть в окружении — та и
-создаётся». Для Linux это отдельный one-shot сервис `node-db-init` в профиле `node` с env
-только узлового блока (компоненты Dapr ему не монтируются — они принадлежат ядру); для Windows
-— `EnsureDatabasesAsync` в `TaVmsHost` для роли `node` поверх узлового блока слоя `site.env`.
+`TaVmsHost.Infrastructure` — для каждой найденной `POSTGRES_<NAME>_DB` определяют параметры её
+подключения (блок `POSTGRES_<NAME>_*` или общий `POSTGRES_*`), подключаются к maintenance-БД
+соответствующего сервера, проверяют наличие базы, при необходимости создают её и убеждаются,
+что подключение к самой созданной/существующей БД работает. На узле механизм запускается с
+**только узловым окружением** (`POSTGRES_FS_*`), поэтому создаёт ровно `ta_fs` на локальном
+PostgreSQL узла и не трогает базы ядра.
 
-Учётная запись блока должна иметь право `CREATE DATABASE` (для локального PostgreSQL это
-пользователь из `initdb`, т.е. суперпользователь; для внешнего общего сервера оператор выдаёт
-`CREATEDB`). Механизм подготовки проверяет это явно: при попытке создать отсутствующую БД и
-отсутствии полномочий — понятная ошибка с именем БД/переменной, а не отложенный сбой `VmsFs`
-после старта. На уже существующей БД отсутствие права создания не мешает подключению, но
-проверка подключения к самой БД выполняется всегда.
+- **Linux:** отдельный one-shot сервис `node-db-init` в профиле `node`, `env_file` — только
+  `data/distributed/node.env` (длинный синтаксис с `required: false`, чтобы `docker compose` на
+  ядре, где файла нет, не падал), плюс `TAVMS_ROLE=node`; сервисы `/components` ему не
+  монтируются (компоненты Dapr принадлежат ядру). `node-vmsfs` зависит от его успешного
+  завершения (`condition: service_completed_successfully`).
+- **Windows:** `EnsureDatabasesAsync` в `TaVmsHost` для роли `node` поверх блока `POSTGRES_FS_*`
+  из `site.env` (общие `POSTGRES_*_DB` ядра на узле не создаются и не проверяются).
 
-**Учётные данные PostgreSQL.** В этом шаге для каждой БД используется одна учётная запись из её
-блока: ею же выполняется административное `CREATE DATABASE` (как сейчас на ядре) и ею же
-подключается сервис. Разделение на роль DDL/CREATE DATABASE и прикладную роль — отдельная
-задача, не входящая в этот шаг; в блоке `POSTGRES_FS_*` узел получает креды, достаточные и для
-создания своей БД, и для её обслуживания.
+Учётная запись блока должна иметь право `CREATE DATABASE` (на локальном PostgreSQL это
+пользователь из `initdb`, т.е. `postgres`/суперпользователь). Механизм подготовки проверяет
+это явно: при попытке создать отсутствующую БД и отсутствии полномочий — понятная ошибка с
+именем БД/переменной, а не отложенный сбой `VmsFs` после старта. На уже существующей БД
+отсутствие права создания не мешает подключению, но проверка подключения к самой БД
+выполняется всегда.
+
+**Учётные данные PostgreSQL.** В этом шаге для БД используется одна учётная запись из её
+блока: ею же выполняется административное `CREATE DATABASE` и ею же подключается сервис.
+Разделение на роль DDL/CREATE DATABASE и прикладную роль — отдельная задача, не входящая в
+этот шаг.
 
 `VmsFs` миграции не меняет: `VmsDbMigrator` на старте применяет схему с нуля (включая пустую БД
 узла).
@@ -180,10 +208,12 @@ PostgreSQL-сервере. Правило «один узел = одна БД» 
 ### `VmsFs` (`dotnet/video/VmsFs`)
 
 1. **Подключение и старт (`Program.cs`).**
-   - Разбор блока `POSTGRES_FS_*` (общий helper, покрытый юнит-тестами): при
+   - Разбор блока `POSTGRES_FS_*` выносится в общий helper, покрытый юнит-тестами: при
      `TAVMS_ROLE=node` обязательны все пять переменных блока, fallback на общий `POSTGRES_*`
-     запрещён; fail-fast с именем отсутствующей переменной. `VMS_FS_POSTGRES_DSN` — только
-     явный override. Лог на старте — хост и имя БД, без пароля.
+     запрещён, `POSTGRES_DSN` запрещён, `VMS_FS_POSTGRES_DSN` — явный override; fail-fast с
+     именем отсутствующей/недопустимой переменной. На ядре/standalone порядок сохраняется:
+     `VMS_FS_POSTGRES_DSN` → `POSTGRES_DSN` → блок/общий `POSTGRES_*`. Лог на старте — хост и
+     имя БД, без пароля и DSN.
    - Одно построенное подключение идёт и в `NpgsqlDataSource`, и в `ClipsDbContext` (как сейчас).
    - Миграции на узле при старте — существующий `VmsDbMigrator` без изменений схемы.
    - `ResolveOwnNodeAsync` остаётся (нужен для `server_id`, `onvif_id`, `roi_id`), но
@@ -254,14 +284,16 @@ PostgreSQL-сервере. Правило «один узел = одна БД» 
 
 **Веерные запросы `web_srv` — самостоятельная зона риска.** После разделения БД глобальные
 листинги (retention events, archive gaps, FS activity и т. п.) собираются от нескольких `Fs` и
-становятся основным способом получить общесистемную картину.
+становятся основным способом получить общесистемную картину. Аудит и исправления касаются
+**реально существующих веерных вызовов** и их объединения результатов, а не перепроектирования
+всего `FsService`.
 
 **Идентификаторы записей.** Наружу `FsService` отдаются UUID, а не последовательности:
 `clip_uid`, `event_uuid`, `outage_uid`, `job_uid` — `uuid` (`gen_random_uuid()` /
 `Guid.NewGuid()`); `event_id` — текстовая метка группы событий, а не адрес строки; единственный
 `bigserial` (`clip_metadata_chunks.chunk_id`) наружу не адресуется. Коллизия UUID между узлами
 практически невозможна, поэтому составной внешний ID `(fs_id, local_id)` и изменение DTO/API
-не вводятся. В шаге 6 — аудит всех RPC `FsService`, принимающих UID без `camera_id`
+не вводятся. В шаге 4 — аудит всех RPC `FsService`, принимающих UID без `camera_id`
 (`GetRecordingByUid`, `GetClipsForEvent`, `StatArchiveTs`/`ReadArchiveTs`, `GetClipIndexes`,
 `ListSourceOutages`/`UpdateSourceOutage` по `outage_uid`, `ListRetentionEvents` по
 `event_ids`, `ListExportFiles`/`DeleteExportFile` и т. п.): каждый вызов должен либо
@@ -305,67 +337,78 @@ preview-HLS, timeline) идут в `Fs` текущего узла и стары�
 
 ### Установка: `../ta_install` и `NodePackage`
 
-- **Пакет узла.** Убрать `POSTGRES_FS_DB` из `RequiredCoreKeys` и из `CoreKeys` в обеих
+- **Пакет узла.** Убрать `POSTGRES_FS_DB` из `RequiredCoreKeys` и из `core.env` пакета в обеих
   реализациях (`dotnet/core/VmsCfg/Grpc/NodePackage.cs`,
-  `../ta_install/windows/TaVmsHost/NodePackage.cs`), обновить `NodePackageTests` и
-  `DistributedTests`: узел больше не получает от ядра имя или пароль своей БД архива.
+  `../ta_install/windows/TaVmsHost/NodePackage.cs`; в регулярном выражении `CoreKeys` исключить
+  только `POSTGRES_FS_DB`, остальные `POSTGRES_*_DB` ядра остаются), обновить `NodePackageTests`
+  и `DistributedTests`: узел больше не получает от ядра имя или пароль своей БД архива.
 - **Добавление узла.** `TaVmsHost join` (Windows) и `distributed.sh join` (Linux) при первом
-  добавлении генерируют узел-собственный блок `POSTGRES_FS_*` (для локального PostgreSQL —
-  сгенерированный пароль, `POSTGRES_FS_HOST=127.0.0.1`, свой порт, `POSTGRES_FS_DB=ta_fs`; для
-  размещения на внешнем общем сервере значения задаёт оператор). Для уже присоединённого
-  узла — предусмотреть перегенерацию/дописывание блока при обновлении (dev, без миграции
-  данных).
+  добавлении генерируют узел-собственный блок `POSTGRES_FS_*` (Linux — в `node.env`, Windows —
+  ключи в `site.env`): сгенерированный пароль, `POSTGRES_FS_HOST=127.0.0.1`,
+  `POSTGRES_FS_PORT=5432` (Windows — `Get-FreePort 5432`), `POSTGRES_FS_USER=postgres`,
+  `POSTGRES_FS_DB=ta_fs`. Для уже присоединённого dev-узла — дописать блок при обновлении/`up`
+  (без миграции данных).
 - **Linux (`docker-compose.distributed.yml`, `scripts/distributed.sh`).**
-  - Сервис PostgreSQL для узла в профиле `node` (`node-postgres`, образ `treealarm/postgres:latest`,
-    данные в `./data/postgres` узла, слушает только loopback, порт — `POSTGRES_FS_PORT`); на
-    узле профиль `core` не запускается, конфликтов с `postgres` ядра нет.
-  - One-shot `node-db-init` в профиле `node`, запускающий `prepare-databases.sh` с узловым
-    окружением; `node-vmsfs` зависит от его успешного завершения. Компоненты Dapr в этом запуске
-    не проверяются (они указывают на ядро).
-  - `distributed.env` больше не подмешивает `POSTGRES_FS_DB` из `core.env`; узел-собственный
-    env-файл передаётся и как `--env-file` всем вызовам `docker compose` в `distributed.sh`
-    (см. выше про интерполяцию), и в `env_file` сервисов узла, после `distributed.env`, чтобы
-    узловые значения перекрывали общие. `sidecars()` и генерация Dapr-конфигураций тоже должны
-    видеть этот файл.
+  - Сервис PostgreSQL узла `node-postgres` в профиле `node` (`treealarm/postgres:latest`, данные
+    в `./data/postgres` узла, `network_mode: host`, слушает только `127.0.0.1`; порт — из
+    `POSTGRES_FS_PORT`, по умолчанию 5432; пользователь/пароль — из `POSTGRES_FS_USER/PASSWORD`
+    через `POSTGRES_USER/POSTGRES_PASSWORD` образа). Значения приходят из `distributed.env`
+    (куда `write_machine_env` дописывает `node.env` для `role=node`); на ядре `node-postgres`
+    не запускается, поэтому для `${POSTGRES_FS_*}` используются безопасные значения по
+    умолчанию (`5432`, пустой пароль), чтобы `docker compose` на ядре не ругался.
+  - One-shot `node-db-init` в профиле `node` с `env_file` только `node.env`
+    (`required: false`, чтобы compose на ядре не падал из-за отсутствующего файла) и
+    `TAVMS_ROLE=node`; запускает `prepare-databases.sh`; `node-vmsfs` зависит от его успешного
+    завершения. Компоненты Dapr (`/components`) этому запуску не монтируются (они указывают на
+    ядро).
+  - `distributed.env` больше не содержит `POSTGRES_FS_DB` из `core.env` (после правки
+    `NodePackage`); `write_machine_env` дописывает `node.env` в конец `distributed.env` при
+    `role=node` — так блок получают и сервисы узла, и интерполяция Compose без изменений в
+    `--env-file` вызовов `distributed.sh`.
 - **Windows (`Install-TaVms.ps1`, `TaVmsHost`, `services.json`).**
   - Установщик ставит PostgreSQL и для `Role=node` (бинарники уже входят в установку):
-    `initdb`, служба `TaVms.Postgres`, `listen_addresses='localhost'`, пароль — из узлового
-    блока; правило брандмауэра для PostgreSQL остаётся только у ядра. Служба `TaVmsHost` на узле
-    получает зависимость от `TaVms.Postgres`.
-  - `TaVmsHost.Infrastructure.WaitForPostgresAsync` и `Supervisor` разделяют ожидание: локальный
-    PostgreSQL по узловому блоку (обязателен до старта `vmsfs`) и PostgreSQL/RabbitMQ ядра
-    (нужны sidecar'ам, state store и остальным сервисам). Сейчас `Supervisor` делает ожидание
-    core-PostgreSQL/RabbitMQ безусловным гейтом перед всеми приложениями — на узле это
-    заблокировало бы и `vmsfs` при недоступном Core. Ожидание core-инфраструктуры для узла не
-    должно блокировать старт `vmsfs` (ограниченный таймаут/отдельная ветка запуска), по крайней
-    мере для проверки A (§ «Критерии готовности»); поведение зафиксировать в `TaVmsHost` и
-    тестах. `EnsureDatabasesAsync` на узле выполняется только для узлового блока из `site.env`;
-    `Supervisor` перестаёт делать вид, что «базы узла — ядра», только в части `ta_fs` (состояние
-    Dapr, RabbitMQ, остальные БД по-прежнему на ядре).
+    `Install-Postgres` для узла берёт параметры из блока `POSTGRES_FS_*` (`initdb`, служба
+    `TaVms.Postgres`, `listen_addresses='localhost'`, пароль — из узлового блока); правило
+    брандмауэра для PostgreSQL остаётся только у ядра. Служба `TaVmsHost` на узле получает
+    зависимость от `TaVms.Postgres`.
+  - `TaVmsHost.Infrastructure`: разрешение параметров подключения по префиксу (для
+    `POSTGRES_FS_DB` — блок `POSTGRES_FS_*`, на узле обязателен полностью); `WaitForPostgresAsync`
+    получает параметры блока; `EnsureDatabasesAsync` на узле выполняется только для блока
+    `POSTGRES_FS_*` (DB ядра не создаются и не проверяются).
+  - `Supervisor` разделяет две зависимости: локальный PostgreSQL узла (обязателен до старта
+    `vmsfs` и его `EnsureDatabasesAsync`) и PostgreSQL/RabbitMQ ядра (нужны sidecar'ам, state
+    store и остальным сервисам). Ожидание core-инфраструктуры для узла не должно блокировать
+    старт `vmsfs` — ограниченный таймаут на core-блок и на готовность sidecar'а, после которого
+    `vmsfs` запускается и умеет переживать недоступность Core (проверка A); остальной стек
+    поднимается как раньше, когда core отвечает. Поведение зафиксировать в `TaVmsHost` и
+    тестах; `Supervisor` не переписывается целиком.
   - `windows/config/services.json`: для `vmsfs` env не меняется — блок приходит через
-    `site.env`; при необходимости туда же добавляется порт локального PostgreSQL, если он
-    генерируется установщиком.
+    `site.env`.
   - `windows/README.md` и `README.md` `ta_install`: узел теперь держит PostgreSQL (только для
     `ta_fs`, loopback), обновить фразу «A node runs no PostgreSQL».
 
 ### Dev-окружение и тесты
 
 - Dev/standalone (`ta_vms/.env`, `docker-compose.yml`, `.vscode/launch.json`) не меняют
-  поведение: `VmsFs` ядра/standalone подключается к `ta_fs` дев-стека по общему блоку. Новых
-  обязательных переменных для dev нет; `VMS_FS_POSTGRES_DSN` остаётся для тестов.
+  поведение: `VmsFs` ядра/standalone подключается к `ta_fs` дев-стека по общему блоку
+  (`POSTGRES_*` + `POSTGRES_FS_DB`, при желании `POSTGRES_FS_*` как частичное перекрытие).
+  Новых обязательных переменных для dev нет; `VMS_FS_POSTGRES_DSN` и `POSTGRES_DSN` остаются
+  для тестов/нестандартных dev-развёртываний.
 - `VmsFs.Tests`: юнит-тесты разбора приоритета подключения (блок узла, запрет fallback на общий
-  `POSTGRES_*`, fail-fast при роли узла на каждой отсутствующей переменной, DSN как явный
-  override без логирования пароля), удаление/переработка
-  тестов `StorageSpaceCleaner` про владение камерой (`IsCameraOwnedAsync`, `Owned`,
-  `OtherNodeId`), тесты поведения клинеров после переезда/удаления камеры из `VmsCfg` и
-  консервативного поведения при неизвестной политике, проверка, что PostgreSQL-тесты
-  (`VMS_FS_TEST_DSN`) по-прежнему проходят на отдельной scratch-БД; тест на двух разных БД, что
-  очистка и `ClaimAsync` не видят чужих строк.
+  `POSTGRES_*`, отказ по `POSTGRES_DSN` на узле, fail-fast при роли узла на каждой
+  отсутствующей переменной, `VMS_FS_POSTGRES_DSN` как явный override, сохранение `POSTGRES_DSN`
+  на ядре/standalone, отсутствие пароля/DSN в логе), удаление/переработка тестов
+  `StorageSpaceCleaner` про владение камерой (`IsCameraOwnedAsync`, `Owned`, `OtherNodeId`), тесты
+  поведения клинеров после переезда/удаления камеры из `VmsCfg` и консервативного поведения при
+  неизвестной политике, проверка, что PostgreSQL-тесты (`VMS_FS_TEST_DSN`) по-прежнему проходят
+  на отдельной scratch-БД; тест на двух разных БД, что очистка и `ClaimAsync` не видят чужих
+  строк.
 - `VmsCfg.Tests`: `NodePackageTests` без `POSTGRES_FS_DB` в пакете узла; валидация владения
   корнем хранилища (запрет назначения одного хранилища камерам разных узлов).
 - `../ta_install/windows/TaVmsHost.Tests`: `DistributedTests` (узел без core-`POSTGRES_FS_DB`),
   `StackConfigTests`, тесты `Infrastructure.DatabaseNames`/`EnsureDatabasesAsync` на узловой
-  блок, тест раздельного ожидания PostgreSQL (локальный блок узла vs core-блок) в `Supervisor`.
+  блок (и что базы ядра на узле не трогаются), тест раздельного ожидания PostgreSQL
+  (локальный блок узла vs core-блок) и старта `vmsfs` при недоступном Core в `Supervisor`.
 - Интеграционные тесты веерных запросов `web_srv` на двух-трёх независимых БД (критерии — в
   разделе «Данные, которые переезжают»).
 - CI `tests.yml`: вместо одной scratch-БД `ta_fs_test` для новых тестов веера поднимаются
@@ -384,11 +427,16 @@ preview-HLS, timeline) идут в `Fs` текущего узла и стары�
   RecordingScheduleService`), истечение alarm override (`VmsSingleton.
   AlarmOverrideExpiryService` + `VmsCfg`), конфигурация `video_srv`, брокер RabbitMQ, Dapr
   state store, Sentry/Consul, Keycloak и вход пользователей остаются на ядре. `video_srv` без
-  `VmsCfg` по-прежнему не выходит из стартового цикла. После этого шага можно обещать только:
+  `VmsCfg` по-прежнему не выходит из стартового цикла, Dapr/RabbitMQ/локальные расписания и
+  alarm override в этом шаге не исправляются. После этого шага можно обещать только:
   «`VmsFs` хранит и мигрирует метаданные архива в своей БД, независимой от БД ядра», а не
   «узел работает без Core».
+- **Не реализует внешний общий PostgreSQL** (`POSTGRES_FS_HOST` на сервер площадки, имена
+  `ta_fs_<node>`): блок `POSTGRES_FS_*` оставляет такую возможность на будущее, но в этом шаге
+  поддерживается только локальный PostgreSQL узла.
 - **Не делает синхронизацию с ядром и обмен событиями** (этап 5), **не переносит локальный
-  placement/доверие** (этап 6), **не добавляет автоматический тест отключения** (этап 7).
+  placement/доверие** (этап 6), **не добавляет автоматический тест отключения** (этап 7), **не
+  добавляет историю размещения камеры** и маршрутизацию архива по ней.
 - **Не меняет схему `ta_fs`** и не добавляет колонку `server_id`.
 
 Явная зависимость следующего шага: локальный снимок конфигурации узла + локальная оценка
@@ -408,25 +456,23 @@ preview-HLS, timeline) идут в `Fs` текущего узла и стары�
      Core-сервисами (в том числе без sidecar), чтобы не смешивать шаг 48 с автономизацией
      Dapr/конфигурации. Результат — короткая запись в PR/плане, без исправления этих
      зависимостей здесь (кроме того, что нужно для проверки A).
-1. **Блоки подключения и создание БД.**
-   - Обобщить `prepare-databases.sh` в обеих копиях (`ta_vms/scripts` и
-     `../ta_install/scripts`): разрешать блок `POSTGRES_<NAME>_HOST/PORT/USER/PASSWORD` с
-     fallback на общий, подключаться по каждому блоку к его maintenance-БД, проверять/создавать
-     и проверять подключение к самой БД; явная ошибка, если у учётки нет права на `CREATE
-     DATABASE` для отсутствующей БД; то же в
-     `../ta_install/windows/TaVmsHost/Infrastructure.cs`.
-   - Проверка: `scripts/prepare-databases.sh --check` на dev-окружении; тесты `TaVmsHost`,
-     включая сценарий двух блоков с разными серверами и отказ без права `CREATE DATABASE`.
-2. **Подключение `VmsFs` и пакет узла.**
-   - `VmsFs/Program.cs`: приоритет `VMS_FS_POSTGRES_DSN` → `POSTGRES_FS_*` → общий; для
-     `TAVMS_ROLE=node` запрещён fallback на общий, обязательны все пять переменных блока; DSN
-     установкой не генерируется, в лог — только хост/имя БД без пароля и DSN. Юнит-тесты
-     разбора.
+1. **Подключение `VmsFs` и создание БД; пакет узла.**
+   - `VmsFs/Program.cs`: helper разбора `POSTGRES_FS_*` с приоритетом из раздела «Целевая
+     конфигурация подключения» (ядро/standalone — прежний порядок с `POSTGRES_DSN`; узел — без
+     fallback и без `POSTGRES_DSN`, fail-fast с именем переменной; `VMS_FS_POSTGRES_DSN` —
+     явный override); лог только хост/имя БД. Юнит-тесты.
+   - `prepare-databases.sh` в обеих копиях (`ta_vms/scripts` и `../ta_install/scripts`) и
+     `../ta_install/windows/TaVmsHost/Infrastructure.cs`: разрешение параметров блока по префиксу
+     `POSTGRES_<NAME>_*` с fallback на общий (на узле — строго полный `POSTGRES_FS_*`),
+     подключение к maintenance-БД нужного сервера, проверка/создание и проверка подключения к
+     самой БД; явная ошибка без права `CREATE DATABASE` для отсутствующей БД.
    - `NodePackage` (VmsCfg и TaVmsHost): убрать `POSTGRES_FS_DB` из пакета и required-ключей;
-     тесты. `join`/установка пишут узловой блок в env-слой узла, никогда не DSN.
-   - Проверка: `dotnet test dotnet/video/VmsFs.Tests`, `VmsCfg.Tests`,
-     `../ta_install/windows/TaVmsHost.Tests`.
-3. **Снятие скоупинга общей БД в `VmsFs` и инварианты владения.**
+     тесты. `join`/установка пишут узловой блок в env-слой узла (`node.env` / `site.env`),
+     никогда не DSN.
+   - Проверка: `scripts/prepare-databases.sh --check` на dev-окружении; `dotnet test
+     dotnet/video/VmsFs.Tests`, `VmsCfg.Tests`, `../ta_install/windows/TaVmsHost.Tests`
+     (включая сценарий двух блоков и отказ без права `CREATE DATABASE`).
+2. **Снятие скоупинга общей БД в `VmsFs` и инварианты владения.**
    - `ClipCleaner`, `StorageSpaceCleaner` (+ `ISpaceCleanerBackend`), `LivenessSweeper`,
      `EdgeImportScheduler`, `RoiTranscodeScheduler`, комментарии в `Program.cs` и
      `SourceOutageStore`; обновить тесты `StorageSpaceCleanerTests` и др.
@@ -436,45 +482,41 @@ preview-HLS, timeline) идут в `Fs` текущего узла и стары�
    - Валидация в `VmsCfg`: хранилище не назначается камерам разных узлов; тесты.
    - Проверка: `VmsFs.Tests` (с `VMS_FS_TEST_DSN` и без), `VmsCfg.Tests`, `dotnet build` всего
      решения.
-4. **Локальный PostgreSQL на Linux-узле.**
-   - `docker-compose.distributed.yml`: `node-postgres`, `node-db-init`, зависимости
-     `node-vmsfs`; `scripts/distributed.sh`: узловой env-файл в `--env-file` всех вызовов
-     `docker compose`, порядок относительно `distributed.env`, `env_file` сервисов; обновить
-     `README.md` `ta_install`.
+3. **Локальный PostgreSQL на узле (Linux и Windows).**
+   - Linux: `docker-compose.distributed.yml` — `node-postgres` (порт 5432/`POSTGRES_FS_PORT`,
+     пользователь/пароль из блока), `node-db-init` (только `node.env` с `required: false` и
+     `TAVMS_ROLE=node`), зависимость `node-vmsfs`; `scripts/distributed.sh` — `node.env`
+     пишется при `join`/`up` и дописывается в `distributed.env` при `role=node`, без правки
+     `--env-file` во всех вызовах; обновить `README.md` `ta_install`.
+   - Windows: `Install-TaVms.ps1` — `Install-Postgres` для `Role=node` по блоку `POSTGRES_FS_*`,
+     ключи блока в `site.env`, зависимость службы `TaVmsHost` от `TaVms.Postgres`,
+     `EnsureDatabasesAsync` по узловому блоку; `Supervisor` — раздельное ожидание локального
+     PostgreSQL и core-инфраструктуры, старт `vmsfs` не блокируется недоступностью Core
+     (проверка A); тесты `TaVmsHost.Tests`; обновить `windows/README.md`.
    - Проверка: `docker compose ... config` показывает правильные порт/переменные; на узле
      `join` + `up`: создаётся `ta_fs` на локальном PostgreSQL, `node-vmsfs` стартует, миграции
-     с нуля применяются, строки пишутся локально, `ta_fs` ядра не пополняется строками узла.
-5. **Локальный PostgreSQL на Windows-узле.**
-   - `Install-TaVms.ps1`: `Install-Postgres` для `Role=node`, логин/пароль и порт узла в
-     `site.env`, зависимость службы `TaVmsHost`; `TaVmsHost`: раздельное ожидание локального и
-     core-PostgreSQL, `EnsureDatabasesAsync` по узловому блоку, старт `vmsfs` не блокируется
-     недоступностью Core; тесты.
-   - Проверка: установка `Role=node` на тестовой машине, перезагрузка, узел поднимается с
-     локальной БД; `ta_fs` на ядре не содержит строк узла; при остановленном Core процесс
-     `vmsfs` стартует (проверка A).
-6. **Веерные запросы и документация, финальная проверка.**
-   - Аудит всех RPC `FsService`, принимающих UID без `camera_id`, и всех вызовов `FsService` в
-     `web_srv`; исправление мест с лимитом/курсором внутри одного экземпляра на общий результат,
-     полный детерминированный порядок `(ключ, fs_id, id)` и курсор со всеми компонентами;
-     описание keyset-семантики (без обещания snapshot нескольких БД); интеграционные тесты
-     веера на 2–3 независимых БД (одинаковые timestamps, синтетические одинаковые UUID,
-     переход между страницами, вставка/удаление между запросами).
-   - `docs/architecture/database.md` (блок подключения на БД, узловые БД и кто их создаёт),
-     `docs/architecture/distributed.md` (размещение БД узла, локальный PostgreSQL, что осталось
-     на ядре), `windows/README.md`, `README.md` `ta_install`.
+     с нуля применяются, строки пишутся локально, `ta_fs` ядра не пополняется строками узла;
+     установка `Role=node` на тестовой Windows-машине, перезагрузка, узел поднимается с
+     локальной БД.
+4. **Веерные запросы и документация, финальная проверка.**
+   - Аудит всех RPC `FsService`, принимающих UID без `camera_id`, и существующих веерных вызовов
+     `FsService` в `web_srv`; исправление мест с лимитом/курсором внутри одного экземпляра на
+     общий результат, полный детерминированный порядок `(ключ, fs_id, id)` и курсор со всеми
+     компонентами; описание keyset-семантики (без обещания snapshot нескольких БД);
+     интеграционные тесты веера на 2–3 независимых БД (одинаковые timestamps, синтетические
+     одинаковые UUID, переход между страницами, вставка/удаление между запросами).
+   - `docs/architecture/database.md` (блок `POSTGRES_FS_*` и узловая БД `ta_fs`, кто её
+     создаёт), `docs/architecture/distributed.md` (узел держит локальный PostgreSQL для `ta_fs`,
+     что осталось на ядре).
    - Проверка: полный прогон тестов; сценарии из критериев готовности.
 
 ### Размер ветки и разбиение на этапы
 
-Оценка: **средняя ветка**, 2 репозитория (`ta_vms` и `ta_install`), порядка 25–35 файлов,
-≈ 1200–1800 изменённых строк с учётом compose/PowerShell/тестов/документации; заметная часть —
-удаление скоупинга и комментариев. Добавленные после ревью пункты (раздельное ожидание
-PostgreSQL в `TaVmsHost`, `--env-file` в `distributed.sh`, проверка веерных запросов с
-интеграционными тестами, валидация владения хранилищем, поведение после переезда камеры) —
-основная причина роста оценки. Протоколы, схема БД, публичные API и C#-контракты не меняются.
-Около 7 коммитов по шагам выше; шаги 1–3 можно вести параллельно/раньше шагов 4–5 (установка на
-двух платформах — основная трудоёмкость). Отдельный коммит стоит держать для снятия скоупинга
-(`VmsFs`), чтобы его можно было проверить независимо от установочной части.
+Оценка после упрощения: **средняя ветка**, 2 репозитория (`ta_vms` и `ta_install`), порядка
+22–30 файлов, ≈ 1000–1500 изменённых строк с учётом compose/PowerShell/тестов/документации;
+заметная часть — удаление скоупинга и комментариев. Основная трудоёмкость — установка
+PostgreSQL на двух платформах и веерные запросы `web_srv`. Протоколы, схема БД, публичные API и
+C#-контракты не меняются. Около 5 коммитов по шагам выше; шаги 1–2 можно вести раньше шага 3.
 
 ## Риски и обратная совместимость
 
@@ -482,8 +524,8 @@ PostgreSQL в `TaVmsHost`, `--env-file` в `distributed.sh`, проверка в
   узловые БД нет; существующие dev/многоузловые установки пересоздают БД узлов или
   переприсоединяют узлы. Перезапуск стека с прежними env, где узел ещё смотрит на `ta_fs` ядра,
   должен быть невозможен: проверка роли узла и отсутствие любой из переменных
-  `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB` дают явную ошибку, а не тихое подключение к чужой
-  базе.
+  `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB` (а также запрет `POSTGRES_DSN`) дают явную ошибку, а
+  не тихое подключение к чужой базе.
 - **Переезд камеры между узлами.** Старый архив остаётся в БД и на диске прежнего узла; новый
   узел не увидит старый период в своей БД (раньше общая БД перечисляла строки, но файлы всё
   равно лежали на диске старого узла). Это осознанное следствие владения узлом; системный
@@ -492,22 +534,27 @@ PostgreSQL в `TaVmsHost`, `--env-file` в `distributed.sh`, проверка в
   (только текущий `camera_setup.server_id`), а адресные запросы по камере идут в `Fs` текущего
   узла. Маршрутизация по истории размещения и поведение при недоступном/выведенном старом
   узле — отдельная задача, не этот шаг. Очистка старого архива на прежнем узле работает только
-  после снятия проверок владения (шаг 3), а достаточность локальных данных/кэшей для его
+  после снятия проверок владения (шаг 2), а достаточность локальных данных/кэшей для его
   retention после удаления камеры из `VmsCfg` проверяется отдельно; при нехватке — отдельный
   `future_plans`-файл.
 - **Общие корни хранилищ.** Снятие проверки владения в `StorageSpaceCleaner`/`ClipCleaner`
   предполагает, что корень хранилища принадлежит одному узлу и доступен только ему; два узла с
-  одним корнем начнут удалять клипы друг друга. Валидация в `VmsCfg` (шаг 3) закрывает случай
+  одним корнем начнут удалять клипы друг друга. Валидация в `VmsCfg` (шаг 2) закрывает случай
   «одно хранилище назначено камерам разных узлов»; физическую общность пути на разных машинах
   БД проверить не может, поэтому это остаётся требованием к настройке дисков и документации.
 - **Веерные запросы `web_srv`.** При разделении БД глобальные листинги (retention events,
   archive gaps, FS activity и т. п.) объединяют ответы нескольких `Fs`; без явной глобальной
-  сортировки/лимита/пагинации они начнут терять или дублировать строки. Закрывается шагом 6 и
+  сортировки/лимита/пагинации они начнут терять или дублировать строки. Закрывается шагом 4 и
   интеграционными тестами на 2–3 независимых БД; адресные запросы по камере уже идут в её узел.
 - **Windows `TaVmsHost`.** Ожидание core-PostgreSQL/RabbitMQ в `Supervisor` сейчас глобальное:
-  на узле оно заблокирует и `vmsfs` при недоступном Core. Нужно разделить ожидание локального
-  и core-блока (шаг 5); без этого проверка A на Windows выполняется только запуском процесса
-  мимо Supervisor, и это нельзя выдавать за автономность стека.
+  на узле оно заблокирует и `vmsfs` при недоступном Core (а ожидание готовности sidecar'а может
+  заблокировать его и после разделения). Нужно разделить ожидание локального и core-блока с
+  ограниченным таймаутом для core/sidecar (шаг 3); иначе проверка A на Windows выполняется
+  только запуском процесса мимо Supervisor, и это нельзя выдавать за автономность стека.
+- **Порт 5432 на Linux-узле.** `node-postgres` в host-сети занимает 5432 на машине узла;
+  предполагается, что на узле не запускается PostgreSQL ядра и порт свободен (для профиля
+  `node` это так). Если 5432 занят другим ПО, порт переопределяется в `node.env`; Windows-
+  установщик берёт свободный порт начиная с 5432.
 - **Установка и эксплуатация.** На Linux и Windows добавляется ещё один PostgreSQL на узел
   (место на диске, обновление, резервное копирование данных узла); на Windows — новая
   зависимость службы и шаг установки. Риск ошибки в `TaVmsHost`/`installer` смягчается тестами
@@ -531,7 +578,8 @@ PostgreSQL в `TaVmsHost`, `--env-file` в `distributed.sh`, проверка в
 2. **Обычные тесты и веер.** `dotnet test dotnet/video/VmsFs.Tests/VmsFs.Tests.csproj` (с
    `VMS_FS_TEST_DSN` и без — PostgreSQL-тесты пропускаются, не падают),
    `VmsCfg.Tests`, `../ta_install/windows/TaVmsHost.Tests`; новые юнит-тесты разбора
-   подключения, запрета fallback на узле, DSN как override и очистки без владения проходят.
+   подключения, запрета fallback на узле, отказа по `POSTGRES_DSN` на узле, `VMS_FS_POSTGRES_DSN`
+   как override, сохранения `POSTGRES_DSN` на ядре/standalone и очистки без владения проходят.
    Интеграционные тесты веера на 2–3 независимых БД проходят: глобальная сортировка после
    объединения, общий лимит, полный детерминированный порядок `(ключ, fs_id, id)` и курсор со
    всеми компонентами, keyset-семантика при вставке/удалении между страницами; одинаковые
@@ -555,37 +603,36 @@ PostgreSQL в `TaVmsHost`, `--env-file` в `distributed.sh`, проверка в
    **Проверка B — полноценная работа без Core** (конфигурация камеры локально, локальные
    расписания/alarm override, события без RabbitMQ/Sentry) в этот шаг не входит и не считается
    пройденной.
-5. **Узел с локальной БД (Linux).** `docker compose ... config` с узловым `--env-file` даёт
-   правильные порт/переменные для `node-postgres` и `node-vmsfs`; `distributed.sh join` →
-   `up`: поднимаются `node-postgres` и `node-db-init`, `node-vmsfs` работает с `ta_fs` на узле;
-   запись клипа через `IngestClip` и `RetainEvent` видны в локальной БД и отсутствуют в `ta_fs`
-   ядра; два узла не видят и не удаляют строки друг друга; `StorageSpaceCleaner`/`ClipCleaner`
-   чистят локальные клипы, включая клипы камеры, уже переехавшей на другой узел.
-6. **Узел с внешним общим PostgreSQL.** Тот же узел с `POSTGRES_FS_HOST` внешнего сервера и
-   `POSTGRES_FS_DB=ta_fs_<node>` создаёт и использует `ta_fs_<node>`; `ta_fs` ядра не
-   затрагивается. Зафиксировать влияние размещения на автономность: отказ этого сервера лишает
-   узел метаданных архива.
-7. **Windows-узел.** Установка `Role=node` ставит локальный PostgreSQL, `TaVmsHost` ждёт его и
+5. **Узел с локальной БД (Linux).** `docker compose ... config` с `distributed.env` (куда
+   дописан `node.env`) даёт правильные порт/переменные для `node-postgres`, `node-db-init` и
+   `node-vmsfs`; `distributed.sh join` → `up`: поднимаются `node-postgres` и `node-db-init`,
+   `node-vmsfs` работает с `ta_fs` на узле; запись клипа через `IngestClip` и `RetainEvent`
+   видны в локальной БД и отсутствуют в `ta_fs` ядра; два узла не видят и не удаляют строки
+   друг друга; `StorageSpaceCleaner`/`ClipCleaner` чистят локальные клипы, включая клипы
+   камеры, уже переехавшей на другой узел.
+6. **Windows-узел.** Установка `Role=node` ставит локальный PostgreSQL, `TaVmsHost` ждёт его и
    создаёт `ta_fs` по узловому блоку, `vmsfs-<node>` стартует и пишет в локальную БД;
    перезагрузка машины сохраняет БД и работу узла в этой части; при остановленном Core
    локальный PostgreSQL не ожидает core-инфраструктуру и `vmsfs` стартует (проверка A).
-8. **Проверка отсутствия молчаливого отката и секретов.** Узел без любой из переменных
-   `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB` (и без явного DSN) не стартует и называет
-   переменную; `core.env` узла не содержит `POSTGRES_FS_DB` ядра; общий `POSTGRES_HOST` ядра
-   не используется как fallback для `ta_fs` на узле; установка узла никогда не записывает
-   `VMS_FS_POSTGRES_DSN`; лог на старте содержит хост/имя БД, но не пароль и не DSN.
-9. **Владение хранилищами.** Попытка назначить одно хранилище камерам разных узлов
+7. **Проверка отсутствия молчаливого отката и секретов.** Узел без любой из переменных
+   `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB` (и без явного `VMS_FS_POSTGRES_DSN`) не стартует и
+   называет переменную; `core.env` узла не содержит `POSTGRES_FS_DB` ядра; общий `POSTGRES_HOST`
+   и `POSTGRES_DSN` ядра не используются как fallback для `ta_fs` на узле; установка узла
+   никогда не записывает `VMS_FS_POSTGRES_DSN`; лог на старте содержит хост/имя БД, но не
+   пароль и не DSN.
+8. **Владение хранилищами.** Попытка назначить одно хранилище камерам разных узлов
    отклоняется `VmsCfg` с явной ошибкой; тест проходит.
-10. **Поведение архива после переезда/удаления камеры.** Поведение `ClipCleaner`/
-    `StorageSpaceCleaner`/`RetainEvent` для переехавшей, удалённой и временно недоступной
-    камеры (и изменившегося профиля) определено и покрыто тестами; при неизвестной политике
-    камеры очиститель не удаляет по произвольному дефолту, а действует консервативно
-    (пропуск удаления либо явно утверждённый безопасный порог) с тестом; `retained = true` и
-    активные окна retention защищены; если существующих локальных данных не хватает — это
-    вынесено в `future_plans`, а не оставлено неявным.
-11. **Standalone/dev не сломан.** Одномашинная установка и dev-стек по-прежнему работают на
-    `ta_fs` PostgreSQL ядра/дев-стека без новых обязательных переменных.
-12. **Чего НЕ проверяем как пройденное:** полную работу узла без Core (запись по расписанию и
+9. **Поведение архива после переезда/удаления камеры.** Поведение `ClipCleaner`/
+   `StorageSpaceCleaner`/`RetainEvent` для переехавшей, удалённой и временно недоступной
+   камеры (и изменившегося профиля) определено и покрыто тестами; при неизвестной политике
+   камеры очиститель не удаляет по произвольному дефолту, а действует консервативно
+   (пропуск удаления либо явно утверждённый безопасный порог) с тестом; `retained = true` и
+   активные окна retention защищены; если существующих локальных данных не хватает — это
+   вынесено в `future_plans`, а не оставлено неявным.
+10. **Standalone/dev не сломан.** Одномашинная установка и dev-стек по-прежнему работают на
+    `ta_fs` PostgreSQL ядра/дев-стека без новых обязательных переменных; нестандартный dev с
+    `POSTGRES_DSN` продолжает работать.
+11. **Чего НЕ проверяем как пройденное:** полную работу узла без Core (запись по расписанию и
     тревоге, подъём `video_srv` из локальной копии конфигурации, отсутствие зависимости от
-    RabbitMQ/Keycloak) — это следующие шаги плана 47; в отчёте о готовности этого шага это
-    должно быть сказано прямо.
+    RabbitMQ/Keycloak), внешний общий PostgreSQL — это следующие шаги плана 47 / отдельная
+    задача; в отчёте о готовности этого шага это должно быть сказано прямо.
