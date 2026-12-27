@@ -931,6 +931,7 @@ public sealed class ClipStorage(
       FROM clips c
       JOIN retention_events re ON re.event_uuid = $1
         AND re.camera_id = c.camera_id
+        AND (re.stream_name IS NULL OR re.stream_name = c.stream_name)
         AND c.start_ts <= re.alarm_end_ts + (re.post_record_seconds * interval '1 second')
         AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - (re.pre_record_seconds * interval '1 second')
       WHERE c.retained = TRUE
@@ -1286,6 +1287,7 @@ public sealed class ClipStorage(
                c.roi_state
         FROM clips c
         LEFT JOIN retention_events re ON re.camera_id = c.camera_id
+          AND (re.stream_name IS NULL OR re.stream_name = c.stream_name)
           AND c.start_ts <= re.alarm_end_ts + (re.post_record_seconds * interval '1 second')
           AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - (re.pre_record_seconds * interval '1 second')
         WHERE c.camera_id = $1::uuid AND c.retained = TRUE {streamFilter}
@@ -1346,6 +1348,7 @@ public sealed class ClipStorage(
              c.roi_state
       FROM clips c
       LEFT JOIN retention_events re ON re.camera_id = c.camera_id
+        AND (re.stream_name IS NULL OR re.stream_name = c.stream_name)
         AND c.start_ts <= re.alarm_end_ts + (re.post_record_seconds * interval '1 second')
         AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - (re.pre_record_seconds * interval '1 second')
       WHERE c.camera_id = $1::uuid AND c.retained = TRUE AND c.start_ts {timeOp} $2 {streamFilter}
@@ -1487,6 +1490,7 @@ public sealed class ClipStorage(
       SELECT EXISTS (
         SELECT 1 FROM retention_events
         WHERE camera_id = $1::uuid
+          AND (stream_name IS NULL OR stream_name = $4)
           AND $2::timestamptz <= alarm_end_ts + (post_record_seconds * interval '1 second')
           AND COALESCE($3::timestamptz, $2::timestamptz) >= alarm_start_ts - (pre_record_seconds * interval '1 second')
       );
@@ -1494,6 +1498,7 @@ public sealed class ClipStorage(
     cmd.Parameters.AddWithValue(clip.CameraId);
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startTs);
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, endTs.HasValue ? endTs.Value : DBNull.Value);
+    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, clip.StreamName);
     return (bool)(await cmd.ExecuteScalarAsync(ct))!;
   }
 

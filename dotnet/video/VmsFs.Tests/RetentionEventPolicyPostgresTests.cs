@@ -15,6 +15,7 @@ public sealed class RetentionEventPolicyPostgresTests
 {
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_FS_TEST_DSN");
   private const string MainStream = "main";
+  private const string SubStream = "sub";
   private const uint TimeoutSeconds = 30;
   private const int RolloverAgeMinutes = 4;
   private const uint LongTimeoutSeconds = 600;
@@ -183,6 +184,63 @@ public sealed class RetentionEventPolicyPostgresTests
     Assert.NotNull(eventClips);
     Assert.Contains(eventClips, c => c.ClipUid == insideUid.ToString());
     Assert.DoesNotContain(eventClips, c => c.ClipUid == outsideUid.ToString());
+  }
+
+  [PostgresFact]
+  public async Task RetentionReadersMatchOnlyTheStreamOfTheEvent()
+  {
+    await using var test = await CreateStorageAsync();
+    var cameraId = Guid.NewGuid().ToString();
+    var eventId = "stream-" + Guid.NewGuid().ToString("N");
+    const int pre = 40, post = 40;
+    test.Cfg.Handler = _ => TestCameras.FoundCamera(
+      TestCameras.Stream(MainStream, RecordingMode.RecordingPrealarm, pre, post),
+      TestCameras.Stream(SubStream, RecordingMode.RecordingPrealarm, pre, post));
+    var now = DateTime.UtcNow;
+    var alarmStart = now.AddSeconds(-60);
+    var alarmEnd = now.AddSeconds(-30);
+    var created = await test.Storage.RetainEventAsync(new RetainEventRequest
+    {
+      EventId = eventId,
+      CameraId = cameraId,
+      StreamName = MainStream,
+      AlarmStartTs = Timestamp.FromDateTime(alarmStart),
+      AlarmEndTs = Timestamp.FromDateTime(alarmEnd),
+    }, default);
+
+    var clipStart = now.AddSeconds(-50);
+    var clipEnd = clipStart.AddSeconds(10);
+    var mainUid = Guid.NewGuid();
+    var subUid = Guid.NewGuid();
+    var forcedSubUid = Guid.NewGuid();
+    await test.Storage.IngestAsync(
+      NewClip(mainUid, cameraId, MainStream, clipStart, clipEnd), default);
+    await test.Storage.IngestAsync(
+      NewClip(subUid, cameraId, SubStream, clipStart, clipEnd), default);
+    await test.Storage.IngestAsync(
+      NewClip(forcedSubUid, cameraId, SubStream, clipStart, clipEnd), default, forceRetained: true);
+
+    Assert.True(await ClipRetainedAsync(test.Source, mainUid));
+    Assert.False(await ClipRetainedAsync(test.Source, subUid));
+    Assert.True(await ClipRetainedAsync(test.Source, forcedSubUid));
+
+    var eventClips = await test.Storage.GetClipsForEventAsync(created.EventUuid, default);
+    Assert.NotNull(eventClips);
+    Assert.Contains(eventClips, c => c.ClipUid == mainUid.ToString());
+    Assert.DoesNotContain(eventClips, c => c.ClipUid == forcedSubUid.ToString());
+
+    // An event without a stream name still covers every stream of the camera.
+    await test.Storage.RetainEventAsync(new RetainEventRequest
+    {
+      EventId = eventId + "-all",
+      CameraId = cameraId,
+      AlarmStartTs = Timestamp.FromDateTime(alarmStart),
+      AlarmEndTs = Timestamp.FromDateTime(alarmEnd),
+    }, default);
+    var allStreamsSubUid = Guid.NewGuid();
+    await test.Storage.IngestAsync(
+      NewClip(allStreamsSubUid, cameraId, SubStream, clipStart, clipEnd), default);
+    Assert.True(await ClipRetainedAsync(test.Source, allStreamsSubUid));
   }
 
   [PostgresFact]

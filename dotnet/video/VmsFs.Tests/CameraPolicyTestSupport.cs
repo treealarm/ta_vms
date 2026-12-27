@@ -11,6 +11,7 @@ internal sealed class FakeCfgClient : CfgService.CfgServiceClient
   public FakeCfgClient() : base(DaprClient.CreateInvocationInvoker("no-such-cfg")) { }
 
   public Func<GetDeviceRequest, GetDeviceResponse>? Handler { get; set; }
+  public Func<GetDeviceRequest, Task<GetDeviceResponse>>? AsyncHandler { get; set; }
   public Exception? Failure { get; set; }
   public int Calls { get; private set; }
 
@@ -21,9 +22,11 @@ internal sealed class FakeCfgClient : CfgService.CfgServiceClient
     if (Failure is not null)
       throw Failure;
 
-    var answer = Handler?.Invoke(request) ?? new GetDeviceResponse { Found = false };
+    var answer = AsyncHandler is not null
+      ? AsyncHandler(request)
+      : Task.FromResult(Handler?.Invoke(request) ?? new GetDeviceResponse { Found = false });
     return new AsyncUnaryCall<GetDeviceResponse>(
-      Task.FromResult(answer), Task.FromResult(new Metadata()),
+      answer, Task.FromResult(new Metadata()),
       () => Status.DefaultSuccess, () => [], () => { });
   }
 }
