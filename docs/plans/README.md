@@ -31,23 +31,23 @@ one.
 | [44-automation-platform.md](44-automation-platform.md) | Automation: Python-скрипты с учётной записью и правами VMS, декларативные подписки сценариев в VmsCfg, ScriptEventDispatcher в потоке EventRouter (best-effort по stdin), ScriptRunner в VmsSingleton со служебным каналом токена (Named Pipe / Unix Socket), существующий API web_srv, Python SDK, Script Manager (добавлено позже, номер не по порядку) | крупный |
 | [45-retail-chain-requirements.md](45-retail-chain-requirements.md) | Требования сети магазинов: аналитика по лицам, возрасту, одежде и полу, поиск и отчёты, тепловые карты, двустороннее аудио, tampering detector, резервные копии конфигурации, интеграция с кассами; 1800 магазинов и 3 центральных сервера (текст запроса как есть) | очень крупный |
 | [46-intercam-reid-integration-test.md](46-intercam-reid-integration-test.md) | Сквозной тест межкамерного re-id на двух виртуальных камерах с подготовленными записями двух людей: A с A, B с B, без ложных объединений, события и поиск по архиву, устойчивость к перезапуску и повторной доставке; приёмка плана 15 (добавлено позже, номер не по порядку) | средний |
-| [47-autonomous-nodes.md](47-autonomous-nodes.md) | Автономные Node, Site и Core: общий контракт, владение, миграция и порядок веток (не по алфавиту) | индекс |
+| [47-autonomous-nodes.md](47-autonomous-nodes.md) | Node, Site и Core: границы автономности, владение и граф веток. Начать с 47a; затем 47b и 47c независимо | индекс |
 | [47a-role-profiles-and-installation-isolation.md](47a-role-profiles-and-installation-isolation.md) | Профили, манифест экземпляров, изоляция имён и ресурсов на одном хосте | крупный |
 | [47b-site-standalone-store.md](47b-site-standalone-store.md) | Site без Core, пустой реестр без фиктивного видеосервера, вход и восстановление магазина | крупный |
-| [47c-node-local-infrastructure.md](47c-node-local-infrastructure.md) | Локальная инфраструктура и составной Dapr-контур через шлюз Node ↔ Site | крупный |
-| [47d-node-config-working-copy.md](47d-node-config-working-copy.md) | Версионированный срез, локальный `VmsCfg`, постоянная запись, перенос камеры и восстановление | крупный |
-| [47g-node-outbound-journal-and-site-exchange.md](47g-node-outbound-journal-and-site-exchange.md) | Надёжная доставка, сверка состояния и адресные вызовы к оборудованию | крупный |
+| [47c-node-local-infrastructure.md](47c-node-local-infrastructure.md) | Локальный Dapr, модули связи в VmsSingleton и потоковые RPC внутри магазина | крупный |
+| [47d-node-config-working-copy.md](47d-node-config-working-copy.md) | Версионированный срез, тома, локальный `VmsCfg`, постоянная запись, перенос и восстановление | крупный |
+| [47g-node-outbound-journal-and-site-exchange.md](47g-node-outbound-journal-and-site-exchange.md) | Журналы владельцев, пределы доставки, адресные RPC и локальные медиасеансы | крупный |
 | [47e-node-local-schedules-and-alarms.md](47e-node-local-schedules-and-alarms.md) | Локальные расписания, override, тревоги оборудования и реакции на датчики | крупный |
 | [47f-node-local-analytics-alarm-path.md](47f-node-local-analytics-alarm-path.md) | Локальное удержание по детекции и архивный режим аналитики на Site | крупный |
 | [47h-store-merge-join-and-detach.md](47h-store-merge-join-and-detach.md) | Доверенное членство, объединение двух standalone, detach, отзыв и возврат | крупный |
-| [47i-automated-disconnect-test.md](47i-automated-disconnect-test.md) | Автоматическая проверка автономности магазина и переключение поставки | крупный |
+| [47i-automated-disconnect-test.md](47i-automated-disconnect-test.md) | Матрица 25 отказов серии, сквозной стенд магазина и переключение поставки | крупный |
 | [47j-thin-core-and-core-data.md](47j-thin-core-and-core-data.md) | Тонкий Core: реестр, политики, проекции и отказоустойчивость | крупный |
-| [47k-site-core-sync.md](47k-site-core-sync.md) | Синхронизация Site ↔ Core, история, отчёты и восстановление соединений | крупный |
+| [47k-site-core-sync.md](47k-site-core-sync.md) | Site ↔ Core: совместимость версий, отчёты и массовое восстановление соединений | крупный |
 | [47l-proposals-and-conflicts.md](47l-proposals-and-conflicts.md) | Предложения, расхождения и ручное решение у владельца | средний |
 | [47m-core-site-join-and-detach.md](47m-core-site-join-and-detach.md) | Членство Site в Core, делегирование прав и отключение | средне-крупный |
 | [47o-distributed-video-access-and-relay.md](47o-distributed-video-access-and-relay.md) | Доставка live и архива, NAT, релей и отзыв медиасеансов | крупный |
 | [47n-core-global-map-and-monitor.md](47n-core-global-map-and-monitor.md) | Глобальная карта, сетевое дерево и монитор нескольких магазинов | крупный |
-| [47p-flexible-compute-placement.md](47p-flexible-compute-placement.md) | Вычислительный Node и назначение некритичных GPU-задач (независимо от Core после 47i) | крупный |
+| [47p-flexible-compute-placement.md](47p-flexible-compute-placement.md) | Вычислительный Node, протокол worker и аренда GPU для необязательных задач (независимо от Core после 47i) | крупный |
 | [50-plan48-node-manual-checks.md](50-plan48-node-manual-checks.md) | Ручные проверки узла с локальной БД `ta_fs` на реальном Linux-узле (`distributed.sh join`/`up`) и на Windows (установка `Role=node`, перезагрузка, проверка A1/A2); всё, что не потребовало кода и осталось от закрытого плана 48 | средний, нужны стенды Linux и Windows |
 | [51-s3-recording-storage.md](51-s3-recording-storage.md) | Запись архива прямо на S3-совместимое хранилище (Amazon S3, SeaweedFS, RustFS и подобные, часть из них не поддерживает все возможности AWS S3): S3 как тип хранилища наряду с локальным диском, минимальный набор операций, локальный буфер, проигрывание через range-чтение, удаление и ёмкость без свободного места тома, GUI-проверка подключения (добавлено позже, номер не по порядку) | крупный |
 
