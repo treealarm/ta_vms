@@ -232,26 +232,26 @@ CREATE TABLE camera_policy_snapshots (
 
 ## Задачи
 
-- [ ] Миграции `ta_fs`: `camera_policy_snapshots` (`0002_...sql`) и `pre_record_seconds` /
+- [x] Миграции `ta_fs`: `camera_policy_snapshots` (`0002_...sql`) и `pre_record_seconds` /
       `post_record_seconds` в `retention_events` (`0003_...sql`, с комментарием о `DEFAULT 30` как
       о сохранении прежнего фолбэка).
-- [ ] `ICameraPolicySnapshotStore` и PostgreSQL-реализация: чтение всех строк камеры, атомарный
+- [x] `ICameraPolicySnapshotStore` и PostgreSQL-реализация: чтение всех строк камеры, атомарный
       upsert всех потоков и `state` в одной транзакции, пометка `removed` без удаления значений,
       сохранение строк исчезнувших потоков.
-- [ ] `CameraConfigCache`: трёхзначный результат `Found`/`NotFound`/`Unavailable`, write-through
+- [x] `CameraConfigCache`: трёхзначный результат `Found`/`NotFound`/`Unavailable`, write-through
       снимка, fallback на снимок, короткий отрицательный кэш для `NotFound`/`Unavailable` со
       сбросом при инвалидации, выбор политики по потоку / общекамерный `max(pre/post)` с
       логированием неизвестного непустого потока; не глотать отмену вызова.
-- [ ] `ClipCleaner`: `StreamName` в кандидате и запросе, политика по потоку, `max(pre)` для
+- [x] `ClipCleaner`: `StreamName` в кандидате и запросе, политика по потоку, `max(pre)` для
       неизвестного потока, консервативный пропуск при отсутствии снимка, сохранение курсора;
       обновить fake-backend и юнит-тесты.
-- [ ] `RetainEventAsync`: потоковая/общекамерная политика, запись `pre/post` в событие, продление
+- [x] `RetainEventAsync`: потоковая/общекамерная политика, запись `pre/post` в событие, продление
       и дубликат `delivery_key` по сохранённым значениям, проверка `MaxEpisodeDuration` и rollover.
-- [ ] Перевести на колонки события `HasActiveRetentionWindowAsync`, `GetRetainedStreamsAsync`,
+- [x] Перевести на колонки события `HasActiveRetentionWindowAsync`, `GetRetainedStreamsAsync`,
       `GetClipsForEventAsync`, `GetRecordingsWithEventsAsync`/`QueryRecordingsWithEventsAsync`,
       `ResolveRetainedAsync`; убрать чтение `CameraConfigCache` из этих путей, где оно осталось
       только ради pre/post.
-- [ ] Тесты матрицы поведения.
+- [x] Тесты матрицы поведения.
 
 ## Тесты
 

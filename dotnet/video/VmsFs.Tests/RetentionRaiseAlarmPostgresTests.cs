@@ -2,6 +2,7 @@ using Dapr.Client;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Npgsql;
 using Vms.Cfg;
@@ -47,7 +48,10 @@ public sealed class RetentionRaiseAlarmPostgresTests
     var storage = new ClipStorage(
       new PooledDbContextFactory<ClipsDbContext>(options),
       source,
-      new CameraConfigCache(new UnknownCamera()),
+      new CameraConfigCache(
+        new UnknownCamera(),
+        new PostgresCameraPolicySnapshotStore(source),
+        NullLogger<CameraConfigCache>.Instance),
       null!,
       null!);
 

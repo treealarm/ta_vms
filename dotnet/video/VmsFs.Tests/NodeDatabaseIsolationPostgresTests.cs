@@ -1,6 +1,7 @@
 using Dapr.Client;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Npgsql;
 using NpgsqlTypes;
@@ -391,7 +392,12 @@ public sealed class NodeDatabaseIsolationPostgresTests
   }
 
   private static ClipStorage Storage(PooledDbContextFactory<ClipsDbContext> factory, NpgsqlDataSource source) =>
-    new(factory, source, new CameraConfigCache(new UnknownCameraCfg()), null!, null!);
+    new(factory, source,
+      new CameraConfigCache(
+        new UnknownCameraCfg(),
+        new PostgresCameraPolicySnapshotStore(source),
+        NullLogger<CameraConfigCache>.Instance),
+      null!, null!);
 
   private static async Task<NpgsqlDataSource> PrepareAsync(string dsn)
   {

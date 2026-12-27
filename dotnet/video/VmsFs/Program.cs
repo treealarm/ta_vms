@@ -36,6 +36,7 @@ builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
 builder.Services.AddSingleton(_ =>
   new StorageService.StorageServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+builder.Services.AddSingleton<ICameraPolicySnapshotStore, PostgresCameraPolicySnapshotStore>();
 builder.Services.AddSingleton<CameraConfigCache>();
 builder.Services.AddSingleton<CameraSetupCache>();
 builder.Services.AddSingleton<StorageListCache>();

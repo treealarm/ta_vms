@@ -5,6 +5,7 @@ internal sealed record ClipCleanupCandidate(
   Guid ClipUid,
   string FilePath,
   string CameraId,
+  string StreamName,
   string? StorageId,
   DateTime EndTs,
   DateTime StartTs);
@@ -79,11 +80,15 @@ public sealed class ClipCleaner : IHostedService, IDisposable
         return;
       }
 
-      // Group by camera to avoid redundant retention-window checks.
-      var byCameraId = candidates.GroupBy(c => c.CameraId);
-      foreach (var group in byCameraId)
+      // Group by (camera, stream): each stream has its own pre_record policy, while the camera
+      // lock and the active retention window stay camera-wide.
+      var byCameraStream = candidates.GroupBy(c => (c.CameraId, c.StreamName));
+      foreach (var group in byCameraStream)
       {
         if (ct.IsCancellationRequested) return;
+
+        var cameraId = group.Key.CameraId;
+        var streamName = group.Key.StreamName;
 
         try
         {
@@ -91,10 +96,10 @@ public sealed class ClipCleaner : IHostedService, IDisposable
           // VmsCfg is unreachable. Without the camera's policy pre_record_seconds is unknown, and
           // deleting by an arbitrary fallback could cut into what a real policy still retains: keep
           // the clips until the configuration is known again.
-          var config = await _backend.GetCameraConfigAsync(group.Key, ct);
+          var config = await _backend.GetCameraConfigAsync(cameraId, streamName, ct);
           if (config is null)
           {
-            WarnConfigUnknown(group.Key);
+            WarnConfigUnknown(cameraId);
             continue;
           }
 
@@ -131,10 +136,10 @@ public sealed class ClipCleaner : IHostedService, IDisposable
               // RetainEvent takes the same camera cleanup lock while it marks clips retained. Check
               // the window and the row again under it, so a retention event can neither slip in
               // between the checks nor have its clip deleted after it commits.
-              await using var cameraLock = await _backend.TryLockCameraAsync(group.Key, ct);
+              await using var cameraLock = await _backend.TryLockCameraAsync(cameraId, ct);
               if (cameraLock is null)
                 break;
-              if (await _backend.HasActiveRetentionWindowAsync(group.Key, ct))
+              if (await _backend.HasActiveRetentionWindowAsync(cameraId, ct))
                 break;
               if (!await _backend.IsClipUnretainedAsync(clip.ClipUid, ct))
                 continue;
@@ -151,7 +156,8 @@ public sealed class ClipCleaner : IHostedService, IDisposable
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-          _logger.LogWarning(ex, "ClipCleaner: camera '{CameraId}' failed — skipping its batch", group.Key);
+          _logger.LogWarning(ex, "ClipCleaner: camera '{CameraId}' stream '{StreamName}' failed — skipping its batch",
+            cameraId, streamName);
         }
       }
 
@@ -195,7 +201,7 @@ internal interface IClipCleanerBackend
 {
   Task<IReadOnlyList<ClipCleanupCandidate>> GetCandidatesAsync(
     int minOlderThanSeconds, ClipCleanupCursor? after, int batchSize, CancellationToken ct);
-  Task<CameraConfig?> GetCameraConfigAsync(string cameraId, CancellationToken ct);
+  Task<CameraConfig?> GetCameraConfigAsync(string cameraId, string streamName, CancellationToken ct);
   Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct);
   Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct);
   Task<bool> IsClipUnretainedAsync(Guid clipUid, CancellationToken ct);
@@ -212,11 +218,11 @@ internal sealed class ClipCleanerBackend(
   public async Task<IReadOnlyList<ClipCleanupCandidate>> GetCandidatesAsync(
     int minOlderThanSeconds, ClipCleanupCursor? after, int batchSize, CancellationToken ct) =>
     (await storage.GetUnretainedCandidatesAsync(minOlderThanSeconds, after, batchSize, ct))
-      .Select(c => new ClipCleanupCandidate(c.ClipUid, c.FilePath, c.CameraId, c.StorageId, c.EndTs, c.StartTs))
+      .Select(c => new ClipCleanupCandidate(c.ClipUid, c.FilePath, c.CameraId, c.StreamName, c.StorageId, c.EndTs, c.StartTs))
       .ToList();
 
-  public Task<CameraConfig?> GetCameraConfigAsync(string cameraId, CancellationToken ct) =>
-    configCache.GetAsync(cameraId, ct);
+  public Task<CameraConfig?> GetCameraConfigAsync(string cameraId, string streamName, CancellationToken ct) =>
+    configCache.GetAsync(cameraId, ct, streamName);
 
   public Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct) =>
     storage.TryAcquireCameraCleanupLockAsync(cameraId, ct);

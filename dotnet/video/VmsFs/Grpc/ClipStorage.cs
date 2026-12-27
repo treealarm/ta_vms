@@ -162,9 +162,9 @@ public sealed class ClipStorage(
     // A caller that never heard of the field keeps today's behaviour: every episode is an alarm.
     var raiseAlarm = !req.HasRaiseAlarm || req.RaiseAlarm;
 
-    var config = await configCache.GetAsync(cameraId, ct);
-    var preSeconds  = config?.PreRecordSeconds  ?? 30;
-    var postSeconds = config?.PostRecordSeconds ?? 30;
+    var config = await configCache.GetAsync(cameraId, ct, streamName);
+    var policyPre  = config?.PreRecordSeconds  ?? 30;
+    var policyPost = config?.PostRecordSeconds ?? 30;
 
     await using var conn = await dataSource.OpenConnectionAsync(ct);
     await using var tx = await conn.BeginTransactionAsync(ct);
@@ -198,8 +198,9 @@ public sealed class ClipStorage(
       Guid? existingUuid = null;
       DateTime existingEnd = default;
       var existingRaiseAlarm = true;
+      var existingPostSeconds = 0;
       await using (var findDelivery = new NpgsqlCommand("""
-        SELECT r.event_uuid, r.alarm_end_ts, r.raise_alarm
+        SELECT r.event_uuid, r.alarm_end_ts, r.raise_alarm, r.post_record_seconds
         FROM retention_event_deliveries d
         JOIN retention_events r ON r.event_uuid = d.event_uuid
         WHERE d.delivery_key = $1
@@ -212,13 +213,15 @@ public sealed class ClipStorage(
           existingUuid = reader.GetGuid(0);
           existingEnd = reader.GetDateTime(1).ToUniversalTime();
           existingRaiseAlarm = reader.GetBoolean(2);
+          existingPostSeconds = reader.GetInt32(3);
         }
       }
 
       if (existingUuid is { } duplicateUuid)
       {
         await tx.CommitAsync(ct);
-        return (duplicateUuid, existingEnd.AddSeconds(postSeconds), existingRaiseAlarm, Applied: false);
+        // The duplicate answers from the episode's saved window, not the current configuration.
+        return (duplicateUuid, existingEnd.AddSeconds(existingPostSeconds), existingRaiseAlarm, Applied: false);
       }
     }
 
@@ -228,8 +231,10 @@ public sealed class ClipStorage(
     // renewal says: a caller may not turn an addressed alarm into footage mid-episode.
     Guid? openUuid = null;
     var openRaiseAlarm = true;
+    var openPreSeconds = 0;
+    var openPostSeconds = 0;
     await using (var findCmd = new NpgsqlCommand("""
-      SELECT event_uuid, alarm_end_ts, alarm_start_ts, raise_alarm
+      SELECT event_uuid, alarm_end_ts, alarm_start_ts, raise_alarm, pre_record_seconds, post_record_seconds
       FROM retention_events
       WHERE event_id = $1 AND camera_id = $2::uuid
       ORDER BY alarm_start_ts DESC
@@ -249,15 +254,22 @@ public sealed class ClipStorage(
         {
           openUuid = reader.GetGuid(0);
           openRaiseAlarm = reader.GetBoolean(3);
+          openPreSeconds = reader.GetInt32(4);
+          openPostSeconds = reader.GetInt32(5);
         }
       }
     }
 
     Guid eventUuid;
+    int preSeconds;
+    int postSeconds;
     if (openUuid is Guid existing)
     {
       eventUuid = existing;
       raiseAlarm = openRaiseAlarm;
+      // The episode keeps the window it was created with; a renewal only moves its end.
+      preSeconds = openPreSeconds;
+      postSeconds = openPostSeconds;
       await using var ext = new NpgsqlCommand("""
         UPDATE retention_events
         SET alarm_end_ts = GREATEST(alarm_end_ts, $2),
@@ -276,9 +288,11 @@ public sealed class ClipStorage(
     else
     {
       eventUuid = Guid.NewGuid();
+      preSeconds = policyPre;
+      postSeconds = policyPost;
       await using var ins = new NpgsqlCommand("""
-        INSERT INTO retention_events(event_uuid, event_id, camera_id, stream_name, alarm_start_ts, alarm_end_ts, object_id, trigger, raise_alarm)
-        VALUES($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9);
+        INSERT INTO retention_events(event_uuid, event_id, camera_id, stream_name, alarm_start_ts, alarm_end_ts, object_id, trigger, raise_alarm, pre_record_seconds, post_record_seconds)
+        VALUES($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11);
         """, conn, tx);
       ins.Parameters.AddWithValue(eventUuid);
       ins.Parameters.AddWithValue(eventId);
@@ -289,6 +303,8 @@ public sealed class ClipStorage(
       ins.Parameters.AddWithValue((object?)objectId ?? DBNull.Value);
       ins.Parameters.AddWithValue((object?)trigger ?? DBNull.Value);
       ins.Parameters.AddWithValue(raiseAlarm);
+      ins.Parameters.AddWithValue(preSeconds);
+      ins.Parameters.AddWithValue(postSeconds);
       await ins.ExecuteNonQueryAsync(ct);
     }
 
@@ -604,7 +620,7 @@ public sealed class ClipStorage(
     return rows.Select(ToRecording).ToList();
   }
 
-  public async Task<List<(Guid ClipUid, string FilePath, string CameraId, string? StorageId, DateTime EndTs, DateTime StartTs)>> GetUnretainedCandidatesAsync(
+  public async Task<List<(Guid ClipUid, string FilePath, string CameraId, string StreamName, string? StorageId, DateTime EndTs, DateTime StartTs)>> GetUnretainedCandidatesAsync(
     int minOlderThanSeconds,
     ClipCleanupCursor? after,
     int batchSize,
@@ -630,13 +646,13 @@ public sealed class ClipStorage(
       .Take(batchSize)
       .Select(c => new
       {
-        c.ClipUid, c.FilePath, c.CameraId, c.StorageId,
+        c.ClipUid, c.FilePath, c.CameraId, c.StreamName, c.StorageId,
         EndTs = c.EndTs!.Value, c.StartTs
       })
       .ToListAsync(ct);
 
     return rows
-      .Select(r => (r.ClipUid, r.FilePath, r.CameraId, r.StorageId, r.EndTs, r.StartTs))
+      .Select(r => (r.ClipUid, r.FilePath, r.CameraId, r.StreamName, r.StorageId, r.EndTs, r.StartTs))
       .ToList();
   }
 
@@ -908,10 +924,6 @@ public sealed class ClipStorage(
     if (cameraId is null)
       return null;
 
-    var config = await configCache.GetAsync(cameraId, ct);
-    var pre  = config?.PreRecordSeconds  ?? 30;
-    var post = config?.PostRecordSeconds ?? 30;
-
     await using var cmd = dataSource.CreateCommand("""
       SELECT c.camera_id::text, c.stream_name, c.file_path, c.start_ts, c.end_ts, c.size_bytes, c.clip_uid::text, c.storage_id::text, c.origin,
              '',
@@ -919,14 +931,12 @@ public sealed class ClipStorage(
       FROM clips c
       JOIN retention_events re ON re.event_uuid = $1
         AND re.camera_id = c.camera_id
-        AND c.start_ts <= re.alarm_end_ts + ($2 * interval '1 second')
-        AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - ($3 * interval '1 second')
+        AND c.start_ts <= re.alarm_end_ts + (re.post_record_seconds * interval '1 second')
+        AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - (re.pre_record_seconds * interval '1 second')
       WHERE c.retained = TRUE
       ORDER BY c.stream_name, c.start_ts, c.clip_uid;
       """);
     cmd.Parameters.AddWithValue(eventUuid);
-    cmd.Parameters.AddWithValue(post);
-    cmd.Parameters.AddWithValue(pre);
 
     var rows = await ReadRecordingWithEventsAsync(cmd, ct);
     return rows.Select(r => r.Recording).ToList();
@@ -1083,18 +1093,14 @@ public sealed class ClipStorage(
   // every stream (AllStreams=true), otherwise only the named streams are retained right now.
   public async Task<(bool AllStreams, List<string> Streams)> GetRetainedStreamsAsync(string cameraId, CancellationToken ct)
   {
-    var config = await configCache.GetAsync(cameraId, ct);
-    var post = config?.PostRecordSeconds ?? 30;
-
     await using var cmd = dataSource.CreateCommand("""
       SELECT stream_name FROM retention_events
       WHERE camera_id = $1::uuid
         AND alarm_start_ts <= now()
-        AND alarm_end_ts + ($2 * interval '1 second') >= now()
+        AND alarm_end_ts + (post_record_seconds * interval '1 second') >= now()
       GROUP BY stream_name;
       """);
     cmd.Parameters.AddWithValue(cameraId);
-    cmd.Parameters.AddWithValue(post);
 
     var allStreams = false;
     var streams = new List<string>();
@@ -1109,19 +1115,15 @@ public sealed class ClipStorage(
 
   public async Task<bool> HasActiveRetentionWindowAsync(string cameraId, CancellationToken ct)
   {
-    var config = await configCache.GetAsync(cameraId, ct);
-    var post = config?.PostRecordSeconds ?? 30;
-
     await using var cmd = dataSource.CreateCommand("""
       SELECT EXISTS (
         SELECT 1 FROM retention_events
         WHERE camera_id = $1::uuid
           AND alarm_start_ts <= now()
-          AND alarm_end_ts + ($2 * interval '1 second') >= now()
+          AND alarm_end_ts + (post_record_seconds * interval '1 second') >= now()
       );
       """);
     cmd.Parameters.AddWithValue(cameraId);
-    cmd.Parameters.AddWithValue(post);
     return (bool)(await cmd.ExecuteScalarAsync(ct))!;
   }
 
@@ -1271,11 +1273,7 @@ public sealed class ClipStorage(
     int limit,
     CancellationToken ct)
   {
-    var config = await configCache.GetAsync(cameraId, ct);
-    var pre = config?.PreRecordSeconds ?? 30;
-    var post = config?.PostRecordSeconds ?? 30;
-
-    var streamFilter = string.IsNullOrEmpty(streamName) ? "" : "AND c.stream_name = $7";
+    var streamFilter = string.IsNullOrEmpty(streamName) ? "" : "AND c.stream_name = $5";
     // The limit takes from the NEWEST end and the result is turned back around afterwards. Taking
     // the oldest rows instead — which is what an ascending LIMIT does — silently hides the most
     // recent footage the moment the window holds more clips than the limit: they are in the
@@ -1288,8 +1286,8 @@ public sealed class ClipStorage(
                c.roi_state
         FROM clips c
         LEFT JOIN retention_events re ON re.camera_id = c.camera_id
-          AND c.start_ts <= re.alarm_end_ts + ($5 * interval '1 second')
-          AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - ($6 * interval '1 second')
+          AND c.start_ts <= re.alarm_end_ts + (re.post_record_seconds * interval '1 second')
+          AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - (re.pre_record_seconds * interval '1 second')
         WHERE c.camera_id = $1::uuid AND c.retained = TRUE {streamFilter}
           AND ($2::timestamptz IS NULL OR COALESCE(c.end_ts, c.start_ts + interval '1 minute') >= $2)
           AND ($3::timestamptz IS NULL OR c.start_ts <= $3)
@@ -1304,8 +1302,6 @@ public sealed class ClipStorage(
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, fromTs is null ? DBNull.Value : fromTs.ToDateTime());
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, toTs is null ? DBNull.Value : toTs.ToDateTime());
     cmd.Parameters.AddWithValue(limit);
-    cmd.Parameters.AddWithValue(post);
-    cmd.Parameters.AddWithValue(pre);
     if (!string.IsNullOrEmpty(streamName))
       cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
 
@@ -1319,15 +1315,11 @@ public sealed class ClipStorage(
     int limit,
     CancellationToken ct)
   {
-    var config = await configCache.GetAsync(cameraId, ct);
-    var pre = config?.PreRecordSeconds ?? 30;
-    var post = config?.PostRecordSeconds ?? 30;
-
     var beforeLimit = limit / 2;
     var afterLimit = limit - beforeLimit;
 
-    var before = await QueryRecordingsWithEventsAsync(cameraId, streamName, center, beforeLimit, post, pre, before: true, ct);
-    var after = await QueryRecordingsWithEventsAsync(cameraId, streamName, center, afterLimit, post, pre, before: false, ct);
+    var before = await QueryRecordingsWithEventsAsync(cameraId, streamName, center, beforeLimit, before: true, ct);
+    var after = await QueryRecordingsWithEventsAsync(cameraId, streamName, center, afterLimit, before: false, ct);
 
     var combined = new List<RecordingWithEvents>(before.Count + after.Count);
     for (var i = before.Count - 1; i >= 0; i--)
@@ -1341,14 +1333,12 @@ public sealed class ClipStorage(
     string? streamName,
     DateTime center,
     int limit,
-    int post,
-    int pre,
     bool before,
     CancellationToken ct)
   {
     var timeOp = before ? "<" : ">=";
     var order = before ? "DESC" : "ASC";
-    var streamFilter = string.IsNullOrEmpty(streamName) ? "" : "AND c.stream_name = $6";
+    var streamFilter = string.IsNullOrEmpty(streamName) ? "" : "AND c.stream_name = $4";
 
     await using var cmd = dataSource.CreateCommand($"""
       SELECT c.camera_id::text, c.stream_name, c.file_path, c.start_ts, c.end_ts, c.size_bytes, c.clip_uid::text, c.storage_id::text, c.origin,
@@ -1356,8 +1346,8 @@ public sealed class ClipStorage(
              c.roi_state
       FROM clips c
       LEFT JOIN retention_events re ON re.camera_id = c.camera_id
-        AND c.start_ts <= re.alarm_end_ts + ($4 * interval '1 second')
-        AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - ($5 * interval '1 second')
+        AND c.start_ts <= re.alarm_end_ts + (re.post_record_seconds * interval '1 second')
+        AND COALESCE(c.end_ts, c.start_ts) >= re.alarm_start_ts - (re.pre_record_seconds * interval '1 second')
       WHERE c.camera_id = $1::uuid AND c.retained = TRUE AND c.start_ts {timeOp} $2 {streamFilter}
       GROUP BY c.clip_uid
       ORDER BY c.start_ts {order}
@@ -1367,8 +1357,6 @@ public sealed class ClipStorage(
     cmd.Parameters.AddWithValue(cameraId);
     cmd.Parameters.AddWithValue(center);
     cmd.Parameters.AddWithValue(limit);
-    cmd.Parameters.AddWithValue(post);
-    cmd.Parameters.AddWithValue(pre);
     if (!string.IsNullOrEmpty(streamName))
       cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
 
@@ -1490,29 +1478,22 @@ public sealed class ClipStorage(
     if (config.RecordingMode == Vms.Cfg.RecordingMode.RecordingContinuous)
       return true;
 
-    // For prealarm and off modes, check retention_events overlap.
-    // Off-mode cameras can have alarm-triggered clips if an override was just activated;
-    // checking retention_events here covers that race and is the correct semantic anyway.
+    // For prealarm and off modes, check retention_events overlap. The window belongs to each event
+    // row; the live configuration supplies only the mode, never the pre/post seconds.
     var startTs = clip.StartTs.ToDateTime();
     var endTs = clip.EndTs is not null ? clip.EndTs.ToDateTime() : (DateTime?)null;
-    // Off-mode cameras have no configured pre/post; use generous defaults so alarm-triggered
-    // clips (which start a few seconds after the alarm fires) are correctly captured.
-    var pre  = config.PreRecordSeconds  > 0 ? config.PreRecordSeconds  : 30;
-    var post = config.PostRecordSeconds > 0 ? config.PostRecordSeconds : 30;
 
     await using var cmd = dataSource.CreateCommand("""
       SELECT EXISTS (
         SELECT 1 FROM retention_events
         WHERE camera_id = $1::uuid
-          AND $2::timestamptz <= alarm_end_ts + ($4 * interval '1 second')
-          AND COALESCE($3::timestamptz, $2::timestamptz) >= alarm_start_ts - ($5 * interval '1 second')
+          AND $2::timestamptz <= alarm_end_ts + (post_record_seconds * interval '1 second')
+          AND COALESCE($3::timestamptz, $2::timestamptz) >= alarm_start_ts - (pre_record_seconds * interval '1 second')
       );
       """);
     cmd.Parameters.AddWithValue(clip.CameraId);
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startTs);
     cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, endTs.HasValue ? endTs.Value : DBNull.Value);
-    cmd.Parameters.AddWithValue(post);
-    cmd.Parameters.AddWithValue(pre);
     return (bool)(await cmd.ExecuteScalarAsync(ct))!;
   }
 

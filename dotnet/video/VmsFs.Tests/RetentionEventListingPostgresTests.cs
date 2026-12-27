@@ -3,6 +3,7 @@ using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Vms.Cfg;
 using VmsDb;
@@ -17,6 +18,7 @@ public sealed class RetentionEventListingPostgresTests
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_FS_TEST_DSN");
   private const int EventCount = 201;
   private const int PageSize = 200;
+  private const int EventWindowSeconds = 30;
   private const string EventPrefix = "event-";
   private static readonly DateTime AlarmStart = new(2026, 12, 25, 10, 0, 0, DateTimeKind.Utc);
 
@@ -226,14 +228,15 @@ public sealed class RetentionEventListingPostgresTests
   {
     await using var cmd = source.CreateCommand("""
       INSERT INTO retention_events
-        (event_uuid, event_id, camera_id, alarm_start_ts, alarm_end_ts)
-      VALUES ($1::uuid, $2, $3::uuid, $4, $5);
+        (event_uuid, event_id, camera_id, alarm_start_ts, alarm_end_ts, pre_record_seconds, post_record_seconds)
+      VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $6);
       """);
     cmd.Parameters.AddWithValue(eventUuid ?? Guid.NewGuid());
     cmd.Parameters.AddWithValue(eventId);
     cmd.Parameters.AddWithValue(cameraId);
     cmd.Parameters.AddWithValue(startTs);
-    cmd.Parameters.AddWithValue(startTs.AddSeconds(30));
+    cmd.Parameters.AddWithValue(startTs.AddSeconds(EventWindowSeconds));
+    cmd.Parameters.AddWithValue(EventWindowSeconds);
     await cmd.ExecuteNonQueryAsync();
   }
 
@@ -257,7 +260,12 @@ public sealed class RetentionEventListingPostgresTests
     var options = new DbContextOptionsBuilder<ClipsDbContext>().UseNpgsql(source).Options;
     var factory = new PooledDbContextFactory<ClipsDbContext>(options);
     var storage = new ClipStorage(
-      factory, source, new CameraConfigCache(new UnknownCameraCfg()), null!, null!);
+      factory, source,
+      new CameraConfigCache(
+        new UnknownCameraCfg(),
+        new PostgresCameraPolicySnapshotStore(source),
+        NullLogger<CameraConfigCache>.Instance),
+      null!, null!);
     return (source, storage);
   }
 

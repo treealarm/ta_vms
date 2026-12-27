@@ -81,7 +81,10 @@ public sealed class RetainEventIdempotencyPostgresTests
     var storage = new ClipStorage(
       new PooledDbContextFactory<ClipsDbContext>(options),
       source,
-      new CameraConfigCache(new InactiveAlarmCfg()),
+      new CameraConfigCache(
+        new InactiveAlarmCfg(),
+        new PostgresCameraPolicySnapshotStore(source),
+        NullLogger<CameraConfigCache>.Instance),
       null!,
       null!);
     return new StorageContext { Source = source, Storage = storage };

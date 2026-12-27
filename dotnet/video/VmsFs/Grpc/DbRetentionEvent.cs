@@ -34,4 +34,10 @@ public sealed class DbRetentionEvent
 
   [Column("raise_alarm")]
   public bool RaiseAlarm { get; set; } = true;
+
+  [Column("pre_record_seconds")]
+  public int PreRecordSeconds { get; set; }
+
+  [Column("post_record_seconds")]
+  public int PostRecordSeconds { get; set; }
 }
