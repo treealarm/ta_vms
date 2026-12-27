@@ -88,6 +88,76 @@ public sealed class CameraPolicyPostgresTests
   }
 
   [PostgresFact]
+  public async Task SaveRollsBackUpsertWhenTheStateActivationFails()
+  {
+    var baseBuilder = new NpgsqlConnectionStringBuilder(Dsn);
+    var database = $"ta_fs_policy_atomic_{Guid.NewGuid():N}";
+    await CreateDatabaseAsync(baseBuilder, database);
+    try
+    {
+      var scratchDsn = DatabaseDsn(baseBuilder, database);
+      await using (var migrationSource = new NpgsqlDataSourceBuilder(scratchDsn).Build())
+      {
+        await new VmsDbMigrator(migrationSource, "VmsFsTest", AppContext.BaseDirectory, "7743512879")
+          .MigrateAsync();
+      }
+
+      await using var source = new NpgsqlDataSourceBuilder(scratchDsn).Build();
+      var store = new PostgresCameraPolicySnapshotStore(source);
+      var cameraId = Guid.NewGuid().ToString();
+      const int mainPre = 10, mainPost = 20, subPre = 30, subPost = 40;
+      const int newMainPre = 11, newMainPost = 22;
+      await store.SaveAsync(cameraId, [
+        new CameraStreamPolicy(MainStream, mainPre, mainPost, RecordingMode.RecordingContinuous),
+        new CameraStreamPolicy(SubStream, subPre, subPost, RecordingMode.RecordingOff),
+      ], default);
+      await store.MarkRemovedAsync(cameraId, default);
+
+      // The upsert has already updated main's row when the second statement reactivates the
+      // vanished stream and fails; the whole transaction must roll back.
+      await using (var function = source.CreateCommand("""
+        CREATE FUNCTION fail_sub_activation() RETURNS trigger AS $$
+        BEGIN
+          IF OLD.stream_name = 'sub' AND NEW.state = 'active' THEN
+            RAISE EXCEPTION 'simulated activation failure';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        """))
+      {
+        await function.ExecuteNonQueryAsync();
+      }
+      await using (var trigger = source.CreateCommand("""
+        CREATE TRIGGER fail_sub_activation_trigger
+          BEFORE UPDATE ON camera_policy_snapshots
+          FOR EACH ROW EXECUTE FUNCTION fail_sub_activation();
+        """))
+      {
+        await trigger.ExecuteNonQueryAsync();
+      }
+
+      await Assert.ThrowsAnyAsync<PostgresException>(() => store.SaveAsync(cameraId, [
+        new CameraStreamPolicy(MainStream, newMainPre, newMainPost, RecordingMode.RecordingContinuous),
+      ], default));
+
+      var snapshot = await store.GetAsync(cameraId, default);
+      Assert.NotNull(snapshot);
+      Assert.Equal(CameraPolicyState.Removed, snapshot.State);
+      var main = snapshot.Streams.Single(s => s.StreamName == MainStream);
+      Assert.Equal(mainPre, main.PreRecordSeconds);
+      Assert.Equal(mainPost, main.PostRecordSeconds);
+      var sub = snapshot.Streams.Single(s => s.StreamName == SubStream);
+      Assert.Equal(subPre, sub.PreRecordSeconds);
+      Assert.Equal(subPost, sub.PostRecordSeconds);
+    }
+    finally
+    {
+      await DropDatabaseAsync(baseBuilder, database);
+    }
+  }
+
+  [PostgresFact]
   public async Task RemovedCameraKeepsSnapshotAndItsUnretainedClipsAreStillCleanedByLastPolicy()
   {
     await using var source = await CreateSourceAsync();

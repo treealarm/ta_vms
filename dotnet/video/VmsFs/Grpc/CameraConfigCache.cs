@@ -11,25 +11,60 @@ public sealed record CameraConfig(
   int PreRecordSeconds,
   int PostRecordSeconds);
 
-public sealed class CameraConfigCache(
-  CfgService.CfgServiceClient cfgClient,
-  ICameraPolicySnapshotStore snapshotStore,
-  ILogger<CameraConfigCache> logger)
+public sealed class CameraConfigCache
 {
   // One short negative cache for NotFound and Unavailable together (including "neither config nor
   // snapshot"): a deleted camera or an unreachable VmsCfg must not cost one gRPC round trip per
   // camera on every ClipCleaner pass. While it holds, the last snapshot is served; once it
   // expires, VmsCfg is asked again. A config-change event clears it immediately.
-  private const int NegativeCacheSeconds = 30;
+  internal static readonly TimeSpan NegativeCacheTtl = TimeSpan.FromSeconds(30);
   private static readonly TimeSpan UnknownStreamWarnInterval = TimeSpan.FromMinutes(1);
+
+  private sealed class CameraSlot
+  {
+    // Serializes publication of a read result with invalidation of the same camera, so a request
+    // that started before an invalidation cannot overwrite the cache or the snapshot afterwards.
+    public readonly SemaphoreSlim Gate = new(1, 1);
+    public long Version;
+  }
+
+  private sealed record NegativeEntry(DateTimeOffset RetryAfter, CameraPolicySnapshot? Snapshot);
+
+  private readonly CfgService.CfgServiceClient _cfgClient;
+  private readonly ICameraPolicySnapshotStore _snapshotStore;
+  private readonly ILogger<CameraConfigCache> _logger;
+  private readonly TimeProvider _time;
 
   // Successful reads from VmsCfg, per camera, all streams at once.
   private readonly ConcurrentDictionary<string, CameraPolicySnapshot> _cache = new();
   // Last known snapshot while the live configuration is NotFound or Unavailable.
   private readonly ConcurrentDictionary<string, NegativeEntry> _negative = new();
-  private readonly ConcurrentDictionary<string, DateTime> _unknownStreamWarnedAt = new();
+  private readonly ConcurrentDictionary<string, DateTimeOffset> _unknownStreamWarnedAt = new();
+  private readonly ConcurrentDictionary<string, CameraSlot> _slots = new();
 
-  private sealed record NegativeEntry(DateTime RetryAfter, CameraPolicySnapshot? Snapshot);
+  // Bumped by InvalidateAll. A read remembers both this and its camera slot's version before
+  // asking VmsCfg, and publishes only while both are unchanged.
+  private long _allVersion;
+
+  public CameraConfigCache(
+    CfgService.CfgServiceClient cfgClient,
+    ICameraPolicySnapshotStore snapshotStore,
+    ILogger<CameraConfigCache> logger)
+    : this(cfgClient, snapshotStore, logger, TimeProvider.System)
+  {
+  }
+
+  internal CameraConfigCache(
+    CfgService.CfgServiceClient cfgClient,
+    ICameraPolicySnapshotStore snapshotStore,
+    ILogger<CameraConfigCache> logger,
+    TimeProvider time)
+  {
+    _cfgClient = cfgClient;
+    _snapshotStore = snapshotStore;
+    _logger = logger;
+    _time = time;
+  }
 
   public async Task<CameraConfig?> GetAsync(string cameraId, CancellationToken ct, string? streamName = null)
   {
@@ -43,15 +78,19 @@ public sealed class CameraConfigCache(
 
     if (_negative.TryGetValue(key, out var negative))
     {
-      if (DateTime.UtcNow < negative.RetryAfter)
+      if (_time.GetUtcNow() < negative.RetryAfter)
         return negative.Snapshot is null ? null : Resolve(key, negative.Snapshot, streamName);
       _negative.TryRemove(new KeyValuePair<string, NegativeEntry>(key, negative));
     }
 
+    var slot = GetSlot(key);
+    var version = Volatile.Read(ref slot.Version);
+    var allVersion = Volatile.Read(ref _allVersion);
+
     CameraDevice? device;
     try
     {
-      device = await CameraDevices.GetAsync(cfgClient, cameraId, ct);
+      device = await CameraDevices.GetAsync(_cfgClient, cameraId, ct);
     }
     catch (OperationCanceledException) when (ct.IsCancellationRequested)
     {
@@ -64,43 +103,40 @@ public sealed class CameraConfigCache(
     }
     catch (Exception ex)
     {
-      logger.LogDebug(ex, "CameraConfigCache: VmsCfg unavailable while reading camera {CameraId}", cameraId);
-      return await UseSnapshotAsync(key, markRemoved: false, streamName, ct);
+      _logger.LogDebug(ex, "CameraConfigCache: VmsCfg unavailable while reading camera {CameraId}", cameraId);
+      return await UseSnapshotAsync(key, slot, version, allVersion, markRemoved: false, streamName, ct);
     }
 
     if (device is null)
-      return await UseSnapshotAsync(key, markRemoved: true, streamName, ct);
+      return await UseSnapshotAsync(key, slot, version, allVersion, markRemoved: true, streamName, ct);
 
     var snapshot = BuildSnapshot(device.Setup);
-    _cache[key] = snapshot;
-    _negative.TryRemove(key, out _);
-
-    // The live answer is returned even when the snapshot cannot be written; the previous snapshot
-    // stays untouched and the failure is logged.
-    try
-    {
-      await snapshotStore.SaveAsync(key, snapshot.Streams, ct);
-    }
-    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-    {
-      throw;
-    }
-    catch (Exception ex)
-    {
-      logger.LogWarning(ex, "CameraConfigCache: could not write policy snapshot of camera {CameraId}", key);
-    }
-
+    await PublishLiveAsync(key, slot, version, allVersion, snapshot, ct);
     return Resolve(key, snapshot, streamName);
   }
 
-  private async Task<CameraConfig?> UseSnapshotAsync(
-    string key, bool markRemoved, string? streamName, CancellationToken ct)
+  private async Task PublishLiveAsync(
+    string key,
+    CameraSlot slot,
+    long version,
+    long allVersion,
+    CameraPolicySnapshot snapshot,
+    CancellationToken ct)
   {
-    if (markRemoved)
+    await slot.Gate.WaitAsync(ct);
+    try
     {
+      if (IsStale(slot, version, allVersion))
+        return;
+
+      _cache[key] = snapshot;
+      _negative.TryRemove(key, out _);
+
+      // The live answer is returned even when the snapshot cannot be written; the previous snapshot
+      // stays untouched and the failure is logged.
       try
       {
-        await snapshotStore.MarkRemovedAsync(key, ct);
+        await _snapshotStore.SaveAsync(key, snapshot.Streams, ct);
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
       {
@@ -108,27 +144,70 @@ public sealed class CameraConfigCache(
       }
       catch (Exception ex)
       {
-        logger.LogWarning(ex, "CameraConfigCache: could not mark policy snapshot of camera {CameraId} removed", key);
+        _logger.LogWarning(ex, "CameraConfigCache: could not write policy snapshot of camera {CameraId}", key);
       }
     }
+    finally
+    {
+      slot.Gate.Release();
+    }
+  }
 
-    CameraPolicySnapshot? snapshot = null;
+  private async Task<CameraConfig?> UseSnapshotAsync(
+    string key,
+    CameraSlot slot,
+    long version,
+    long allVersion,
+    bool markRemoved,
+    string? streamName,
+    CancellationToken ct)
+  {
+    await slot.Gate.WaitAsync(ct);
     try
     {
-      snapshot = await snapshotStore.GetAsync(key, ct);
-    }
-    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-    {
-      throw;
-    }
-    catch (Exception ex)
-    {
-      logger.LogWarning(ex, "CameraConfigCache: could not read policy snapshot of camera {CameraId}", key);
-    }
+      var stale = IsStale(slot, version, allVersion);
+      if (markRemoved && !stale)
+      {
+        try
+        {
+          await _snapshotStore.MarkRemovedAsync(key, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+          throw;
+        }
+        catch (Exception ex)
+        {
+          _logger.LogWarning(ex, "CameraConfigCache: could not mark policy snapshot of camera {CameraId} removed", key);
+        }
+      }
 
-    _negative[key] = new NegativeEntry(DateTime.UtcNow.AddSeconds(NegativeCacheSeconds), snapshot);
-    return snapshot is null ? null : Resolve(key, snapshot, streamName);
+      CameraPolicySnapshot? snapshot = null;
+      try
+      {
+        snapshot = await _snapshotStore.GetAsync(key, ct);
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        _logger.LogWarning(ex, "CameraConfigCache: could not read policy snapshot of camera {CameraId}", key);
+      }
+
+      if (!stale)
+        _negative[key] = new NegativeEntry(_time.GetUtcNow().Add(NegativeCacheTtl), snapshot);
+      return snapshot is null ? null : Resolve(key, snapshot, streamName);
+    }
+    finally
+    {
+      slot.Gate.Release();
+    }
   }
+
+  private bool IsStale(CameraSlot slot, long version, long allVersion) =>
+    Volatile.Read(ref slot.Version) != version || Volatile.Read(ref _allVersion) != allVersion;
 
   private static CameraPolicySnapshot BuildSnapshot(CfgCameraSetup setup)
   {
@@ -193,11 +272,11 @@ public sealed class CameraConfigCache(
   private void WarnUnknownStream(string cameraId, string streamName, CameraPolicyState state)
   {
     var key = $"{cameraId}\n{streamName}";
-    var now = DateTime.UtcNow;
+    var now = _time.GetUtcNow();
     if (_unknownStreamWarnedAt.TryGetValue(key, out var last) && now - last < UnknownStreamWarnInterval)
       return;
     _unknownStreamWarnedAt[key] = now;
-    logger.LogWarning(
+    _logger.LogWarning(
       "CameraConfigCache: camera {CameraId} has no policy for stream '{StreamName}' (state {State}) — using the camera's widest pre/post window",
       cameraId, streamName, state);
   }
@@ -205,16 +284,36 @@ public sealed class CameraConfigCache(
   public void Invalidate(string cameraId)
   {
     var key = CacheKey(cameraId);
-    _cache.TryRemove(key, out _);
-    _negative.TryRemove(key, out _);
+    var slot = GetSlot(key);
+    slot.Gate.Wait();
+    try
+    {
+      Interlocked.Increment(ref slot.Version);
+      _cache.TryRemove(key, out _);
+      _negative.TryRemove(key, out _);
+    }
+    finally
+    {
+      slot.Gate.Release();
+    }
   }
 
   /// For "everything on this node changed", where the event names no cameras.
   public void InvalidateAll()
   {
+    Interlocked.Increment(ref _allVersion);
+    // Wait out publications that passed their version check before the bump; any request that has
+    // not published yet will see the new generation and leave the cache alone.
+    foreach (var slot in _slots.Values)
+    {
+      slot.Gate.Wait();
+      slot.Gate.Release();
+    }
     _cache.Clear();
     _negative.Clear();
   }
+
+  private CameraSlot GetSlot(string key) => _slots.GetOrAdd(key, _ => new CameraSlot());
 
   private static string CacheKey(string cameraId) =>
     Guid.TryParse(cameraId, out var id) ? id.ToString("D") : cameraId;

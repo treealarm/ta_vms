@@ -258,6 +258,122 @@ public sealed class CameraConfigCacheTests
     Assert.Contains(logger.Entries, e => e.Level == LogLevel.Warning);
   }
 
+  [Fact]
+  public async Task InFlightReadInvalidatedBeforeCompletionDoesNotOverwriteCacheOrSnapshot()
+  {
+    const int stalePre = 5, stalePost = 7;
+    const int freshPre = 60, freshPost = 90;
+    var cameraId = Guid.NewGuid().ToString();
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource<GetDeviceResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var cfg = new FakeCfgClient
+    {
+      AsyncHandler = _ =>
+      {
+        started.TrySetResult();
+        return release.Task;
+      },
+    };
+    var store = new MemorySnapshotStore();
+    var cache = new CameraConfigCache(cfg, store, NullLogger<CameraConfigCache>.Instance);
+
+    var inFlight = cache.GetAsync(cameraId, default, MainStream);
+    await started.Task;
+    cache.Invalidate(cameraId);
+    release.SetResult(TestCameras.FoundCamera(
+      TestCameras.Stream(MainStream, RecordingMode.RecordingContinuous, stalePre, stalePost)));
+
+    var stale = await inFlight;
+    Assert.Equal(new CameraConfig(RecordingMode.RecordingContinuous, stalePre, stalePost), stale);
+    Assert.Equal(0, store.SaveCalls);
+
+    cfg.AsyncHandler = _ => Task.FromResult(TestCameras.FoundCamera(
+      TestCameras.Stream(MainStream, RecordingMode.RecordingContinuous, freshPre, freshPost)));
+    var fresh = await cache.GetAsync(cameraId, default, MainStream);
+
+    Assert.Equal(new CameraConfig(RecordingMode.RecordingContinuous, freshPre, freshPost), fresh);
+    Assert.Equal(SingleCall, store.SaveCalls);
+    var saved = store.Snapshots[cameraId].Streams.Single();
+    Assert.Equal(freshPre, saved.PreRecordSeconds);
+    Assert.Equal(freshPost, saved.PostRecordSeconds);
+  }
+
+  [Fact]
+  public async Task StaleNotFoundDoesNotMarkSnapshotRemovedOrFillTheNegativeCache()
+  {
+    const int pre = 15, post = 25;
+    var cameraId = Guid.NewGuid().ToString();
+    var store = new MemorySnapshotStore();
+    await store.SaveAsync(cameraId, [
+      new CameraStreamPolicy(MainStream, pre, post, RecordingMode.RecordingContinuous),
+    ], default);
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource<GetDeviceResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var cfg = new FakeCfgClient
+    {
+      AsyncHandler = _ =>
+      {
+        started.TrySetResult();
+        return release.Task;
+      },
+    };
+    var cache = new CameraConfigCache(cfg, store, NullLogger<CameraConfigCache>.Instance);
+
+    var inFlight = cache.GetAsync(cameraId, default, MainStream);
+    await started.Task;
+    cache.Invalidate(cameraId);
+    release.SetResult(new GetDeviceResponse { Found = false });
+
+    var resolved = await inFlight;
+    var callsAfterStale = cfg.Calls;
+
+    Assert.Equal(new CameraConfig(RecordingMode.RecordingContinuous, pre, post), resolved);
+    Assert.Equal(0, store.MarkRemovedCalls);
+    Assert.Equal(CameraPolicyState.Active, store.Snapshots[cameraId].State);
+
+    cfg.AsyncHandler = _ => Task.FromResult(TestCameras.FoundCamera(
+      TestCameras.Stream(MainStream, RecordingMode.RecordingContinuous, pre, post)));
+    await cache.GetAsync(cameraId, default, MainStream);
+
+    Assert.Equal(callsAfterStale + SingleCall, cfg.Calls);
+  }
+
+  [Fact]
+  public async Task NegativeCacheAsksVmsCfgAgainAfterItsWindowExpires()
+  {
+    const int pre = 15, post = 25;
+    var cameraId = Guid.NewGuid().ToString();
+    var cfg = new FakeCfgClient
+    {
+      Handler = _ => TestCameras.FoundCamera(
+        TestCameras.Stream(MainStream, RecordingMode.RecordingContinuous, pre, post)),
+    };
+    var store = new MemorySnapshotStore();
+    var time = new ManualTime();
+    var cache = new CameraConfigCache(cfg, store, NullLogger<CameraConfigCache>.Instance, time);
+    await cache.GetAsync(cameraId, default, MainStream);
+
+    cache.Invalidate(cameraId);
+    cfg.Failure = new InvalidOperationException("vmscfg unavailable");
+    await cache.GetAsync(cameraId, default, MainStream);
+    var callsAfterFailure = cfg.Calls;
+
+    time.Advance(CameraConfigCache.NegativeCacheTtl - TimeSpan.FromSeconds(1));
+    await cache.GetAsync(cameraId, default, MainStream);
+    Assert.Equal(callsAfterFailure, cfg.Calls);
+
+    time.Advance(TimeSpan.FromSeconds(2));
+    await cache.GetAsync(cameraId, default, MainStream);
+    Assert.Equal(callsAfterFailure + SingleCall, cfg.Calls);
+  }
+
+  private sealed class ManualTime : TimeProvider
+  {
+    private DateTimeOffset _now = new(2026, 12, 27, 0, 0, 0, TimeSpan.Zero);
+    public override DateTimeOffset GetUtcNow() => _now;
+    public void Advance(TimeSpan by) => _now += by;
+  }
+
   private sealed class MemorySnapshotStore : ICameraPolicySnapshotStore
   {
     public Dictionary<string, CameraPolicySnapshot> Snapshots { get; } = [];
