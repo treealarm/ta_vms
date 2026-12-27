@@ -9,6 +9,8 @@ public sealed class ClipCleanerTests
   private const string RootPath = "/archive";
   private const string CameraA = "camera-a";
   private const string CameraB = "camera-b";
+  private const string StreamName = "main";
+  private const string OtherStreamName = "sub";
 
   [Fact]
   public async Task KnownConfigurationDeletesOnlyClipsOlderThanItsPreRecordWindow()
@@ -72,6 +74,46 @@ public sealed class ClipCleanerTests
     backend.Configs[CameraA] = Config(preRecordSeconds: 0);
     await cleaner.CleanupAsync(CancellationToken.None);
     Assert.Equal([clip.ClipUid], backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task AnIncreasedPreRecordValueStopsCleaningAPreviouslyEligibleClip()
+  {
+    const int smallWindow = 0;
+    const int largeWindow = 3600;
+    var clip = Candidate(CameraA, DateTime.UtcNow.AddMinutes(-10));
+    var backend = new FakeBackend();
+    backend.Configs[CameraA] = Config(preRecordSeconds: smallWindow);
+    backend.ActiveRetention[CameraA] = true;
+    backend.Candidates.Add(clip);
+    var cleaner = NewCleaner(backend);
+
+    // The clip is old enough under the small window, but the active window defers it until the
+    // profile below grows the window.
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Empty(backend.RemovedClipUids);
+
+    backend.Configs[CameraA] = Config(preRecordSeconds: largeWindow);
+    backend.ActiveRetention[CameraA] = false;
+    await cleaner.CleanupAsync(CancellationToken.None);
+    Assert.Empty(backend.RemovedClipUids);
+  }
+
+  [Fact]
+  public async Task TwoStreamsOfOneCameraUseTheirOwnPreRecordPolicy()
+  {
+    var now = DateTime.UtcNow;
+    var mainClip = Candidate(CameraA, now.AddMinutes(-5), streamName: StreamName);
+    var subClip = Candidate(CameraA, now.AddMinutes(-5), streamName: OtherStreamName);
+    var backend = new FakeBackend();
+    backend.Configs[CameraA] = Config(preRecordSeconds: 0);
+    backend.StreamConfigs[(CameraA, OtherStreamName)] = Config(preRecordSeconds: 3600);
+    backend.Candidates.AddRange([mainClip, subClip]);
+    var cleaner = NewCleaner(backend);
+
+    await cleaner.CleanupAsync(CancellationToken.None);
+
+    Assert.Equal([mainClip.ClipUid], backend.RemovedClipUids);
   }
 
   [Fact]
@@ -193,13 +235,15 @@ public sealed class ClipCleanerTests
   private static CameraConfig Config(int preRecordSeconds) =>
     new(RecordingMode.RecordingContinuous, preRecordSeconds, 10);
 
-  private static ClipCleanupCandidate Candidate(string cameraId, DateTime endTs, string storageId = StorageId) =>
-    new(Guid.NewGuid(), $"{cameraId}-{endTs:O}.mp4", cameraId, storageId, endTs, endTs.AddSeconds(-10));
+  private static ClipCleanupCandidate Candidate(
+    string cameraId, DateTime endTs, string storageId = StorageId, string streamName = StreamName) =>
+    new(Guid.NewGuid(), $"{cameraId}-{endTs:O}.mp4", cameraId, streamName, storageId, endTs, endTs.AddSeconds(-10));
 
   private sealed class FakeBackend : IClipCleanerBackend
   {
     public List<ClipCleanupCandidate> Candidates { get; } = [];
     public Dictionary<string, CameraConfig> Configs { get; } = new(StringComparer.Ordinal);
+    public Dictionary<(string CameraId, string StreamName), CameraConfig> StreamConfigs { get; } = [];
     public Dictionary<string, bool> ActiveRetention { get; } = new(StringComparer.Ordinal);
     public Dictionary<Guid, bool> Unretained { get; } = [];
     public Dictionary<string, string> RootPaths { get; } = new() { [StorageId] = RootPath };
@@ -223,8 +267,10 @@ public sealed class ClipCleanerTests
       return Task.FromResult<IReadOnlyList<ClipCleanupCandidate>>(page);
     }
 
-    public Task<CameraConfig?> GetCameraConfigAsync(string cameraId, CancellationToken ct) =>
-      Task.FromResult(Configs.GetValueOrDefault(cameraId));
+    public Task<CameraConfig?> GetCameraConfigAsync(string cameraId, string streamName, CancellationToken ct) =>
+      Task.FromResult(StreamConfigs.TryGetValue((cameraId, streamName), out var streamConfig)
+        ? streamConfig
+        : Configs.GetValueOrDefault(cameraId));
 
     public Task<IAsyncDisposable?> TryLockCameraAsync(string cameraId, CancellationToken ct)
     {

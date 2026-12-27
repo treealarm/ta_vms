@@ -619,10 +619,10 @@ public sealed class StorageEvictionPostgresTests
     public async Task<IReadOnlyList<ClipCleanupCandidate>> GetCandidatesAsync(
       int minOlderThanSeconds, ClipCleanupCursor? after, int batchSize, CancellationToken ct) =>
       (await storage.GetUnretainedCandidatesAsync(minOlderThanSeconds, after, batchSize, ct))
-        .Select(c => new ClipCleanupCandidate(c.ClipUid, c.FilePath, c.CameraId, c.StorageId, c.EndTs, c.StartTs))
+        .Select(c => new ClipCleanupCandidate(c.ClipUid, c.FilePath, c.CameraId, c.StreamName, c.StorageId, c.EndTs, c.StartTs))
         .ToList();
 
-    public Task<CameraConfig?> GetCameraConfigAsync(string camera, CancellationToken ct) =>
+    public Task<CameraConfig?> GetCameraConfigAsync(string camera, string streamName, CancellationToken ct) =>
       Task.FromResult<CameraConfig?>(camera == cameraId
         ? new CameraConfig(RecordingMode.RecordingContinuous, PreRecordSeconds: 0, PostRecordSeconds: 10)
         : null);
@@ -661,7 +661,12 @@ public sealed class StorageEvictionPostgresTests
     var options = new DbContextOptionsBuilder<ClipsDbContext>().UseNpgsql(source).Options;
     var factory = new PooledDbContextFactory<ClipsDbContext>(options);
     var storage = new ClipStorage(
-      factory, source, new CameraConfigCache(new UnknownCameraCfg()), null!, null!);
+      factory, source,
+      new CameraConfigCache(
+        new UnknownCameraCfg(),
+        new PostgresCameraPolicySnapshotStore(source),
+        NullLogger<CameraConfigCache>.Instance),
+      null!, null!);
     return (source, factory, storage);
   }
 
