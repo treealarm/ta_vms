@@ -560,7 +560,7 @@ C#-контракты не меняются. Около 5 коммитов по 
   менялись.
 - **Шаги 1–4:** блок `POSTGRES_FS_*`, разрешение блоков в `prepare-databases.sh`/`TaVmsHost` и
   пакет узла без `POSTGRES_FS_DB`; снятие скоупинга общей БД и консервативный `ClipCleaner` при
-  неизвестной политике (пробел вынесен в [49](../49-clip-cleanup-without-camera-policy.md));
+  неизвестной политике (пробел вынесен в [49](49-clip-cleanup-without-camera-policy.md));
   валидация владения хранилищем в `VmsCfg`; локальный PostgreSQL узла в Linux compose и
   Windows-установщике, раздельное ожидание в `Supervisor`; детерминированное веерное слияние в
   `FsFanOutMerge` с составным курсором `retention-events`.
@@ -667,7 +667,7 @@ C#-контракты не меняются. Около 5 коммитов по 
   без конфигурации камеры `RetainEventAsync` и проверка активного окна используют fallback
   `pre/post = 30 s`; корректная политика retention при отсутствии `VmsCfg` требует локального
   снимка конфигурации (этапы 3–4 плана 47) / решения из
-  [49](../49-clip-cleanup-without-camera-policy.md). Веер `web_srv` остаётся
+  [49](49-clip-cleanup-without-camera-policy.md). Веер `web_srv` остаётся
   best-effort: недоступный `Fs` пропускается на cooldown, и его строки отсутствуют в выдаче без
   отдельного признака неполноты — контракт зафиксирован в `docs/architecture/database.md`.
 - **Осталось выполнить вручную (критерии 4, 5, 6):** `distributed.sh join`/`up` на реальном

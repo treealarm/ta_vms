@@ -72,6 +72,6 @@
 дефект — заводить отдельный план или чинить на месте; открытые вопросы, не входящие в этот
 шаг, записывать только по решению оператора.
 
-Связанные документы: [47](47-autonomous-nodes.md), [49](49-clip-cleanup-without-camera-policy.md),
+Связанные документы: [47](47-autonomous-nodes.md), [49](archive/49-clip-cleanup-without-camera-policy.md),
 [docs/architecture/distributed.md](../architecture/distributed.md),
 [tests/distributed/README.md](../../tests/distributed/README.md).
