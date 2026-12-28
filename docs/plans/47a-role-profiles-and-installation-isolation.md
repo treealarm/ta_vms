@@ -64,6 +64,18 @@
   использует общий `MajorUpgrade` и не снимает слоты в слотовом режиме;
 - `K8sService` в `multitenant_admin`: идемпотентный суффикс `-<ns>` для app id, namespace не
   ставится cluster-scoped `Namespace`, пустой namespace отклоняется;
+- исправления независимого ревью (ta_install): безусловные контейнерные пути и полный набор
+  `TAVMS_*`/`ROI_ALLOWED_ROOTS` (только roitrc), `DAPR_STATE_STORE_NAME` и `DAPR_*_APP_ID*` в
+  общих env-настройках, `OWN_SERVER_ID` узловым сервисам, `MEDIA_SERVER_PAIRS` site-плану, БД
+  `analytics` в Node-плане, `VMS_EXPORT_BASE_PATH` для vms, два раздельных Dapr-секрета токенов
+  (`api-token`/`app-token`, ключ `token`) в Kubernetes, корректные отступы NetworkPolicy,
+  egress к `dapr-system` и строгая проверка ключей документов, `KC_DB`/heap Keycloak, каталог
+  data Keycloak для systemd, firewall слота закрывает только app-порт web-vms; Windows-установщик
+  защищает ACL admin-секреты инфраструктуры, выдаёт чтение конфигурации службам PG/RabbitMQ,
+  переключает firewall/registry только после успешного старта службы, откатывает WFP при
+  неудачной первой установке, добавляет ONVIF discovery вместо широкого LocalSubnet-правила,
+  обновляет `RemoveExistingProducts` для слотового обновления и запрещает удаление общего пакета
+  при живых слотах (удаление одного слота — `Uninstall-TaVms.ps1 -Slot ... -RemoveSlotOnly`);
 - проверки: `TaVmsHost.Tests` 141/141; `installation-plan-test.sh`, `instances-render-test.sh`,
   `installation-isolation-test.sh`, `installation-dapr-isolation-test.sh`,
   `installation-systemd-test.sh` (golden, `systemd-analyze verify`, `nft -c`, проба вторым UID);
@@ -81,11 +93,15 @@
 Осталось до закрытия 47a:
 
 - живые проверки на Windows-боксах (слотовый MSI/Burn, `TaVmsHost` slots, WFP, отдельные
-  PostgreSQL/RabbitMQ, update/repair/rollback/uninstall одного слота, вторая учётная запись ОС);
-  доступ к боксам нужно сначала согласовать с оператором;
-- живой запуск systemd-юнитов под выделенными пользователями (нужен root; рендер, синтаксис
-  `systemd-analyze`, `nft -c` и файловая граница проверены без root);
-- сквозной legacy-smoke существующего standalone (компиляция/тесты legacy не изменены);
+  PostgreSQL/RabbitMQ, update/repair/rollback/uninstall одного слота, вторая учётная запись ОС):
+  оператор ответил «Нет, пропустить» — проверено только статически/рендером на Linux
+  (`installation-windows-test.sh`, `TaVmsHost.Tests`), реальная сборка WiX и запуск на Windows
+  остаются невыполненными;
+- живой запуск systemd-юнитов под выделенными пользователями: оператор выбрал вариант с
+  предоставлением root/sudo, но доступ (пароль/способ) не передан, `sudo -n` недоступен;
+  проверены рендер, `systemd-analyze verify`, `nft -c` и файловая граница без root;
+- сквозной legacy-smoke существующего standalone (компиляция/тесты legacy не изменены, живой
+  интерактивный запуск не выполнялся);
 - перенос существующих установок и переключение поставки — только в 47i; пункты приёмки ниже не
   отмечены, кроме golden-тестов.
 
