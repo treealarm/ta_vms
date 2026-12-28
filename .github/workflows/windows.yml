@@ -27,6 +27,7 @@ on:
     branches: [master]
     paths:
       - video_srv/**
+      - shared/**
       - dotnet/**
       - proto/**
       - cmake/**

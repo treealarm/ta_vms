@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using VmsIntegration.Contracts;
+using VmsLog;
 
 namespace Company.Integration;
 
@@ -62,6 +63,7 @@ public static class IntegrationHost
     });
 
     var app = builder.Build();
+    app.UseVmsDaprAppToken();
     app.MapGrpcService<IntegrationService>();
     return app;
   }

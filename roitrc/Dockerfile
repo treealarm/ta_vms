@@ -16,6 +16,7 @@ WORKDIR /src
 COPY roitrc/ /src/roitrc/
 COPY proto/ /src/proto/
 COPY cmake/ /src/cmake/
+COPY shared/ /src/shared/
 
 WORKDIR /src/roitrc
 

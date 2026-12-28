@@ -238,8 +238,28 @@ def _install_cli() -> list[str]:
     die("ta-install CLI not found: build ../ta_install/tools/TaVms.Install or set TAVMS_INSTALL_CLI")
 
 
+def _dev_registry_dir() -> str:
+    """The host registry to reserve dev instance ports in. Uses the shared default when writable;
+    an unprivileged developer otherwise falls back to a per-checkout registry under data/."""
+    explicit = os.environ.get("TAVMS_REGISTRY_DIR", "").strip()
+    if explicit:
+        return explicit
+    default = Path("/var/lib/treealarm/registry")
+    try:
+        default.mkdir(parents=True, exist_ok=True)
+        if os.access(default, os.W_OK):
+            return str(default)
+    except OSError:
+        pass
+    fallback = ROOT / "data" / "instances" / "registry"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return str(fallback)
+
+
 def ports_for(app_ids: list[str]) -> dict[str, dict[str, int]]:
     """Allocates and reserves the blocks through the shared host registry (ta-install CLI)."""
+    if not app_ids:
+        return {}
     PORTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     args = _install_cli() + [
         "reserve-instance-ports",
@@ -251,9 +271,7 @@ def ports_for(app_ids: list[str]) -> dict[str, dict[str, int]]:
         "--limit", str(PORTS_LIMIT),
         "--block", str(PORT_BLOCK),
     ]
-    registry = os.environ.get("TAVMS_REGISTRY_DIR", "").strip()
-    if registry:
-        args += ["--registry", registry]
+    args += ["--registry", _dev_registry_dir()]
     subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
     ports = json.loads(PORTS_FILE.read_text()) if PORTS_FILE.exists() else {}
     return {app: ports[app] for app in app_ids}

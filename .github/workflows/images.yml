@@ -51,6 +51,7 @@ jobs:
             vms:
               - Dockerfile
               - video_srv/**
+              - shared/**
               - cmake/**
               - proto/**
               - ta-deps/**
@@ -59,6 +60,7 @@ jobs:
               - .github/workflows/images.yml
             roitrc:
               - roitrc/**
+              - shared/**
               - cmake/**
               - proto/**
               - scripts/deps-image-tags.sh

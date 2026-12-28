@@ -4,6 +4,7 @@
 // would do.
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -23,11 +24,21 @@ namespace rt = roi::transcode;
 
 namespace {
 
+// Direct call to roitrc (without a Dapr sidecar): when the service requires the app token, send
+// the same dapr-api-token metadata the sidecar adds on the application's behalf.
+void add_app_token(grpc::ClientContext& ctx)
+{
+    const char* token = std::getenv("APP_API_TOKEN");
+    if (token && *token)
+        ctx.AddMetadata("dapr-api-token", token);
+}
+
 int run_file_job(rt::RoiFileTranscode::Stub& stub, const std::string& in,
     const std::string& out, const std::string& roi_json)
 {
     {
         grpc::ClientContext ctx;
+        add_app_token(ctx);
         rt::ListJobsResponse resp;
         const auto st = stub.ListJobs(&ctx, rt::ListJobsRequest{}, &resp);
         if (!st.ok()) {
@@ -78,6 +89,7 @@ int run_file_job(rt::RoiFileTranscode::Stub& stub, const std::string& in,
     rt::Job job;
     {
         grpc::ClientContext ctx;
+        add_app_token(ctx);
         const auto st = stub.StartFileJob(&ctx, req, &job);
         if (!st.ok()) {
             std::cerr << "StartFileJob failed: " << st.error_message() << "\n";
@@ -89,6 +101,7 @@ int run_file_job(rt::RoiFileTranscode::Stub& stub, const std::string& in,
     for (int i = 0; i < 240; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         grpc::ClientContext ctx;
+        add_app_token(ctx);
         rt::JobId key;
         key.set_job_id(job.job_id());
         rt::Job cur;
@@ -140,6 +153,7 @@ int run_stream(rt::RoiStreamTranscode::Stub& stub, const std::string& in,
     AVStream* vs = fmt->streams[vindex];
 
     grpc::ClientContext ctx;
+    add_app_token(ctx);
     auto stream = stub.EncodeStream(&ctx);
 
     rt::EncodeStreamRequest msg;
