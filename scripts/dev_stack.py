@@ -55,7 +55,8 @@ if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
     sys.exit("dev_stack.py needs pidfd support: Linux 5.1+ and Python 3.9+")
 
 ROOT = Path(__file__).resolve().parent.parent
-PID_DIR = Path("/tmp/web_vms-dapr")
+_DEV_SLOT = os.environ.get("TAVMS_DEV_SLOT", "").strip()
+PID_DIR = Path("/tmp/web_vms-dapr") / _DEV_SLOT if _DEV_SLOT else Path("/tmp/web_vms-dapr")
 RUN_FILE = ROOT / "dotnet" / "dapr.yaml"
 VITE_CONFIG = ROOT / "dotnet" / "web" / "web_srv.client" / "vite.config.ts"
 

@@ -43,7 +43,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PORTS_FILE = ROOT / "data" / "instances" / "ports.json"
-PID_DIR = Path("/tmp/web_vms-instances")
+_DEV_SLOT = os.environ.get("TAVMS_DEV_SLOT", "").strip()
+PID_DIR = Path("/tmp/web_vms-instances") / _DEV_SLOT if _DEV_SLOT else Path("/tmp/web_vms-instances")
 LOG_DIR = PID_DIR / "logs"
 
 PORTS_START = 5200
@@ -223,31 +224,39 @@ def definitions(web: str, auth: str | None, file: str | None) -> list[dict]:
     ]
 
 
-def ports_for(app_ids: list[str]) -> dict[str, dict[str, int]]:
-    PORTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ports = json.loads(PORTS_FILE.read_text()) if PORTS_FILE.exists() else {}
-    used = {value for block in ports.values() for value in block.values()}
-    next_port = PORTS_START
-    for app in sorted(app_ids):
-        if app in ports:
-            continue
-        while any(port in used for port in range(next_port, next_port + PORT_BLOCK)):
-            next_port += PORT_BLOCK
-            if next_port + PORT_BLOCK > PORTS_LIMIT:
-                die(f"no free port block of {PORT_BLOCK} below {PORTS_LIMIT}: clean {PORTS_FILE}")
-        block = {
-            "app": next_port,
-            "daprHttp": next_port + 1,
-            "daprGrpc": next_port + 2,
-            "daprInternal": next_port + 3,
-            "metrics": next_port + 4,
-        }
-        ports[app] = block
-        used.update(block.values())
-        next_port += PORT_BLOCK
-    PORTS_FILE.write_text(json.dumps(ports, indent=2) + "\n")
-    return ports
+def _install_cli() -> list[str]:
+    explicit = os.environ.get("TAVMS_INSTALL_CLI", "").strip()
+    if explicit:
+        return explicit.split()
+    tool = ROOT.parent / "ta_install" / "tools" / "TaVms.Install"
+    dll = tool / "bin" / "Release" / "net10.0" / "ta-install.dll"
+    if not dll.exists() and (tool / "TaVms.Install.csproj").exists():
+        subprocess.run(["dotnet", "build", str(tool / "TaVms.Install.csproj"), "-c", "Release", "--nologo"],
+                       check=True, stdout=subprocess.DEVNULL)
+    if dll.exists():
+        return ["dotnet", str(dll)]
+    die("ta-install CLI not found: build ../ta_install/tools/TaVms.Install or set TAVMS_INSTALL_CLI")
 
+
+def ports_for(app_ids: list[str]) -> dict[str, dict[str, int]]:
+    """Allocates and reserves the blocks through the shared host registry (ta-install CLI)."""
+    PORTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    args = _install_cli() + [
+        "reserve-instance-ports",
+        "--owner", "dev",
+        "--prefix", "vms",
+        "--ports-file", str(PORTS_FILE),
+        "--apps", ",".join(sorted(app_ids)),
+        "--start", str(PORTS_START),
+        "--limit", str(PORTS_LIMIT),
+        "--block", str(PORT_BLOCK),
+    ]
+    registry = os.environ.get("TAVMS_REGISTRY_DIR", "").strip()
+    if registry:
+        args += ["--registry", registry]
+    subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
+    ports = json.loads(PORTS_FILE.read_text()) if PORTS_FILE.exists() else {}
+    return {app: ports[app] for app in app_ids}
 
 def pid_file(name: str) -> Path:
     return PID_DIR / f"{name}.pid"
