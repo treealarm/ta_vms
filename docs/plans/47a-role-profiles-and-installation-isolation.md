@@ -14,6 +14,52 @@
 [NodePackage.Pair](../../dotnet/core/VmsCfg/Grpc/NodePackage.cs) и
 [cfg_client](../../video_srv/grpc_layer/cfg_client.cpp): `APP_ID` — также `server_id` видеоузла.
 
+## Прогресс реализации (2026-12-28)
+
+Ветка `autonomous-nodes/47a-installation-isolation` в `ta_vms` и `ta_install`.
+Пункты ниже остаются открытыми: часть 1 и 2 реализованы как фундамент, часть 3 (платформенные
+рендереры и установщики) и сквозная приёмка ещё не сделаны. Существующий рабочий standalone
+не переключён на новый путь (до 47i).
+
+Сделано и проверено:
+
+- общий проект `../ta_install/tools/TaVms.Install` (JSON-манифест v1 со строгим разбором,
+  `installation_id`/slug, экземпляры и пары, слоты `ta<N>`, детерминированная раскладка портов
+  TCP/UDP, путей, БД, vhost, секретов и env без значений секретов, dry-run `plan`, явный
+  `import-legacy` старого standalone/core как Site + Node без запуска как Core);
+- реестр хоста с межпроцессной блокировкой, атомарной записью, резервированием имён/портов/путей
+  и журналом операций; `apply` через staging, атомарную замену активного манифеста и
+  `recover`, откатывающий только собственную незавершённую бронь; повторный `apply` сохраняет
+  секреты, пароли и манифест байт-в-байт;
+- материализация каталогов/ACL (0700/0600 на Linux), секретов, per-service env (только своя БД и
+  свои токены), компонентов Dapr (`statestore`, `orderpubsub`) и конфигурации sqlite resolver;
+  провижининг PostgreSQL (роли без CREATEDB/CREATEROLE/SUPERUSER, свои БД, запрет PUBLIC) и
+  RabbitMQ (свой vhost и пользователь на контур);
+- Dapr API/app-токены: middleware `DaprAppToken` в `VmsLog` (обязателен при заданном
+  `APP_API_TOKEN`, no-op в старом dev/legacy) и проверка на gRPC/HTTP-входах сервисов; C++
+  helper `shared/cpp/dapr_auth.h` для `video_srv` и `roitrc` (метаданные `dapr-api-token` в
+  исходящих вызовах и проверка на входящих);
+- `Instances.cs`, `scripts/instances.sh`, `scripts/dev-instances.py` бронируют блоки через общий
+  реестр (`ta-install reserve-instance-ports`); `dev_stack.py`/`dev-instances.py` поддерживают
+  PID-каталог по слоту (`TAVMS_DEV_SLOT`);
+- проверки: `TaVmsHost.Tests` 120/120, `installation-plan-test.sh` (общие golden-фикстуры
+  Windows/Linux и отказы), `instances-render-test.sh`, `installation-isolation-test.sh`
+  (два независимых комплекта на реальных PostgreSQL/RabbitMQ, права ролей, vhost, повторный
+  apply, откат после сбоя), `installation-dapr-isolation-test.sh` (два реальных dapr sidecar:
+  одинаковый state-ключ и топик, токены, собственные vhost); `VmsCfg.Tests` — тесты
+  middleware токена; сборка `video_srv` и `roitrc`.
+
+Осталось до закрытия 47a:
+
+- платформенные рендереры и запуск: Linux Compose по слоту, нативный systemd, Windows
+  `TaVmsHost`/SCM/pipe/службы PostgreSQL и RabbitMQ, MSI/Burn/BAFunctions, Kubernetes-манифесты;
+- реальные smoke на Windows, нативном Linux и Compose, проверки repair/rollback/update/uninstall
+  одного слота, негативная проба со второй учётной записи ОС, проверка C++-клиентов с живым
+  sidecar и токенами, Keycloak/MediaMTX изоляция на уровне запуска, `multitenant_admin`
+  `K8sService`;
+- перенос существующих установок и переключение поставки — только в 47i; пункты приёмки ниже не
+  отмечены.
+
 ## 1. Манифест и детерминированный dry run
 
 Первый проверяемый результат — только разбор манифеста, выделение имён и dry run. Сначала

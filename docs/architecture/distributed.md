@@ -225,3 +225,33 @@ installer has no Docker at all.
   resolver with `DAPR_HOST_IP=127.0.0.1` instead, because mDNS announced the sidecars on the
   machine's LAN address — calls broke when that address changed or went away, and two installs on
   one LAN mixed their identical app ids.
+
+## Installation manifest, host slots and isolation foundations (plan 47a, in progress)
+
+A platform-neutral tool `tools/TaVms.Install` in `../ta_install` (`ta-install`) owns the
+installation manifest v1 and the host registry that plan 47a builds the multi-instance layout on.
+It is shared with `TaVmsHost`; the Linux shell scripts and the dev instance scripts call the same
+CLI so no second port/name allocator exists.
+
+- The manifest is strict JSON v1: unknown versions/fields and duplicate keys are refused. An empty
+  `installationId` is derived from the short host name plus the first free number; a manual value
+  is validated as written and a host rename does not change the stored one. `standalone` expands
+  to `site` + `node`; `core` is refused until 47j and an old `core` is only imported explicitly
+  with `import-legacy` as Site + Node.
+- The host registry (`registry.json`, protected by an OS file lock and atomic replacement) owns
+  the short `ta<N>` slot and every reserved name, port, path, database and vhost. Ports are
+  allocated as deterministic blocks inside 21000..31999, outside the default Linux/Windows
+  dynamic ranges; media ports (including UDP RTP/RTCP/ICE) are reserved only when the manifest
+  enables MediaMTX.
+- `apply` reserves under the lock, materializes secrets (owner-only files, generated once and
+  kept on repeat), per-service env files, Dapr components and the sqlite resolver, and commits
+  the active manifest atomically through a journal. `recover` finishes a marked operation or
+  drops only its own unfinished reservations and staging. PostgreSQL roles are least-privilege
+  and RabbitMQ users are confined to their contour vhost.
+- Dapr API and app tokens are generated per sidecar/app. `DAPR_API_TOKEN` protects the sidecar
+  API; `APP_API_TOKEN` makes the sidecar send `dapr-api-token` to the app and the .NET/C++
+  services validate it when the variable is set. Unset, the checks are no-ops so the existing
+  dev/standalone run keeps working.
+
+The current standalone/core launches in `../ta_install` are not switched to manifest apply yet;
+that cutover is plan 47i.
