@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\VmsIntegration.Manifest\VmsIntegration.Manifest.csproj" />
+    <ProjectReference Include="..\..\core\VmsLog\VmsLog.csproj" />
   </ItemGroup>
 
   <ItemGroup>

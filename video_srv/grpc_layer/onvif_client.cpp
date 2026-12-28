@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include "onvif_client.h"
 
 #include <cstdlib>
@@ -59,6 +60,7 @@ bool onvif_client::get_uri(const std::string& cam_id, const std::string& profile
   vms::onvif::StreamUriResponse response;
 
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(
     std::chrono::system_clock::now() + std::chrono::seconds(10)
   );

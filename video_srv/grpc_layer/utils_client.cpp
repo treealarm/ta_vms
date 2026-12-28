@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include "utils_client.h"
 
 #include <cstdlib>
@@ -41,6 +42,7 @@ std::unordered_map<std::string, utils_client::path_info> utils_client::get_media
 
   vms::utils::GetMediaMtxPathsInfoResponse response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   // Scales with the batch rather than with one path: VmsUtils may have to resolve several servers
   // and list each of them before it can answer.
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));

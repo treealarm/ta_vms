@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include "cfg_client.h"
 
 #include <cstdlib>
@@ -51,6 +52,7 @@ bool cfg_client::list_cameras(camera_list& result)
     request.set_page_token(page_token);
 
     grpc::ClientContext context;
+    dapr_auth::add_api_token(context);
     context.set_deadline(
       std::chrono::system_clock::now() + std::chrono::seconds(2)
     );
@@ -80,6 +82,7 @@ bool cfg_client::list_cameras(camera_list& result)
       device_request.set_id(summary.id());
 
       grpc::ClientContext device_context;
+      dapr_auth::add_api_token(device_context);
       device_context.set_deadline(
         std::chrono::system_clock::now() + std::chrono::seconds(2)
       );
@@ -137,6 +140,7 @@ bool cfg_client::list_camera_summaries(std::vector<camera_summary>& result)
     request.set_page_token(page_token);
 
     grpc::ClientContext context;
+    dapr_auth::add_api_token(context);
     context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
     context.AddMetadata("dapr-app-id", m_app_id);
 
@@ -172,6 +176,7 @@ bool cfg_client::get_camera(const std::string& camera_id, camera_entry& entry, s
 
   vms::cfg::GetDeviceResponse response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
   context.AddMetadata("dapr-app-id", m_app_id);
 
@@ -207,6 +212,7 @@ bool cfg_client::get_own_node(std::string& fs_id, std::string& onvif_id)
   vms::cfg::ListMediaServersResponse response;
 
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
   context.AddMetadata("dapr-app-id", m_app_id);
 
@@ -249,6 +255,7 @@ bool cfg_client::list_media_mtx_servers(std::vector<vms::cfg::MediaMtxServer>& r
   vms::cfg::ListMediaMtxServersResponse response;
 
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
   context.AddMetadata("dapr-app-id", m_app_id);
 

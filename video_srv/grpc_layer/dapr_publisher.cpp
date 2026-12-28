@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include "dapr_publisher.h"
 
 #include <cstdlib>
@@ -36,6 +37,7 @@ bool dapr_publisher::publish_json(const std::string& topic, const std::string& p
 
   google::protobuf::Empty response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   grpc::Status status = m_stub->PublishEvent(&context, request, &response);
 
   if (!status.ok()) {

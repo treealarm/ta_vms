@@ -94,6 +94,7 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+app.UseVmsDaprAppToken();
 app.MapGrpcService<SingletonServiceImpl>();
 app.Run();
 

@@ -66,6 +66,7 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+app.UseVmsDaprAppToken();
 app.MapGrpcService<PtzTrackingServiceImpl>();
 app.Run();
 

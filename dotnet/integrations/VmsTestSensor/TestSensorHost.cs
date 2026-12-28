@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using VmsIntegration.Contracts;
+using VmsLog;
 
 namespace VmsTestSensor;
 
@@ -58,6 +59,7 @@ public static class TestSensorHost
     });
 
     var app = builder.Build();
+    app.UseVmsDaprAppToken();
     app.MapGrpcService<TestSensorService>();
     return app;
   }

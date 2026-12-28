@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include "fs_client.h"
 
 #include <cstdlib>
@@ -174,6 +175,7 @@ void fs_client::report_source_liveness(
 
   vms::fs::OperationStatus response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
   context.AddMetadata("dapr-app-id", m_app_id);
 
@@ -276,6 +278,7 @@ fs_client::ingest_outcome fs_client::ingest_clip_sync(const vms::fs::IngestClipR
 
   vms::fs::OperationStatus response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
   context.AddMetadata("dapr-app-id", m_app_id);
 
@@ -506,6 +509,7 @@ std::optional<std::vector<fs_client::storage_info>> fs_client::fetch_camera_stor
 
   vms::fs::GetCameraStorageResponse response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
   context.AddMetadata("dapr-app-id", m_app_id);
 

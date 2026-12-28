@@ -1,3 +1,4 @@
+#include "../shared/cpp/dapr_auth.h"
 #include "config_subscriber.h"
 
 #include "grpc_layer/fs_client.h"
@@ -65,10 +66,11 @@ config_subscriber::~config_subscriber()
 }
 
 grpc::Status config_subscriber::ListTopicSubscriptions(
-  grpc::ServerContext* /*context*/,
+  grpc::ServerContext* context,
   const google::protobuf::Empty* /*request*/,
   dapr::proto::runtime::v1::ListTopicSubscriptionsResponse* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   for (const char* topic : {k_device_topic, k_runtime_topic, k_storage_topic})
   {
     auto* sub = response->add_subscriptions();
@@ -79,10 +81,11 @@ grpc::Status config_subscriber::ListTopicSubscriptions(
 }
 
 grpc::Status config_subscriber::OnTopicEvent(
-  grpc::ServerContext* /*context*/,
+  grpc::ServerContext* context,
   const dapr::proto::runtime::v1::TopicEventRequest* request,
   dapr::proto::runtime::v1::TopicEventResponse* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   response->set_status(dapr::proto::runtime::v1::TopicEventResponse::SUCCESS);
 
   if (request->topic() == k_storage_topic)

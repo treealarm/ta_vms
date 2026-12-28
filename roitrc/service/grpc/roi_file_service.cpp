@@ -1,3 +1,4 @@
+#include "../../../shared/cpp/dapr_auth.h"
 #include "grpc/roi_transcode_service.h"
 
 #include "grpc/path_guard.h"
@@ -9,10 +10,11 @@
 using namespace roisvc;
 
 grpc::Status RoiFileTranscodeServiceImpl::StartFileJob(
-    grpc::ServerContext*,
+    grpc::ServerContext* context,
     const roi::transcode::FileJobRequest* request,
     roi::transcode::Job* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
     try {
         auto req = build_request(*request);
         std::string error;
@@ -28,10 +30,11 @@ grpc::Status RoiFileTranscodeServiceImpl::StartFileJob(
 }
 
 grpc::Status RoiFileTranscodeServiceImpl::GetJob(
-    grpc::ServerContext*,
+    grpc::ServerContext* context,
     const roi::transcode::JobId* request,
     roi::transcode::Job* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
     const auto st = RoiJobManager::instance().get(request->job_id());
     if (!st) {
         return {grpc::StatusCode::NOT_FOUND, "unknown job"};
@@ -41,10 +44,11 @@ grpc::Status RoiFileTranscodeServiceImpl::GetJob(
 }
 
 grpc::Status RoiFileTranscodeServiceImpl::CancelJob(
-    grpc::ServerContext*,
+    grpc::ServerContext* context,
     const roi::transcode::JobId* request,
     roi::transcode::Job* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
     // Returning the job rather than a bool: the caller wanted to know where the
     // job ended up, and "already COMPLETED" is a different answer from
     // "CANCELLED" that a success flag cannot carry.
@@ -58,10 +62,11 @@ grpc::Status RoiFileTranscodeServiceImpl::CancelJob(
 }
 
 grpc::Status RoiFileTranscodeServiceImpl::ListJobs(
-    grpc::ServerContext*,
+    grpc::ServerContext* context,
     const roi::transcode::ListJobsRequest*,
     roi::transcode::ListJobsResponse* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
     for (const auto& st : RoiJobManager::instance().list()) {
         fill_job(st, response->add_jobs());
     }

@@ -170,6 +170,7 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+app.UseVmsDaprAppToken();
 
 var registry = app.Services.GetRequiredService<ServerPairRegistry>();
 await RetryAsync(() => registry.InitAsync());

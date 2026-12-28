@@ -1,3 +1,4 @@
+#include "../../../shared/cpp/dapr_auth.h"
 #include "grpc/roi_transcode_service.h"
 
 #include "grpc/path_guard.h"
@@ -55,10 +56,11 @@ private:
 
 } // namespace
 
-grpc::Status RoiStreamTranscodeServiceImpl::EncodeStream(grpc::ServerContext*,
+grpc::Status RoiStreamTranscodeServiceImpl::EncodeStream(grpc::ServerContext* context,
     grpc::ServerReaderWriter<roi::transcode::EncodeStreamResponse,
         roi::transcode::EncodeStreamRequest>* stream)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
     roi::transcode::EncodeStreamRequest req;
     if (!stream->Read(&req)) {
         return {grpc::StatusCode::INVALID_ARGUMENT, "empty stream"};

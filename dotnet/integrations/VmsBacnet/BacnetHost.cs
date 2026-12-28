@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using VmsBacnet.Bacnet;
 using VmsIntegration.Contracts;
+using VmsLog;
 
 namespace VmsBacnet;
 
@@ -86,6 +87,7 @@ public static class BacnetHost
     });
 
     var app = builder.Build();
+    app.UseVmsDaprAppToken();
     app.MapGrpcService<PanelIntegrationService>();
     return app;
   }

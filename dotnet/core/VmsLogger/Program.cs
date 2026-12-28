@@ -21,5 +21,6 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+app.UseVmsDaprAppToken();
 app.MapGrpcService<LogServiceImpl>();
 app.Run();

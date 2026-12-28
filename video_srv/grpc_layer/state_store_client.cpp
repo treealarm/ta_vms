@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include "state_store_client.h"
 
 #include <cstdlib>
@@ -86,6 +87,7 @@ void state_store_client::save_stream_stats(
 
   google::protobuf::Empty response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
 
   grpc::Status status = m_stub->SaveState(&context, request, &response);
@@ -114,6 +116,7 @@ void state_store_client::save_heartbeat()
 
   google::protobuf::Empty response;
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
 
   grpc::Status status = m_stub->SaveState(&context, request, &response);

@@ -132,6 +132,7 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+app.UseVmsDaprAppToken();
 await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 
 // ServerPairRegistry needs the media-server<->fs pairing table before the first RetainEvent call,

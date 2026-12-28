@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include <chrono>
 #include <vector>
 
@@ -9,9 +10,10 @@ camera_control_service::camera_control_service(camera_manager& manager)
     : m_manager(manager) {}
 
 grpc::Status camera_control_service::RemoveCamera(
-    grpc::ServerContext* /*context*/,
+    grpc::ServerContext* context,
     const vms::control::SourceRequest* request,
     vms::control::OperationStatus* response) {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   const bool success = m_manager.remove_camera(request->source_id());
 
   response->set_success(success);
@@ -20,10 +22,11 @@ grpc::Status camera_control_service::RemoveCamera(
 }
 
 grpc::Status camera_control_service::SetCameraState(
-    grpc::ServerContext* /*context*/,
+    grpc::ServerContext* context,
     const vms::control::CameraState* request,
     vms::control::OperationStatus* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   std::string error;
   const auto policy = proto_mapper::recording_policy_for_media(
     request->recording_mode(),
@@ -41,10 +44,11 @@ grpc::Status camera_control_service::SetCameraState(
 }
 
 grpc::Status camera_control_service::EnsureWebRtcStreaming(
-    grpc::ServerContext* /*context*/,
+    grpc::ServerContext* context,
     const vms::control::EnsureWebRtcStreamingRequest* request,
     vms::control::OperationStatus* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   std::string error;
   const bool success = m_manager.ensure_web_rtc(
     request->camera_id(), request->stream_name(), error);
@@ -55,10 +59,11 @@ grpc::Status camera_control_service::EnsureWebRtcStreaming(
 }
 
 grpc::Status camera_control_service::EnsureAnalyticsPush(
-    grpc::ServerContext* /*context*/,
+    grpc::ServerContext* context,
     const vms::control::EnsureAnalyticsPushRequest* request,
     vms::control::OperationStatus* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   std::string error;
   const bool success = m_manager.ensure_analytics_push(
     request->camera_id(), request->stream_name(), request->rtsp_url(), request->sample_fps(),
@@ -70,10 +75,11 @@ grpc::Status camera_control_service::EnsureAnalyticsPush(
 }
 
 grpc::Status camera_control_service::StopAnalyticsPush(
-    grpc::ServerContext* /*context*/,
+    grpc::ServerContext* context,
     const vms::control::AnalyticsPushKey* request,
     vms::control::OperationStatus* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   std::string error;
   const bool success = m_manager.stop_analytics_push(
     request->camera_id(), request->stream_name(), error);
@@ -84,10 +90,11 @@ grpc::Status camera_control_service::StopAnalyticsPush(
 }
 
 grpc::Status camera_control_service::GetArchiveFrameJpeg(
-  grpc::ServerContext* /*context*/,
+  grpc::ServerContext* context,
   const vms::control::ArchiveFrameJpegRequest* request,
   vms::control::ArchiveFrameJpegResponse* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   if (request->file_path().empty())
   {
     response->set_success(false);
@@ -162,10 +169,11 @@ void fill_job(const edge_import_status& status, vms::control::EdgeImportJob* out
 }  // namespace
 
 grpc::Status camera_control_service::StartEdgeImport(
-  grpc::ServerContext* /*context*/,
+  grpc::ServerContext* context,
   const vms::control::EdgeImportRequest* request,
   vms::control::EdgeImportJob* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   edge_import_settings settings;
   settings.camera_id = request->camera_id();
   settings.stream_name = request->stream_name();
@@ -208,10 +216,11 @@ grpc::Status camera_control_service::StartEdgeImport(
 }
 
 grpc::Status camera_control_service::GetEdgeImportJob(
-  grpc::ServerContext* /*context*/,
+  grpc::ServerContext* context,
   const vms::control::EdgeImportJobKey* request,
   vms::control::EdgeImportJob* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   const auto status = edge_import_manager::instance().get(request->job_id());
   if (!status)
   {
@@ -222,10 +231,11 @@ grpc::Status camera_control_service::GetEdgeImportJob(
 }
 
 grpc::Status camera_control_service::CancelEdgeImport(
-  grpc::ServerContext* /*context*/,
+  grpc::ServerContext* context,
   const vms::control::EdgeImportJobKey* request,
   vms::control::OperationStatus* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   const bool cancelled = edge_import_manager::instance().cancel(request->job_id());
   response->set_success(cancelled);
   response->set_message(cancelled ? "cancelling" : "job is unknown or already finished");
@@ -233,10 +243,11 @@ grpc::Status camera_control_service::CancelEdgeImport(
 }
 
 grpc::Status camera_control_service::ListEdgeImportJobs(
-  grpc::ServerContext* /*context*/,
+  grpc::ServerContext* context,
   const vms::control::ListEdgeImportJobsRequest* request,
   vms::control::ListEdgeImportJobsResponse* response)
 {
+  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   for (const auto& status : edge_import_manager::instance().list(request->camera_id()))
   {
     fill_job(status, response->add_jobs());

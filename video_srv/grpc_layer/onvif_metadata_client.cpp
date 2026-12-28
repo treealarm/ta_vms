@@ -1,3 +1,4 @@
+#include "../../shared/cpp/dapr_auth.h"
 #include "onvif_metadata_client.h"
 
 #include <algorithm>
@@ -199,6 +200,7 @@ void onvif_metadata_client::send_batch(
   vms::onvif::PushMetadataDocumentsResponse response;
 
   grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
   context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
   context.AddMetadata("dapr-app-id", app_id);
 

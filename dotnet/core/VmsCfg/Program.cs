@@ -60,6 +60,7 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+app.UseVmsDaprAppToken();
 
 // A malformed MEDIA_SERVER_PAIRS is a misconfiguration: it should stop the process while someone is
 // still watching the startup, not surface later as one failing gRPC call.
