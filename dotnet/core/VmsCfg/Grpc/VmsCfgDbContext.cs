@@ -36,6 +36,9 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbOnvifEventSubscription> OnvifEventSubscriptions { get; set; }
   public DbSet<DbMediaServerNode> MediaServerNodes { get; set; }
   public DbSet<DbDeployment> Deployments { get; set; }
+  public DbSet<DbBackupSettings> BackupSettings { get; set; }
+  public DbSet<DbBackupRun> BackupRuns { get; set; }
+  public DbSet<DbMaintenanceState> MaintenanceStates { get; set; }
   public DbSet<DbEventSubscription> EventSubscriptions { get; set; }
   public DbSet<DbSubscriptionAction> SubscriptionActions { get; set; }
   public DbSet<DbIntegrationManifest> IntegrationManifests { get; set; }
@@ -275,6 +278,42 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.EnrollmentOpen).HasColumnName("enrollment_open");
       e.Property(x => x.SiteId).HasColumnName("site_id");
       e.Property(x => x.PairsImported).HasColumnName("pairs_imported");
+    });
+
+    modelBuilder.Entity<DbBackupSettings>(e =>
+    {
+      e.ToTable("backup_settings");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Enabled).HasColumnName("enabled");
+      e.Property(x => x.PeriodDays).HasColumnName("period_days");
+      e.Property(x => x.TargetPath).HasColumnName("target_path");
+      e.Property(x => x.TargetVerifiedAt).HasColumnName("target_verified_at");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbBackupRun>(e =>
+    {
+      e.ToTable("backup_runs");
+      e.HasKey(x => x.PeriodKey);
+      e.Property(x => x.PeriodKey).HasColumnName("period_key");
+      e.Property(x => x.State).HasColumnName("state");
+      e.Property(x => x.StartedAt).HasColumnName("started_at");
+      e.Property(x => x.FinishedAt).HasColumnName("finished_at");
+      e.Property(x => x.BundlePath).HasColumnName("bundle_path");
+      e.Property(x => x.Error).HasColumnName("error");
+    });
+
+    modelBuilder.Entity<DbMaintenanceState>(e =>
+    {
+      e.ToTable("maintenance_state");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Active).HasColumnName("active");
+      e.Property(x => x.Token).HasColumnName("token");
+      e.Property(x => x.Reason).HasColumnName("reason");
+      e.Property(x => x.StartedAt).HasColumnName("started_at");
+      e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
     });
 
     modelBuilder.Entity<DbEventSubscription>(e =>
@@ -599,6 +638,40 @@ public sealed class DbDeployment
   public bool EnrollmentOpen { get; set; }
   public Guid SiteId { get; set; }
   public bool PairsImported { get; set; }
+}
+
+public sealed class DbBackupSettings
+{
+  public int Id { get; set; }
+  public bool Enabled { get; set; }
+  public int PeriodDays { get; set; } = 7;
+  public string TargetPath { get; set; } = string.Empty;
+  public DateTime? TargetVerifiedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbBackupRun
+{
+  public const string Running = "running";
+  public const string Succeeded = "succeeded";
+  public const string Failed = "failed";
+
+  public string PeriodKey { get; set; } = string.Empty;
+  public string State { get; set; } = Running;
+  public DateTime StartedAt { get; set; }
+  public DateTime? FinishedAt { get; set; }
+  public string BundlePath { get; set; } = string.Empty;
+  public string Error { get; set; } = string.Empty;
+}
+
+public sealed class DbMaintenanceState
+{
+  public int Id { get; set; }
+  public bool Active { get; set; }
+  public Guid? Token { get; set; }
+  public string Reason { get; set; } = string.Empty;
+  public DateTime? StartedAt { get; set; }
+  public DateTime? ExpiresAt { get; set; }
 }
 
 /// <summary>One configured reaction to the journal; its actions are rows of

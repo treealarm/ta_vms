@@ -24,7 +24,8 @@ namespace VmsCfg
     DeviceSettingsNotifier deviceSettingsNotifier,
     IntegrationRegistry integrations,
     DeviceLifecycleService devices,
-    ILogger<CfgServiceImpl> logger) : CfgService.CfgServiceBase
+    ILogger<CfgServiceImpl> logger,
+    SiteBackupService? backup = null) : CfgService.CfgServiceBase
   {
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
@@ -340,6 +341,42 @@ namespace VmsCfg
       var token = await nodes.IssueAppTokenAsync(request.AppId, context.CancellationToken);
       return new IssueAppTokenResponse { Token = token };
     }
+
+    private SiteBackupService Backup => backup ?? throw new RpcException(new Status(
+      StatusCode.Unavailable, "backup service is not configured in this process"));
+
+    public override Task<BackupSettingsState> GetBackupSettings(
+      Empty request, ServerCallContext context) =>
+      Backup.GetSettingsAsync(context.CancellationToken);
+
+    public override Task<BackupSettingsState> UpdateBackupSettings(
+      UpdateBackupSettingsRequest request, ServerCallContext context) =>
+      Backup.UpdateSettingsAsync(request.Enabled, request.PeriodDays, request.TargetPath, context.CancellationToken);
+
+    public override Task<BackupStatus> GetBackupStatus(
+      Empty request, ServerCallContext context) =>
+      Backup.GetStatusAsync(context.CancellationToken);
+
+    public override Task<BeginBackupPeriodResponse> BeginBackupPeriod(
+      BeginBackupPeriodRequest request, ServerCallContext context) =>
+      Backup.BeginPeriodAsync(request.PeriodKey, context.CancellationToken);
+
+    public override Task<OperationStatus> CompleteBackupPeriod(
+      CompleteBackupPeriodRequest request, ServerCallContext context) =>
+      Backup.CompletePeriodAsync(
+        request.PeriodKey, request.Success, request.BundlePath, request.Error, context.CancellationToken);
+
+    public override Task<MaintenanceState> BeginMaintenance(
+      BeginMaintenanceRequest request, ServerCallContext context) =>
+      Backup.BeginMaintenanceAsync(request.TimeoutSeconds, request.Reason, context.CancellationToken);
+
+    public override Task<OperationStatus> EndMaintenance(
+      EndMaintenanceRequest request, ServerCallContext context) =>
+      Backup.EndMaintenanceAsync(request.Token, context.CancellationToken);
+
+    public override Task<MaintenanceState> GetMaintenance(
+      Empty request, ServerCallContext context) =>
+      Backup.GetMaintenanceAsync(context.CancellationToken);
 
     private static DeploymentNode ToProto(DbMediaServerNode n) => new()
     {

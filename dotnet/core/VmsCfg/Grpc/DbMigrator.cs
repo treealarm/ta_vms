@@ -69,7 +69,7 @@ public class DbMigrator(
       + "legacy arming columns until it can be checked.", lastError);
   }
 
-  private async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
+  internal async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
   {
     if (_profile.NewSiteProfile)
     {

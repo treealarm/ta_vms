@@ -1042,6 +1042,15 @@ public class DeviceRegistryPostgresTests
       return;
     await using var fixture = f;
     const string OtherServer = "d1-other";
+    await using (var node = fixture.Source.CreateCommand("""
+      INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, name)
+      VALUES ($1, 'd1-fs-other', 'd1-onvif-other', 'd1-logger-other', 'Other node')
+      ON CONFLICT (server_id) DO NOTHING;
+      """))
+    {
+      node.Parameters.AddWithValue(OtherServer);
+      await node.ExecuteNonQueryAsync();
+    }
     var cameraA = Guid.NewGuid().ToString();
     var cameraB = Guid.NewGuid().ToString();
     await fixture.Devices.CreateAsync(new CreateDeviceRequest

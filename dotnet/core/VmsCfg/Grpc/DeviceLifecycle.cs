@@ -140,6 +140,7 @@ public sealed class DeviceLifecycleService(
     if (await db.Devices.AnyAsync(d => d.Id == id, ct))
       throw new RpcException(new Status(StatusCode.AlreadyExists, $"device '{id}' already exists"));
 
+    await RequireKnownCameraServerAsync(db, descriptor, draft.Camera?.ServerId, ct);
     draft = draft with
     {
       InstanceAppId = await ResolveCreateAssignmentAsync(db, draft, descriptor, ct),
@@ -194,6 +195,12 @@ public sealed class DeviceLifecycleService(
       throw new RpcException(new Status(
         StatusCode.Aborted, "device configuration changed; re-read and retry"));
     }
+
+    await RequireKnownCameraServerAsync(db, descriptor,
+      request.ConfigCase == UpdateDeviceRequest.ConfigOneofCase.Camera
+        ? request.Camera?.ServerId
+        : await CameraServerAsync(db, request.Id, ct),
+      ct);
 
     var draft = new DeviceDraft(
       current.Id,
@@ -553,6 +560,24 @@ public sealed class DeviceLifecycleService(
 
     var appIds = await InstanceAppIdsAsync(db, descriptor.Integration, ct);
     return appIds.Count == 1 ? appIds[0] : current.InstanceAppId;
+  }
+
+  // A camera can only be assigned to a node that is active in this Site's registry: an unknown or
+  // registered-without-admission node is refused rather than stored as a dangling assignment.
+  private static async Task RequireKnownCameraServerAsync(
+    VmsCfgDbContext db,
+    DeviceKindDescriptor descriptor,
+    string? serverId,
+    CancellationToken ct)
+  {
+    if (!string.Equals(descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal) ||
+        !string.Equals(descriptor.Integration, DeviceKinds.Onvif, StringComparison.Ordinal))
+      return;
+    if (string.IsNullOrWhiteSpace(serverId))
+      throw InvalidArgument("server_id must not be empty");
+    if (!await db.MediaServerNodes.AsNoTracking()
+        .AnyAsync(n => n.ServerId == serverId && n.Active, ct))
+      throw InvalidArgument($"server_id '{serverId}' is not a known media server");
   }
 
   private static async Task<string?> CameraAssignmentAsync(

@@ -273,3 +273,41 @@ CLI so no second port/name allocator exists.
 
 The current standalone/core launches in `../ta_install` are not switched to manifest apply yet;
 that cutover is plan 47i.
+
+## Site profile: composition, identity and empty store (plan 47b)
+
+A manifest `site` instance is the store's authority and runs only `web_srv.Server`, Keycloak,
+`VmsCfg` with its registry, `VmsMap`, `VmsUtils`, `VmsSingleton`, `VmsPtzTrackingSingleton` and
+its own `VmsLogger`; a Site-only machine runs no `vms`, `VmsFs`, ONVIF, `roitrc`, analytics worker
+or node MediaMTX. Each `VmsLogger` reads only its own instance's log directory. Until 47f brings
+the archive analytics mode, no analytics service runs on Site; consumers see an empty analytics
+directory instead of looking for analytics on a "first node".
+
+The Site identity is `site_id`, generated once by migration 0013 in `ta_cfg.deployment` and never
+derived from the map tree, `CORE_ADDRESS` or `TAVMS_DISTRIBUTED_DIR`. The `deployment` row keeps
+`enrollment_open` closed for a new Site; the legacy enrollment switch, node packages and Sentry
+app-token issuance are refused for the new `site`/`node` profiles (plan 47h replaces them).
+
+A new Site owns its node registry in the database: `MEDIA_SERVER_PAIRS` may be explicitly empty
+(`""`), and when non-empty it is imported **once** as inactive rows (`active = false`, registered
+without admission) rather than re-seeded at every start. Only active rows (`ListMediaServers`,
+camera/device assignment checks, integration placements) serve routing; a camera cannot be saved
+against an unknown or inactive node. At startup an empty Site creates no fictitious node, storage
+or MediaMTX row, and the demo requiring `OWN_SERVER_ID` is disabled.
+
+`web_srv.Server` distinguishes a successful `ListMediaServers` with zero rows (a valid empty store:
+login, administration, map, empty lists and the connection hint stay available) from an
+unreachable VmsCfg (explicit 503 readiness, never an empty successful configuration). A fan-out
+returns failures and cooldown-skipped FS sources alongside results; retention events mark an
+incomplete page and carry the unavailable sources permitted for the caller plus the original retry
+boundary, so missing rows are not treated as covered by the cursor. Node heartbeat status defaults
+to `unknown` until 47g adds one; `DeploymentPanel` shows the store id, roles, node state/freshness,
+the empty-store hint and the Site backup settings, and hides legacy join controls for new profiles.
+
+Product profiles (`TAVMS_ROLE` = `site`, `node`, `standalone`, `core`) require a non-empty
+`KEYCLOAK_URL` before `web_srv` registers authentication; the dev stack (role unset) keeps the
+auth-disabled mode. A Site's Keycloak imports its own per-slot realm with a generated application
+realm administrator password (`KEYCLOAK_REALM_ADMIN_PASSWORD`, separate from the Keycloak master
+bootstrap secret), and a restart does not re-import or re-seed an existing realm. The Site
+backup bundle, maintenance pause and isolated restore are described in
+[site-backup.md](site-backup.md).

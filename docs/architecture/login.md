@@ -37,3 +37,20 @@ multitenant_admin's, on `localhost:8080` from the services debugged on the host 
   new password to be non-empty.
 - `[AllowAnonymous]` belongs on actions, never on a controller: on the class it overrides every
   `[Authorize]` inside, which is how `/api/auth/users` was once open to anyone.
+
+## Site profile notes (plan 47b)
+
+- For product installation profiles (`TAVMS_ROLE` set: `site`, `node`, `standalone`, `core`)
+  `web_srv` refuses to start with an empty `KEYCLOAK_URL`; only the dev stack keeps the
+  auth-disabled mode. An unreachable Keycloak never turns authentication or authorization off.
+- A Site's Keycloak gets its own per-slot realm and two distinct generated secrets: the Keycloak
+  master-realm bootstrap administrator (`KEYCLOAK_ADMIN_PASSWORD`, used by `web_srv` for user
+  management) and the application realm's initial administrator user
+  (`KEYCLOAK_REALM_ADMIN_PASSWORD`, substituted into the deployed `keycloak-realm.json`).
+  The template's known `admin/admin` credential is never used by a new manifest Site. Keycloak
+  imports the realm once (`--import-realm` or the guarded systemd import); restarting with a
+  changed secret file does not re-seed or reset the existing realm.
+- `admin` of Core and `admin` of a Site are different principals even when the login name matches;
+  delegation between them arrives only with plan 47m.
+- A Site is not a `space`: its map tree has its own coordinate system and rights, and a point on
+  a global map (plan 47n) will be a link to the Site, not the Site as a tree object.

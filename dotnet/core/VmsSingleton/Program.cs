@@ -8,6 +8,7 @@ using Vms.Map;
 using VmsLog;
 using VmsSingleton;
 using VmsSingleton.EventRouting;
+using VmsSingleton.Services;
 
 // The one process in the system that must never be replicated — see CLAUDE.md. It holds work that
 // has to happen exactly once (periodic jobs over global state) and in-memory aggregation that a
@@ -75,6 +76,12 @@ builder.Services.AddSingleton<ScheduleChangeSignal>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleChangeSignal>());
 builder.Services.AddHostedService<RecordingScheduleService>();
 builder.Services.AddHostedService<AlarmOverrideExpiryService>();
+
+// Scheduled Site backup: VmsSingleton owns the durable period claim and status through VmsCfg;
+// the actual export is a local installer task with backup rights (no DSNs reach this service).
+builder.Services.AddSingleton<IBackupControl, CfgBackupControl>();
+builder.Services.AddSingleton<IBackupTaskRunner, ProcessBackupTaskRunner>();
+builder.Services.AddHostedService<SiteBackupScheduler>();
 
 // Permanent device deletion: the durable queue is VmsCfg's deleting status; every history owner
 // cleans its own slice in small idempotent batches before VmsCfg removes the registry row.

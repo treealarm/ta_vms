@@ -25,7 +25,7 @@ var cfgAppId = Require("DAPR_CFG_APP_ID");
 var pubSubName = Require("PUBSUB_NAME");
 var stateStoreName = Require("DAPR_STATE_STORE_NAME");
 
-builder.Services.AddGrpc();
+builder.Services.AddGrpc(options => options.Interceptors.Add<VmsMap.Clients.MaintenanceInterceptor>());
 builder.Services.AddDaprClient();
 builder.Services.AddDaprPubSubClient();
 
@@ -42,6 +42,10 @@ builder.Services.AddSingleton<IDeviceCatalog>(sp => new VmsCfgDeviceCatalog(
 builder.Services.AddSingleton<ICameraCatalog, VmsCfgCameraCatalog>();
 builder.Services.AddSingleton<ICameraStateSource, VmsCfgCameraStateSource>();
 builder.Services.AddSingleton<IMediaServerRegistry, VmsCfgMediaServerRegistry>();
+builder.Services.AddSingleton(sp => new VmsMap.Clients.MaintenanceStateReader(
+  sp.GetRequiredService<DaprClient>(), stateStoreName,
+  sp.GetRequiredService<ILogger<VmsMap.Clients.MaintenanceStateReader>>()));
+builder.Services.AddSingleton<VmsMap.Clients.MaintenanceInterceptor>();
 builder.Services.AddSingleton<IRetentionEventSource, VmsFsRetentionEventSource>();
 builder.Services.AddSingleton<ICameraVideoStateSource, VmsFsCameraVideoStateSource>();
 builder.Services.AddSingleton<ICameraReachabilityProbe, VmsOnvifReachabilityProbe>();

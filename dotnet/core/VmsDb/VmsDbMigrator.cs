@@ -179,11 +179,24 @@ public sealed class VmsDbMigrator
       return;
     }
 
+    // Tables that are members of an installed extension (PostGIS's spatial_ref_sys, created by
+    // the provisioning step because the service role may not create that extension itself) are
+    // not a pre-baseline user schema.
     await using var command = new NpgsqlCommand("""
       SELECT EXISTS (
-        SELECT 1 FROM information_schema.tables
-        WHERE table_schema = 'public'
-          AND table_name <> 'schema_migrations'
+        SELECT 1 FROM information_schema.tables t
+        WHERE t.table_schema = 'public'
+          AND t.table_name <> 'schema_migrations'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM pg_depend d
+            JOIN pg_class c ON c.oid = d.objid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE d.classid = 'pg_class'::regclass
+              AND d.deptype = 'e'
+              AND c.relname = t.table_name
+              AND n.nspname = t.table_schema
+          )
       );
       """, connection);
 

@@ -1807,7 +1807,24 @@
     "freshness": "Freshness",
     "freshnessUnknown": "unknown (no heartbeat yet)",
     "active": "Active",
-    "emptyStoreHint": "This store has no video nodes yet. Sign in, manage users and the map here; nodes join this store through the verified assignment protocol."
+    "emptyStoreHint": "This store has no video nodes yet. Sign in, manage users and the map here; nodes join this store through the verified assignment protocol.",
+    "backup": {
+      "title": "Site backup",
+      "enable": "Scheduled backup",
+      "periodDays": "Period (days)",
+      "periodDaysHelper": "One copy per period; a retry after a failure does not duplicate a successful period.",
+      "targetPath": "Storage path",
+      "targetPathHelper": "An existing writable directory on the Site host (verified on save).",
+      "save": "Save backup settings",
+      "verified": "Storage verified",
+      "notVerified": "Storage not verified",
+      "currentPeriod": "Current period",
+      "lastSuccess": "Last successful copy",
+      "never": "never",
+      "lastAttempt": "Last attempt",
+      "noAttempt": "no attempt yet",
+      "error": "Error"
+    }
   },
   "integrations": {
     "title": "Integrations",

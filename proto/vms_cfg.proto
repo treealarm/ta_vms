@@ -26,6 +26,16 @@ service CfgService {
   // was made for. The core signs it with the key a node's tokens are signed with; this service
   // answers FAILED_PRECONDITION on a machine that is not the core.
   rpc IssueAppToken(IssueAppTokenRequest) returns (IssueAppTokenResponse);
+  // Site backup: the administrator's schedule and verified storage, the durable per-period run
+  // status VmsSingleton reports to, and the bounded maintenance pause used while exporting.
+  rpc GetBackupSettings(google.protobuf.Empty) returns (BackupSettingsState);
+  rpc UpdateBackupSettings(UpdateBackupSettingsRequest) returns (BackupSettingsState);
+  rpc GetBackupStatus(google.protobuf.Empty) returns (BackupStatus);
+  rpc BeginBackupPeriod(BeginBackupPeriodRequest) returns (BeginBackupPeriodResponse);
+  rpc CompleteBackupPeriod(CompleteBackupPeriodRequest) returns (OperationStatus);
+  rpc BeginMaintenance(BeginMaintenanceRequest) returns (MaintenanceState);
+  rpc EndMaintenance(EndMaintenanceRequest) returns (OperationStatus);
+  rpc GetMaintenance(google.protobuf.Empty) returns (MaintenanceState);
   rpc ListRecordingProfiles(ListRecordingProfilesRequest) returns (ListRecordingProfilesResponse);
   rpc UpsertRecordingProfile(RecordingProfile) returns (OperationStatus);
   rpc RemoveRecordingProfile(RecordingProfileRequest) returns (OperationStatus);
@@ -525,6 +535,74 @@ message Deployment {
 
 message SetEnrollmentOpenRequest {
   bool open = 1;
+}
+
+message BackupSettingsState {
+  bool enabled = 1;
+  int32 period_days = 2;
+  string target_path = 3;
+  bool target_verified = 4;
+  google.protobuf.Timestamp target_verified_at = 5;
+}
+
+message UpdateBackupSettingsRequest {
+  bool enabled = 1;
+  int32 period_days = 2;
+  string target_path = 3;
+}
+
+message BackupRun {
+  string period_key = 1;
+  // running, succeeded or failed.
+  string state = 2;
+  google.protobuf.Timestamp started_at = 3;
+  google.protobuf.Timestamp finished_at = 4;
+  string bundle_path = 5;
+  string error = 6;
+}
+
+message BackupStatus {
+  // The period the next run belongs to, from the configured period length and the UTC clock.
+  string current_period_key = 1;
+  string last_success_period_key = 2;
+  google.protobuf.Timestamp last_success_at = 3;
+  string last_success_bundle_path = 4;
+  BackupRun last_attempt = 5;
+}
+
+message BeginBackupPeriodRequest {
+  string period_key = 1;
+}
+
+message BeginBackupPeriodResponse {
+  // False when this period already has a successful copy or a fresh run in progress.
+  bool claimed = 1;
+  string reason = 2;
+}
+
+message CompleteBackupPeriodRequest {
+  string period_key = 1;
+  bool success = 2;
+  string bundle_path = 3;
+  string error = 4;
+}
+
+message BeginMaintenanceRequest {
+  // Clamped to the supported range; the pause always expires on its own.
+  uint32 timeout_seconds = 1;
+  string reason = 2;
+}
+
+message MaintenanceState {
+  bool active = 1;
+  string token = 2;
+  google.protobuf.Timestamp started_at = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  string reason = 5;
+}
+
+message EndMaintenanceRequest {
+  string token = 1;
 }
 
 message DeploymentNode {

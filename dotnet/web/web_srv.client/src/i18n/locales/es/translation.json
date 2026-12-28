@@ -1823,7 +1823,24 @@
     "freshness": "Actualidad",
     "freshnessUnknown": "desconocida (aún sin latido)",
     "active": "Activo",
-    "emptyStoreHint": "Esta tienda aún no tiene nodos de vídeo. Aquí puede iniciar sesión, administrar usuarios y el mapa; los nodos se unen a la tienda mediante el protocolo de asignación verificada."
+    "emptyStoreHint": "Esta tienda aún no tiene nodos de vídeo. Aquí puede iniciar sesión, administrar usuarios y el mapa; los nodos se unen a la tienda mediante el protocolo de asignación verificada.",
+    "backup": {
+      "title": "Copia de seguridad de la tienda",
+      "enable": "Copia programada",
+      "periodDays": "Período (días)",
+      "periodDaysHelper": "Una copia por período; reintentar tras un fallo no duplica un período exitoso.",
+      "targetPath": "Ruta de almacenamiento",
+      "targetPathHelper": "Directorio escribible existente en el host del Site (se verifica al guardar).",
+      "save": "Guardar configuración",
+      "verified": "Almacenamiento verificado",
+      "notVerified": "Almacenamiento sin verificar",
+      "currentPeriod": "Período actual",
+      "lastSuccess": "Última copia correcta",
+      "never": "nunca",
+      "lastAttempt": "Último intento",
+      "noAttempt": "sin intentos",
+      "error": "Error"
+    }
   },
   "integrations": {
     "title": "Integraciones",

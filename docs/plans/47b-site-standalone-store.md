@@ -7,14 +7,14 @@
 
 ## 1. Состав и реестр
 
-- [ ] В раскладках `../ta_install` выделить из нынешнего `core` Site: `web_srv.Server`, Keycloak,
+- [x] В раскладках `../ta_install` выделить из нынешнего `core` Site: `web_srv.Server`, Keycloak,
   `VmsCfg` с реестром, `VmsMap`, `VmsUtils`, `VmsSingleton`, `VmsPtzTrackingSingleton`, свои БД
   конфигурации, карты, аналитики, входа, state, брокер и Dapr. Отдельная машина Site не запускает
   `vms`, `VmsFs`, ONVIF, `roitrc`, workers и MediaMTX узла. `VmsLogger` читает только файлы
   своего экземпляра; не один общий читатель всех машин. Архивный режим аналитики вводит 47f.
   До него явно отключить зависимые обработчики, не искать analytics на первом узле.
   Отказ машины Site допустимо прерывает сервисы магазина, но не соседние Node после 47i.
-- [ ] Один раз создать `site_id` в `deployment` владельца `VmsCfg`. Не выводить его из дерева,
+- [x] Один раз создать `site_id` в `deployment` владельца `VmsCfg`. Не выводить его из дерева,
   `CORE_ADDRESS` или `TAVMS_DISTRIBUTED_DIR`. Поддержать явно заданный пустой состав Site в
   [NodeRegistry](../../dotnet/core/VmsCfg/Grpc/NodeRegistry.cs) и вызывающем `Program.cs`:
   сегодня `ParseConfiguredPairs` отвергает ноль строк, `SeedConfiguredAsync` перезаписывает их
@@ -25,7 +25,7 @@
   Учесть `0012_node_analytics.sql` и реальное состояние `deployment`; по умолчанию enrollment закрыт.
   Активные пары, исторические источники и зарегистрированные без допуска — разные выборки.
   Для 47b достаточно пустой активной выборки и тестовой пары; переходы реализует 47h.
-- [ ] В `web_srv.Server` различить ответ `ListMediaServers` с нулём строк и отсутствие ответа
+- [x] В `web_srv.Server` различить ответ `ListMediaServers` с нулём строк и отсутствие ответа
   (`ServerPairInitializer`, `ServerPairRegistry`, `ServerPairsReadyFilter`). Проверить также
   `VmsMap`, `VmsSingleton`, PTZ и пути демоданных на предположение «есть первый сервер».
   Пустой магазин даёт вход, управление, пустые списки и подсказку подключения. Нельзя сохранить
@@ -39,7 +39,7 @@
 
 ## 2. Локальный вход и управление
 
-- [ ] Оставить [локальный вход](../architecture/login.md) по Keycloak через web и выдачу прав
+- [x] Оставить [локальный вход](../architecture/login.md) по Keycloak через web и выдачу прав
   по дереву `VmsMap` (`rights-version` для реплик). Свой realm, собственный администратор,
   никакого отключения проверки при недоступности Keycloak. Для продуктовых профилей запретить
   пустой `KEYCLOAK_URL` **до** условной регистрации auth в web `Program.cs`. Выдавать отдельный
@@ -48,7 +48,7 @@
   секрета и отсутствие повторного seed. `admin` Core не равен `admin` Site,
   даже при совпадении логина; делегирование вводится только в 47m. Site не объект `space`:
   дерево магазина имеет свою систему координат и права, его точка на глобальной карте — ссылка.
-- [ ] В `DeploymentPanel` показать ID магазина, роли, состояние и свежесть узлов (до 47g — только
+- [x] В `DeploymentPanel` показать ID магазина, роли, состояние и свежесть узлов (до 47g — только
   доступные сведения и `unknown`, не имитировать heartbeat). Управление
   камерами, томами, правами, интеграциями и записью оставить в существующих формах. Местный
   web на Node не требуется: перенести административные вызовы `instances apply` из зависимости
@@ -80,3 +80,106 @@
   поиск, права двух пользователей, остановку одного источника и восстановление. Не выдавать
   это за проверку автономности. После ошибки бэкапа восстановить предыдущую копию нового Site на чистом
   стенде, сверить дерево, ссылки, права и ID. Ни один Node не зарегистрирован заново через env.
+
+## Прогресс реализации (2026-12-28)
+
+Ветка `autonomous-nodes/47b-site-standalone-store` в `ta_vms` и `ta_install` (от ветки 47a).
+Новые профили `site`/`node` манифеста 47a получили состав, идентичность и пустой старт; legacy
+раскладки (`docker-compose*.yml`, `distributed.sh`, `TaVmsHost core/join`) не переключены до
+47i, как требует контракт.
+
+Сделано и проверено:
+
+- **Состав Site (`../ta_install/tools/TaVms.Install`, `ServiceCatalog`)** — профиль Site запускает
+  `vmscfg`, `vmsmap`, `vmsutils`, `vmssingleton`, `vmsptztrackingsingleton`, собственный
+  `vmslogger` и `web-vms`; узловые процессы (`vms`, `vmsfs`, `vmsonvif*`, `roitrc`,
+  `analytics-worker`, MediaMTX узла) и `vmsbacnet` (только legacy import) в него не входят.
+  Планировщик передаёт `TAVMS_INSTALLATION_PROFILE` и явный (в том числе пустой)
+  `MEDIA_SERVER_PAIRS` для Site. Systemd-юнит Site-овского `vmssingleton` получает
+  `TAVMS_INSTALL_ROOT` и `TAVMS_BACKUP_COMMAND` локальной задачи установки.
+- **`site_id` и пустой Site (`VmsCfg`)** — миграция `0013_site_identity.sql`: `deployment.site_id`
+  один раз генерируется БД (не из дерева/адреса/`TAVMS_DISTRIBUTED_DIR`), `media_server_node.active`
+  и `pairs_imported`. Новый Site принимает явно пустой `MEDIA_SERVER_PAIRS`, ведёт реестр в БД,
+  не делает seed трёх `DbMigrator.SeedAsync` (MediaMTX/storage/пары), импортирует env-пары
+  однократно и без допуска (`active=false`) и проверяет непустую собственную пару как раньше.
+  Enrollment закрыт по умолчанию и закрывается в БД при старте нового Site; `EnrollNode`,
+  `IssueAppToken`, `SetEnrollmentOpen` для нового профиля отвечают `FAILED_PRECONDITION`.
+  Demo, требующее `OWN_SERVER_ID`, отключено в `VmsCfg` и `VmsMap`. Активные выборки
+  (`ListActiveAsync`, `ListMediaServers`, проверка назначения камеры/интеграции) отделены от
+  зарегистрированных без допуска; назначение камеры на неизвестный/неактивный узел отклоняется
+  (`DeviceLifecycle`). Учтены `0012_node_analytics.sql` (analytics_id) и реальное состояние
+  `deployment`; переходы членства — за 47h.
+- **web_srv и потребители реестра** — `ServerPairRegistry` различает успешный ответ с нулём строк
+  (`IsEmptyStore`, `IsReady`) и недоступность VmsCfg (`LastInitError` → 503 зависимых запросов);
+  `IsInitialized` не сбрасывается при нуле строк. `FanOutFsAsync` возвращает `FsFanOutBatch`
+  с ошибками и исключёнными по cooldown источниками (включая completion-проход retention
+  events); `RetentionEventsPagingTests` проверяет неполную страницу, недоступные источники и
+  исходную границу повтора; `web_srv.Tests` — `ServerPairRegistryTests` (пустой магазин,
+  недоступный реестр, сбой refresh, cooldown, повторная проба). `event-clips`/`event-playlists`
+  при недоступном источнике отвечают 503 вместо «событие не найдено», `FsActivity` отдаёт
+  `Incomplete`/`UnavailableSources`. `VmsMap`, `VmsSingleton`, `VmsPtzTrackingSingleton` не ищут
+  «первый сервер»/analytics на первом узле; при пустом реестре списки пусты.
+- **Локальный вход и Keycloak** — для продуктовых профилей (`TAVMS_ROLE` задан) `web_srv`
+  отказывается стартовать с пустым `KEYCLOAK_URL` до регистрации auth; dev-стек без роли
+  сохраняет отключённый auth. Новый Site получает отдельный секрет администратора realm
+  приложения (`KEYCLOAK_REALM_ADMIN_PASSWORD`, подставляется в owner-only
+  `keycloak-realm.json` при материализации, в Kubernetes — Secret), отличный от мастер-секрета
+  bootstrap Keycloak; шаблон `init_files/keycloak/realm.json` для legacy не изменён. Проверено
+  юнит-тестом материализации (повтор, смена секрета, отсутствие утечки в рендер) и **живым
+  Keycloak**: вход с новым секретом, отказ известного `admin/admin`, после рестарта с изменённым
+  файлом секрета старый пароль остаётся, новый не применяется (импорт realm один раз, без
+  повторного seed). `Admin Core` и `Admin Site` документированы как разные принципалы;
+  делегирование — 47m. Site не является `space`; правило записано в `login.md`.
+- **DeploymentPanel и профили** — `Deployment`/`DeploymentNode` proto и web DTO отдают `site_id`,
+  `roles`, `legacy_join`, `active`; статус узла по умолчанию `unknown` (без имитации heartbeat).
+  Панель показывает ID магазина, роли, состояние/свежесть, подсказку пустого магазина и
+  скрывает legacy-выдачу пакетов/CA/enrollment/Demo для новых профилей; добавлены форма
+  настроек резервной копии (период, проверенное хранилище) и статус через API VmsCfg.
+  Новый профиль Node не содержит web (только legacy import); старый путь `instances apply` не
+  выключен до 47d.
+- **Резервная копия и восстановление** — VmsCfg: миграция
+  `0014_site_backup_and_maintenance.sql`, API настроек (проверка каталога записью/удалением
+  пробы), статуса, захвата периода (повтор не создаёт вторую успешную копию, failed/stale
+  повторяется), ограниченной паузы обслуживания (5..900 с) с interceptor’ами в VmsCfg и VmsMap
+  через ключ state store `maintenance-mode` и дренированием in-flight записей VmsCfg.
+  VmsSingleton: планировщик периода (`SiteBackupScheduler`) с claim/паузой/запуском локальной
+  задачи/снятием паузы в finally/записью результата; тесты 7 сценариев. Локальная задача
+  установщика `ta-install backup`/`restore`: общий формат v1
+  (**`docs/architecture/site-backup.md`**) — `TAVMSBK1` + AES-256-GCM по чанкам (HKDF от
+  отдельного 32-байтного ключа восстановления), манифест с owner/site/периодом, версиями схем,
+  перечнем частей, SHA-256, отметкой согласованности и журналом восстановления; части — дампы
+  всех БД Site через `pg_dump` (включая `ta_keycloak`), настройки и закрытые секреты (без самого
+  ключа восстановления), сводки realm и верификации. Восстановление только в пустой чистый Site
+  с тем же идентификатором/именем realm, на target-учётках, не копирует старые секреты/ключи,
+  закрывает enrollment, сверяет `site_id`, счётчики/дайджесты дерева и прав, схему и realm,
+  прочитанный из восстановленной БД Keycloak (пользователи, credentials, роли, клиенты, ключи
+  realm с приватным материалом); несовпадение и неверный ключ/порча отклоняются и пишутся в
+  журнал. Проверено: `VmsCfg.Tests` (+PostgreSQL, 254), `VmsSingleton.Tests` (57),
+  `TaVmsHost.Tests` (148) с живым PostgreSQL (`BackupBundleTests` без БД, `SiteBackupTaskTests`
+  с `TAVMS_BACKUP_TEST_ADMIN_DSN`: round-trip, неверный ключ, порча/обрезка, восстановление в
+  чистый Site, mismatch realm/дерева, журнал, сохранение target-секретов).
+  `InfrastructureProvisioner` создаёт PostGIS/pg_trgm/vector под административной ролью при
+  provisioning (иначе роль владельца не может создать нетрастовые расширения); `VmsDbMigrator`
+  не считает таблицы, принадлежащие расширению (PostGIS `spatial_ref_sys`), пре-baseline схемой.
+- **Живой пустой Site (API-уровень)** — собранный из исходников профиль `site` поднят на
+  отдельном PostgreSQL/RabbitMQ/Keycloak/Dapr с реальными токенами и SQLite resolver:
+  `/api/health` 200, вход `admin` с выданным секретом realm, создание `operator1` и его вход,
+  `/api/live/servers` и `/api/live/cameras` пусты, карта (`/api/map/objects/parent`,
+  `rights/mode`) отвечает, `Deployment` отдаёт тот же `site_id`, `roles=["site"]`,
+  `legacyJoin=false`, `enrollmentOpen=false`, в БД нет строк `media_server_node`/`storage`/`media_mtx_server`;
+  после остановки и повторного старта `site_id` тот же, `operator1` входит. Обращений к Core и
+  чужим БД нет (отдельный контур).
+
+Проблемы и невыполненное:
+
+- Полный живой прогон планировщика резервной копии на поднятом Site (через `VmsSingleton` и
+  GUI-форму) и восстановление на чистом работающем Site-стенде не выполнялись: протестированы
+  планировщик с фейками, API VmsCfg на PostgreSQL и CLI `backup`/`restore` на реальном
+  PostgreSQL; в Compose/Windows локальная задача `ta-install` в путь
+  `TAVMS_BACKUP_COMMAND` пока не упаковывается (сделано только для systemd-рендера; CLI готов).
+- Браузерный UI (`DeploymentPanel`, пустой магазин, форма backup) проверен typecheck/suites
+  (vitest, locale parity) и живым API, но не открывался в браузере/Playwright.
+- Приёмка «на исходном рабочем комплекте» (камера, хранилище, запись, просмотр, поиск, права
+  двух пользователей, остановка источника и восстановление) в этой сессии не выполнялась.
+- Пункты приёмки оставлены незакрытыми до живых проверок; `docs/plans/47a` не архивировался,
+  её живые проверки (Windows, systemd под root) не повторялись.

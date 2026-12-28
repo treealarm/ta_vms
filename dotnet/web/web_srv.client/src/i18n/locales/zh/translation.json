@@ -1791,7 +1791,24 @@
     "freshness": "新鲜度",
     "freshnessUnknown": "未知（尚无心跳）",
     "active": "活动",
-    "emptyStoreHint": "此门店尚无视频节点。可在此登录、管理用户和地图；节点通过经校验的分配协议加入门店。"
+    "emptyStoreHint": "此门店尚无视频节点。可在此登录、管理用户和地图；节点通过经校验的分配协议加入门店。",
+    "backup": {
+      "title": "门店备份",
+      "enable": "定时备份",
+      "periodDays": "周期（天）",
+      "periodDaysHelper": "每个周期一份备份；失败后重试不会复制已成功的周期。",
+      "targetPath": "存储路径",
+      "targetPathHelper": "Site 主机上存在且可写的目录（保存时会校验）。",
+      "save": "保存备份设置",
+      "verified": "存储已验证",
+      "notVerified": "存储未验证",
+      "currentPeriod": "当前周期",
+      "lastSuccess": "最近一次成功备份",
+      "never": "从未",
+      "lastAttempt": "最近一次尝试",
+      "noAttempt": "尚无尝试",
+      "error": "错误"
+    }
   },
   "integrations": {
     "title": "集成",

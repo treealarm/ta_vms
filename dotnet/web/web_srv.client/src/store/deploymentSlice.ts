@@ -1,10 +1,11 @@
 import { type AnyAction, createAsyncThunk, createSlice } from '@reduxjs/toolkit'
-import type { ApiResponseDto, DeploymentDto, DeploymentNodeDto } from '../dto/dtos'
+import type { ApiResponseDto, BackupStateDto, DeploymentDto, DeploymentNodeDto } from '../dto/dtos'
 import { parseJson } from './api'
 
 type DeploymentState = {
   deployment: DeploymentDto | null
   nodes: DeploymentNodeDto[]
+  backup: BackupStateDto | null
   isBusy: boolean
   status: string
 }
@@ -12,6 +13,7 @@ type DeploymentState = {
 const initialState: DeploymentState = {
   deployment: null,
   nodes: [],
+  backup: null,
   isBusy: false,
   status: 'Ready',
 }
@@ -34,6 +36,24 @@ export const loadNodes = createAsyncThunk('deployment/loadNodes', async () => {
   const response = await fetch('/api/deployment/nodes')
   return parseJson<DeploymentNodeDto[]>(response)
 })
+
+export const loadBackup = createAsyncThunk('deployment/loadBackup', async () => {
+  const response = await fetch('/api/deployment/backup')
+  return parseJson<BackupStateDto>(response)
+})
+
+export const saveBackup = createAsyncThunk(
+  'deployment/saveBackup',
+  async (payload: { enabled: boolean; periodDays: number; targetPath: string }) => {
+    const response = await fetch('/api/deployment/backup', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (!response.ok) await failure(response)
+    return response.json() as Promise<BackupStateDto>
+  }
+)
 
 export const setEnrollmentOpen = createAsyncThunk('deployment/setEnrollment', async (open: boolean) => {
   const response = await fetch('/api/deployment/enrollment', {
@@ -81,6 +101,13 @@ const deploymentSlice = createSlice({
       })
       .addCase(loadNodes.fulfilled, (state, action) => {
         state.nodes = action.payload
+        state.status = 'Ready'
+      })
+      .addCase(loadBackup.fulfilled, (state, action) => {
+        state.backup = action.payload
+      })
+      .addCase(saveBackup.fulfilled, (state, action) => {
+        state.backup = action.payload
         state.status = 'Ready'
       })
       .addCase(downloadNodePackage.fulfilled, (state, action) => {

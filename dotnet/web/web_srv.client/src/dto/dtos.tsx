@@ -310,6 +310,22 @@ export type DeploymentNodeDto = {
   active: boolean
 }
 
+export type BackupStateDto = {
+  enabled: boolean
+  periodDays: number
+  targetPath: string
+  targetVerified: boolean
+  targetVerifiedAt: string | null
+  currentPeriodKey: string
+  lastSuccessPeriodKey: string | null
+  lastSuccessAt: string | null
+  lastSuccessBundlePath: string | null
+  lastAttemptPeriodKey: string | null
+  lastAttemptState: string | null
+  lastAttemptStartedAt: string | null
+  lastAttemptError: string | null
+}
+
 export type MediaServerNodeDto = {
   serverId: string
   status: string

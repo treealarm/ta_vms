@@ -10,7 +10,7 @@ builder.AddVmsLogging();
 
 var grpcPort = RequirePort("CFG_VMS_PORT");
 
-builder.Services.AddGrpc();
+builder.Services.AddGrpc(options => options.Interceptors.Add<VmsCfg.MaintenanceInterceptor>());
 builder.Services.AddDaprClient();
 var postgresConnStr = BuildPostgresConnectionString();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
@@ -24,6 +24,8 @@ builder.Services.AddSingleton<ScheduleCache>();
 builder.Services.AddSingleton<StreamStatsCache>();
 builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
+builder.Services.AddSingleton<IMaintenanceStatePublisher, DaprMaintenanceStatePublisher>();
+builder.Services.AddSingleton<SiteBackupService>();
 builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();

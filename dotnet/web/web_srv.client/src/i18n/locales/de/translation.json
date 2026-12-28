@@ -1807,7 +1807,24 @@
     "freshness": "Aktualität",
     "freshnessUnknown": "unbekannt (noch kein Heartbeat)",
     "active": "Aktiv",
-    "emptyStoreHint": "Dieser Shop hat noch keine Videoknoten. Anmeldung, Benutzerverwaltung und Karte sind hier verfügbar; Knoten treten dem Shop über das Protokoll der geprüften Zuweisung bei."
+    "emptyStoreHint": "Dieser Shop hat noch keine Videoknoten. Anmeldung, Benutzerverwaltung und Karte sind hier verfügbar; Knoten treten dem Shop über das Protokoll der geprüften Zuweisung bei.",
+    "backup": {
+      "title": "Shop-Sicherung",
+      "enable": "Geplante Sicherung",
+      "periodDays": "Zeitraum (Tage)",
+      "periodDaysHelper": "Eine Kopie pro Zeitraum; ein Wiederholungsversuch nach einem Fehler dupliziert keinen erfolgreichen Zeitraum.",
+      "targetPath": "Speicherpfad",
+      "targetPathHelper": "Vorhandenes beschreibbares Verzeichnis auf dem Site-Rechner (wird beim Speichern geprüft).",
+      "save": "Sicherungseinstellungen speichern",
+      "verified": "Speicher geprüft",
+      "notVerified": "Speicher nicht geprüft",
+      "currentPeriod": "Aktueller Zeitraum",
+      "lastSuccess": "Letzte erfolgreiche Kopie",
+      "never": "nie",
+      "lastAttempt": "Letzter Versuch",
+      "noAttempt": "noch kein Versuch",
+      "error": "Fehler"
+    }
   },
   "integrations": {
     "title": "Integrationen",

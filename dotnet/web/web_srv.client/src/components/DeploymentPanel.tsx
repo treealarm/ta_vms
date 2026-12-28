@@ -6,7 +6,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../store'
 import {
-  downloadNodePackage, loadDeployment, loadNodes, removeNode, setEnrollmentOpen,
+  downloadNodePackage, loadBackup, loadDeployment, loadNodes, removeNode, saveBackup, setEnrollmentOpen,
 } from '../store/deploymentSlice'
 import type { DeploymentNodeDto } from '../dto/dtos'
 import DemoControl from './DemoControl'
@@ -71,6 +71,100 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
           )}
         </Stack>
       </Box>
+    </Box>
+  )
+}
+
+function BackupSettingsCard() {
+  const dispatch = useAppDispatch()
+  const { t } = useTranslation()
+  const backup = useAppSelector((s) => s.deployment.backup)
+  const isBusy = useAppSelector((s) => s.deployment.isBusy)
+  const [enabled, setEnabled] = useState(false)
+  const [periodDays, setPeriodDays] = useState('7')
+  const [targetPath, setTargetPath] = useState('')
+
+  useEffect(() => {
+    if (!backup) return
+    setEnabled(backup.enabled)
+    setPeriodDays(String(backup.periodDays))
+    setTargetPath(backup.targetPath)
+  }, [backup])
+
+  const period = Number(periodDays)
+  const canSave = Number.isInteger(period) && period >= 1 && period <= 365
+    && (!enabled || targetPath.trim().length > 0)
+
+  const handleSave = async () => {
+    await dispatch(saveBackup({ enabled, periodDays: period, targetPath: targetPath.trim() }))
+    await dispatch(loadBackup())
+  }
+
+  const formatTime = (value: string | null | undefined) =>
+    value ? new Date(value).toLocaleString() : t('deployment.backup.never')
+
+  return (
+    <Box sx={{ px: 1, pt: 1, maxWidth: 520 }}>
+      <Typography variant="subtitle2">{t('deployment.backup.title')}</Typography>
+      <StatusAlert />
+      <Stack spacing={1} sx={{ mt: 1 }}>
+        <FormControlLabel
+          control={<Switch checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />}
+          label={t('deployment.backup.enable')}
+        />
+        <TextField
+          label={t('deployment.backup.periodDays')}
+          value={periodDays}
+          size="small"
+          type="number"
+          inputProps={{ min: 1, max: 365 }}
+          helperText={t('deployment.backup.periodDaysHelper')}
+          onChange={(e) => setPeriodDays(e.target.value)}
+        />
+        <TextField
+          label={t('deployment.backup.targetPath')}
+          value={targetPath}
+          size="small"
+          helperText={t('deployment.backup.targetPathHelper')}
+          onChange={(e) => setTargetPath(e.target.value)}
+        />
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Button variant="contained" size="small" disabled={isBusy || !canSave} onClick={() => void handleSave()}>
+            {t('deployment.backup.save')}
+          </Button>
+          {backup && (
+            <Chip
+              size="small"
+              label={backup.targetVerified ? t('deployment.backup.verified') : t('deployment.backup.notVerified')}
+              color={backup.targetVerified ? 'success' : 'default'}
+            />
+          )}
+        </Stack>
+        {backup && (
+          <Stack spacing={0.25}>
+            <Typography variant="caption" color="text.secondary">
+              {t('deployment.backup.currentPeriod')}: {backup.currentPeriodKey || '—'}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {t('deployment.backup.lastSuccess')}:{' '}
+              {backup.lastSuccessPeriodKey
+                ? `${backup.lastSuccessPeriodKey} · ${formatTime(backup.lastSuccessAt)} · ${backup.lastSuccessBundlePath ?? ''}`
+                : t('deployment.backup.never')}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {t('deployment.backup.lastAttempt')}:{' '}
+              {backup.lastAttemptPeriodKey
+                ? `${backup.lastAttemptPeriodKey} · ${backup.lastAttemptState ?? ''} · ${formatTime(backup.lastAttemptStartedAt)}`
+                : t('deployment.backup.noAttempt')}
+            </Typography>
+            {backup.lastAttemptError && (
+              <Typography variant="caption" color="error.main">
+                {t('deployment.backup.error')}: {backup.lastAttemptError}
+              </Typography>
+            )}
+          </Stack>
+        )}
+      </Stack>
     </Box>
   )
 }
@@ -191,6 +285,7 @@ export default function DeploymentPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyH
   useEffect(() => {
     void dispatch(loadDeployment())
     void dispatch(loadNodes())
+    void dispatch(loadBackup())
   }, [dispatch])
 
   const list = (
@@ -231,6 +326,7 @@ export default function DeploymentPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyH
         // joining and the authority that lets a machine join exist only in the legacy layout.
         footer={(
           <>
+            {!legacyJoin && deployment && <BackupSettingsCard />}
             {legacyJoin && (
               <Box sx={{ px: 1 }}>
                 <DemoControl />
