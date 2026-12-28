@@ -252,6 +252,24 @@ CLI so no second port/name allocator exists.
   API; `APP_API_TOKEN` makes the sidecar send `dapr-api-token` to the app and the .NET/C++
   services validate it when the variable is set. Unset, the checks are no-ops so the existing
   dev/standalone run keeps working.
+- `ta-install render <manifest> --platform compose|systemd|kubernetes|windows` turns the same plan
+  into platform artifacts without a cluster or a running installation. Compose gets one project,
+  network, bind-mounted directories and per-service env per slot plus a separate installation
+  project for PostgreSQL/RabbitMQ; systemd gets per-slot units under distinct system users and an
+  nftables rule that restricts the slot's loopback ports to its UID; Kubernetes gets a namespace
+  per slot with default-deny NetworkPolicy, per-service Secrets, PVCs, Services and Dapr component
+  CRs, validated structurally without an API server; Windows gets `instance.json` facts and
+  per-installation PostgreSQL/RabbitMQ settings (Erlang node name, distribution/EPMD ports,
+  cookie).
+- The Windows slot path (`TaVmsHost --root --installation --slot` and the installer's
+  `Slot`/`InstallationId`/`Root` properties) stages a version directory per slot, gives each slot
+  its own SCM service, named pipe, firewall group, per-slot registry key and WFP loopback
+  isolation keyed by the service SID, and creates installation-scoped PostgreSQL/RabbitMQ services.
+  A second slot refuses to start when the elevated installer has not recorded the WFP isolation
+  proof. The shared MSI package is installed once; slot updates switch only one slot's service and
+  roll back on failure, and legacy uninstall refuses while slot services exist.
+- `TaVmsHost` in slot mode verifies each slot database through its own owner role and imports each
+  site slot's Keycloak realm from its own generated realm file.
 
 The current standalone/core launches in `../ta_install` are not switched to manifest apply yet;
 that cutover is plan 47i.

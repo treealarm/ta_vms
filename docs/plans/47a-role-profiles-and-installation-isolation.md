@@ -16,10 +16,11 @@
 
 ## Прогресс реализации (2026-12-28)
 
-Ветка `autonomous-nodes/47a-installation-isolation` в `ta_vms` и `ta_install`.
-Пункты ниже остаются открытыми: часть 1 и 2 реализованы как фундамент, часть 3 (платформенные
-рендереры и установщики) и сквозная приёмка ещё не сделаны. Существующий рабочий standalone
-не переключён на новый путь (до 47i).
+Ветка `autonomous-nodes/47a-installation-isolation` в `ta_vms`, `ta_install` и
+`multitenant_admin`. Часть 1 и 2 реализованы как фундамент; часть 3 добавлена рендерерами и
+слотовым режимом установщиков (Linux Compose/systemd и Windows), но сквозная приёмка на Windows и
+полноценный запуск systemd под выделенными пользователями (нужен root) ещё не выполнены.
+Существующий рабочий standalone не переключён на новый путь (до 47i).
 
 Сделано и проверено:
 
@@ -42,23 +43,51 @@
 - `Instances.cs`, `scripts/instances.sh`, `scripts/dev-instances.py` бронируют блоки через общий
   реестр (`ta-install reserve-instance-ports`); `dev_stack.py`/`dev-instances.py` поддерживают
   PID-каталог по слоту (`TAVMS_DEV_SLOT`);
-- проверки: `TaVmsHost.Tests` 120/120, `installation-plan-test.sh` (общие golden-фикстуры
-  Windows/Linux и отказы), `instances-render-test.sh`, `installation-isolation-test.sh`
-  (два независимых комплекта на реальных PostgreSQL/RabbitMQ, права ролей, vhost, повторный
-  apply, откат после сбоя), `installation-dapr-isolation-test.sh` (два реальных dapr sidecar:
-  одинаковый state-ключ и топик, токены, собственные vhost); `VmsCfg.Tests` — тесты
-  middleware токена; сборка `video_srv` и `roitrc`.
+- добавлены платформенные рендереры `ta-install render --platform compose|systemd|kubernetes|windows`
+  (детерминированные golden-фикстуры standalone/named-nodes): Compose — отдельный проект, сеть,
+  bind-тома и env на слот плюс отдельный проект PostgreSQL/RabbitMQ установки; systemd — юниты на
+  процесс и слот под отдельными системными пользователями, guarded import realm Keycloak,
+  nftables-правило на loopback-порты по UID; Kubernetes — namespace, Secrets, PVC, Service,
+  Deployments с Dapr-аннотациями, NetworkPolicy default-deny и структурная валидация без
+  кластера; Windows — `instance.json` с именами служб/pipe/каталогов/портов и отдельными
+  параметрами Erlang/PostgreSQL/RabbitMQ установки; материализация admin-секретов и компонентов;
+  ключи портов приложений и shareable-настройки в per-service env; `placement.healthz/metrics`
+  в плане;
+- Windows `TaVmsHost` получил слотовый режим (`--root/--installation/--slot`): порты/пути/служба/
+  pipe из манифеста, per-service env и токены, отдельные PostgreSQL/RabbitMQ установки по
+  `names`, проверка БД владельцами, guarded import realm Keycloak, WFP-изоляция loopback-портов
+  по service SID с отказом второму набору без подтверждённой изоляции; установщик Windows
+  (`TaVmsSlots.ps1`, `Install/Stop/Uninstall-TaVms.ps1`, `Package.wxs`, `Bundle.wxs`,
+  `BAFunctions`, `Build-Stage.ps1`) получил слотовый режим со staging/переключением версии и
+  откатом, по-слотовыми SCM/pipe/каталогами/registry/firewall-группой, отдельными службами
+  PostgreSQL/RabbitMQ и запретом удаления общего пакета при живых слотах; `Package.wxs` больше не
+  использует общий `MajorUpgrade` и не снимает слоты в слотовом режиме;
+- `K8sService` в `multitenant_admin`: идемпотентный суффикс `-<ns>` для app id, namespace не
+  ставится cluster-scoped `Namespace`, пустой namespace отклоняется;
+- проверки: `TaVmsHost.Tests` 141/141; `installation-plan-test.sh`, `instances-render-test.sh`,
+  `installation-isolation-test.sh`, `installation-dapr-isolation-test.sh`,
+  `installation-systemd-test.sh` (golden, `systemd-analyze verify`, `nft -c`, проба вторым UID);
+  `installation-compose-test.sh` (живые два комплекта на Compose: отдельные PostgreSQL/RabbitMQ
+  установки, provisioning, два изолированных Keycloak с разными realm/hostname, два изолированных
+  MediaMTX, отключение MediaMTX, остановка слота не трогает инфраструктуру и соседа, проба вторым
+  UID); `installation-node-slots-dapr-test.sh` (три Node-слота одной установки с реальными
+  PostgreSQL/RabbitMQ и daprd: state/topic/tokens/остановка одного слота);
+  `installation-windows-test.sh` (структура WiX/скриптов/рендерера, без Windows-хоста);
+  `VmsCfg.Tests`; `scripts/tests/cpp-dapr-auth-live-test.sh` (реальные `video_srv/grpc_layer`
+  state/pub-sub/invocation и `roitrc` publisher через настоящий daprd, gRPC callbacks с/без app
+  token); `scripts/tests/installation-actor-callback-test.sh` (actor host HTTP callback с
+  daprd+placement); сборка `video_srv` и `roitrc`.
 
 Осталось до закрытия 47a:
 
-- платформенные рендереры и запуск: Linux Compose по слоту, нативный systemd, Windows
-  `TaVmsHost`/SCM/pipe/службы PostgreSQL и RabbitMQ, MSI/Burn/BAFunctions, Kubernetes-манифесты;
-- реальные smoke на Windows, нативном Linux и Compose, проверки repair/rollback/update/uninstall
-  одного слота, негативная проба со второй учётной записи ОС, проверка C++-клиентов с живым
-  sidecar и токенами, Keycloak/MediaMTX изоляция на уровне запуска, `multitenant_admin`
-  `K8sService`;
+- живые проверки на Windows-боксах (слотовый MSI/Burn, `TaVmsHost` slots, WFP, отдельные
+  PostgreSQL/RabbitMQ, update/repair/rollback/uninstall одного слота, вторая учётная запись ОС);
+  доступ к боксам нужно сначала согласовать с оператором;
+- живой запуск systemd-юнитов под выделенными пользователями (нужен root; рендер, синтаксис
+  `systemd-analyze`, `nft -c` и файловая граница проверены без root);
+- сквозной legacy-smoke существующего standalone (компиляция/тесты legacy не изменены);
 - перенос существующих установок и переключение поставки — только в 47i; пункты приёмки ниже не
-  отмечены.
+  отмечены, кроме golden-тестов.
 
 ## 1. Манифест и детерминированный dry run
 
@@ -73,13 +102,13 @@
 предвыбранный standalone, имя и ресурсы автоматически, один экран подтверждения пары. Мастер
 внешнего join, HA и кластерные параметры для этого не нужны.
 
-- [ ] Зафиксировать один формат входа и одинаковые эталонные примеры для рендереров Linux и
+- [x] Зафиксировать один формат входа и одинаковые эталонные примеры для рендереров Linux и
   Windows. В защищённом каталоге установки хранить версию формата, `installation_id`, перечень
   экземпляров (профиль, локальное имя, `server_id` и пары для Node), выделенные ресурсы и ссылки
   на секреты. `standalone` разворачивать в две записи `site` и `node`; `core` — отдельный профиль,
   до 47j запуск отклонять. Старый `core` распознавать **только** при явном импорте старой
   раскладки как Site + Node, никогда не запускать как центр сети по совпадению строки.
-- [ ] Slug от 2 до 20 знаков, `^[a-z][a-z0-9-]{0,18}[a-z0-9]$`. Ручной ввод проверять как есть.
+- [x] Slug от 2 до 20 знаков, `^[a-z][a-z0-9-]{0,18}[a-z0-9]$`. Ручной ввод проверять как есть.
   Пустой — короткий hostname в нижнем регистре, группы недопустимых символов заменить на `-`,
   обрезать края, при отсутствии начальной буквы добавить `pc-`, освободить место под `-N`,
   первый свободный номер с 1. Резервировать под межпроцессной блокировкой реестра хоста вместе
@@ -89,7 +118,7 @@
   хранилища: резервировать у администратора бакета, при занятом/неподтверждённом префиксе
   запретить запись до выбора отдельного base/bucket. Не менять локальный slug ради бакета.
   Работа с бакетом — в 34, не критерий 47a.
-- [ ] Ключ экземпляра на хосте — `(installation_id, role, local_name)`; `local_name` — такой же
+- [x] Ключ экземпляра на хосте — `(installation_id, role, local_name)`; `local_name` — такой же
   slug, уникальный в роли. Для внешних имён использовать сохранённый короткий слот `ta<N>` из
   реестра хоста, без неоднозначной конкатенации/усечения. Пример: `pc-1/site/main → ta1`,
   `pc-1/node/east → ta2`, `pc-2/node/east → ta3`. Слот — только размещение, не ID в протоколе.
@@ -173,8 +202,10 @@
 
 ## Приёмка
 
-- [ ] Golden-тесты двух рендереров, конфликт ручного имени, два одновременных автоимени, длинный и
+- [x] Golden-тесты двух рендереров, конфликт ручного имени, два одновременных автоимени, длинный и
   не-ASCII hostname, переименование, повторная установка, восстановление и падение при выделении.
+  (Golden-тесты всех четырёх рендереров: `PlatformRenderTests` и `tests/fixtures/render`; остальные
+  сценарии — `InstallationManifestTests`/`InstallationApplyTests`.)
 - [ ] Запустить на одном хосте два независимых комплекта и три слота Node одной установки на уровне
   готовых компонентов (фикстуры sidecar с локальным resolver, без связи Node ↔ Site).
   В каждом записать одинаковый тестовый ключ и отправить одинаковый топик;
