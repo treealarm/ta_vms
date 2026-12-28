@@ -17,6 +17,14 @@ namespace VmsMap.Demo
       if (string.IsNullOrWhiteSpace(key))
         return;
 
+      // The world's cameras and placements belong to a local video node. A new Site profile without
+      // OWN_SERVER_ID is a valid store and must not fail or retry its startup for a demo.
+      if (DemoGuard.RequiresLocalVideoNode(out var reason))
+      {
+        log.LogWarning("DEMO_CONFIG names '{Key}', but {Reason}; the demo is disabled", key, reason);
+        return;
+      }
+
       var world = DemoWorlds.For(key);
       if (world is null)
       {

@@ -80,18 +80,19 @@ public sealed class ArchiveGapsController(
 
   // A named camera lives on exactly one FS instance — ask it directly. Without one the query has to
   // fan out, same as retention events.
-  private async Task<IReadOnlyList<FsFanOutResult<ListSourceOutagesResponse>>> QueryAsync(
+  private async Task<FsFanOutBatch<ListSourceOutagesResponse>> QueryAsync(
     string? cameraId, ListSourceOutagesRequest req, CancellationToken ct)
   {
     if (!string.IsNullOrWhiteSpace(cameraId))
     {
       var cam = await manager.Get(cameraId, ct);
       if (cam?.ServerId is not { } serverId)
-        return [];
+        return new FsFanOutBatch<ListSourceOutagesResponse>([], []);
       var fsId = registry.GetFsId(serverId);
       var client = registry.GetFsClient(serverId);
       var resp = await client.ListSourceOutagesAsync(req, cancellationToken: ct);
-      return [new FsFanOutResult<ListSourceOutagesResponse>(fsId, client, resp)];
+      return new FsFanOutBatch<ListSourceOutagesResponse>(
+        [new FsFanOutResult<ListSourceOutagesResponse>(fsId, client, resp)], []);
     }
 
     return await registry.FanOutFsAsync(
@@ -140,11 +141,11 @@ public sealed class ArchiveGapsController(
       req.ToTs = Timestamp.FromDateTime(ToUtc(t));
     }
 
-    var responses = await QueryAsync(cameraId, req, ct);
+    var batch = await QueryAsync(cameraId, req, ct);
     // Each instance answered its own top `limit`; the merged listing applies the limit to the
     // union and orders ties by fs_id and outage_uid so the page is deterministic.
     var outages = FsFanOutMerge.MergeSourceOutages(
-        responses,
+        batch.Results,
         // Kept as a guard as well: the scope is pushed into the query, but a mocked or older
         // instance may still return rows outside the caller's rights.
         o => scope.Contains(o.CameraId),
@@ -333,8 +334,8 @@ public sealed class ArchiveGapsController(
     string outageUid, CancellationToken ct)
   {
     var req = new ListSourceOutagesRequest { OutageUid = outageUid, Limit = 1 };
-    var results = await registry.FanOutFsAsync(
-      (c, o) => c.ListSourceOutagesAsync(req, o).ResponseAsync, ct);
+    var results = (await registry.FanOutFsAsync(
+      (c, o) => c.ListSourceOutagesAsync(req, o).ResponseAsync, ct)).Results;
     foreach (var result in results)
     {
       var row = result.Value.Outages.FirstOrDefault();

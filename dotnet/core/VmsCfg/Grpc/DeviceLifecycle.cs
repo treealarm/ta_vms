@@ -566,7 +566,7 @@ public sealed class DeviceLifecycleService(
       return null;
 
     var onvifId = await db.MediaServerNodes.AsNoTracking()
-      .Where(n => n.ServerId == serverId)
+      .Where(n => n.ServerId == serverId && n.Active)
       .Select(n => n.OnvifId)
       .FirstOrDefaultAsync(ct);
 

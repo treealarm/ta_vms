@@ -428,9 +428,9 @@ public sealed class EdgeArchiveController(
   [RequiresRight(RightActions.Export)]
   public async Task<IActionResult> ListExports(string cameraId, CancellationToken ct)
   {
-    var results = await registry.FanOutFsAsync(
+    var results = (await registry.FanOutFsAsync(
       (client, options) => client.ListExportFilesAsync(new ListExportFilesRequest { CameraId = cameraId }, options).ResponseAsync,
-      ct);
+      ct)).Results;
 
     return Ok(FsFanOutMerge.MergeExportFiles(results)
       .Select(x => new EdgeExportDto
@@ -489,7 +489,7 @@ public sealed class EdgeArchiveController(
 
     var owner = (await registry.FanOutFsAsync(
       (client, options) => client.StatExportFileAsync(new ExportFileRequest { RelPath = relPath }, options).ResponseAsync,
-      ct)).FirstOrDefault(r => r.Value.Exists);
+      ct)).Results.FirstOrDefault(r => r.Value.Exists);
 
     if (owner is null)
       return NotFound();

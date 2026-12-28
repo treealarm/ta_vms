@@ -59,6 +59,10 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
           <StatusAlert />
           {row(t('deployment.serverId'), node.serverId)}
           {row(t('deployment.address'), node.address || '—')}
+          {row(t('deployment.state'), node.status)}
+          {row(t('deployment.freshness'),
+            node.status === 'unknown' ? t('deployment.freshnessUnknown') : node.status)}
+          {row(t('deployment.active'), node.active ? t('deployment.yes') : t('deployment.no'))}
           {row(t('deployment.mediaMtx'), node.mediaMtx ? t('deployment.yes') : t('deployment.no'))}
           {!node.configured && row(t('deployment.enrolledAt'), new Date(node.enrolledAt).toLocaleString())}
           {node.configured && <Alert severity="info">{t('deployment.configuredHelper')}</Alert>}
@@ -203,37 +207,63 @@ export default function DeploymentPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyH
     </List>
   )
 
+  const legacyJoin = deployment?.legacyJoin ?? false
+  const emptyStore = deployment != null && nodes.length === 0
+
   return (
-    <MasterDetailLayout
-      listTitle={t('deployment.title')}
-      onAdd={deployment?.distributed ? selectNew : undefined}
-      addTooltip={t('deployment.addNode')}
-      list={list}
-      // The demo is content of this installation, not of a node, so it is here on every install;
-      // joining and the authority that lets a machine join exist only over several machines.
-      footer={(
-        <>
-          <Box sx={{ px: 1 }}>
-            <DemoControl />
-          </Box>
-          {deployment?.distributed && <EnrollmentSwitch />}
-          {deployment?.distributed && deployment.caFingerprint && (
-            <CertificateAuthority fingerprint={deployment.caFingerprint} />
-          )}
-        </>
-      )}
-    >
-      <Box key={detailKey} sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {isNew ? (
-          <NewNodeForm />
-        ) : selected ? (
-          <NodeDetail node={selected} onRemoved={reset} />
-        ) : (
-          <Typography color="text.secondary" sx={{ p: 2 }}>
-            {deployment && !deployment.distributed ? t('deployment.notDistributed') : t('deployment.selectHint')}
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+      {deployment && (
+        <Stack direction="row" spacing={2} sx={{ px: 1, flexWrap: 'wrap' }}>
+          <Typography variant="caption" color="text.secondary">
+            {t('deployment.storeId')}: <Box component="span" sx={{ fontFamily: 'monospace' }}>{deployment.siteId || '—'}</Box>
           </Typography>
+          <Typography variant="caption" color="text.secondary">
+            {t('deployment.roles')}: {deployment.roles?.join(', ') || '—'}
+          </Typography>
+        </Stack>
+      )}
+      <MasterDetailLayout
+        listTitle={t('deployment.title')}
+        onAdd={legacyJoin && deployment?.distributed ? selectNew : undefined}
+        addTooltip={t('deployment.addNode')}
+        list={list}
+        // The demo is content of this installation, not of a node, so it is here on every install;
+        // joining and the authority that lets a machine join exist only in the legacy layout.
+        footer={(
+          <>
+            {legacyJoin && (
+              <Box sx={{ px: 1 }}>
+                <DemoControl />
+              </Box>
+            )}
+            {legacyJoin && deployment?.distributed && <EnrollmentSwitch />}
+            {legacyJoin && deployment?.distributed && deployment.caFingerprint && (
+              <CertificateAuthority fingerprint={deployment.caFingerprint} />
+            )}
+          </>
         )}
-      </Box>
-    </MasterDetailLayout>
+      >
+        <Box key={detailKey} sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          {isNew ? (
+            <NewNodeForm />
+          ) : selected ? (
+            <NodeDetail node={selected} onRemoved={reset} />
+          ) : (
+            <Stack spacing={1} sx={{ p: 2 }}>
+              {emptyStore && (
+                <Alert severity="info">{t('deployment.emptyStoreHint')}</Alert>
+              )}
+              <Typography color="text.secondary">
+                {deployment && !legacyJoin && deployment.distributed
+                  ? t('deployment.selectHint')
+                  : deployment && !deployment.distributed && !emptyStore
+                    ? t('deployment.notDistributed')
+                    : t('deployment.selectHint')}
+              </Typography>
+            </Stack>
+          )}
+        </Box>
+      </MasterDetailLayout>
+    </Box>
   )
 }

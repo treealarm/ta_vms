@@ -39,7 +39,7 @@ public sealed class ServerPairsReadyFilter(ServerPairRegistry registry) : IAsync
 {
   public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
   {
-    if (registry.IsInitialized || Exempt(context))
+    if (registry.IsReady || Exempt(context))
     {
       await next();
       return;
@@ -47,7 +47,9 @@ public sealed class ServerPairsReadyFilter(ServerPairRegistry registry) : IAsync
 
     context.Result = new ObjectResult(new
     {
-      error = "Configuration service (VmsCfg) has not answered yet — see GET /api/health",
+      error = registry.IsInitialized
+        ? "Configuration service (VmsCfg) has not answered since the last refresh — see GET /api/health"
+        : "Configuration service (VmsCfg) has not answered yet — see GET /api/health",
       detail = registry.LastInitError,
     })
     {

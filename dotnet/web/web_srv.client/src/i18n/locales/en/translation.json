@@ -1800,7 +1800,14 @@
       "skippedHint": "The world is installed without them. Provision the cameras, then install the demo again.",
       "wallErrorTitle": "The monitor was not updated",
       "wallErrorHint": "VmsCfg did not answer, so its monitor was left as it was. Start VmsCfg and repeat the action."
-    }
+    },
+    "storeId": "Store ID",
+    "roles": "Roles",
+    "state": "State",
+    "freshness": "Freshness",
+    "freshnessUnknown": "unknown (no heartbeat yet)",
+    "active": "Active",
+    "emptyStoreHint": "This store has no video nodes yet. Sign in, manage users and the map here; nodes join this store through the verified assignment protocol."
   },
   "integrations": {
     "title": "Integrations",

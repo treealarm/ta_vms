@@ -598,6 +598,8 @@ namespace VmsMap.Grpc
     public override async Task<MapProto.DemoReport> InstallDemo(
       MapProto.InstallDemoRequest request, ServerCallContext context)
     {
+      if (VmsMap.Demo.DemoGuard.RequiresLocalVideoNode(out var reason))
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, reason));
       var world = RequireWorld(request.DemoKey);
       var report = await _demoSeeder.InstallAsync(world, context.CancellationToken);
       return ToProto(report);

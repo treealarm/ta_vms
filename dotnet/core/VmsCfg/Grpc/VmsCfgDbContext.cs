@@ -263,6 +263,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Address).HasColumnName("address");
       e.Property(x => x.MediaMtx).HasColumnName("media_mtx");
       e.Property(x => x.Configured).HasColumnName("configured");
+      e.Property(x => x.Active).HasColumnName("active");
       e.Property(x => x.EnrolledAt).HasColumnName("enrolled_at");
     });
 
@@ -272,6 +273,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.HasKey(x => x.Id);
       e.Property(x => x.Id).HasColumnName("id");
       e.Property(x => x.EnrollmentOpen).HasColumnName("enrollment_open");
+      e.Property(x => x.SiteId).HasColumnName("site_id");
+      e.Property(x => x.PairsImported).HasColumnName("pairs_imported");
     });
 
     modelBuilder.Entity<DbEventSubscription>(e =>
@@ -586,6 +589,7 @@ public sealed class DbMediaServerNode
   public string Address { get; set; } = string.Empty;
   public bool MediaMtx { get; set; }
   public bool Configured { get; set; }
+  public bool Active { get; set; } = true;
   public DateTime EnrolledAt { get; set; }
 }
 
@@ -593,6 +597,8 @@ public sealed class DbDeployment
 {
   public int Id { get; set; }
   public bool EnrollmentOpen { get; set; }
+  public Guid SiteId { get; set; }
+  public bool PairsImported { get; set; }
 }
 
 /// <summary>One configured reaction to the journal; its actions are rows of

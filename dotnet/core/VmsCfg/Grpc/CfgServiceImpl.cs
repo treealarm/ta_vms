@@ -264,7 +264,7 @@ namespace VmsCfg
       ServerCallContext context)
     {
       var response = new ListMediaServersResponse();
-      foreach (var node in await nodes.ListAsync(context.CancellationToken))
+      foreach (var node in await nodes.ListActiveAsync(context.CancellationToken))
       {
         var serverId = node.ServerId;
         // A missing key is the normal "no heartbeat within its TTL" answer. Anything else — the
@@ -274,7 +274,9 @@ namespace VmsCfg
         string status;
         try
         {
-          status = await daprClient.GetStateAsync<string>(busSettings.StateStoreName, $"ms-status-{serverId}", cancellationToken: context.CancellationToken) ?? "offline";
+          // No heartbeat is "unknown", not "offline": until plan 47g adds one, claiming a node is
+          // offline would invent a fact nothing measured.
+          status = await daprClient.GetStateAsync<string>(busSettings.StateStoreName, $"ms-status-{serverId}", cancellationToken: context.CancellationToken) ?? "unknown";
         }
         catch (Exception ex)
         {
@@ -342,6 +344,7 @@ namespace VmsCfg
     private static DeploymentNode ToProto(DbMediaServerNode n) => new()
     {
       ServerId = n.ServerId, Name = n.Name, Address = n.Address, MediaMtx = n.MediaMtx, Configured = n.Configured,
+      Active = n.Active,
       EnrolledAt = Timestamp.FromDateTime(DateTime.SpecifyKind(n.EnrolledAt, DateTimeKind.Utc)),
     };
 
@@ -905,6 +908,10 @@ namespace VmsCfg
       if (!string.Equals(request.DemoKey, VmsCfg.Demo.DemoMonitor.DemoKey, StringComparison.Ordinal))
         throw new RpcException(new Status(
           StatusCode.InvalidArgument, $"There is no demo world '{request.DemoKey}'"));
+      if (DeploymentProfile.FromEnvironment() is { NewSiteProfile: true } &&
+          string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OWN_SERVER_ID")))
+        throw new RpcException(new Status(StatusCode.FailedPrecondition,
+          "the demo world needs a local video node (OWN_SERVER_ID), which a Site-only installation does not have"));
 
       var installation = await demoInstaller.InstallAsync(context.CancellationToken);
       var plan = installation.Monitor;

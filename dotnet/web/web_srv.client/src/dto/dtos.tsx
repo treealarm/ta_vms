@@ -289,6 +289,11 @@ export type DeploymentDto = {
   machine: string
   // SHA-256 of the core's certificate authority, when this web speaks HTTPS on the LAN.
   caFingerprint: string | null
+  // The store's durable identity and the roles of its deployment profile.
+  siteId: string
+  roles: string[]
+  // True only for the legacy core/standalone layout that still issues node packages and tokens.
+  legacyJoin: boolean
 }
 
 export type DeploymentNodeDto = {
@@ -301,6 +306,8 @@ export type DeploymentNodeDto = {
   configured: boolean
   enrolledAt: string
   status: string
+  // Active rows serve routing and assignment; registered-without-admission rows stay listed.
+  active: boolean
 }
 
 export type MediaServerNodeDto = {
@@ -507,6 +514,10 @@ export type RetentionEventGroupsListDto = {
   hasMore: boolean
   nextBeforeAlarmStart?: string
   nextBeforeEventId?: string
+  incomplete?: boolean
+  unavailableSources?: string[]
+  retryBeforeAlarmStart?: string
+  retryBeforeEventId?: string
 }
 
 export type EventClipsResponseDto = {

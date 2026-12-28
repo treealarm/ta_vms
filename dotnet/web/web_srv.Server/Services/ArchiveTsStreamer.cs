@@ -12,8 +12,8 @@ public sealed class ArchiveTsStreamer(ServerPairRegistry registry) : IArchiveTsS
   {
     // Fan-out to all FS instances (parallel, short deadline) — clipUid is local to the FS that
     // stored it; keep streaming from the instance that owns the clip.
-    var statResults = await registry.FanOutFsAsync(
-      (c, o) => c.StatArchiveTsAsync(new StatArchiveTsRequest { ClipUid = clipUid }, o).ResponseAsync, ct);
+    var statResults = (await registry.FanOutFsAsync(
+      (c, o) => c.StatArchiveTsAsync(new StatArchiveTsRequest { ClipUid = clipUid }, o).ResponseAsync, ct)).Results;
     var ownerHit = statResults.FirstOrDefault(r => r.Value.Exists);
 
     if (ownerHit is null)

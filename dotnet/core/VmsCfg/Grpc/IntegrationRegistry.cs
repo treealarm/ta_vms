@@ -990,7 +990,7 @@ public sealed class IntegrationRegistry(
     // Only the id: the universal registry has no business reading the node's video columns or
     // status. ListNodes is the list this id must come from.
     if (!await db.MediaServerNodes.AsNoTracking()
-        .AnyAsync(n => n.ServerId == deploymentNode, ct))
+        .AnyAsync(n => n.ServerId == deploymentNode && n.Active, ct))
     {
       throw InvalidArgument(
         $"placement_node '{deploymentNode}' is not a known deployment node");

@@ -43,7 +43,10 @@ public sealed class ServerPairInitializer(
         // before assigning), so the gateway degrades to staleness, never to "not ready".
         if (!loaded)
         {
-          logger.LogInformation("Server/FS pairing loaded from VmsCfg");
+          logger.LogInformation(
+            registry.ServerCount == 0
+              ? "Server/FS pairing loaded from VmsCfg: no active servers (empty store)"
+              : "Server/FS pairing loaded from VmsCfg: {ServerCount} active server(s)", registry.ServerCount);
           loaded = true;
         }
         attempt = 0;
@@ -61,7 +64,7 @@ public sealed class ServerPairInitializer(
           logger.LogWarning(ex, "Loading server/FS pairing from VmsCfg failed (attempt {Attempt})", attempt);
       }
 
-      try { await Task.Delay(loaded ? RefreshInterval : RetryDelay, ct); }
+      try { await Task.Delay(loaded && registry.LastInitError is null ? RefreshInterval : RetryDelay, ct); }
       catch (OperationCanceledException) { return; }
     }
   }

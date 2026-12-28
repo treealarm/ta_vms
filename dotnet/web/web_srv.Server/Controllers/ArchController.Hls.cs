@@ -187,9 +187,9 @@ public partial class ArchController(
     if (ownership.TryGetClipCamera(clipUid, out var cached))
       return cached;
 
-    var responses = await registry.FanOutFsAsync(
+    var responses = (await registry.FanOutFsAsync(
       (c, o) => c.GetRecordingByUidAsync(
-        new GetRecordingByUidRequest { ClipUids = { clipUid } }, o).ResponseAsync, ct);
+        new GetRecordingByUidRequest { ClipUids = { clipUid } }, o).ResponseAsync, ct)).Results;
 
     var recording = responses
       .SelectMany(r => r.Value.Recordings)
@@ -206,8 +206,8 @@ public partial class ArchController(
   {
     if (!ownership.TryGetEventCamera(eventUuid, out var cameraId))
     {
-      var responses = await registry.FanOutFsAsync(
-        (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest { EventUuid = eventUuid }, o).ResponseAsync, ct);
+      var responses = (await registry.FanOutFsAsync(
+        (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest { EventUuid = eventUuid }, o).ResponseAsync, ct)).Results;
 
       var recording = responses
         .SelectMany(r => r.Value.Recordings)

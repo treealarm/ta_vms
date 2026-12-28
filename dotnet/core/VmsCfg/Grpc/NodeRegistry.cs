@@ -18,8 +18,11 @@ namespace VmsCfg;
 public sealed class NodeRegistry(
   IDbContextFactory<VmsCfgDbContext> dbFactory,
   CameraStorage storage,
-  ILogger<NodeRegistry> logger)
+  ILogger<NodeRegistry> logger,
+  DeploymentProfile? profile = null)
 {
+  private DeploymentProfile Profile => profile ?? DeploymentProfile.FromEnvironment();
+
   // Set on the core of a deployment over several machines, where ../ta_install keeps its keys
   // (TaVmsHost core, scripts/distributed.sh core). Optional: on a single machine it is absent, and
   // there is nothing to enroll into.
@@ -44,14 +47,14 @@ public sealed class NodeRegistry(
   /// in which they can be picked independently. Parsed at startup so that a malformed value stops
   /// the process while someone is still watching it.
   /// </remarks>
-  public static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> ConfiguredPairs()
+  public static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> ConfiguredPairs(DeploymentProfile? profile = null)
   {
     var raw = Environment.GetEnvironmentVariable("MEDIA_SERVER_PAIRS")
       ?? throw new InvalidOperationException("Required environment variable 'MEDIA_SERVER_PAIRS' is not set");
-    return ParseConfiguredPairs(raw);
+    return ParseConfiguredPairs(raw, allowEmpty: (profile ?? DeploymentProfile.FromEnvironment()).NewSiteProfile);
   }
 
-  internal static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> ParseConfiguredPairs(string raw)
+  internal static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> ParseConfiguredPairs(string raw, bool allowEmpty = false)
   {
     var pairs = new List<(string, string, string, string, string, string)>();
     foreach (var entry in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -72,7 +75,7 @@ public sealed class NodeRegistry(
         parts.Length == 6 ? parts[5] : string.Empty));
     }
 
-    if (pairs.Count == 0)
+    if (pairs.Count == 0 && !allowEmpty)
       throw new InvalidOperationException(
         "MEDIA_SERVER_PAIRS must contain at least one 'server_id:fs_id:onvif_id:logger_id' entry");
 
@@ -80,8 +83,9 @@ public sealed class NodeRegistry(
   }
 
   /// <summary>
-  /// Writes MEDIA_SERVER_PAIRS into the table, at every start: its rows are marked configured, and a
-  /// row the variable no longer names stops being configured, so that it can be removed.
+  /// Legacy layout: writes MEDIA_SERVER_PAIRS into the table, at every start: its rows are marked
+  /// configured, and a row the variable no longer names stops being configured, so that it can be
+  /// removed.
   /// </summary>
   /// <remarks>Raw SQL for the upsert, which EF cannot express.</remarks>
   public static async Task SeedConfiguredAsync(NpgsqlConnection connection, CancellationToken ct)
@@ -123,10 +127,21 @@ public sealed class NodeRegistry(
     await release.ExecuteNonQueryAsync(ct);
   }
 
+  /// <summary>Every row for the administration list, including inactive registrations.</summary>
   public async Task<List<DbMediaServerNode>> ListAsync(CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     return await db.MediaServerNodes.AsNoTracking()
+      .OrderByDescending(n => n.Active).ThenByDescending(n => n.Configured).ThenBy(n => n.Name)
+      .ToListAsync(ct);
+  }
+
+  /// <summary>The active rows: routing, fan-out and assignment checks use this selection only.</summary>
+  public async Task<List<DbMediaServerNode>> ListActiveAsync(CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    return await db.MediaServerNodes.AsNoTracking()
+      .Where(n => n.Active)
       .OrderByDescending(n => n.Configured).ThenBy(n => n.Name)
       .ToListAsync(ct);
   }
@@ -134,19 +149,85 @@ public sealed class NodeRegistry(
   public async Task<bool> IsKnownServerAsync(string serverId, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
-    return await db.MediaServerNodes.AnyAsync(n => n.ServerId == serverId, ct);
+    return await db.MediaServerNodes.AnyAsync(n => n.ServerId == serverId && n.Active, ct);
   }
 
   public async Task<Deployment> GetDeploymentAsync(CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
-    var open = await db.Deployments.Where(d => d.Id == 1).Select(d => d.EnrollmentOpen).SingleAsync(ct);
-    return new Deployment
+    var row = await db.Deployments.Where(d => d.Id == 1)
+      .Select(d => new { d.EnrollmentOpen, d.SiteId })
+      .SingleAsync(ct);
+    var current = Profile;
+    var deployment = new Deployment
     {
       Distributed = DistributedDir is not null,
       CoreAddress = CoreAddress ?? string.Empty,
-      EnrollmentOpen = open,
+      EnrollmentOpen = !current.NewSiteProfile && row.EnrollmentOpen,
+      SiteId = row.SiteId.ToString(),
+      LegacyJoin = current.LegacyJoinAvailable,
     };
+    deployment.Roles.AddRange(current.Roles);
+    return deployment;
+  }
+
+  /// <summary>
+  /// A new Site has no legacy enrollment: close the database flag once so the stored state matches
+  /// what <see cref="GetDeploymentAsync"/> reports, and never open it again.
+  /// </summary>
+  public async Task CloseLegacyEnrollmentForNewSiteAsync(CancellationToken ct)
+  {
+    if (!Profile.NewSiteProfile)
+      return;
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var changed = await db.Deployments.Where(d => d.Id == 1 && d.EnrollmentOpen)
+      .ExecuteUpdateAsync(s => s.SetProperty(d => d.EnrollmentOpen, false), ct);
+    if (changed > 0)
+      logger.LogInformation("Node enrollment is closed by default for a new Site profile");
+  }
+
+  /// <summary>
+  /// New Site profile: imports MEDIA_SERVER_PAIRS into the registry once and never rewrites the
+  /// rows afterwards. The imported rows are registered without admission (inactive): a configuration
+  /// import is not membership, and plan 47h implements admission.
+  /// </summary>
+  public static async Task<int> ImportConfiguredOnceAsync(
+    NpgsqlConnection connection, DeploymentProfile profile, CancellationToken ct)
+  {
+    var pairs = ConfiguredPairs(profile);
+    if (pairs.Count == 0)
+      return 0;
+
+    await using (var importedCmd = new NpgsqlCommand(
+      "SELECT pairs_imported FROM deployment WHERE id = 1;", connection))
+    {
+      if (await importedCmd.ExecuteScalarAsync(ct) is true)
+        return 0;
+    }
+
+    await using var tx = await connection.BeginTransactionAsync(ct);
+    var inserted = 0;
+    foreach (var (serverId, fsId, onvifId, loggerId, roiId, analyticsId) in pairs)
+    {
+      await using var upsert = new NpgsqlCommand("""
+        INSERT INTO media_server_node
+          (server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, configured, active)
+        VALUES ($1, $2, $3, $4, $5, $6, $1, false, false)
+        ON CONFLICT (server_id) DO NOTHING;
+        """, connection, tx);
+      upsert.Parameters.AddWithValue(serverId);
+      upsert.Parameters.AddWithValue(fsId);
+      upsert.Parameters.AddWithValue(onvifId);
+      upsert.Parameters.AddWithValue(loggerId);
+      upsert.Parameters.AddWithValue(roiId);
+      upsert.Parameters.AddWithValue(analyticsId);
+      inserted += await upsert.ExecuteNonQueryAsync(ct);
+    }
+    await using (var mark = new NpgsqlCommand(
+      "UPDATE deployment SET pairs_imported = true WHERE id = 1;", connection, tx))
+      await mark.ExecuteNonQueryAsync(ct);
+    await tx.CommitAsync(ct);
+    return inserted;
   }
 
   /// <summary>
@@ -162,6 +243,9 @@ public sealed class NodeRegistry(
 
   public async Task SetEnrollmentOpenAsync(bool open, CancellationToken ct)
   {
+    if (Profile.NewSiteProfile)
+      throw new RpcException(new Status(StatusCode.FailedPrecondition,
+        "this Site profile has no legacy node enrollment: plan 47h provides the join protocol"));
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await db.Deployments.Where(d => d.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(d => d.EnrollmentOpen, open), ct);
     logger.LogInformation("Node enrollment {State}", open ? "opened: machines join without a password" : "closed: joining takes an administrator's password");
@@ -190,6 +274,9 @@ public sealed class NodeRegistry(
   /// </remarks>
   public async Task<string> IssueAppTokenAsync(string appId, CancellationToken ct)
   {
+    if (Profile.NewSiteProfile)
+      throw new RpcException(new Status(StatusCode.FailedPrecondition,
+        "this Site profile does not issue legacy Sentry app tokens; plan 47h provides the join protocol"));
     if (DistributedDir is null)
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
         "this is not the core of a deployment over several machines: there is no sidecar certificate authority"));
@@ -214,6 +301,9 @@ public sealed class NodeRegistry(
   public async Task<(DbMediaServerNode Node, byte[] Package)> EnrollAsync(
     string name, string address, bool mediaMtx, bool administrator, CancellationToken ct)
   {
+    if (Profile.NewSiteProfile)
+      throw new RpcException(new Status(StatusCode.FailedPrecondition,
+        "this Site profile has no legacy node package issuance; plan 47h provides the join protocol"));
     if (DistributedDir is null)
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
         "this is not the core of a deployment over several machines (install it with Role=core)"));

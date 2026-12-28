@@ -16,6 +16,8 @@ var postgresConnStr = BuildPostgresConnectionString();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
 builder.Services.AddDbContextFactory<VmsCfgDbContext>(options =>
   options.UseNpgsql(postgresConnStr));
+var deploymentProfile = DeploymentProfile.FromEnvironment();
+builder.Services.AddSingleton(deploymentProfile);
 builder.Services.AddSingleton<DbMigrator>();
 builder.Services.AddSingleton<ScheduleDb>();
 builder.Services.AddSingleton<ScheduleCache>();
@@ -64,9 +66,10 @@ app.UseVmsDaprAppToken();
 
 // A malformed MEDIA_SERVER_PAIRS is a misconfiguration: it should stop the process while someone is
 // still watching the startup, not surface later as one failing gRPC call.
-NodeRegistry.ConfiguredPairs();
+NodeRegistry.ConfiguredPairs(deploymentProfile);
 
 await app.Services.GetRequiredService<DbMigrator>().MigrateAsync();
+await app.Services.GetRequiredService<NodeRegistry>().CloseLegacyEnrollmentForNewSiteAsync(CancellationToken.None);
 // The camera's built-in manifest must exist before the first ListDeviceKinds. A malformed
 // embedded resource stops startup here rather than serving a kind the Core cannot describe.
 var integrations = app.Services.GetRequiredService<IntegrationRegistry>();

@@ -48,8 +48,8 @@ public partial class ArchController
     // Fan-out rather than "ask the camera's current server": a camera reassigned to another node
     // leaves its old clips — and their geometry — behind on the old FS, exactly as event-clips and
     // event-playlists already have to account for.
-    var results = await registry.FanOutFsAsync(
-      (c, o) => c.GetMetadataSamplesAsync(request, o).ResponseAsync, ct);
+    var results = (await registry.FanOutFsAsync(
+      (c, o) => c.GetMetadataSamplesAsync(request, o).ResponseAsync, ct)).Results;
 
     // Frames keep a deterministic order across instances: by timestamp, then by the fs_id of the
     // instance that answered, then by the instance's own frame order (which is ascending by ts).
@@ -107,8 +107,8 @@ public partial class ArchController
     if (!string.IsNullOrWhiteSpace(streamName))
       request.StreamName = streamName.Trim();
 
-    var results = await registry.FanOutFsAsync(
-      (c, o) => c.GetMetadataCoverageAsync(request, o).ResponseAsync, ct);
+    var results = (await registry.FanOutFsAsync(
+      (c, o) => c.GetMetadataCoverageAsync(request, o).ResponseAsync, ct)).Results;
 
     return Ok(new ArchiveMetadataCoverageDto(
       results.Any(r => r.Value.HasCv),

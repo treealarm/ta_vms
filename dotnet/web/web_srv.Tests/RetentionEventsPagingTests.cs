@@ -57,11 +57,8 @@ public sealed class RetentionEventsPagingTests
       Row("floor-b", 0, Base.AddMinutes(-2), "floor-b"),
       Row("older-b", 0, Base.AddMinutes(-6), "older-b"),
     ]);
-    var responses = new[]
-    {
-      instanceA.List(null, null, limit: 2),
-      instanceB.List(null, null, limit: 2),
-    };
+    var responses = new FsFanOutBatch<ListRetentionEventsResponse>(
+      [instanceA.List(null, null, limit: 2), instanceB.List(null, null, limit: 2)], []);
 
     var listing = await RetentionEventsPager.BuildPageAsync(
       responses,
@@ -72,9 +69,8 @@ public sealed class RetentionEventsPagingTests
       (eventIds, _) =>
       {
         Assert.Contains("G", eventIds);
-        IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>> completed =
-          [instanceA.Complete(eventIds), instanceB.Complete(eventIds)];
-        return Task.FromResult(completed);
+        return Task.FromResult(new FsFanOutBatch<ListRetentionEventsResponse>(
+          [instanceA.Complete(eventIds), instanceB.Complete(eventIds)], []));
       },
       CancellationToken.None);
 
@@ -96,11 +92,8 @@ public sealed class RetentionEventsPagingTests
       Row("G", 0, Base.AddMinutes(-2), "b-1"),
       Row("G", 0, Base.AddMinutes(-4), "b-2"),
     ]);
-    var responses = new[]
-    {
-      instanceA.List(null, null, limit: 2),
-      instanceB.List(null, null, limit: 2),
-    };
+    var responses = new FsFanOutBatch<ListRetentionEventsResponse>(
+      [instanceA.List(null, null, limit: 2), instanceB.List(null, null, limit: 2)], []);
 
     var listing = await RetentionEventsPager.BuildPageAsync(
       responses,
@@ -111,9 +104,9 @@ public sealed class RetentionEventsPagingTests
       (eventIds, _) =>
       {
         // B does not answer the completion fan-out; its already fetched episodes must survive.
-        IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>> completed =
-          [instanceA.Complete(eventIds)];
-        return Task.FromResult(completed);
+        return Task.FromResult(new FsFanOutBatch<ListRetentionEventsResponse>(
+          [instanceA.Complete(eventIds)],
+          [new FsFanOutFailure(instanceB.FsId, "Unavailable: down", SkippedByCooldown: false)]));
       },
       CancellationToken.None);
 
@@ -152,6 +145,67 @@ public sealed class RetentionEventsPagingTests
     Assert.True(pages.Count <= MaxPages);
   }
 
+  [Fact]
+  public async Task AnExcludedSourceMarksThePageIncompleteAndCarriesTheRetryBoundary()
+  {
+    var instanceA = new LocalInstance(FsA, [
+      Row("A", 1, Base),
+    ]);
+    var retryBoundary = Base.AddMinutes(1);
+    var retryEventId = "previous-event";
+    var responses = new FsFanOutBatch<ListRetentionEventsResponse>(
+      [instanceA.List(null, null, limit: 10)],
+      [new FsFanOutFailure(FsB, "cooldown after a recent failure", SkippedByCooldown: true)]);
+
+    var listing = await RetentionEventsPager.BuildPageAsync(
+      responses,
+      _ => true,
+      pageLimit: 10,
+      retryBoundary,
+      retryEventId,
+      (_, _) => Task.FromResult(new FsFanOutBatch<ListRetentionEventsResponse>([], [])),
+      CancellationToken.None);
+
+    Assert.True(listing.Incomplete);
+    Assert.Contains(listing.Failures, f => f.FsId == FsB && f.SkippedByCooldown);
+    Assert.Equal(retryBoundary, listing.RetryBeforeAlarmStart);
+    Assert.Equal(retryEventId, listing.RetryBeforeEventId);
+    var group = Assert.Single(listing.Groups);
+    Assert.Equal("A", group.EventId);
+  }
+
+  [Fact]
+  public async Task CompletionPassFailuresAreIncludedAndDoNotDiscardFetchedEpisodes()
+  {
+    var instanceA = new LocalInstance(FsA, [
+      Row("G", 0, Base, "a-1"),
+      Row("G", 0, Base.AddMinutes(-10), "a-2"),
+      Row("G", 0, Base.AddMinutes(-20), "a-3"),
+    ]);
+    var instanceB = new LocalInstance(FsB, [
+      Row("G", 0, Base.AddMinutes(-2), "b-1"),
+      Row("G", 0, Base.AddMinutes(-4), "b-2"),
+    ]);
+    var responses = new FsFanOutBatch<ListRetentionEventsResponse>(
+      [instanceA.List(null, null, limit: 2), instanceB.List(null, null, limit: 2)], []);
+
+    var listing = await RetentionEventsPager.BuildPageAsync(
+      responses,
+      _ => true,
+      pageLimit: 1,
+      null,
+      null,
+      (eventIds, _) => Task.FromResult(new FsFanOutBatch<ListRetentionEventsResponse>(
+        [instanceA.Complete(eventIds)],
+        [new FsFanOutFailure(instanceB.FsId, "cooldown after a recent failure", SkippedByCooldown: true)])),
+      CancellationToken.None);
+
+    Assert.True(listing.Incomplete);
+    Assert.Contains(listing.Failures, f => f.FsId == FsB && f.SkippedByCooldown);
+    var group = Assert.Single(listing.Groups);
+    Assert.Equal(5, group.Episodes.Count);
+  }
+
   private static async Task<List<RetentionEventsListing>> FetchAllAsync(
     IReadOnlyList<LocalInstance> instances, int pageLimit)
   {
@@ -161,21 +215,16 @@ public sealed class RetentionEventsPagingTests
     var pages = new List<RetentionEventsListing>();
     for (var pageNumber = 0; pageNumber < MaxPages; pageNumber++)
     {
-      var responses = instances
-        .Select(i => i.List(before, beforeEventId, fetchLimit))
-        .ToList();
+      var responses = new FsFanOutBatch<ListRetentionEventsResponse>(
+        instances.Select(i => i.List(before, beforeEventId, fetchLimit)).ToList(), []);
       var listing = await RetentionEventsPager.BuildPageAsync(
         responses,
         _ => true,
         pageLimit,
         before,
         beforeEventId,
-        (eventIds, _) =>
-        {
-          IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>> completed =
-            instances.Select(i => i.Complete(eventIds)).ToList();
-          return Task.FromResult(completed);
-        },
+        (eventIds, _) => Task.FromResult(new FsFanOutBatch<ListRetentionEventsResponse>(
+          instances.Select(i => i.Complete(eventIds)).ToList(), [])),
         CancellationToken.None);
       pages.Add(listing);
       if (!listing.HasMore)
@@ -223,6 +272,7 @@ public sealed class RetentionEventsPagingTests
   {
     private readonly string _fsId;
     private readonly IReadOnlyList<RetentionEventRow> _rows;
+    public string FsId => _fsId;
 
     public LocalInstance(string fsId, IEnumerable<RetentionEventRow> rows)
     {

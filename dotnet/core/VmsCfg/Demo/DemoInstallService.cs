@@ -16,6 +16,15 @@ public sealed class DemoInstallService(IServiceScopeFactory scopes, ILogger<Demo
         if (string.IsNullOrWhiteSpace(key))
             return;
 
+        // The demo world's cameras hang off a local video node (DemoCameras requires OWN_SERVER_ID).
+        // A new Site profile without one is a valid store, not a place that must fail its startup.
+        if (DeploymentProfile.FromEnvironment() is { NewSiteProfile: true } &&
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OWN_SERVER_ID")))
+        {
+            log.LogWarning("DEMO_CONFIG names '{Key}', but this Site has no local video node (OWN_SERVER_ID); the demo is disabled", key);
+            return;
+        }
+
         if (!string.Equals(key, DemoMonitor.DemoKey, StringComparison.Ordinal))
         {
             // VmsMap owns the list of worlds; this service only knows the one it can show.

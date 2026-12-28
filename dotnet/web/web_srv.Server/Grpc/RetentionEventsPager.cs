@@ -7,7 +7,14 @@ public sealed record RetentionEventsListing(
   IReadOnlyList<FsFanOutMerge.RetentionEventGroup> Groups,
   bool HasMore,
   DateTime? NextBeforeAlarmStart,
-  string? NextBeforeEventId);
+  string? NextBeforeEventId,
+  IReadOnlyList<FsFanOutFailure> Failures,
+  DateTime? RetryBeforeAlarmStart,
+  string? RetryBeforeEventId)
+{
+  /// <summary>At least one FS source did not answer (error or cooldown skip): the page is partial.</summary>
+  public bool Incomplete => Failures.Count > 0;
+}
 
 /// <summary>
 /// Assembles one group-granular page of retention events from a fan-out, including the completion
@@ -24,11 +31,11 @@ public static class RetentionEventsPager
 {
   private const int CompletionBatchSize = 50;
 
-  public delegate Task<IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>>> FetchEpisodes(
+  public delegate Task<FsFanOutBatch<ListRetentionEventsResponse>> FetchEpisodes(
     IReadOnlyList<string> eventIds, CancellationToken ct);
 
   public static async Task<RetentionEventsListing> BuildPageAsync(
-    IReadOnlyList<FsFanOutResult<ListRetentionEventsResponse>> responses,
+    FsFanOutBatch<ListRetentionEventsResponse> responses,
     Func<string, bool> cameraVisible,
     int pageLimit,
     DateTime? beforeAlarmStart,
@@ -36,8 +43,9 @@ public static class RetentionEventsPager
     FetchEpisodes fetchEpisodes,
     CancellationToken ct)
   {
+    var failures = new List<FsFanOutFailure>(responses.Failures);
     var page = FsFanOutMerge.MergeRetentionEvents(
-      responses, cameraVisible, pageLimit, beforeAlarmStart, beforeEventId);
+      responses.Results, cameraVisible, pageLimit, beforeAlarmStart, beforeEventId);
     var groups = page.Groups.ToList();
 
     // Whenever an instance stopped at its local limit, any shown group may have older episodes
@@ -57,8 +65,9 @@ public static class RetentionEventsPager
       for (var offset = 0; offset < eventIds.Count; offset += CompletionBatchSize)
       {
         var batch = eventIds.Skip(offset).Take(CompletionBatchSize).ToList();
-        var fullResponses = await fetchEpisodes(batch, ct);
-        foreach (var episode in fullResponses.SelectMany(r => r.Value.Events
+        var completed = await fetchEpisodes(batch, ct);
+        failures.AddRange(completed.Failures);
+        foreach (var episode in completed.Results.SelectMany(r => r.Value.Events
           .Where(e => cameraVisible(e.CameraId))
           .Select(e => new FsFanOutMerge.RetentionEpisode(r.FsId, e))))
         {
@@ -88,10 +97,19 @@ public static class RetentionEventsPager
         .ToList();
     }
 
+    var dedupedFailures = failures
+      .GroupBy(f => (f.FsId, f.Reason, f.SkippedByCooldown))
+      .Select(g => g.First())
+      .OrderBy(f => f.FsId, StringComparer.Ordinal)
+      .ThenBy(f => f.Reason, StringComparer.Ordinal)
+      .ToList();
     return new RetentionEventsListing(
       groups,
       page.HasMore,
       page.NextBeforeAlarmStart,
-      page.NextBeforeEventId);
+      page.NextBeforeEventId,
+      dedupedFailures,
+      beforeAlarmStart,
+      beforeEventId);
   }
 }

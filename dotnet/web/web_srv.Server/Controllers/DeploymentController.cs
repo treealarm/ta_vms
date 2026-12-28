@@ -42,7 +42,7 @@ public class DeploymentController(
     // The fingerprint is shown, never trusted from here: a machine joining is told it by whoever set
     // up the core, and checks what it reaches against that.
     return Ok(new DeploymentDto("TreeAlarm VMS", d.Distributed, d.CoreAddress, d.EnrollmentOpen, Environment.MachineName,
-      tls?.AuthorityFingerprint));
+      tls?.AuthorityFingerprint, d.SiteId, d.Roles.ToList(), d.LegacyJoin));
   }
 
   /// The deployment's certificate authority, for an operator to trust it in a browser elsewhere. It
@@ -62,6 +62,9 @@ public class DeploymentController(
   public async Task<IActionResult> Join(JoinNodeDto body, CancellationToken ct)
   {
     var deployment = await cfg.GetDeploymentAsync(new Empty(), Options(ct));
+    if (!deployment.LegacyJoin)
+      return StatusCode(StatusCodes.Status403Forbidden,
+        new { error = "this profile does not issue legacy node packages: plan 47h provides the join protocol" });
     // An administrator's name and password are checked whenever given, open or not: VmsCfg wants an
     // administrator for a node already there. This action never takes its caller for one otherwise,
     // not even without Keycloak, where the web's own admin actions are open to anyone and a name and
@@ -114,7 +117,7 @@ public class DeploymentController(
       .ToDictionary(s => s.ServerId, s => s.Status, StringComparer.Ordinal);
     return Ok(nodes.Nodes.Select(n => new DeploymentNodeDto(
       n.ServerId, n.Name, n.Address, n.MediaMtx, n.Configured, n.EnrolledAt.ToDateTime(),
-      status.GetValueOrDefault(n.ServerId, "offline"))));
+      status.GetValueOrDefault(n.ServerId, "unknown"), n.Active)));
   }
 
   [HttpDelete("nodes/{serverId}")]
@@ -136,6 +139,10 @@ public class DeploymentController(
   [Authorize(Policy = AuthPolicies.AdminOnly)]
   public async Task<IActionResult> SetEnrollment(EnrollmentDto body, CancellationToken ct)
   {
+    var deployment = await cfg.GetDeploymentAsync(new Empty(), Options(ct));
+    if (!deployment.LegacyJoin)
+      return StatusCode(StatusCodes.Status403Forbidden,
+        new { error = "this profile has no legacy node enrollment: plan 47h provides the join protocol" });
     await cfg.SetEnrollmentOpenAsync(new SetEnrollmentOpenRequest { Open = body.Open }, Options(ct));
     logger.LogInformation("Node enrollment {State} by '{User}'", body.Open ? "opened" : "closed", User.Identity?.Name);
     return Ok(new ApiResponse(true, "ok"));
@@ -147,6 +154,10 @@ public class DeploymentController(
   [Authorize(Policy = AuthPolicies.AdminOnly)]
   public async Task<IActionResult> Package(JoinNodeDto body, CancellationToken ct)
   {
+    var deployment = await cfg.GetDeploymentAsync(new Empty(), Options(ct));
+    if (!deployment.LegacyJoin)
+      return StatusCode(StatusCodes.Status403Forbidden,
+        new { error = "this profile does not issue legacy node packages: plan 47h provides the join protocol" });
     EnrollNodeResponse enrolled;
     try
     {
@@ -170,6 +181,10 @@ public class DeploymentController(
   [Authorize(Policy = AuthPolicies.AdminOnly)]
   public async Task<IActionResult> IssueAppToken(AppTokenDto body, CancellationToken ct)
   {
+    var deployment = await cfg.GetDeploymentAsync(new Empty(), Options(ct));
+    if (!deployment.LegacyJoin)
+      return StatusCode(StatusCodes.Status403Forbidden,
+        new { error = "this profile does not issue legacy Sentry app tokens: plan 47h provides the join protocol" });
     var response = await cfg.IssueAppTokenAsync(
       new IssueAppTokenRequest { AppId = body.AppId ?? "" }, Options(ct));
     return Ok(new AppTokenResponseDto(response.Token));
@@ -223,10 +238,12 @@ public class DeploymentController(
 }
 
 public record DeploymentDto(
-  string Product, bool Distributed, string CoreAddress, bool EnrollmentOpen, string Machine, string? CaFingerprint);
+  string Product, bool Distributed, string CoreAddress, bool EnrollmentOpen, string Machine, string? CaFingerprint,
+  string SiteId, List<string> Roles, bool LegacyJoin);
 public record JoinNodeDto(string? Name, string? Address, bool MediaMtx, string? Username, string? Password);
 public record AppTokenDto(string? AppId);
 public record AppTokenResponseDto(string Token);
 public record EnrollmentDto(bool Open);
 public record DeploymentNodeDto(
-  string ServerId, string Name, string Address, bool MediaMtx, bool Configured, DateTime EnrolledAt, string Status);
+  string ServerId, string Name, string Address, bool MediaMtx, bool Configured, DateTime EnrolledAt, string Status,
+  bool Active);

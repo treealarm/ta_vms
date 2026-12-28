@@ -143,8 +143,8 @@ public sealed class HlsArchiveService(
   {
     // Fan-out to all FS instances (parallel, short deadline) — the episode belongs to the FS that
     // stored it; keep talking to the instance that actually has the clips.
-    var clipResults = await registry.FanOutFsAsync(
-      (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest { EventUuid = eventUuid }, o).ResponseAsync, ct);
+    var clipResults = (await registry.FanOutFsAsync(
+      (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest { EventUuid = eventUuid }, o).ResponseAsync, ct)).Results;
     var hit = clipResults.FirstOrDefault(r => r.Value.Recordings.Count > 0) ?? clipResults.FirstOrDefault();
 
     if (hit is null)

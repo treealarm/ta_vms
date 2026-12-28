@@ -178,6 +178,16 @@ namespace web_srv.Types.Dto
     /// of the next page, so groups sharing the boundary timestamp are neither lost nor reordered.
     /// </summary>
     public string? NextBeforeEventId { get; set; }
+    /// <summary>
+    /// True when at least one FS source did not answer (error or cooldown skip). A partial page
+    /// is not proof that the archive has no older events.
+    /// </summary>
+    public bool Incomplete { get; set; }
+    /// <summary>FS app ids that did not contribute, limited to sources the caller may see.</summary>
+    public List<string> UnavailableSources { get; set; } = [];
+    /// <summary>The request's own cursor boundary: retry from here once the source recovers.</summary>
+    public DateTime? RetryBeforeAlarmStart { get; set; }
+    public string? RetryBeforeEventId { get; set; }
   }
 
   /// <summary>An alarm episode as the operator's map sees it.</summary>
@@ -208,5 +218,8 @@ namespace web_srv.Types.Dto
   public class FsActivityResponseDto
   {
     public List<FsFileEventDto> Events { get; set; } = [];
+    /// <summary>True when an FS source did not answer; the list is partial, not the whole archive.</summary>
+    public bool Incomplete { get; set; }
+    public List<string> UnavailableSources { get; set; } = [];
   }
 }

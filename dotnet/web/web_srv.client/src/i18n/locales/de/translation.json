@@ -1800,7 +1800,14 @@
       "skippedHint": "Die Welt wird ohne sie installiert. Richten Sie die Kameras ein und installieren Sie die Demo erneut.",
       "wallErrorTitle": "Der Monitor wurde nicht aktualisiert",
       "wallErrorHint": "VmsCfg hat nicht geantwortet, daher wurde sein Monitor unverändert gelassen. Starten Sie VmsCfg und wiederholen Sie die Aktion."
-    }
+    },
+    "storeId": "Shop-ID",
+    "roles": "Rollen",
+    "state": "Zustand",
+    "freshness": "Aktualität",
+    "freshnessUnknown": "unbekannt (noch kein Heartbeat)",
+    "active": "Aktiv",
+    "emptyStoreHint": "Dieser Shop hat noch keine Videoknoten. Anmeldung, Benutzerverwaltung und Karte sind hier verfügbar; Knoten treten dem Shop über das Protokoll der geprüften Zuweisung bei."
   },
   "integrations": {
     "title": "Integrationen",

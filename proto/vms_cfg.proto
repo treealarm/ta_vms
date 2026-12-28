@@ -514,6 +514,13 @@ message Deployment {
   bool distributed = 1;
   string core_address = 2;
   bool enrollment_open = 3;
+  // The store's durable identity, generated once in VmsCfg's deployment row.
+  string site_id = 4;
+  // The roles of this installation's deployment profile ("site", and "node" when bundled).
+  repeated string roles = 5;
+  // True only for the legacy core/standalone layouts that still issue node packages, Sentry tokens
+  // and open enrollment. New manifest profiles block all three until plan 47h's join protocol.
+  bool legacy_join = 6;
 }
 
 message SetEnrollmentOpenRequest {
@@ -531,6 +538,9 @@ message DeploymentNode {
   // Listed in this machine's MEDIA_SERVER_PAIRS, so it comes back on the next start: the core's own
   // services, and nodes joined before the registry existed. It cannot be removed here.
   bool configured = 6;
+  // Active rows serve routing and assignment checks. Rows registered without admission or kept as
+  // historical sources stay listed here but are excluded from active selection.
+  bool active = 7;
 }
 
 message ListNodesResponse {

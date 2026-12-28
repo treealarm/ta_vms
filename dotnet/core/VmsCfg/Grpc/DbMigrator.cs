@@ -12,7 +12,8 @@ public class DbMigrator(
   NpgsqlDataSource dataSource,
   IWebHostEnvironment environment,
   IDbContextFactory<VmsCfgDbContext> dbContextFactory,
-  DaprClient dapr)
+  DaprClient dapr,
+  DeploymentProfile? profile = null)
 {
   private static readonly TimeSpan MarkerProbeInterval = TimeSpan.FromSeconds(2);
   private const int MarkerProbeAttempts = 5;
@@ -21,6 +22,7 @@ public class DbMigrator(
   private readonly IWebHostEnvironment _environment = environment;
   private readonly IDbContextFactory<VmsCfgDbContext> _dbContextFactory = dbContextFactory;
   private readonly DaprClient _dapr = dapr;
+  private readonly DeploymentProfile _profile = profile ?? DeploymentProfile.FromEnvironment();
 
   private static string StateStoreName =>
     Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")
@@ -69,6 +71,14 @@ public class DbMigrator(
 
   private async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
   {
+    if (_profile.NewSiteProfile)
+    {
+      // A new Site owns its registry in the database and must not fabricate a node, a storage or
+      // a MediaMTX row at startup. A legacy configuration import is one-time and gives no membership.
+      await NodeRegistry.ImportConfiguredOnceAsync(connection, _profile, ct);
+      return;
+    }
+
     await SeedDefaultMediaMtxServerAsync(connection, ct);
     await NodeRegistry.SeedConfiguredAsync(connection, ct);
     await SeedDefaultStorageAsync(ct);

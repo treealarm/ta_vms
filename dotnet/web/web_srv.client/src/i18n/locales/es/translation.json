@@ -1816,7 +1816,14 @@
       "skippedHint": "El mundo se instala sin ellas. Dé de alta las cámaras y vuelva a instalar la demo.",
       "wallErrorTitle": "El monitor no se actualizó",
       "wallErrorHint": "VmsCfg no respondió, así que su monitor quedó como estaba. Inicie VmsCfg y repita la acción."
-    }
+    },
+    "storeId": "ID de la tienda",
+    "roles": "Roles",
+    "state": "Estado",
+    "freshness": "Actualidad",
+    "freshnessUnknown": "desconocida (aún sin latido)",
+    "active": "Activo",
+    "emptyStoreHint": "Esta tienda aún no tiene nodos de vídeo. Aquí puede iniciar sesión, administrar usuarios y el mapa; los nodos se unen a la tienda mediante el protocolo de asignación verificada."
   },
   "integrations": {
     "title": "Integraciones",

@@ -118,10 +118,18 @@ builder.Services.AddSingleton(WhepSessionToken.FromBase64Key(Require("VMS_WHEP_S
 builder.Services.AddSingleton(new EdgeExportToken(Require("VMS_WHEP_SESSION_KEY")));
 builder.Services.AddSingleton<WhepProxyService>();
 
-// KEYCLOAK_URL is intentionally optional: when unset, login/authorization is disabled entirely
-// and web_srv runs with no authentication at all. When set, the remaining KEYCLOAK_* vars become
-// required so misconfiguration fails fast at startup.
+// KEYCLOAK_URL is optional only in the dev stack (no installation profile). A product profile
+// (TAVMS_ROLE set by the manifest/installer: site, node, standalone, core) must name its Keycloak:
+// an empty value would otherwise silently disable login and authorization. The check runs before
+// the conditional auth registration so a misconfigured install stops at startup.
 var keycloakUrl = Environment.GetEnvironmentVariable("KEYCLOAK_URL");
+var deploymentRole = (Environment.GetEnvironmentVariable("TAVMS_ROLE") ?? string.Empty).Trim().ToLowerInvariant();
+var productProfile = deploymentRole is "site" or "node" or "standalone" or "core";
+if (productProfile && string.IsNullOrWhiteSpace(keycloakUrl))
+{
+  throw new InvalidOperationException(
+    $"Required environment variable 'KEYCLOAK_URL' is not set for product profile (TAVMS_ROLE={deploymentRole})");
+}
 
 // VMS_LIVE_TEST_PLAYER opens an anonymous WHEP mirror (WhepTestController) that can play any
 // camera by id — it bypasses login and every per-camera permission. Refusing to start makes the

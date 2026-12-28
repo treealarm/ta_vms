@@ -12,7 +12,24 @@ namespace web_srv;
 
 public sealed record FsFanOutResult<T>(string FsId, FsService.FsServiceClient Client, T Value);
 
-public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerPairRegistry> logger)
+/// <summary>One FS instance that did not contribute to a fan-out answer, and why.</summary>
+public sealed record FsFanOutFailure(string FsId, string Reason, bool SkippedByCooldown);
+
+/// <summary>
+/// A fan-out answer: what came back and what did not. An empty Results with failures is an
+/// incomplete answer, never proof that the archive holds nothing.
+/// </summary>
+public sealed record FsFanOutBatch<T>(
+  IReadOnlyList<FsFanOutResult<T>> Results,
+  IReadOnlyList<FsFanOutFailure> Failures)
+{
+  public bool Complete => Failures.Count == 0;
+}
+
+public class ServerPairRegistry(
+  CfgService.CfgServiceClient cfg,
+  ILogger<ServerPairRegistry> logger,
+  Func<string, CallInvoker>? invokerFactory = null)
   : IAnalyticsDirectory
 {
   private static readonly TimeSpan FanOutTimeout = TimeSpan.FromSeconds(3);
@@ -26,13 +43,29 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
   private volatile IReadOnlyDictionary<string, string>? _serverToLogger;
   private volatile IReadOnlyDictionary<string, string>? _serverToAnalytics;
   private volatile string? _lastInitError;
+  private volatile int _serverCount;
   // Instances that recently failed a fan-out call — skipped for UnreachableCooldown so a
   // configured-but-dead FS doesn't cost every request the full FanOutTimeout.
   private readonly ConcurrentDictionary<string, DateTime> _unreachableSince = new();
   private readonly ConcurrentDictionary<string, CallInvoker> _invokers = new(StringComparer.Ordinal);
+  private readonly Func<string, CallInvoker> _invokerFactory =
+    invokerFactory ?? (static id => DaprClient.CreateInvocationInvoker(id));
 
   /// <summary>False until the server↔FS map has been read from VmsCfg at least once.</summary>
   public bool IsInitialized => _serverToFs is not null;
+
+  /// <summary>
+  /// Ready when the registry loaded at least once and the latest refresh succeeded. An empty
+  /// registry (zero active servers) is ready and answers empty lists; an unreachable VmsCfg is not
+  /// ready and dependent requests get an explicit 503 instead of looking like an empty store.
+  /// </summary>
+  public bool IsReady => IsInitialized && _lastInitError is null;
+
+  /// <summary>The number of active server rows in the last successful answer.</summary>
+  public int ServerCount => _serverCount;
+
+  /// <summary>True once VmsCfg has answered with zero active servers: a valid empty store.</summary>
+  public bool IsEmptyStore => IsInitialized && _lastInitError is null && _serverCount == 0;
 
   /// <summary>Why the last initialization attempt failed, for the health endpoint. Null once it succeeded.</summary>
   public string? LastInitError => _lastInitError;
@@ -58,6 +91,7 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
       _serverToOnvif = serverToOnvif;
       _serverToLogger = serverToLogger;
       _serverToAnalytics = serverToAnalytics;
+      _serverCount = resp.Servers.Count(s => !string.IsNullOrWhiteSpace(s.ServerId));
       _lastInitError = null;
     }
     catch (Exception ex)
@@ -71,6 +105,14 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
 
   public FsService.FsServiceClient GetFsClient(string? serverId) =>
     new(Invoker(GetFsId(serverId)));
+
+  /// <summary>The FS app id paired with a server, or null when it is not in the active registry.</summary>
+  public string? TryGetFsId(string? serverId)
+  {
+    if (_serverToFs is null || string.IsNullOrWhiteSpace(serverId))
+      return null;
+    return _serverToFs.TryGetValue(serverId, out var fsId) && !string.IsNullOrWhiteSpace(fsId) ? fsId : null;
+  }
 
   public string GetFsId(string? serverId)
   {
@@ -90,7 +132,7 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
   // GrpcChannel, and nothing disposes the ones handed out per request — on the PTZ path that is a
   // new connection to daprd for every joystick message. The clients wrapping an invoker are cheap.
   private CallInvoker Invoker(string appId) =>
-    _invokers.GetOrAdd(appId, static id => DaprClient.CreateInvocationInvoker(id));
+    _invokers.GetOrAdd(appId, _invokerFactory);
 
   /// The media server's control service, on the shared per-app-id invoker. Built per call — which
   /// is what every caller used to do — it makes a fresh GrpcChannel, and therefore a fresh
@@ -205,19 +247,29 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
       .ToList();
 
   // Queries every FS instance in parallel with a short deadline and returns the results that came
-  // back in time, each paired with the client that produced it (callers like the HLS playlist
-  // builder keep talking to the instance that owns the event/clip). A dead instance fails fast
-  // and enters a cooldown so it doesn't cost every subsequent request the full FanOutTimeout.
-  public async Task<IReadOnlyList<FsFanOutResult<T>>> FanOutFsAsync<T>(
+  // back in time together with the sources that did not (errors and instances skipped by cooldown).
+  // Callers that merge answers use the failures to report an incomplete result instead of an empty
+  // archive. A dead instance fails fast and enters a cooldown so it doesn't cost every subsequent
+  // request the full FanOutTimeout; a skipped instance is still reported in Failures.
+  public async Task<FsFanOutBatch<T>> FanOutFsAsync<T>(
     Func<FsService.FsServiceClient, CallOptions, Task<T>> call, CancellationToken ct)
   {
     var all = AllFsIds;
-    var candidates = all
-      .Where(id => !_unreachableSince.TryGetValue(id, out var since) || DateTime.UtcNow - since >= UnreachableCooldown)
-      .ToList();
+    var failures = new List<FsFanOutFailure>();
+    var candidates = new List<string>();
+    foreach (var id in all)
+    {
+      if (_unreachableSince.TryGetValue(id, out var since) && DateTime.UtcNow - since < UnreachableCooldown)
+        failures.Add(new FsFanOutFailure(id, "cooldown after a recent failure", SkippedByCooldown: true));
+      else
+        candidates.Add(id);
+    }
     // Never let the cooldown filter everything out — if all instances are marked, probe them all.
     if (candidates.Count == 0)
+    {
+      failures.Clear();
       candidates = all.ToList();
+    }
 
     var options = new CallOptions(deadline: DateTime.UtcNow.Add(FanOutTimeout), cancellationToken: ct);
     var tasks = candidates.Select(async fsId =>
@@ -227,14 +279,16 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
       {
         var value = await call(client, options);
         _unreachableSince.TryRemove(fsId, out _);
-        return new FsFanOutResult<T>(fsId, client, value);
+        return (Result: new FsFanOutResult<T>(fsId, client, value),
+          Failure: (FsFanOutFailure?)null);
       }
       catch (RpcException ex)
       {
         // NotFound is a legitimate "not on this instance" answer, Cancelled means the caller aborted,
         // and InvalidArgument is a bad-request (client) error — none indicate an outage, so they don't
         // trip the cooldown (a single malformed id must not suppress an instance for everyone).
-        if (ex.StatusCode is not (StatusCode.NotFound or StatusCode.Cancelled or StatusCode.InvalidArgument))
+        var outage = ex.StatusCode is not (StatusCode.NotFound or StatusCode.Cancelled or StatusCode.InvalidArgument);
+        if (outage)
         {
           var firstFailure = !_unreachableSince.ContainsKey(fsId);
           _unreachableSince[fsId] = DateTime.UtcNow;
@@ -243,16 +297,34 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, ILogger<ServerP
               "FS instance '{FsId}' dropped from fan-out ({Status}) — skipping it for {Cooldown}s; its results are missing from merged responses until it recovers",
               fsId, ex.StatusCode, UnreachableCooldown.TotalSeconds);
         }
-        return null;
+        var reason = outage
+          ? $"{ex.StatusCode}: {ex.Status.Detail}"
+          : $"{ex.StatusCode}: {ex.Status.Detail}";
+        return (Result: (FsFanOutResult<T>?)null,
+          Failure: (FsFanOutFailure?)new FsFanOutFailure(fsId, reason, SkippedByCooldown: false));
+      }
+      catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+      {
+        var firstFailure = !_unreachableSince.ContainsKey(fsId);
+        _unreachableSince[fsId] = DateTime.UtcNow;
+        if (firstFailure)
+          logger.LogWarning(ex,
+            "FS instance '{FsId}' dropped from fan-out — skipping it for {Cooldown}s; its results are missing from merged responses until it recovers",
+            fsId, UnreachableCooldown.TotalSeconds);
+        return (Result: (FsFanOutResult<T>?)null,
+          Failure: (FsFanOutFailure?)new FsFanOutFailure(fsId, ex.Message, SkippedByCooldown: false));
       }
     });
 
-    // Ordered by app id so tie-breaks and owner selection over fan-out answers never depend on
-    // completion order or on the order VmsCfg named the servers.
-    return (await Task.WhenAll(tasks))
-      .Where(r => r is not null)
-      .Select(r => r!)
+    var outcomes = await Task.WhenAll(tasks);
+    var results = outcomes
+      .Where(o => o.Result is not null)
+      .Select(o => o.Result!)
       .OrderBy(r => r.FsId, StringComparer.Ordinal)
       .ToList();
+    failures.AddRange(outcomes.Where(o => o.Failure is not null).Select(o => o.Failure!));
+    return new FsFanOutBatch<T>(
+      results,
+      failures.OrderBy(f => f.FsId, StringComparer.Ordinal).ThenBy(f => f.Reason, StringComparer.Ordinal).ToList());
   }
 }
