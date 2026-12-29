@@ -295,7 +295,11 @@ CLI so no second port/name allocator exists.
   `scripts/prepare-databases.sh` with the manifest's complete per-database blocks before apps, and
   an nftables rule that restricts the slot's loopback ports to its UID; Kubernetes gets a namespace
   per slot with default-deny NetworkPolicy, per-service Secrets, PVCs, Services and Dapr component
-  CRs, validated structurally without an API server; Windows gets `instance.json` facts and
+  CRs (the Keycloak realm is mounted from its Secret, not a ConfigMap), validated without an API
+  server across the whole resource graph — type, namespace, name and key of every Secret/ConfigMap
+  reference, PVC claim, volume mount and `subPath`, Dapr token secret and app-id Service, Service
+  selector and target port, cluster-local DNS Service/port reference and NetworkPolicy selector;
+  Windows gets `instance.json` facts and
   per-installation PostgreSQL/RabbitMQ settings (Erlang node name, distribution/EPMD ports,
   cookie). Placement is planned only for a contour that hosts ONVIF actors: a node, never a Site.
 - Integration instance port blocks reserve both TCP and UDP OS exclusions; a fixed BACnet/IP
