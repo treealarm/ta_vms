@@ -302,6 +302,13 @@ CLI so no second port/name allocator exists.
   local UDP port (`0xBAC1`, 47809) is reserved per app in the same host registry via
   `reserve-instance-ports --udp-ports <app>:<port>`, so two deployments on one host cannot both
   claim the UDP bind.
+- A manifest may declare host `requirements` — `freeDiskBytes`, `executables` (a PATH command
+  or a path under the root) and `hardware` (`dri`/`vaapi`/`qsv`, `nvidia`/`nvenc`, `gpu`,
+  `media-foundation` or a device path). `plan`, `apply` and `render` run the manifest
+  requirements and root writability before any side effect; `ta-install preflight` (and
+  `render --check-host`) additionally verifies the platform's required binaries — the systemd
+  services and infrastructure under the install prefix, or `docker` for compose. All failures
+  are reported together with their owner (installation, service or infrastructure).
 - The Windows slot path (`TaVmsHost --root --installation --slot` and the installer's
   `Slot`/`InstallationId`/`Root` properties) stages a version directory per slot, gives each slot
   its own SCM service, named pipe, firewall group, per-slot registry key and WFP loopback
