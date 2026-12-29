@@ -4,9 +4,8 @@ using Grpc.Core.Interceptors;
 namespace VmsCfg;
 
 /// <summary>
-/// Pauses writes in VmsCfg while a maintenance pause is active and serialises writes on the
-/// backup gate so a starting pause can wait for the ones already inside the service. Reads stay
-/// available; the backup control RPCs themselves are exempt.
+/// Runs every mutating VmsCfg RPC — unary and streaming, including uploads — under the backup
+/// barrier write gate. Reads stay available; the backup control RPCs themselves are exempt.
 /// </summary>
 public sealed class MaintenanceInterceptor(SiteBackupService backup) : Interceptor
 {
@@ -14,6 +13,7 @@ public sealed class MaintenanceInterceptor(SiteBackupService backup) : Intercept
   {
     "BeginMaintenance", "EndMaintenance", "GetMaintenance",
     "GetBackupSettings", "GetBackupStatus", "BeginBackupPeriod", "CompleteBackupPeriod",
+    "UpdateBackupSettings", "ReportBackupExecutor",
   };
 
   private static string MethodName(string method) =>
@@ -23,15 +23,60 @@ public sealed class MaintenanceInterceptor(SiteBackupService backup) : Intercept
     name == "ResolveIntegrationRoute" || name.StartsWith("List", StringComparison.Ordinal) ||
     (name.StartsWith("Get", StringComparison.Ordinal) && name != "GetOrAssignMediaMtxServer");
 
-  public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(
-    TRequest request,
-    ServerCallContext context,
-    UnaryServerMethod<TRequest, TResponse> continuation)
+  private bool IsGated(string method)
   {
-    var name = MethodName(context.Method);
-    if (Exempt.Contains(name) || IsReadOnly(name))
+    var name = MethodName(method);
+    return !Exempt.Contains(name) && !IsReadOnly(name);
+  }
+
+  public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(
+    TRequest request, ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
+  {
+    if (!IsGated(context.Method))
       return await continuation(request, context);
     return await backup.RunWriteAsync(
       () => continuation(request, context), context.CancellationToken);
+  }
+
+  public override async Task<TResponse> ClientStreamingServerHandler<TRequest, TResponse>(
+    IAsyncStreamReader<TRequest> requestStream, ServerCallContext context,
+    ClientStreamingServerMethod<TRequest, TResponse> continuation)
+  {
+    if (!IsGated(context.Method))
+      return await continuation(requestStream, context);
+    return await backup.RunWriteAsync(
+      () => continuation(requestStream, context), context.CancellationToken);
+  }
+
+  public override async Task ServerStreamingServerHandler<TRequest, TResponse>(
+    TRequest request, IServerStreamWriter<TResponse> responseStream, ServerCallContext context,
+    ServerStreamingServerMethod<TRequest, TResponse> continuation)
+  {
+    if (!IsGated(context.Method))
+    {
+      await continuation(request, responseStream, context);
+      return;
+    }
+    await backup.RunWriteAsync(async () =>
+    {
+      await continuation(request, responseStream, context);
+      return true;
+    }, context.CancellationToken);
+  }
+
+  public override async Task DuplexStreamingServerHandler<TRequest, TResponse>(
+    IAsyncStreamReader<TRequest> requestStream, IServerStreamWriter<TResponse> responseStream,
+    ServerCallContext context, DuplexStreamingServerMethod<TRequest, TResponse> continuation)
+  {
+    if (!IsGated(context.Method))
+    {
+      await continuation(requestStream, responseStream, context);
+      return;
+    }
+    await backup.RunWriteAsync(async () =>
+    {
+      await continuation(requestStream, responseStream, context);
+      return true;
+    }, context.CancellationToken);
   }
 }

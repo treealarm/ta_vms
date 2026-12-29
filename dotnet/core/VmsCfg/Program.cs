@@ -26,6 +26,7 @@ builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
 builder.Services.AddSingleton<IMaintenanceStatePublisher, DaprMaintenanceStatePublisher>();
 builder.Services.AddSingleton<SiteBackupService>();
+builder.Services.AddHostedService<BackupBarrierMonitor>();
 builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
@@ -73,19 +74,32 @@ app.UseVmsDaprAppToken();
 // still watching the startup, not surface later as one failing gRPC call.
 NodeRegistry.ConfiguredPairs(deploymentProfile);
 
-await app.Services.GetRequiredService<DbMigrator>().MigrateAsync();
-await app.Services.GetRequiredService<NodeRegistry>().CloseLegacyEnrollmentForNewSiteAsync(CancellationToken.None);
-// The camera's built-in manifest must exist before the first ListDeviceKinds. A malformed
-// embedded resource stops startup here rather than serving a kind the Core cannot describe.
-var integrations = app.Services.GetRequiredService<IntegrationRegistry>();
-await integrations.EnsureBuiltinAsync(CancellationToken.None);
-// A projection of the nodes seeded by the migration step and the seed hook, before the first
-// request: a camera's assignment and the tree's instance list both read it.
-await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
-await app.Services.GetRequiredService<NodeRegistry>().WarnIfEnrollmentOpenAsync(CancellationToken.None);
-// Loaded before the first request: GetDevice resolves schedule_active from this cache, and an
-// empty cache would report "not recording" for a camera whose window is currently open.
-await app.Services.GetRequiredService<ScheduleCache>().ReloadAsync(CancellationToken.None);
+{
+  var migrationSource = app.Services.GetRequiredService<NpgsqlDataSource>();
+  var migrationLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("VmsCfg.Migrations");
+  await SiteBackupService.RunStartupMigrationAsync(
+    migrationSource,
+    ct => app.Services.GetRequiredService<DbMigrator>().MigrateAsync(),
+    migrationLogger,
+    CancellationToken.None);
+}
+var startupBackup = app.Services.GetRequiredService<SiteBackupService>();
+var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("VmsCfg.Startup");
+await SiteBackupService.RunStartupWritesAsync(startupBackup, async () =>
+{
+  await app.Services.GetRequiredService<NodeRegistry>().CloseLegacyEnrollmentForNewSiteAsync(CancellationToken.None);
+  // The camera's built-in manifest must exist before the first ListDeviceKinds. A malformed
+  // embedded resource stops startup here rather than serving a kind the Core cannot describe.
+  var integrations = app.Services.GetRequiredService<IntegrationRegistry>();
+  await integrations.EnsureBuiltinAsync(CancellationToken.None);
+  // A projection of the nodes seeded by the migration step and the seed hook, before the first
+  // request: a camera's assignment and the tree's instance list both read it.
+  await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+  await app.Services.GetRequiredService<NodeRegistry>().WarnIfEnrollmentOpenAsync(CancellationToken.None);
+  // Loaded before the first request: GetDevice resolves schedule_active from this cache, and an
+  // empty cache would report "not recording" for a camera whose window is currently open.
+  await app.Services.GetRequiredService<ScheduleCache>().ReloadAsync(CancellationToken.None);
+}, startupLogger, CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();
 app.MapGrpcService<StorageServiceImpl>();
 

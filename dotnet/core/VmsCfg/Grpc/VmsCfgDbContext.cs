@@ -290,6 +290,13 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.TargetPath).HasColumnName("target_path");
       e.Property(x => x.TargetVerifiedAt).HasColumnName("target_verified_at");
       e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+      e.Property(x => x.ExecutorState).HasColumnName("executor_state");
+      e.Property(x => x.ExecutorDetail).HasColumnName("executor_detail");
+      e.Property(x => x.ExecutorCheckedAt).HasColumnName("executor_checked_at");
+      e.Property(x => x.TargetState).HasColumnName("target_state");
+      e.Property(x => x.TargetDetail).HasColumnName("target_detail");
+      e.Property(x => x.TargetCheckedAt).HasColumnName("target_checked_at");
+      e.Property(x => x.VerifiedPath).HasColumnName("verified_path");
     });
 
     modelBuilder.Entity<DbBackupRun>(e =>
@@ -302,6 +309,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.FinishedAt).HasColumnName("finished_at");
       e.Property(x => x.BundlePath).HasColumnName("bundle_path");
       e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.AttemptId).HasColumnName("attempt_id");
+      e.Property(x => x.BarrierConfirmed).HasColumnName("barrier_confirmed");
     });
 
     modelBuilder.Entity<DbMaintenanceState>(e =>
@@ -314,6 +323,11 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Reason).HasColumnName("reason");
       e.Property(x => x.StartedAt).HasColumnName("started_at");
       e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+      e.Property(x => x.Version).HasColumnName("version");
+      e.Property(x => x.AttemptId).HasColumnName("attempt_id");
+      e.Property(x => x.Phase).HasColumnName("phase");
+      e.Property(x => x.ConfirmedAt).HasColumnName("confirmed_at");
+      e.Property(x => x.ConfirmationLostAt).HasColumnName("confirmation_lost_at");
     });
 
     modelBuilder.Entity<DbEventSubscription>(e =>
@@ -648,6 +662,13 @@ public sealed class DbBackupSettings
   public string TargetPath { get; set; } = string.Empty;
   public DateTime? TargetVerifiedAt { get; set; }
   public DateTime UpdatedAt { get; set; }
+  public string ExecutorState { get; set; } = BackupStates.ExecutorUnknown;
+  public string ExecutorDetail { get; set; } = string.Empty;
+  public DateTime? ExecutorCheckedAt { get; set; }
+  public string TargetState { get; set; } = BackupStates.TargetNotConfigured;
+  public string TargetDetail { get; set; } = string.Empty;
+  public DateTime? TargetCheckedAt { get; set; }
+  public string VerifiedPath { get; set; } = string.Empty;
 }
 
 public sealed class DbBackupRun
@@ -662,6 +683,8 @@ public sealed class DbBackupRun
   public DateTime? FinishedAt { get; set; }
   public string BundlePath { get; set; } = string.Empty;
   public string Error { get; set; } = string.Empty;
+  public Guid AttemptId { get; set; }
+  public bool BarrierConfirmed { get; set; }
 }
 
 public sealed class DbMaintenanceState
@@ -672,6 +695,11 @@ public sealed class DbMaintenanceState
   public string Reason { get; set; } = string.Empty;
   public DateTime? StartedAt { get; set; }
   public DateTime? ExpiresAt { get; set; }
+  public long Version { get; set; }
+  public Guid? AttemptId { get; set; }
+  public string Phase { get; set; } = "released";
+  public DateTime? ConfirmedAt { get; set; }
+  public DateTime? ConfirmationLostAt { get; set; }
 }
 
 /// <summary>One configured reaction to the journal; its actions are rows of

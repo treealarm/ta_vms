@@ -7,7 +7,7 @@ namespace VmsCfg.Demo;
 /// Installs the demo's video wall at startup when `DEMO_CONFIG` names a world. The map world is
 /// VmsMap's and is installed by it; this is the camera side of the same flag, so a standalone
 /// install with the flag gets both without an administrator clicking anything.
-public sealed class DemoInstallService(IServiceScopeFactory scopes, ILogger<DemoInstallService> log)
+public sealed class DemoInstallService(IServiceScopeFactory scopes, SiteBackupService backup, ILogger<DemoInstallService> log)
     : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -35,8 +35,10 @@ public sealed class DemoInstallService(IServiceScopeFactory scopes, ILogger<Demo
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            var installation = await scope.ServiceProvider.GetRequiredService<DemoInstaller>()
-                .InstallAsync(stoppingToken);
+            // The demo writes ta_cfg like any other writer; it runs under the backup write gate.
+            var installation = await backup.RunWriteAsync(
+                () => scope.ServiceProvider.GetRequiredService<DemoInstaller>().InstallAsync(stoppingToken),
+                stoppingToken);
 
             log.LogInformation(
                 "Demo world installed: {Cameras} camera(s), wall '{Name}' with {Placed} placed " +

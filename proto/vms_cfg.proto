@@ -36,6 +36,11 @@ service CfgService {
   rpc BeginMaintenance(BeginMaintenanceRequest) returns (MaintenanceState);
   rpc EndMaintenance(EndMaintenanceRequest) returns (OperationStatus);
   rpc GetMaintenance(google.protobuf.Empty) returns (MaintenanceState);
+  // The backup executor is the local installer task on the Site host; VmsSingleton reports its
+  // real availability and the result of the task's own check of the target storage. VmsCfg never
+  // verifies the target from its own process identity and never enables a schedule without a
+  // verified executor and target.
+  rpc ReportBackupExecutor(BackupExecutorReport) returns (OperationStatus);
   rpc ListRecordingProfiles(ListRecordingProfilesRequest) returns (ListRecordingProfilesResponse);
   rpc UpsertRecordingProfile(RecordingProfile) returns (OperationStatus);
   rpc RemoveRecordingProfile(RecordingProfileRequest) returns (OperationStatus);
@@ -541,8 +546,29 @@ message BackupSettingsState {
   bool enabled = 1;
   int32 period_days = 2;
   string target_path = 3;
+  // True only when the backup task itself verified this exact path and reported it ready.
   bool target_verified = 4;
   google.protobuf.Timestamp target_verified_at = 5;
+  // Executor availability as reported by VmsSingleton: unknown, unsupported, not_configured,
+  // ready or error.
+  string executor_state = 6;
+  string executor_detail = 7;
+  google.protobuf.Timestamp executor_checked_at = 8;
+  // Target state reported by the backup task: not_configured, unverified, verified or error.
+  string target_state = 9;
+  string target_detail = 10;
+  google.protobuf.Timestamp target_checked_at = 11;
+  // True only when the executor is ready and the current target path is verified by it.
+  bool ready = 12;
+}
+
+message BackupExecutorReport {
+  string state = 1;
+  string detail = 2;
+  string target_path = 3;
+  string target_state = 4;
+  string target_detail = 5;
+  google.protobuf.Timestamp checked_at = 6;
 }
 
 message UpdateBackupSettingsRequest {
@@ -559,6 +585,8 @@ message BackupRun {
   google.protobuf.Timestamp finished_at = 4;
   string bundle_path = 5;
   string error = 6;
+  string attempt_id = 7;
+  bool barrier_confirmed = 8;
 }
 
 message BackupStatus {
@@ -572,12 +600,18 @@ message BackupStatus {
 
 message BeginBackupPeriodRequest {
   string period_key = 1;
+  // Client-generated id of this claim: retrying with the same id after a lost response finds the
+  // same running attempt instead of claiming a second copy of the period.
+  string attempt_id = 2;
 }
 
 message BeginBackupPeriodResponse {
   // False when this period already has a successful copy or a fresh run in progress.
   bool claimed = 1;
   string reason = 2;
+  // The attempt that owns the running claim (matches the request on a successful claim or an
+  // idempotent retry).
+  string attempt_id = 3;
 }
 
 message CompleteBackupPeriodRequest {
@@ -585,12 +619,16 @@ message CompleteBackupPeriodRequest {
   bool success = 2;
   string bundle_path = 3;
   string error = 4;
+  // The attempt the result belongs to: a late completion of a superseded attempt changes nothing.
+  string attempt_id = 5;
 }
 
 message BeginMaintenanceRequest {
   // Clamped to the supported range; the pause always expires on its own.
   uint32 timeout_seconds = 1;
   string reason = 2;
+  // The running backup attempt this pause belongs to.
+  string attempt_id = 3;
 }
 
 message MaintenanceState {
@@ -599,10 +637,20 @@ message MaintenanceState {
   google.protobuf.Timestamp started_at = 3;
   google.protobuf.Timestamp expires_at = 4;
   string reason = 5;
+  string attempt_id = 6;
+  // Monotonic version of the barrier record; a stale End/Clear carrying an older version is
+  // refused and cannot touch the current pause.
+  uint64 version = 7;
+  bool confirmed = 8;
+  // preparing or active while the pause is held; released when it is inactive.
+  string phase = 9;
+  // True when a confirmation from a participating owner was lost while this pause was active.
+  bool confirmation_lost = 10;
 }
 
 message EndMaintenanceRequest {
   string token = 1;
+  uint64 version = 2;
 }
 
 message DeploymentNode {

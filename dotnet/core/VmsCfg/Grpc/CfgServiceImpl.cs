@@ -349,24 +349,30 @@ namespace VmsCfg
 
     public override Task<BeginBackupPeriodResponse> BeginBackupPeriod(
       BeginBackupPeriodRequest request, ServerCallContext context) =>
-      Backup.BeginPeriodAsync(request.PeriodKey, context.CancellationToken);
+      Backup.BeginPeriodAsync(request.PeriodKey, request.AttemptId, context.CancellationToken);
 
     public override Task<OperationStatus> CompleteBackupPeriod(
       CompleteBackupPeriodRequest request, ServerCallContext context) =>
       Backup.CompletePeriodAsync(
-        request.PeriodKey, request.Success, request.BundlePath, request.Error, context.CancellationToken);
+        request.PeriodKey, request.AttemptId, request.Success, request.BundlePath, request.Error,
+        context.CancellationToken);
 
     public override Task<MaintenanceState> BeginMaintenance(
       BeginMaintenanceRequest request, ServerCallContext context) =>
-      Backup.BeginMaintenanceAsync(request.TimeoutSeconds, request.Reason, context.CancellationToken);
+      Backup.BeginMaintenanceAsync(
+        request.TimeoutSeconds, request.Reason, request.AttemptId, context.CancellationToken);
 
     public override Task<OperationStatus> EndMaintenance(
       EndMaintenanceRequest request, ServerCallContext context) =>
-      Backup.EndMaintenanceAsync(request.Token, context.CancellationToken);
+      Backup.EndMaintenanceAsync(request.Token, request.Version, context.CancellationToken);
 
     public override Task<MaintenanceState> GetMaintenance(
       Empty request, ServerCallContext context) =>
       Backup.GetMaintenanceAsync(context.CancellationToken);
+
+    public override Task<OperationStatus> ReportBackupExecutor(
+      BackupExecutorReport request, ServerCallContext context) =>
+      Backup.ReportExecutorAsync(request, context.CancellationToken);
 
     private static DeploymentNode ToProto(DbMediaServerNode n) => new()
     {
