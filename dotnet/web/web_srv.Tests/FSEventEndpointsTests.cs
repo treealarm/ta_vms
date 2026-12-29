@@ -603,6 +603,31 @@ public sealed class FSEventEndpointsTests
   }
 
   [Fact]
+  public async Task Retention_listing_incomplete_page_preserves_the_whole_request_cursor_for_retry()
+  {
+    var harness = await Harness.CreateAsync((fsId, method, _, _) =>
+    {
+      if (method != "ListRetentionEvents")
+        throw new NotSupportedException(method);
+      if (fsId == FsA)
+        return Rows(Row(EventId, CameraA, Base, EventUuid));
+      throw new RpcException(new Status(StatusCode.Unavailable, "node offline"));
+    });
+    var beforeCursor = "2026-12-29T10:00:00Z";
+    var beforeEventId = "event-0";
+
+    var dto = Assert.IsType<RetentionEventGroupsListDto>(
+      Assert.IsType<OkObjectResult>(
+        await harness.Controller(ScopeOf(CameraA))
+          .ListRetentionEvents(50, beforeCursor, beforeEventId, null, null, CancellationToken.None)).Value);
+
+    Assert.True(dto.Incomplete);
+    Assert.Equal(Base, dto.RetryBeforeAlarmStart);
+    Assert.Equal(beforeEventId, dto.RetryBeforeEventId);
+    Assert.Single(dto.Groups);
+  }
+
+  [Fact]
   public async Task Retention_listing_cooldown_skips_the_dead_source_and_still_marks_the_page_incomplete()
   {
     var harness = await Harness.CreateAsync((fsId, method, _, _) =>

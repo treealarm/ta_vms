@@ -17,17 +17,14 @@ import Hls from 'hls.js'
 import { useTranslation } from 'react-i18next'
 import { authXhrSetup } from '../auth/authFetch'
 import { useAppSelector } from '../store'
+import { mergeFsActivityEvents, type FsActivityEvent } from '../utils/fsActivity'
 
-interface FsFileEventDto {
-  clipUid: string
-  filePath: string
-  cameraId: string
-  streamName: string
-  retained: boolean
-  sizeBytes: number
-  occurredAt: string
-  eventType: 'ingested' | 'deleted'
-  endTs?: string
+type FsFileEventDto = FsActivityEvent
+type FsActivityStatus = 'loading' | 'ready' | 'incomplete' | 'error'
+type FsActivityResponse = {
+  events?: FsFileEventDto[]
+  incomplete?: boolean
+  unavailableSources?: string[]
 }
 
 function formatBytes(bytes: number): string {
@@ -112,6 +109,10 @@ export default function FsActivityPanel() {
   const cameraIds = Object.keys(camerasMap).sort()
 
   const [events, setEvents] = useState<FsFileEventDto[]>([])
+  const [status, setStatus] = useState<FsActivityStatus>('loading')
+  const [stale, setStale] = useState(false)
+  const [unavailableSources, setUnavailableSources] = useState<string[]>([])
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [selected, setSelected] = useState<FsFileEventDto | null>(null)
   const [cameraFilter, setCameraFilter] = useState('')
   const [textFilter, setTextFilter] = useState('')
@@ -121,11 +122,33 @@ export default function FsActivityPanel() {
   const fetchEvents = useCallback(async () => {
     try {
       const resp = await fetch('/api/fs/activity?limit=200')
-      if (!resp.ok) return
-      const data = await resp.json() as { events: FsFileEventDto[] }
-      setEvents(data.events)
-    } catch {
-      // silently ignore fetch errors in debug panel
+      if (!resp.ok) {
+        setStatus('error')
+        setStale(true)
+        setLoadError(`HTTP ${resp.status}`)
+        return
+      }
+      const data = await resp.json() as FsActivityResponse
+      const incoming = data.events ?? []
+      if (data.incomplete) {
+        // The partial answer may lack rows from an unavailable source: keep the previously
+        // confirmed entries and mark the list stale until a complete read comes back.
+        setEvents((previous) => mergeFsActivityEvents(previous, incoming))
+        setStatus('incomplete')
+        setStale(true)
+        setUnavailableSources(data.unavailableSources ?? [])
+        setLoadError(null)
+        return
+      }
+      setEvents(incoming)
+      setStatus('ready')
+      setStale(false)
+      setUnavailableSources([])
+      setLoadError(null)
+    } catch (e) {
+      setStatus('error')
+      setStale(true)
+      setLoadError(e instanceof Error ? e.message : 'request failed')
     }
   }, [])
 
@@ -201,10 +224,41 @@ export default function FsActivityPanel() {
         </Stack>
         <Divider />
 
+        {(status === 'incomplete' || status === 'error') && (
+          <Alert
+            severity={status === 'error' ? 'error' : 'warning'}
+            sx={{ mx: 1, my: 0.5, py: 0.25, '& .MuiAlert-message': { minWidth: 0 } }}
+            action={(
+              <Button size="small" color="inherit" onClick={() => void fetchEvents()} sx={{ py: 0, minWidth: 0 }}>
+                {t('common.retry')}
+              </Button>
+            )}
+          >
+            <Typography variant="caption" display="block">
+              {status === 'error'
+                ? t('fsActivity.loadError', { error: loadError ?? '' })
+                : t('fsActivity.incomplete')}
+            </Typography>
+            {unavailableSources.length > 0 && (
+              <Typography variant="caption" display="block" color="text.secondary">
+                {t('fsActivity.unavailableSources', { sources: unavailableSources.join(', ') })}
+              </Typography>
+            )}
+            {stale && events.length > 0 && (
+              <Typography variant="caption" display="block" color="text.secondary">
+                {t('fsActivity.stale')}
+              </Typography>
+            )}
+          </Alert>
+        )}
+
         {/* Event list */}
         <Box sx={{ flex: 1, overflowY: 'auto' }}>
-          {filtered.length === 0 && (
+          {status === 'ready' && filtered.length === 0 && (
             <Typography variant="body2" color="text.secondary" sx={{ p: 1 }}>{t('fsActivity.noEvents')}</Typography>
+          )}
+          {status === 'loading' && events.length === 0 && (
+            <Typography variant="body2" color="text.secondary" sx={{ p: 1 }}>{t('common.loading')}</Typography>
           )}
           {filtered.map((e, i) => (
             <Box

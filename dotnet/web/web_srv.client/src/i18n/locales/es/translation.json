@@ -838,7 +838,11 @@
     "size": "Tamaño",
     "filePath": "Ruta del archivo",
     "download": "Descargar",
-    "noPreview": "Seleccione un clip retenido para previsualizar"
+    "noPreview": "Seleccione un clip retenido para previsualizar",
+  "incomplete": "Algunas fuentes de archivo no respondieron; la lista está incompleta",
+  "unavailableSources": "Fuentes no disponibles: {{sources}}",
+  "stale": "Se muestran eventos cargados anteriormente",
+  "loadError": "No se pudo cargar la actividad de archivos: {{error}}"
   },
   "entityState": {
     "tabLabel": "Estado de entidades",
@@ -1034,7 +1038,10 @@
     "eventStart": "Inicio",
     "eventEnd": "Fin",
     "eventOngoing": "en curso",
-    "eventObject": "Objeto"
+    "eventObject": "Objeto",
+  "eventsIncomplete": "Las marcas de eventos pueden estar incompletas — algunas fuentes de archivo no respondieron",
+  "eventsUnavailable": "No se pudieron cargar las marcas de eventos del archivo",
+  "eventsStale": "Se muestran eventos anteriores hasta que un reintento tenga éxito"
   },
   "edge": {
     "listTitle": "Cámaras",

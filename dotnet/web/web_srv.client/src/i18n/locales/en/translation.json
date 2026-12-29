@@ -830,7 +830,11 @@
     "size": "Size",
     "filePath": "File path",
     "download": "Download",
-    "noPreview": "Select a retained clip to preview"
+    "noPreview": "Select a retained clip to preview",
+  "incomplete": "Some archive sources did not answer; the list is partial",
+  "unavailableSources": "Unavailable sources: {{sources}}",
+  "stale": "Showing previously loaded events",
+  "loadError": "Could not load file activity: {{error}}"
   },
   "entityState": {
     "tabLabel": "Entity State",
@@ -1024,7 +1028,10 @@
     "eventStart": "Start",
     "eventEnd": "End",
     "eventOngoing": "ongoing",
-    "eventObject": "Object"
+    "eventObject": "Object",
+  "eventsIncomplete": "Event markers may be incomplete — some archive sources did not answer",
+  "eventsUnavailable": "Event markers could not be loaded from the archive",
+  "eventsStale": "Showing earlier events until a retry succeeds"
   },
   "edge": {
     "listTitle": "Cameras",

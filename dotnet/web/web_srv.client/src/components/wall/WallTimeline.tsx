@@ -78,7 +78,7 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
     [win, pxWidth, focusedSegments, rangeLabel]
   )
 
-  const events = useWallEvents(focusedCameraId, windowStartMs, windowWidthMs)
+  const eventsView = useWallEvents(focusedCameraId, windowStartMs, windowWidthMs)
 
   // The playhead is moved by mutating style rather than by re-rendering: it ticks several times a
   // second and this component sits above the whole wall.
@@ -302,10 +302,11 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
         >
           {focusedCameraId && (
             <EventBrackets
-              events={events}
+              events={eventsView.events}
               segments={focusedSegments}
               win={win}
               pxWidth={pxWidth}
+              stale={eventsView.stale}
               onPick={(ms) => {
                 wallClockBus.reset(ms)
                 dispatch(seekTo({ monitorId, seekMs: ms, arm: true }))
@@ -339,7 +340,13 @@ export default function WallTimeline({ monitorId, cameraIds, focusedCameraId }: 
         />
       </Box>
 
-      <WallTimelineLegend failed={coverage.failed} onRetry={coverage.retry} />
+      <WallTimelineLegend
+        failed={coverage.failed}
+        onRetry={coverage.retry}
+        eventsStatus={focusedCameraId ? eventsView.status : 'idle'}
+        eventsStale={eventsView.stale}
+        onRetryEvents={focusedCameraId ? eventsView.retry : undefined}
+      />
     </Box>
   )
 }

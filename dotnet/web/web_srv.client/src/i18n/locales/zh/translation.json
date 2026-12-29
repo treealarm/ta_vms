@@ -822,7 +822,11 @@
     "size": "大小",
     "filePath": "文件路径",
     "download": "下载",
-    "noPreview": "选择一段已保留的片段以预览"
+    "noPreview": "选择一段已保留的片段以预览",
+  "incomplete": "部分归档来源未响应；列表不完整",
+  "unavailableSources": "不可用来源：{{sources}}",
+  "stale": "正在显示先前加载的事件",
+  "loadError": "无法加载文件活动：{{error}}"
   },
   "entityState": {
     "tabLabel": "实体状态",
@@ -1014,7 +1018,10 @@
     "eventStart": "开始",
     "eventEnd": "结束",
     "eventOngoing": "进行中",
-    "eventObject": "对象"
+    "eventObject": "对象",
+  "eventsIncomplete": "事件标记可能不完整——部分归档来源未响应",
+  "eventsUnavailable": "无法从归档加载事件标记",
+  "eventsStale": "正在显示之前的事件，直到重试成功"
   },
   "edge": {
     "listTitle": "摄像机",

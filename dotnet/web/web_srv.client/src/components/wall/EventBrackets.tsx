@@ -23,6 +23,8 @@ type Props = {
   segments: readonly Segment[]
   win: WallRange
   pxWidth: number
+  /** Earlier confirmed events kept on screen while the latest read is incomplete or failed. */
+  stale?: boolean
   onPick: (ms: number) => void
 }
 
@@ -72,7 +74,7 @@ function clipToCoverage(
  * open, or its footage was cut short — gets none either, with the rule fading out instead of
  * stopping. An absent mark therefore always means "not here", never "off screen".
  */
-export default function EventBrackets({ events, segments, win, pxWidth, onPick }: Props) {
+export default function EventBrackets({ events, segments, win, pxWidth, stale = false, onPick }: Props) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [active, setActive] = useState<{ ev: WallEvent; anchor: HTMLElement } | null>(null)
@@ -143,7 +145,8 @@ export default function EventBrackets({ events, segments, win, pxWidth, onPick }
                 height: STEM_H,
                 cursor: 'pointer',
                 color: 'warning.main',
-                '&:hover': { color: 'warning.light' },
+                opacity: stale ? 0.55 : 1,
+                '&:hover': { color: 'warning.light', opacity: 1 },
               }}
             >
               {/* The joining rule, in currentColor so the whole marker lights up together on hover */}
