@@ -1,4 +1,5 @@
 using Dapr.Client;
+using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -103,6 +104,146 @@ public sealed class SiteIdentityPostgresTests
     return new NodeRegistry(db.Factory, storage, NullLogger<NodeRegistry>.Instance, profile);
   }
 
+  private static IntegrationRegistry Integrations(TempDatabase db) =>
+    new(db.Source, db.Factory, NullLogger<IntegrationRegistry>.Instance);
+
+  private static async Task<IntegrationRegistry> StartupAfterMigrationAsync(
+    TempDatabase db, DeploymentProfile profile)
+  {
+    // The startup sequence of VmsCfg/Program.cs after migrations: one-time import, enrollment
+    // state, builtin manifest and the node projection.
+    await SeedAsync(db, profile);
+    var registry = Registry(db, profile);
+    await registry.CloseLegacyEnrollmentForNewSiteAsync(CancellationToken.None);
+    var integrations = Integrations(db);
+    await integrations.EnsureBuiltinAsync(CancellationToken.None);
+    await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+    return integrations;
+  }
+
+  private static async Task<bool> PairsImportedAsync(TempDatabase db)
+  {
+    await using var cmd = db.Source.CreateCommand("SELECT pairs_imported FROM deployment WHERE id = 1;");
+    return (bool)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task SetNodeActiveAsync(TempDatabase db, string serverId, bool active)
+  {
+    await using var cmd = db.Source.CreateCommand(
+      "UPDATE media_server_node SET active = $2 WHERE server_id = $1;");
+    cmd.Parameters.AddWithValue(serverId);
+    cmd.Parameters.AddWithValue(active);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<Guid> InsertCameraAsync(TempDatabase db, string serverId)
+  {
+    var cameraId = Guid.NewGuid();
+    await using (var device = db.Source.CreateCommand("""
+      INSERT INTO device (id, kind, integration, name, enabled, generation)
+      VALUES ($1::uuid, 'camera', 'onvif', 'camera', true, gen_random_uuid());
+      """))
+    {
+      device.Parameters.AddWithValue(cameraId.ToString());
+      await device.ExecuteNonQueryAsync();
+    }
+    await using (var setup = db.Source.CreateCommand(
+      "INSERT INTO camera_setup (camera_id, server_id) VALUES ($1::uuid, $2);"))
+    {
+      setup.Parameters.AddWithValue(cameraId.ToString());
+      setup.Parameters.AddWithValue(serverId);
+      await setup.ExecuteNonQueryAsync();
+    }
+    return cameraId;
+  }
+
+  private static async Task<string?> DeviceInstanceAsync(TempDatabase db, Guid cameraId)
+  {
+    await using var cmd = db.Source.CreateCommand("SELECT instance_app_id FROM device WHERE id = $1::uuid;");
+    cmd.Parameters.AddWithValue(cameraId.ToString());
+    return await cmd.ExecuteScalarAsync() as string;
+  }
+
+  private static async Task<List<DbIntegrationInstance>> OnvifInstancesAsync(TempDatabase db)
+  {
+    await using var cmd = db.Source.CreateCommand("""
+      SELECT app_id, display_name, desired_state, managed_by
+      FROM integration_instance WHERE integration_id = 'onvif' ORDER BY app_id;
+      """);
+    var rows = new List<DbIntegrationInstance>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync())
+    {
+      rows.Add(new DbIntegrationInstance
+      {
+        IntegrationId = "onvif",
+        AppId = reader.GetString(0),
+        DisplayName = reader.GetString(1),
+        DesiredState = reader.GetString(2),
+        ManagedBy = reader.GetString(3),
+      });
+    }
+    return rows;
+  }
+
+  private static async Task<List<(string AppId, string Node)>> PlacementsAsync(TempDatabase db)
+  {
+    await using var cmd = db.Source.CreateCommand(
+      "SELECT app_id, deployment_node FROM integration_instance_placement ORDER BY app_id;");
+    var rows = new List<(string, string)>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync())
+      rows.Add((reader.GetString(0), reader.GetString(1)));
+    return rows;
+  }
+
+  private static CfgServiceImpl CfgClient(TempDatabase db, NodeRegistry nodes, IntegrationRegistry integrations)
+  {
+    var settings = new VmsCfgBusSettings("orderpubsub", "statestore");
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    var storage = new CameraStorage(db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    var scheduleDb = new ScheduleDb(db.Factory);
+    return new CfgServiceImpl(
+      storage,
+      nodes,
+      new CameraDeviceSettingsStorage(db.Factory),
+      new AlarmDefinitionStorage(db.Factory),
+      new EventSubscriptionStorage(db.Factory),
+      scheduleDb,
+      new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance),
+      dapr,
+      settings,
+      null!,
+      null!,
+      null!,
+      null!,
+      null!,
+      integrations,
+      null!,
+      NullLogger<CfgServiceImpl>.Instance);
+  }
+
+  private sealed class TestServerCallContext : ServerCallContext
+  {
+    public static TestServerCallContext Default { get; } = new();
+
+    protected override string MethodCore => "test";
+    protected override string HostCore => "localhost";
+    protected override string PeerCore => "ipv4:127.0.0.1:1";
+    protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(1);
+    protected override Metadata RequestHeadersCore => [];
+    protected override CancellationToken CancellationTokenCore => CancellationToken.None;
+    protected override Metadata ResponseTrailersCore => [];
+    protected override Status StatusCore { get; set; }
+    protected override WriteOptions? WriteOptionsCore { get; set; }
+    protected override AuthContext AuthContextCore => null!;
+
+    protected override ContextPropagationToken CreatePropagationTokenCore(ContextPropagationOptions? options) =>
+      throw new NotSupportedException();
+
+    protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
+  }
+
   [Fact]
   public async Task An_empty_new_site_starts_without_fabricating_rows_and_keeps_one_generated_site_id()
   {
@@ -120,9 +261,16 @@ public sealed class SiteIdentityPostgresTests
       var profile = DeploymentProfile.FromEnvironment();
       Assert.True(profile.NewSiteProfile);
 
-      await SeedAsync(db, profile);
+      var integrations = await StartupAfterMigrationAsync(db, profile);
       var registry = Registry(db, profile);
-      await registry.CloseLegacyEnrollmentForNewSiteAsync(CancellationToken.None);
+      Assert.True(await PairsImportedAsync(db));
+
+      // An empty first import sealed the one-time import: changing MEDIA_SERVER_PAIRS and starting
+      // again (or restoring a Site whose deployment row carries the marker) imports nothing.
+      Environment.SetEnvironmentVariable("MEDIA_SERVER_PAIRS", "vms:vmsfs:vmsonvif:vmslogger");
+      await SeedAsync(db, profile);
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+      Assert.True(await PairsImportedAsync(db));
 
       await using (var cmd = db.Source.CreateCommand("""
         SELECT
@@ -221,6 +369,215 @@ public sealed class SiteIdentityPostgresTests
       RestoreEnv(saved);
     }
   }
+
+  [Fact]
+  public async Task An_inactive_imported_node_is_listed_but_not_projected_or_assigned()
+  {
+    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    var saved = SnapshotEnv();
+    await using var db = await TempDatabase.CreateAsync();
+    try
+    {
+      Environment.SetEnvironmentVariable("TAVMS_ROLE", "site");
+      Environment.SetEnvironmentVariable("TAVMS_INSTALLATION_PROFILE", "site");
+      Environment.SetEnvironmentVariable("MEDIA_SERVER_PAIRS", "vms:vmsfs:vmsonvif:vmslogger");
+      Environment.SetEnvironmentVariable("VMS_MTX_HOST", "");
+      Environment.SetEnvironmentVariable("VMS_STORAGE_BASE_PATH", "");
+      var profile = DeploymentProfile.FromEnvironment();
+      var integrations = await StartupAfterMigrationAsync(db, profile);
+      var nodes = Registry(db, profile);
+      var cfg = CfgClient(db, nodes, integrations);
+      var cameraId = await InsertCameraAsync(db, "vms");
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+
+      var listedNodes = await cfg.ListNodes(new Empty(), TestServerCallContext.Default);
+      var node = Assert.Single(listedNodes.Nodes);
+      Assert.Equal("vms", node.ServerId);
+      Assert.False(node.Active);
+
+      var listedServers = await cfg.ListMediaServers(
+        new ListMediaServersRequest(), TestServerCallContext.Default);
+      Assert.Empty(listedServers.Servers);
+
+      Assert.Empty(await OnvifInstancesAsync(db));
+      Assert.Empty(await PlacementsAsync(db));
+      Assert.Null(await DeviceInstanceAsync(db, cameraId));
+
+      var route = await integrations.ResolveRouteAsync("onvif", cameraId.ToString(), CancellationToken.None);
+      Assert.False(route.Available);
+      Assert.Equal(string.Empty, route.AppId);
+      Assert.True(await PairsImportedAsync(db));
+    }
+    finally
+    {
+      RestoreEnv(saved);
+    }
+  }
+
+  [Fact]
+  public async Task Mixed_nodes_project_only_the_active_assignment_and_follow_status_changes()
+  {
+    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    var saved = SnapshotEnv();
+    await using var db = await TempDatabase.CreateAsync();
+    try
+    {
+      Environment.SetEnvironmentVariable("TAVMS_ROLE", "site");
+      Environment.SetEnvironmentVariable("TAVMS_INSTALLATION_PROFILE", "site");
+      Environment.SetEnvironmentVariable(
+        "MEDIA_SERVER_PAIRS",
+        "imported:fs-imported:onvif-imported:logger-imported,test-node:fs-test:onvif-test:logger-test");
+      Environment.SetEnvironmentVariable("VMS_MTX_HOST", "");
+      Environment.SetEnvironmentVariable("VMS_STORAGE_BASE_PATH", "");
+      var profile = DeploymentProfile.FromEnvironment();
+      var integrations = await StartupAfterMigrationAsync(db, profile);
+      var nodes = Registry(db, profile);
+      var cfg = CfgClient(db, nodes, integrations);
+
+      // Admit one of the two imported rows; the other stays registered without admission.
+      await using (var admit = db.Source.CreateCommand(
+        "UPDATE media_server_node SET active = true WHERE server_id = 'test-node';"))
+        await admit.ExecuteNonQueryAsync();
+
+      var activeCamera = await InsertCameraAsync(db, "test-node");
+      var inactiveCamera = await InsertCameraAsync(db, "imported");
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+
+      var listedNodes = await cfg.ListNodes(new Empty(), TestServerCallContext.Default);
+      Assert.Equal(2, listedNodes.Nodes.Count);
+      Assert.True(listedNodes.Nodes.Single(n => n.ServerId == "test-node").Active);
+      Assert.False(listedNodes.Nodes.Single(n => n.ServerId == "imported").Active);
+
+      var listedServers = await cfg.ListMediaServers(
+        new ListMediaServersRequest(), TestServerCallContext.Default);
+      var activeServer = Assert.Single(listedServers.Servers);
+      Assert.Equal("test-node", activeServer.ServerId);
+
+      var instance = Assert.Single(await OnvifInstancesAsync(db));
+      Assert.Equal("onvif-test", instance.AppId);
+      Assert.Equal("test-node", instance.DisplayName);
+      Assert.Equal(DbIntegrationInstance.DesiredRunning, instance.DesiredState);
+      var placement = Assert.Single(await PlacementsAsync(db));
+      Assert.Equal(("onvif-test", "test-node"), placement);
+      Assert.Equal("onvif-test", await DeviceInstanceAsync(db, activeCamera));
+      Assert.Null(await DeviceInstanceAsync(db, inactiveCamera));
+
+      // The assigned camera resolves to the active node's instance.
+      var route = await integrations.ResolveRouteAsync("onvif", activeCamera.ToString(), CancellationToken.None);
+      Assert.Equal("onvif-test", route.AppId);
+
+      // Status change: the node loses its active assignment. The row with devices stays as their
+      // historical link, stopped and unplaced; the historical camera assignment is not erased.
+      await SetNodeActiveAsync(db, "test-node", false);
+      var lateCamera = await InsertCameraAsync(db, "test-node");
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+
+      Assert.Empty((await cfg.ListMediaServers(
+        new ListMediaServersRequest(), TestServerCallContext.Default)).Servers);
+      instance = Assert.Single(await OnvifInstancesAsync(db));
+      Assert.Equal(DbIntegrationInstance.DesiredStopped, instance.DesiredState);
+      Assert.Equal(DbIntegrationInstance.ManagedBuiltin, instance.ManagedBy);
+      Assert.Empty(await PlacementsAsync(db));
+      Assert.Equal("onvif-test", await DeviceInstanceAsync(db, activeCamera));
+      Assert.Null(await DeviceInstanceAsync(db, inactiveCamera));
+      Assert.Null(await DeviceInstanceAsync(db, lateCamera));
+      route = await integrations.ResolveRouteAsync("onvif", activeCamera.ToString(), CancellationToken.None);
+      Assert.Equal("onvif-test", route.AppId);
+      Assert.False(route.Available);
+
+      // Back to active: the same row runs again, placement returns and the unassigned camera on the
+      // active node is backfilled; repeated syncs keep the same counts.
+      await SetNodeActiveAsync(db, "test-node", true);
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+      instance = Assert.Single(await OnvifInstancesAsync(db));
+      Assert.Equal(DbIntegrationInstance.DesiredRunning, instance.DesiredState);
+      Assert.Equal(("onvif-test", "test-node"), Assert.Single(await PlacementsAsync(db)));
+      Assert.Equal("onvif-test", await DeviceInstanceAsync(db, lateCamera));
+    }
+    finally
+    {
+      RestoreEnv(saved);
+    }
+  }
+
+  [Fact]
+  public async Task Registration_does_not_assign_devices_to_an_inactive_nodes_builtin_instance()
+  {
+    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    var saved = SnapshotEnv();
+    await using var db = await TempDatabase.CreateAsync();
+    try
+    {
+      Environment.SetEnvironmentVariable("TAVMS_ROLE", "site");
+      Environment.SetEnvironmentVariable("TAVMS_INSTALLATION_PROFILE", "site");
+      Environment.SetEnvironmentVariable("MEDIA_SERVER_PAIRS", "test-node:fs-test:onvif-test:logger-test");
+      Environment.SetEnvironmentVariable("VMS_MTX_HOST", "");
+      Environment.SetEnvironmentVariable("VMS_STORAGE_BASE_PATH", "");
+      var profile = DeploymentProfile.FromEnvironment();
+      var integrations = await StartupAfterMigrationAsync(db, profile);
+      await SetNodeActiveAsync(db, "test-node", true);
+
+      // An unassigned camera on the node, then the node becomes inactive. Registration of the
+      // still-running adapter must not hand the camera to the inactive builtin instance.
+      var cameraId = await InsertCameraAsync(db, "test-node");
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+      await SetNodeActiveAsync(db, "test-node", false);
+      await using (var clear = db.Source.CreateCommand(
+        "UPDATE device SET instance_app_id = NULL WHERE id = $1::uuid;"))
+      {
+        clear.Parameters.AddWithValue(cameraId.ToString());
+        await clear.ExecuteNonQueryAsync();
+      }
+
+      await integrations.RegisterAsync(new RegisterIntegrationRequest
+      {
+        IntegrationId = "onvif",
+        AppId = "onvif-test",
+        ApiVersion = 1,
+        Version = "1.0.0",
+        ManifestJson = CameraManifest,
+      }, "onvif-test", CancellationToken.None);
+
+      Assert.Null(await DeviceInstanceAsync(db, cameraId));
+
+      // The same registration with the node active does assign it.
+      await SetNodeActiveAsync(db, "test-node", true);
+      await integrations.RegisterAsync(new RegisterIntegrationRequest
+      {
+        IntegrationId = "onvif",
+        AppId = "onvif-test",
+        ApiVersion = 1,
+        Version = "1.0.0",
+        ManifestJson = CameraManifest,
+      }, "onvif-test", CancellationToken.None);
+      Assert.Equal("onvif-test", await DeviceInstanceAsync(db, cameraId));
+    }
+    finally
+    {
+      RestoreEnv(saved);
+    }
+  }
+
+  private static readonly string CameraManifest = """
+    {
+      "integration": { "id": "onvif", "api_version": 1, "title_key": "integration.onvif" },
+      "kinds": [{
+        "kind": "camera",
+        "title_key": "deviceKind.cameraRegistered",
+        "icon": "camera",
+        "container": "server",
+        "config_storage": "typed",
+        "config_schema_version": 1,
+        "connection_loss_state": "DISCONNECTED",
+        "identity": { "rule": "caller" },
+        "config": [],
+        "features": ["video_stream"],
+        "states": [{ "code": "NO_VIDEO", "class": "warning" }]
+      }]
+    }
+    """;
 
   [Fact]
   public async Task Legacy_profile_keeps_seeding_configured_pairs_at_every_start()

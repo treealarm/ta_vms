@@ -191,41 +191,46 @@ public sealed class NodeRegistry(
   /// rows afterwards. The imported rows are registered without admission (inactive): a configuration
   /// import is not membership, and plan 47h implements admission.
   /// </summary>
+  /// <remarks>
+  /// The marker and the rows are committed together, in the transaction of the migration run that
+  /// called this (the migrator's session advisory lock is still held on <paramref name="connection"/>).
+  /// The marker is written even when the environment names no pairs: the one-time import has then
+  /// happened and its result is "nothing", so an ordinary restart, a restore of a backed-up Site, or
+  /// a later change of MEDIA_SERVER_PAIRS cannot turn into an import.
+  /// </remarks>
   public static async Task<int> ImportConfiguredOnceAsync(
     NpgsqlConnection connection, DeploymentProfile profile, CancellationToken ct)
   {
     var pairs = ConfiguredPairs(profile);
-    if (pairs.Count == 0)
+
+    // Built on the migrator's open connection, not through the pooled factory: the migrator's
+    // session advisory lock lives on that connection, and a pooled context would reset the
+    // connection on dispose when its lease ends.
+    var options = new DbContextOptionsBuilder<VmsCfgDbContext>()
+      .UseNpgsql(connection)
+      .Options;
+    await using var db = new VmsCfgDbContext(options);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+    var deployment = await db.Deployments.SingleAsync(d => d.Id == 1, ct);
+    if (deployment.PairsImported)
       return 0;
 
-    await using (var importedCmd = new NpgsqlCommand(
-      "SELECT pairs_imported FROM deployment WHERE id = 1;", connection))
-    {
-      if (await importedCmd.ExecuteScalarAsync(ct) is true)
-        return 0;
-    }
-
-    await using var tx = await connection.BeginTransactionAsync(ct);
     var inserted = 0;
     foreach (var (serverId, fsId, onvifId, loggerId, roiId, analyticsId) in pairs)
     {
-      await using var upsert = new NpgsqlCommand("""
+      // ON CONFLICT is the bulk upsert EF cannot express; it keeps the import idempotent if a row
+      // with that server id was already stored for another reason.
+      inserted += await db.Database.ExecuteSqlInterpolatedAsync($"""
         INSERT INTO media_server_node
           (server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, configured, active)
-        VALUES ($1, $2, $3, $4, $5, $6, $1, false, false)
+        VALUES ({serverId}, {fsId}, {onvifId}, {loggerId}, {roiId}, {analyticsId}, {serverId}, false, false)
         ON CONFLICT (server_id) DO NOTHING;
-        """, connection, tx);
-      upsert.Parameters.AddWithValue(serverId);
-      upsert.Parameters.AddWithValue(fsId);
-      upsert.Parameters.AddWithValue(onvifId);
-      upsert.Parameters.AddWithValue(loggerId);
-      upsert.Parameters.AddWithValue(roiId);
-      upsert.Parameters.AddWithValue(analyticsId);
-      inserted += await upsert.ExecuteNonQueryAsync(ct);
+        """, ct);
     }
-    await using (var mark = new NpgsqlCommand(
-      "UPDATE deployment SET pairs_imported = true WHERE id = 1;", connection, tx))
-      await mark.ExecuteNonQueryAsync(ct);
+
+    deployment.PairsImported = true;
+    await db.SaveChangesAsync(ct);
     await tx.CommitAsync(ct);
     return inserted;
   }

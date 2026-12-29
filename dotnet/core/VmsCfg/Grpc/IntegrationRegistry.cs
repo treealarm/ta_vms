@@ -600,6 +600,7 @@ public sealed class IntegrationRegistry(
       var instances = await db.IntegrationInstances.AsNoTracking()
         .Where(i => i.IntegrationId == integrationId)
         .ToListAsync(ct);
+      var inactiveBuiltin = await InactiveOnvifAppIdsAsync(db, integrationId, ct);
 
       if (!string.IsNullOrEmpty(device.InstanceAppId))
       {
@@ -621,18 +622,20 @@ public sealed class IntegrationRegistry(
         {
           IntegrationId = integrationId,
           AppId = assigned.AppId,
-          Available = IsFresh(assigned.LastSeenAt, DateTime.UtcNow),
+          Available = !inactiveBuiltin.Contains(assigned.AppId)
+            && IsFresh(assigned.LastSeenAt, DateTime.UtcNow),
         };
       }
 
-      if (instances.Count == 0)
+      var eligible = instances.Where(i => !inactiveBuiltin.Contains(i.AppId)).ToList();
+      if (eligible.Count == 0)
         return new IntegrationRoute { IntegrationId = integrationId, Available = false };
 
-      if (instances.Count > 1)
+      if (eligible.Count > 1)
       {
         throw FailedPrecondition(
           $"device '{deviceId}' has no instance assignment and integration " +
-          $"'{integrationId}' has {instances.Count} instances; the assignment is explicit");
+          $"'{integrationId}' has {eligible.Count} instances; the assignment is explicit");
       }
 
       // The assignment should have been persisted by CreateDevice or registration. Resolve the
@@ -640,39 +643,60 @@ public sealed class IntegrationRegistry(
       // a second instance later still refuses, because the row stays unassigned.
       logger.LogWarning(
         "Device {DeviceId} has no instance assignment; using the sole instance {AppId}",
-        deviceId, instances[0].AppId);
+        deviceId, eligible[0].AppId);
       return new IntegrationRoute
       {
         IntegrationId = integrationId,
-        AppId = instances[0].AppId,
-        Available = IsFresh(instances[0].LastSeenAt, DateTime.UtcNow),
+        AppId = eligible[0].AppId,
+        Available = IsFresh(eligible[0].LastSeenAt, DateTime.UtcNow),
       };
     }
 
     var allInstances = await db.IntegrationInstances.AsNoTracking()
       .Where(i => i.IntegrationId == integrationId)
       .ToListAsync(ct);
+    var inactiveBuiltinAll = await InactiveOnvifAppIdsAsync(db, integrationId, ct);
+    var activeInstances = allInstances.Where(i => !inactiveBuiltinAll.Contains(i.AppId)).ToList();
 
-    if (allInstances.Count == 0)
+    if (activeInstances.Count == 0)
     {
       // A built-in manifest or an integration whose instances have all gone away.
       return new IntegrationRoute { IntegrationId = integrationId, Available = false };
     }
 
-    if (allInstances.Count > 1)
+    if (activeInstances.Count > 1)
     {
       throw FailedPrecondition(
-        $"integration '{integrationId}' has {allInstances.Count} instances; a route needs a " +
+        $"integration '{integrationId}' has {activeInstances.Count} instances; a route needs a " +
         "device and its explicit assignment");
     }
 
-    var instance = allInstances[0];
+    var instance = activeInstances[0];
     return new IntegrationRoute
     {
       IntegrationId = integrationId,
       AppId = instance.AppId,
       Available = IsFresh(instance.LastSeenAt, DateTime.UtcNow),
     };
+  }
+
+  // The camera's instances are the media server nodes: an onvif instance whose app id names a
+  // node row that is not active (registered without admission, historical) is not an executor for
+  // new routes and assignments. An onvif instance that names no node at all stays an external fact
+  // reported by an adapter, as before.
+  private static async Task<HashSet<string>> InactiveOnvifAppIdsAsync(
+    VmsCfgDbContext db, string integrationId, CancellationToken ct)
+  {
+    if (!string.Equals(integrationId, BuiltinIntegrationId, StringComparison.Ordinal))
+      return new HashSet<string>(StringComparer.Ordinal);
+
+    var nodes = await db.MediaServerNodes.AsNoTracking()
+      .Select(n => new { n.OnvifId, n.Active })
+      .ToListAsync(ct);
+    var active = nodes.Where(n => n.Active).Select(n => n.OnvifId).ToHashSet(StringComparer.Ordinal);
+    return nodes.Select(n => n.OnvifId)
+      .Where(id => !string.IsNullOrEmpty(id) && !active.Contains(id))
+      .ToHashSet(StringComparer.Ordinal);
   }
 
   /// <summary>
@@ -757,8 +781,12 @@ public sealed class IntegrationRegistry(
   /// </summary>
   /// <remarks>
   /// A row that is <c>registered</c> or <c>defined</c> is left alone: an adapter has reported it, or
-  /// an administrator adopted it. A builtin row with no node and no devices goes away; one with
-  /// devices stays so that its assignment is not silently cleared by the foreign key.
+  /// an administrator adopted it. One active-node criterion gates creation, update and executor
+  /// selection: only an <c>active</c> media server node has a builtin running instance and a
+  /// placement, and devices are assigned only to such a node's instance. A builtin row of an
+  /// inactive node that still has devices stays as the historical link of those devices (stopped,
+  /// without placement); one with no active node and no devices goes away, so the row is not
+  /// silently cleared by the foreign key.
   /// </remarks>
   public async Task SyncOnvifInstancesAsync(CancellationToken ct)
   {
@@ -770,29 +798,50 @@ public sealed class IntegrationRegistry(
     await IntegrationLocks.AcquireDeviceAssignmentAsync(
       connection, transaction, BuiltinIntegrationId, ct);
 
-    // Insert the nodes' rows, and refresh the label and placement of a row this method owns.
+    // Insert the active nodes' rows, and refresh the label and state of a row this method owns.
     await using (var upsert = new NpgsqlCommand("""
       INSERT INTO integration_instance
         (integration_id, app_id, display_name, managed_by, desired_state, version, last_seen_at)
       SELECT 'onvif', n.onvif_id, n.server_id, 'builtin', 'running', NULL, NULL
       FROM media_server_node n
+      WHERE n.active
       ON CONFLICT (integration_id, app_id) DO UPDATE
-      SET display_name = EXCLUDED.display_name
+      SET display_name = EXCLUDED.display_name,
+          desired_state = EXCLUDED.desired_state
       WHERE integration_instance.managed_by = 'builtin';
       """, connection, transaction))
     {
       await upsert.ExecuteNonQueryAsync(ct);
     }
 
-    // Placement follows the node for a projection row only. A defined instance keeps the machine
-    // the administrator chose, even if a node happens to carry the same app id.
+    // A projection row whose node is no longer active is not an executor any more, but stays as the
+    // historical link of any device assigned to it.
+    await using (var stop = new NpgsqlCommand("""
+      UPDATE integration_instance i
+      SET desired_state = 'stopped'
+      FROM media_server_node n
+      WHERE i.integration_id = 'onvif'
+        AND i.managed_by = 'builtin'
+        AND i.app_id = n.onvif_id
+        AND NOT n.active
+        AND NOT EXISTS (
+          SELECT 1 FROM media_server_node n_active
+          WHERE n_active.onvif_id = i.app_id AND n_active.active)
+        AND i.desired_state <> 'stopped';
+      """, connection, transaction))
+    {
+      await stop.ExecuteNonQueryAsync(ct);
+    }
+
+    // Placement follows the active node for a projection row only. A defined instance keeps the
+    // machine the administrator chose, even if a node happens to carry the same app id.
     await using (var place = new NpgsqlCommand("""
       INSERT INTO integration_instance_placement (app_id, deployment_node)
       SELECT n.onvif_id, n.server_id
       FROM media_server_node n
       JOIN integration_instance i
         ON i.integration_id = 'onvif' AND i.app_id = n.onvif_id
-      WHERE i.managed_by = 'builtin'
+      WHERE i.managed_by = 'builtin' AND n.active
       ON CONFLICT (app_id) DO UPDATE
       SET deployment_node = EXCLUDED.deployment_node;
       """, connection, transaction))
@@ -800,12 +849,28 @@ public sealed class IntegrationRegistry(
       await place.ExecuteNonQueryAsync(ct);
     }
 
+    await using (var unplace = new NpgsqlCommand("""
+      DELETE FROM integration_instance_placement p
+      USING integration_instance i
+      WHERE p.app_id = i.app_id
+        AND i.integration_id = 'onvif'
+        AND i.managed_by = 'builtin'
+        AND NOT EXISTS (
+          SELECT 1 FROM media_server_node n
+          WHERE n.onvif_id = i.app_id AND n.active);
+      """, connection, transaction))
+    {
+      await unplace.ExecuteNonQueryAsync(ct);
+    }
+
     var removed = 0;
     await using (var delete = new NpgsqlCommand("""
       DELETE FROM integration_instance i
       WHERE i.integration_id = 'onvif'
         AND i.managed_by = 'builtin'
-        AND NOT EXISTS (SELECT 1 FROM media_server_node n WHERE n.onvif_id = i.app_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM media_server_node n
+          WHERE n.onvif_id = i.app_id AND n.active)
         AND NOT EXISTS (
           SELECT 1 FROM device d
           WHERE d.integration = 'onvif' AND d.instance_app_id = i.app_id);
@@ -814,13 +879,13 @@ public sealed class IntegrationRegistry(
       removed = await delete.ExecuteNonQueryAsync(ct);
     }
 
-    // The backfill device_assignment relies on: a camera on a node belongs to that node's instance,
-    // and registration alone cannot infer it for a node that was already there.
+    // The backfill device_assignment relies on: a camera on an active node belongs to that node's
+    // instance, and registration alone cannot infer it for a node that was already there.
     await using (var backfill = new NpgsqlCommand("""
       UPDATE device d
       SET instance_app_id = n.onvif_id
       FROM camera_setup c
-      JOIN media_server_node n ON n.server_id = c.server_id
+      JOIN media_server_node n ON n.server_id = c.server_id AND n.active
       WHERE d.id = c.camera_id
         AND d.kind = 'camera'
         AND d.integration = 'onvif'
@@ -833,7 +898,7 @@ public sealed class IntegrationRegistry(
     await transaction.CommitAsync(ct);
 
     if (removed > 0)
-      logger.LogInformation("Removed {Count} builtin onvif instance(s) with no node", removed);
+      logger.LogInformation("Removed {Count} builtin onvif instance(s) with no active node", removed);
   }
 
   private async Task<ManifestDocument> ReadManifestAsync(
@@ -1118,15 +1183,29 @@ public sealed class IntegrationRegistry(
       SET instance_app_id = @app_id
       WHERE d.integration = @integration_id
         AND d.instance_app_id IS NULL
+        AND NOT (
+          @integration_id = 'onvif' AND EXISTS (
+            SELECT 1 FROM media_server_node n_self
+            WHERE n_self.onvif_id = @app_id
+              AND NOT EXISTS (
+                SELECT 1 FROM media_server_node n_self_active
+                WHERE n_self_active.onvif_id = @app_id AND n_self_active.active)))
         AND (
           (d.kind = 'camera' AND EXISTS (
             SELECT 1
             FROM camera_setup c
-            JOIN media_server_node n ON n.server_id = c.server_id
+            JOIN media_server_node n ON n.server_id = c.server_id AND n.active
             WHERE c.camera_id = d.id AND n.onvif_id = @app_id))
           OR NOT EXISTS (
             SELECT 1 FROM integration_instance i2
-            WHERE i2.integration_id = @integration_id AND i2.app_id <> @app_id)
+            WHERE i2.integration_id = @integration_id AND i2.app_id <> @app_id
+              AND NOT (
+                @integration_id = 'onvif' AND EXISTS (
+                  SELECT 1 FROM media_server_node n2
+                  WHERE n2.onvif_id = i2.app_id
+                    AND NOT EXISTS (
+                      SELECT 1 FROM media_server_node n2_active
+                      WHERE n2_active.onvif_id = i2.app_id AND n2_active.active))))
         );
       """, connection, transaction);
     command.Parameters.AddWithValue("integration_id", integrationId);
