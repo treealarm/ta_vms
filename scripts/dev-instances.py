@@ -42,8 +42,22 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PORTS_FILE = ROOT / "data" / "instances" / "ports.json"
-_DEV_SLOT = os.environ.get("TAVMS_DEV_SLOT", "").strip()
+SLOT_ENV = "TAVMS_DEV_SLOT"
+_SLOT_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$")
+
+
+def _slot_from_env() -> str:
+    """The validated dev slot name; empty means the default F5/checkout slot."""
+    slot = os.environ.get(SLOT_ENV, "").strip()
+    if slot and (len(slot) > 20 or not _SLOT_PATTERN.match(slot)):
+        sys.exit(f"dev-instances.py: invalid {SLOT_ENV} '{slot}': use 1-20 lowercase letters, digits "
+                 f"or hyphens, starting and ending with a letter or digit")
+    return slot
+
+
+_DEV_SLOT = _slot_from_env()
+PORTS_FILE = (ROOT / "data" / "instances" / "slots" / _DEV_SLOT / "ports.json"
+              if _DEV_SLOT else ROOT / "data" / "instances" / "ports.json")
 PID_DIR = Path("/tmp/web_vms-instances") / _DEV_SLOT if _DEV_SLOT else Path("/tmp/web_vms-instances")
 LOG_DIR = PID_DIR / "logs"
 
@@ -66,6 +80,8 @@ ADAPTERS = {
         "dll": "VmsBacnet.dll",
         "port_env": "BACNET_SRV_PORT",
         "protocol": "grpc",
+        # VmsBacnet BacnetStackReader.LocalPort = 0xBAC1: a fixed local UDP bind per machine.
+        "udp_port": 0xBAC1,
     },
 }
 
@@ -239,31 +255,45 @@ def _install_cli() -> list[str]:
 
 
 def _dev_registry_dir() -> str:
-    """The host registry to reserve dev instance ports in. Uses the shared default when writable;
-    an unprivileged developer otherwise falls back to a per-checkout registry under data/."""
+    """The host registry to reserve dev instance ports in.
+
+    The shared registry is the default and must be usable: a missing permission is an error, not
+    a silent switch to a private one. An isolated per-checkout registry is explicit, either with
+    TAVMS_REGISTRY_DIR or TAVMS_DEV_ISOLATED=1.
+    """
     explicit = os.environ.get("TAVMS_REGISTRY_DIR", "").strip()
     if explicit:
         return explicit
-    default = Path("/var/lib/treealarm/registry")
+    isolated = os.environ.get("TAVMS_DEV_ISOLATED", "").strip().lower()
+    if isolated in ("1", "true", "yes"):
+        fallback = ROOT / "data" / "instances" / "registry"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return str(fallback)
     try:
+        default = Path("/var/lib/treealarm/registry")
         default.mkdir(parents=True, exist_ok=True)
-        if os.access(default, os.W_OK):
-            return str(default)
-    except OSError:
-        pass
-    fallback = ROOT / "data" / "instances" / "registry"
-    fallback.mkdir(parents=True, exist_ok=True)
-    return str(fallback)
+    except OSError as error:
+        die(f"cannot use the shared host registry /var/lib/treealarm/registry: {error}\n"
+            f"set TAVMS_REGISTRY_DIR=<dir> or TAVMS_DEV_ISOLATED=1 for an explicit isolated dev registry")
+    if not os.access(default, os.W_OK):
+        die(f"the shared host registry {default} is not writable by this user\n"
+            f"set TAVMS_REGISTRY_DIR=<dir> or TAVMS_DEV_ISOLATED=1 for an explicit isolated dev registry")
+    return str(default)
 
 
-def ports_for(app_ids: list[str]) -> dict[str, dict[str, int]]:
+def _owner_key() -> str:
+    """The registry owner of this dev slot: two slots of one checkout must not share a block."""
+    return f"dev:{_DEV_SLOT}" if _DEV_SLOT else "dev"
+
+
+def ports_for(app_ids: list[str], udp_ports: list[str] | None = None) -> dict[str, dict[str, int]]:
     """Allocates and reserves the blocks through the shared host registry (ta-install CLI)."""
     if not app_ids:
         return {}
     PORTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     args = _install_cli() + [
         "reserve-instance-ports",
-        "--owner", "dev",
+        "--owner", _owner_key(),
         "--prefix", "vms",
         "--ports-file", str(PORTS_FILE),
         "--apps", ",".join(sorted(app_ids)),
@@ -271,6 +301,8 @@ def ports_for(app_ids: list[str]) -> dict[str, dict[str, int]]:
         "--limit", str(PORTS_LIMIT),
         "--block", str(PORT_BLOCK),
     ]
+    if udp_ports:
+        args += ["--udp-ports", ",".join(sorted(set(udp_ports)))]
     args += ["--registry", _dev_registry_dir()]
     subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
     ports = json.loads(PORTS_FILE.read_text()) if PORTS_FILE.exists() else {}
@@ -281,6 +313,15 @@ def pid_file(name: str) -> Path:
 
 
 def alive(pid: int) -> bool:
+    # A terminated child that nobody reaped yet is a zombie: kill(pid, 0) still succeeds, but
+    # it holds no process and must not keep stop() waiting or reporting a failure.
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        close = stat.rfind(")")
+        if close >= 0 and stat[close + 2:close + 3] == "Z":
+            return False
+    except OSError:
+        pass
     try:
         os.kill(pid, 0)
         return True
@@ -295,31 +336,82 @@ def cmdline(pid: int) -> str:
         return ""
 
 
-def running_pid(name: str) -> int | None:
-    """The recorded pid if it is alive and its command line still matches what we started.
+def _process_slot(pid: int) -> str | None:
+    """The slot a process carries in its environment; None when /proc cannot say."""
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    prefix = f"{SLOT_ENV}=".encode()
+    for entry in raw.split(b"\0"):
+        if entry.startswith(prefix):
+            return entry[len(prefix):].decode(errors="replace").strip()
+    return ""
 
-    The pid file holds the pid and a marker from the command line (the adapter's dll for an app,
-    "-app-id <id>" for a sidecar): a pid alone can belong to an unrelated process after a reboot.
+
+def _belongs_to_us(pid: int, marker: str) -> str:
+    """Whether `pid` is provably this slot's process of this checkout."""
+    if not alive(pid):
+        return "dead"
+    line = cmdline(pid)
+    if marker not in line or str(ROOT) not in line:
+        return "foreign"
+    slot = _process_slot(pid)
+    if slot is None:
+        return "unknown"
+    return "ours" if slot == _DEV_SLOT else "foreign"
+
+
+def _pid_status(name: str) -> tuple[str, int | None]:
+    """Classifies a pid file: absent, running, foreign or unreadable.
+
+    A pid file naming a process that cannot be proven to be this slot's own (wrong slot,
+    another checkout, or an unreadable environment/record) is never signalled and never
+    silently forgotten.
     """
     path = pid_file(name)
     if not path.exists():
-        return None
+        return "absent", None
     try:
         raw = path.read_text().split(maxsplit=1)
         pid, marker = int(raw[0]), raw[1].strip()
     except (OSError, ValueError, IndexError):
+        return "unreadable", None
+    if pid <= 0:
+        return "unreadable", None
+    belongs = _belongs_to_us(pid, marker)
+    if belongs == "dead":
         path.unlink(missing_ok=True)
-        return None
-    if alive(pid) and marker in cmdline(pid):
-        return pid
-    path.unlink(missing_ok=True)
-    return None
+        return "absent", None
+    if belongs == "ours":
+        return "running", pid
+    if belongs == "unknown":
+        return "unreadable", pid
+    return "foreign", pid
 
 
-def stop(name: str) -> None:
-    pid = running_pid(name)
-    if pid is None:
-        return
+def running_pid(name: str) -> int | None:
+    """The recorded pid if it is alive and provably this slot's process; None otherwise."""
+    status, pid = _pid_status(name)
+    return pid if status == "running" else None
+
+
+def _refuse_foreign(name: str, status: str, pid: int | None) -> None:
+    path = pid_file(name)
+    if status == "unreadable":
+        die(f"{name}: pid file {path} names pid {pid} but its identity cannot be proven for this "
+            f"checkout and slot '{_DEV_SLOT}'; refusing to signal or remove it — inspect it by hand")
+    die(f"{name}: pid file {path} names pid {pid}, which is not this checkout's slot "
+        f"'{_DEV_SLOT}' process; refusing to signal it — inspect it by hand")
+
+
+def stop(name: str) -> bool:
+    status, pid = _pid_status(name)
+    if status == "absent":
+        return True
+    if status in ("foreign", "unreadable"):
+        _refuse_foreign(name, status, pid)
+    assert pid is not None
     print(f"  stopping {name} (pid {pid})")
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
@@ -332,12 +424,18 @@ def stop(name: str) -> None:
             time.sleep(0.1)
         if not alive(pid):
             break
+    if alive(pid):
+        die(f"{name}: pid {pid} survived SIGTERM and SIGKILL; left {pid_file(name)} in place")
     pid_file(name).unlink(missing_ok=True)
+    return True
 
 
 def start(name: str, command: list[str], env: dict[str, str], marker: str) -> None:
-    if running_pid(name) is not None:
+    status, pid = _pid_status(name)
+    if status == "running":
         return
+    if status in ("foreign", "unreadable"):
+        _refuse_foreign(name, status, pid)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"{name}.log"
     with log_path.open("ab") as log:
@@ -375,19 +473,31 @@ def up(definitions_file: str | None, do_build: bool) -> None:
     if unknown:
         die(f"no dev adapter for integration(s) {', '.join(sorted(set(unknown)))}; known: {', '.join(ADAPTERS)}")
 
-    # An instance that is no longer placed here, or is stopped, is taken down; the pid directory is
-    # this script's own, so everything else in it is stale by definition.
+    # An instance that is no longer placed here, or is stopped, is taken down; check every
+    # unwanted pid file before signalling any of them, and refuse on an unprovable owner.
     wanted = {item["appId"] for item in running}
+    unwanted = []
     for path in sorted(PID_DIR.glob("*.pid")):
         name = path.stem
         app = name[:-len(".dapr")] if name.endswith(".dapr") else name
         if app not in wanted:
-            stop(name)
+            unwanted.append(name)
+    for name in unwanted:
+        status, pid = _pid_status(name)
+        if status in ("foreign", "unreadable"):
+            _refuse_foreign(name, status, pid)
+    for name in unwanted:
+        stop(name)
 
     if do_build:
         build([item["integrationId"] for item in running])
 
-    ports = ports_for([item["appId"] for item in running])
+    udp_ports = [
+        f"{item['appId']}:{ADAPTERS[item['integrationId']]['udp_port']}"
+        for item in running
+        if "udp_port" in ADAPTERS[item["integrationId"]]
+    ]
+    ports = ports_for([item["appId"] for item in running], udp_ports)
     common = {
         "DAPR_CFG_APP_ID": env.get("DAPR_CFG_APP_ID", "vmscfg"),
         "PUBSUB_NAME": env.get("PUBSUB_NAME", "orderpubsub"),
@@ -400,7 +510,7 @@ def up(definitions_file: str | None, do_build: bool) -> None:
         adapter = ADAPTERS[item["integrationId"]]
         block = ports[app]
         project_dir = ROOT / "dotnet" / adapter["project"]
-        app_env = {**os.environ, **common, "APP_ID": app,
+        app_env = {**os.environ, **common, "APP_ID": app, SLOT_ENV: _DEV_SLOT,
                    adapter["port_env"]: str(block["app"]),
                    "DAPR_HTTP_PORT": str(block["daprHttp"]),
                    "DAPR_GRPC_PORT": str(block["daprGrpc"])}
@@ -418,15 +528,22 @@ def up(definitions_file: str | None, do_build: bool) -> None:
             "-dapr-listen-addresses", "127.0.0.1",
             "-resources-path", str(resources),
         ]
-        start(f"{app}.dapr", daprd, {**os.environ, "DAPR_HTTP_PORT": str(block["daprHttp"])}, f"-app-id {app}")
+        start(f"{app}.dapr", daprd,
+              {**os.environ, "DAPR_HTTP_PORT": str(block["daprHttp"]), SLOT_ENV: _DEV_SLOT},
+              f"-app-id {app}")
 
 
 def down() -> None:
     names = sorted(path.stem for path in PID_DIR.glob("*.pid"))
-    for name in names:
-        stop(name)
     if not names:
         print("nothing to stop")
+        return
+    for name in names:
+        status, pid = _pid_status(name)
+        if status in ("foreign", "unreadable"):
+            _refuse_foreign(name, status, pid)
+    for name in names:
+        stop(name)
 
 
 def status() -> None:
@@ -435,8 +552,13 @@ def status() -> None:
         print("no dev instances are running")
         return
     for name in names:
-        pid = running_pid(name)
-        print(f"  {name:24} {'running, pid ' + str(pid) if pid else 'not running'}")
+        status, pid = _pid_status(name)
+        if status == "running":
+            print(f"  {name:24} running, pid {pid}")
+        elif status in ("foreign", "unreadable"):
+            print(f"  {name:24} {status}, pid {pid} (not signalled)")
+        else:
+            print(f"  {name:24} not running")
 
 
 def main() -> None:

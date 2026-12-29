@@ -55,7 +55,20 @@ if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
     sys.exit("dev_stack.py needs pidfd support: Linux 5.1+ and Python 3.9+")
 
 ROOT = Path(__file__).resolve().parent.parent
-_DEV_SLOT = os.environ.get("TAVMS_DEV_SLOT", "").strip()
+SLOT_ENV = "TAVMS_DEV_SLOT"
+_SLOT_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$")
+
+
+def _slot_from_env() -> str:
+    """The validated dev slot name; empty means the default F5/checkout slot."""
+    slot = os.environ.get(SLOT_ENV, "").strip()
+    if slot and (len(slot) > 20 or not _SLOT_PATTERN.match(slot)):
+        sys.exit(f"dev_stack.py: invalid {SLOT_ENV} '{slot}': use 1-20 lowercase letters, digits or "
+                 f"hyphens, starting and ending with a letter or digit")
+    return slot
+
+
+_DEV_SLOT = _slot_from_env()
 PID_DIR = Path("/tmp/web_vms-dapr") / _DEV_SLOT if _DEV_SLOT else Path("/tmp/web_vms-dapr")
 RUN_FILE = ROOT / "dotnet" / "dapr.yaml"
 VITE_CONFIG = ROOT / "dotnet" / "web" / "web_srv.client" / "vite.config.ts"
@@ -724,7 +737,7 @@ def _spawn_sidecar(service: dict, dapr_pid_file: Path) -> tuple[int, int, str]:
         try:
             proc = subprocess.Popen(
                 [_daprd_bin(), *service["dapr"]], stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True, env={**os.environ, RUN_ID_ENV: run_id})
+                start_new_session=True, env={**os.environ, RUN_ID_ENV: run_id, SLOT_ENV: _DEV_SLOT})
         except OSError as exc:
             sys.exit(f"{key}: could not start daprd: {exc}")
     identity = _identity(proc.pid, run_id)
@@ -878,7 +891,7 @@ def _start_service(service: dict, wait: float = 90.0, overrides: dict | None = N
         return
 
     run_id = uuid.uuid4().hex
-    env = {**os.environ, **service["env"], **(overrides or {}), RUN_ID_ENV: run_id}
+    env = {**os.environ, **service["env"], **(overrides or {}), RUN_ID_ENV: run_id, SLOT_ENV: _DEV_SLOT}
     with (PID_DIR / f"{key}.app.log").open("wb") as log:
         proc = subprocess.Popen(
             service["command"], cwd=service["cwd"], env=env, stdout=log,
@@ -1140,13 +1153,39 @@ def _busy_ports(ports: dict[str, int]) -> list[tuple[str, int, list[int]]]:
             for role, port in ports.items() if port in inodes]
 
 
+def _process_slot(pid: int) -> str | None:
+    """The slot a process belongs to, from its environment; None when /proc cannot say.
+
+    An absent variable is the default slot (empty string), so processes started by F5 without
+    any slot remain recognisable. An unreadable environment is not proof of our slot.
+    """
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    prefix = f"{SLOT_ENV}=".encode()
+    for entry in raw.split(b"\0"):
+        if entry.startswith(prefix):
+            return entry[len(prefix):].decode(errors="replace").strip()
+    return ""
+
+
+def _slot_matches(pid: int) -> bool:
+    slot = _process_slot(pid)
+    return slot is not None and slot == _DEV_SLOT
+
+
 def _is_ours(pid: int) -> bool:
-    """Whether this process belongs to the checkout.
+    """Whether this process belongs to the checkout and to this dev slot.
 
     Everything F5 starts names the workspace on its command line: `dotnet <root>/dotnet/.../X.dll`,
     the two C++ binaries by absolute path, vite through <root>/.../node_modules, and daprd through
     its -resources-path. The working directory is the fallback for anything that does not.
+    A process of another slot of the same checkout is never ours: the slot in its environment
+    must match, and an unreadable environment refuses rather than killing on a guess.
     """
+    if not _slot_matches(pid):
+        return False
     root = str(ROOT)
     if root in _cmdline(pid):
         return True
@@ -1249,6 +1288,8 @@ def _stray_dapr_cli() -> list[int]:
             if "run" not in _cmdline(pid).split():
                 continue
             if not os.readlink(f"/proc/{pid}/cwd").startswith(root):
+                continue
+            if not _slot_matches(pid):
                 continue
         except OSError:
             continue
