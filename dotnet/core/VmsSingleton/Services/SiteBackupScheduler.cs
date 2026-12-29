@@ -37,7 +37,8 @@ public interface IBackupTaskRunner
   BackupExecutorProbe Describe();
   Task<BackupTargetCheck> VerifyTargetAsync(string targetPath, CancellationToken ct);
   Task<BackupTaskResult> RunAsync(
-    string targetPath, string periodKey, TimeSpan timeout, CancellationToken ct);
+    string targetPath, string periodKey, string attemptId, ulong barrierVersion,
+    TimeSpan timeout, CancellationToken ct);
 }
 
 public sealed class ProcessBackupTaskRunner(ILogger<ProcessBackupTaskRunner> logger) : IBackupTaskRunner
@@ -99,14 +100,17 @@ public sealed class ProcessBackupTaskRunner(ILogger<ProcessBackupTaskRunner> log
   }
 
   public async Task<BackupTaskResult> RunAsync(
-    string targetPath, string periodKey, TimeSpan timeout, CancellationToken ct)
+    string targetPath, string periodKey, string attemptId, ulong barrierVersion,
+    TimeSpan timeout, CancellationToken ct)
   {
     var probe = Describe();
     if (probe.State != BackupExecutorStates.Ready)
       return new BackupTaskResult(false, "", $"backup task is not configured: {probe.Detail}");
 
     var outcome = await RunProcessAsync(
-      [ "backup", "--root", Root!, "--installation", InstallationId!, "--target", targetPath, "--period", periodKey ],
+      [ "backup", "--root", Root!, "--installation", InstallationId!, "--target", targetPath,
+        "--period", periodKey, "--attempt", attemptId, "--barrier-version",
+        barrierVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) ],
       timeout, ct);
     if (outcome.StartError is not null)
     {
@@ -287,6 +291,17 @@ public sealed class SiteBackupScheduler(
   private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(20);
 
   internal TimeSpan BarrierPollInterval { get; set; } = TimeSpan.FromSeconds(1);
+  internal TimeSpan FailureBackoffBase { get; set; } = TimeSpan.FromMinutes(5);
+  internal TimeSpan FailureBackoffMax { get; set; } = TimeSpan.FromHours(1);
+  internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
+  private sealed class BackoffState
+  {
+    public int Failures { get; init; }
+    public DateTime RetryAfter { get; init; }
+  }
+
+  private readonly ConcurrentDictionary<string, BackoffState> _backoff = new(StringComparer.Ordinal);
 
   private sealed class AttemptState
   {
@@ -350,6 +365,7 @@ public sealed class SiteBackupScheduler(
     var settings = await control.GetSettingsAsync(callCts.Token);
     if (!settings.Enabled || string.IsNullOrWhiteSpace(settings.TargetPath))
       return;
+    var targetPath = settings.TargetPath;
 
     callCts.CancelAfter(CallTimeout);
     var status = await control.GetStatusAsync(callCts.Token);
@@ -357,6 +373,7 @@ public sealed class SiteBackupScheduler(
     if (period.Length == 0 || status.LastSuccessPeriodKey == period)
     {
       _attempts.TryRemove(period, out _);
+      ClearBackoff(period);
       return;
     }
 
@@ -367,13 +384,22 @@ public sealed class SiteBackupScheduler(
       return;
     }
 
+    // A prolonged failure must not open a new maintenance pause every tick: the next attempt
+    // waits for an exponential backoff that is capped at FailureBackoffMax.
+    if (_backoff.TryGetValue(period, out var backoff) && UtcNow() < backoff.RetryAfter)
+    {
+      logger.LogDebug("Backup period {Period} is in failure backoff until {RetryAfter:O}",
+        period, backoff.RetryAfter);
+      return;
+    }
+
     // Real availability of the target, checked by the task itself before claiming or running.
     BackupTargetCheck check;
     try
     {
       using var verifyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
       verifyCts.CancelAfter(CallTimeout);
-      check = await runner.VerifyTargetAsync(settings.TargetPath, verifyCts.Token);
+      check = await runner.VerifyTargetAsync(targetPath, verifyCts.Token);
     }
     catch (OperationCanceledException) when (ct.IsCancellationRequested)
     {
@@ -383,12 +409,12 @@ public sealed class SiteBackupScheduler(
     {
       check = new BackupTargetCheck(false, ex.Message);
     }
-    await ReportExecutorAsync(probe, new TargetReport(settings.TargetPath, check), ct);
+    await ReportExecutorAsync(probe, new TargetReport(targetPath, check), ct);
     if (probe.State != BackupExecutorStates.Ready || !check.Ok)
     {
       logger.LogWarning(
         "Site backup for period {Period} is not started: executor is {State}, target '{Target}' check failed: {Error}",
-        period, probe.State, settings.TargetPath, check.Error);
+        period, probe.State, targetPath, check.Error);
       return;
     }
 
@@ -424,7 +450,7 @@ public sealed class SiteBackupScheduler(
 
     logger.LogInformation(
       "Starting Site backup for period {Period} attempt {Attempt} into {Target}",
-      period, attempt.AttemptId, settings.TargetPath);
+      period, attempt.AttemptId, targetPath);
 
     MaintenanceState maintenance;
     try
@@ -472,6 +498,7 @@ public sealed class SiteBackupScheduler(
     }
 
     var confirmationLost = false;
+    string? targetProblem = null;
     BackupTaskResult result;
     using (var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
     using (var monitorCts = CancellationTokenSource.CreateLinkedTokenSource(runCts.Token))
@@ -480,7 +507,8 @@ public sealed class SiteBackupScheduler(
         () => confirmationLost = true);
       try
       {
-        result = await runner.RunAsync(settings.TargetPath, period, taskTimeout, runCts.Token);
+        result = await runner.RunAsync(
+          targetPath, period, attempt.AttemptId, maintenance.Version, taskTimeout, runCts.Token);
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
       {
@@ -526,6 +554,32 @@ public sealed class SiteBackupScheduler(
       {
         confirmationLost = true;
       }
+      // The target path must still be the one the export was verified for and run into.
+      if (!confirmationLost)
+      {
+        try
+        {
+          using var settingsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+          settingsCts.CancelAfter(CallTimeout);
+          var current = await control.GetSettingsAsync(settingsCts.Token);
+          if (!string.Equals(current.TargetPath, targetPath, StringComparison.Ordinal))
+          {
+            targetProblem =
+              $"backup target changed from '{targetPath}' to '{current.TargetPath}' during the run; the export is not accepted";
+            logger.LogWarning(
+              "Backup target for period {Period} changed during the run; refusing success", period);
+          }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+          targetProblem = $"backup target could not be re-verified after the run: {ex.Message}";
+          logger.LogWarning(ex, "Re-checking the backup target for period {Period} failed", period);
+        }
+        catch (OperationCanceledException)
+        {
+          targetProblem = "backup target could not be re-verified after the run: cancelled";
+        }
+      }
     }
 
     attempt.TaskCompleted = true;
@@ -535,6 +589,11 @@ public sealed class SiteBackupScheduler(
       attempt.Error = result.Success
         ? "maintenance barrier confirmation was lost during export; the export is not accepted"
         : $"{result.Error}; maintenance barrier confirmation was lost during export";
+    }
+    else if (targetProblem is not null)
+    {
+      attempt.Success = false;
+      attempt.Error = result.Success ? targetProblem : $"{result.Error}; {targetProblem}";
     }
     else
     {
@@ -619,12 +678,15 @@ public sealed class SiteBackupScheduler(
         period, attempt.AttemptId, attempt.Success, attempt.BundlePath, attempt.Error, cts.Token);
       if (status.Success)
       {
+        if (attempt.Success) ClearBackoff(period);
+        else NoteFailure(period);
         _attempts.TryRemove(period, out _);
         return;
       }
       // A definitive refusal is not retried forever; a lost response is retried next tick.
       logger.LogWarning("Recording backup result for {Period} attempt {Attempt} failed: {Message}",
         period, attempt.AttemptId, status.Message);
+      if (!attempt.Success) NoteFailure(period);
       _attempts.TryRemove(period, out _);
     }
     catch (Exception ex)
@@ -633,6 +695,25 @@ public sealed class SiteBackupScheduler(
         period, attempt.AttemptId);
     }
   }
+
+  private void NoteFailure(string period)
+  {
+    var now = UtcNow();
+    var state = _backoff.AddOrUpdate(period,
+      _ => new BackoffState { Failures = 1, RetryAfter = now + FailureBackoffBase },
+      (_, previous) =>
+      {
+        var failures = previous.Failures + 1;
+        var multiplier = Math.Pow(2, Math.Min(failures - 1, 20));
+        var ticks = Math.Min(FailureBackoffMax.Ticks, (long)(FailureBackoffBase.Ticks * multiplier));
+        return new BackoffState { Failures = failures, RetryAfter = now + TimeSpan.FromTicks(ticks) };
+      });
+    logger.LogWarning(
+      "Site backup for period {Period} failed; next attempt is delayed until {RetryAfter:O} (failure {Failures})",
+      period, state.RetryAfter, state.Failures);
+  }
+
+  private void ClearBackoff(string period) => _backoff.TryRemove(period, out _);
 
   private sealed record TargetReport(string Path, BackupTargetCheck Check);
 
