@@ -24,14 +24,20 @@
   token and records the result linked to the attempt (`CompleteBackupPeriod`). The task runner is
   configured with `TAVMS_BACKUP_COMMAND`, `TAVMS_INSTALL_ROOT` and `TAVMS_INSTALLATION_ID`; it
   starts the command with `backup --root <root> --installation <id> --target <path> --period
-  <key>` or `verify-target --root <root> --installation <id> --target <path>` and accepts a
-  single JSON line `{"ok":true,"bundlePath":"..."}` / `{"ok":true}` or
-  `{"ok":false,"error":"..."}`.
+  <key> --attempt <attempt-id> --barrier-version <version>` or
+  `verify-target --root <root> --installation <id> --target <path>` and accepts a single JSON
+  line `{"ok":true,"bundlePath":"..."}` / `{"ok":true}` or `{"ok":false,"error":"..."}`. The
+  attempt id and barrier version are the scheduler's proof of the confirmed pause; the task
+  refuses to mark a bundle consistent without them. Before recording a success the scheduler
+  re-checks that the configured target path did not change during the run, and after a failed
+  period it backs off exponentially (capped at one hour) before opening another pause.
 - **The local installer task** (`ta-install backup` / `ta-install restore` /
   `ta-install verify-target` in `../ta_install`) is the only party that reads the installation
   manifest, the secret store and the PostgreSQL owner credentials. Web and VmsSingleton never
-  receive database DSNs. `verify-target` runs with the task's own rights and path view; the
-  scheduler reports `unsupported` when no task is provisioned on this installation layout,
+  receive database DSNs. `verify-target` runs with the task's own rights and path view, checks
+  free space for the estimated export (database sizes and settings, doubled for the dump work
+  copy and the final bundle) before the maintenance pause starts, and refuses a target without
+  enough space; the scheduler reports `unsupported` when no task is provisioned on this installation layout,
   `not_configured` when part of the task configuration is missing, `ready` when the command is
   usable and `error` otherwise, and records the last target check with its time and detail. A
   schedule cannot be enabled (`UpdateBackupSettings`) without a ready executor and a verified
@@ -56,6 +62,21 @@
   reports `unsupported`. The direct CLI commands keep the same single-JSON-line contract
   (`{"ok":...,"bundlePath":...,"error":...}`) and return exit code 0/1, with a clear error for a
   missing or unreadable recovery key.
+- **Snapshot-consistent export and publication.** Every Site database is exported in a
+  repeatable-read transaction: `pg_dump --snapshot <id>` and the schema-version, realm-summary,
+  `site_id` and verification queries all read one exported PostgreSQL snapshot
+  (`pg_export_snapshot()`), so a write racing the export is either wholly in the bundle or absent
+  from it. The consistency mark in the manifest records `complete = true`,
+  `barrierConfirmed = true`, the barrier attempt id and version, and is refused by both writer
+  and reader when the barrier proof or any required part is missing. The publication key is
+  `(site_id, periodKey)` with the stable file name `site-<site_id>-<period_key>.tvmb`: the
+  attempt writes its own temporary file, verifies it read-back, then moves it atomically into
+  place. A retry (including a new process after a crash before `CompleteBackupPeriod`) finds and
+  verifies the already published bundle of its Site/period and returns it without rewriting or
+  creating a second file; a damaged or foreign file in that slot is refused and never
+  overwritten, and previous successful periods are left untouched. Parts are dumped into a
+  per-attempt work directory and streamed through the bundle writer with bounded memory; a
+  failed, cancelled or out-of-space export removes only its own temporary files.
 - **The recovery key** is a 32-byte secret (`BACKUP_RECOVERY_KEY`,
   `instances/<slot>/secrets/backup-recovery.key`) generated with the other Site secrets, kept
   outside the bundle and separate from every service secret. Losing it loses the bundle; it is
@@ -83,9 +104,14 @@ AES-256-GCM chunks
     Keycloak migration-model version when present);
   - `parts`: name, kind (`database`, `setting`, `secret`, `metadata`), optional `dbKey`, size and
     lower-case SHA-256;
-  - `consistency`: `complete = true`, source, `siteIdSource = ta_cfg.deployment.site_id`, start
-    and finish times. An incomplete bundle is refused by the writer and by the reader;
+  - `consistency`: `complete = true`, `barrierConfirmed = true`, `barrierAttemptId`,
+    `barrierVersion`, source, `siteIdSource = ta_cfg.deployment.site_id`, start and finish
+    times. An incomplete bundle or one without a confirmed barrier proof is refused by the
+    writer and by the reader;
   - `recoveryJournal`: journal entries; the creating task records `bundle-created`.
+- Both directions use format v1 unchanged but stream through one chunk buffer: part sizes are
+  64-bit and a part larger than 2 GiB is hashed, encrypted, read back and restored without being
+  loaded into memory. The writer never rejects a bundle because of the total plaintext length.
 - `ta-install restore` writes a separate `restore-journal.json` beside the target manifest with
   every attempt (success or failure, owner/site/period, detail). The bundle itself is immutable.
 - Parts produced by the Site task:
@@ -116,7 +142,7 @@ not rely on RPC names, a single pub/sub delivery or a fixed drain delay.
 |---|---|---|---|
 | `ta_cfg` | VmsCfg (replicable) | mutating gRPC RPCs including streaming uploads; startup writes of a new replica; schema migrations; the demo installer background task | every writer runs under a database session advisory lock shared across replicas and checks the maintenance row (no negative cache); the preparation phase takes the same lock exclusive to wait for all in-flight writes; startup migrations and startup writes wait while a pause is active |
 | `ta_map` | VmsMap (replicable) | mutating gRPC RPCs and client-streaming uploads; background subscribers, sweeps, outbox and demo seeder; EF `SaveChanges` (including its implicit commit), explicit transactions and standalone DML (`ExecuteUpdate`/`ExecuteDelete`/raw SQL); the raw event-journal/outbox writer; migrations of a new replica | every write enters the in-process admission gate; replicas register in `ta_map.maintenance_participant`, close admission, drain in-flight writes, mark the drained barrier version and publish one confirmation with a short lease; a new replica checks the barrier before migrating (waits if active) and records a violation if a barrier began during its migration |
-| `ta_keycloak` | Keycloak | realm administration and login session writes | **uncontrolled writer**: not paused by this barrier. Consistency is a property of the export task's own snapshot/realm verification (R5/R6 in `47abc`, stage 07a); until that exists a success must not be claimed for an export whose realm changed |
+| `ta_keycloak` | Keycloak | realm administration and login session writes | **uncontrolled writer**: not paused by this barrier. The export task reads the realm dump and its summary from one PostgreSQL snapshot, so the bundle contains a consistent realm point (a concurrent realm write is excluded, not half-copied); the consistency mark is only issued under the confirmed shared barrier |
 | settings, secrets, files | installer task / host | written outside the services (manifest, secrets, exports) | read by the local installer task with its own rights; Node recording and local processors are never stopped by the Site backup pause |
 
 Normal state: independent writes do not wait on each other (the shared advisory lock allows
@@ -152,7 +178,8 @@ only writers that actually mutate a backed-up database pass the barrier.
 5. While active, VmsCfg's monitor checks the confirmation lease; a missing, expired or aborted
    confirmation marks `confirmation_lost_at` and clears `barrier_confirmed` on the attempt. The
    scheduler polls the barrier during the task, cancels the task when the confirmation is lost,
-   and verifies again before accepting a success. `CompleteBackupPeriod` records a success only
+   passes the confirmed attempt id and barrier version to the local task, re-checks the target
+   path after the run, and verifies again before accepting a success. `CompleteBackupPeriod` records a success only
    for the matching running attempt with `barrier_confirmed = true`; repeating the same result is
    idempotent, while a late completion of a superseded attempt changes nothing. The period's one
    row (`backup_runs.period_key`) remains the uniqueness boundary; a retry is a new attempt.
@@ -170,8 +197,9 @@ only writers that actually mutate a backed-up database pass the barrier.
 
 `ta-install restore --root <clean-root> --installation <id> --bundle <file> --recovery-key-file <file>`
 
-- Decrypts and verifies the bundle (hashes, sizes, complete consistency mark, header/manifest
-  identity agreement) before touching the target.
+- Decrypts and verifies the bundle (hashes, sizes, complete consistency mark and barrier proof,
+  header/manifest identity agreement) in a streaming first pass with bounded memory before
+  touching the target; the second pass streams each database part directly into `psql`.
 - Requires a freshly applied manifest on the target root with the same Site identity/layout
   (same slot, database names and realm name). Every target database must have no user tables;
   otherwise the restore is refused. Target database roles/passwords and freshly generated secrets
@@ -195,15 +223,20 @@ only writers that actually mutate a backed-up database pass the barrier.
   seed/import-once/active selection), `VmsMap.Tests` (barrier gate with two replicas, long write
   drain, nested admitted writes, warm negative state across polls, state-store read failure,
   stale signal, new-replica wait/violation, lease expiry, EF interceptors; PostgreSQL participant
-  table), `VmsSingleton.Tests` (scheduler verify/claim/pause/monitor/abort/cleanup/retry paths and
-  local task runner, including the real `ta-install` CLI through `ProcessBackupTaskRunner` when
-  the sibling checkout is built), `TaVmsHost.Tests` (`BackupBundleTests`; `SiteBackupTaskTests`
-  against PostgreSQL when `TAVMS_BACKUP_TEST_ADMIN_DSN` is set: round-trip, wrong key/tamper/
-  truncation, restore into a clean Site, realm-from-DB checks on the real schema, missing-realm
-  refusal, mismatch rejection, journal, target verification, private-tmp target refusal, and the
-  real CLI process contract; `BackupTaskSpoolTests`: dispatcher/request/result protocol and
-  refusal paths; renderer tests and `scripts/tests/installation-systemd-test.sh` for the
-  dedicated task user/units/permissions). `scripts/tests/installation-keycloak-backup-test.sh`
+  table), `VmsSingleton.Tests` (scheduler verify/claim/pause/monitor/abort/cleanup/retry paths,
+  barrier-proof forwarding, target-change refusal and failure backoff, and local task runner,
+  including the real `ta-install` CLI through `ProcessBackupTaskRunner` when the sibling
+  checkout is built), `TaVmsHost.Tests` (`BackupBundleTests` including round-trip, wrong
+  key/tamper/truncation, barrier refusal, ENOSPC temp cleanup and a >2 GiB streamed bundle with
+  bounded allocations; `SiteBackupTaskTests` against PostgreSQL when
+  `TAVMS_BACKUP_TEST_ADMIN_DSN` is set: round-trip, wrong key/tamper/truncation, restore into a
+  clean Site, realm-from-DB checks on the real schema, concurrent realm write excluded by the
+  per-database snapshot, retry reuse in a new process, damaged/foreign publication slot refusal,
+  ENOSPC and cancellation cleanup, free-space refusal, missing-realm refusal, mismatch rejection,
+  journal, target verification, private-tmp target refusal, and the real CLI process contract;
+  `BackupTaskSpoolTests`: dispatcher/request/result protocol, barrier options and refusal paths;
+  renderer tests and `scripts/tests/installation-systemd-test.sh` for the dedicated task
+  user/units/permissions). `scripts/tests/installation-keycloak-backup-test.sh`
   runs a real Keycloak 26.8.1 container against PostgreSQL: imports the rendered realm, creates a
   user and role, backs up, restores into a clean Site on a second PostgreSQL, verifies the
   restored key material/credentials hashes and a password login (including the same signing
@@ -218,6 +251,9 @@ only writers that actually mutate a backed-up database pass the barrier.
 - The barrier is implemented and tested against a real PostgreSQL with two service instances
   sharing the database; a two-process/live Compose run, a real Keycloak realm change during an
   export, and a throughput/pause-duration benchmark were not performed. Keycloak remains an
-  uncontrolled writer: R5 now proves the real realm schema/key/credential recovery and login on
-  a quiesced export, while a consistent snapshot under concurrent realm changes is R6 (stage
-  07b), so R1 stays open until then.
+  uncontrolled writer: R5 proves the real realm schema/key/credential recovery and login on a
+  quiesced export, and R6 (stage 07b) reads the Keycloak dump and realm summary from one
+  PostgreSQL snapshot under the confirmed barrier; `SiteBackupTaskTests` inserts a realm row
+  racing the dump and proves the bundle restores the pre-write snapshot, so a realm change
+  during export is excluded rather than half-copied and R1 is closed. The >2 GiB test uses a
+  sparse file part; a real 2 GiB database export was not run.
