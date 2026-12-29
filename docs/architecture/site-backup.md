@@ -113,22 +113,27 @@ AES-256-GCM chunks
   64-bit and a part larger than 2 GiB is hashed, encrypted, read back and restored without being
   loaded into memory. The writer never rejects a bundle because of the total plaintext length.
 - `ta-install restore` writes a separate `restore-journal.json` beside the target manifest with
-  every attempt (success or failure, owner/site/period, detail). The bundle itself is immutable.
+  every attempt (success or failure, owner/site/period, phase, per-database and per-file status,
+  detail; no secrets). The bundle itself is immutable.
 - Parts produced by the Site task:
-  - `db/<key>.sql` — `pg_dump --format=plain --no-owner --no-privileges` for every Site database
+  - `db/<key>.sql` — `pg_dump --format=plain --no-owner --no-privileges --no-comments` excluding
+    extension-owned configuration tables (`pg_extension.extconfig`, e.g. PostGIS
+    `spatial_ref_sys`) for every Site database
     (`cfg`, `map`, `analytics`, `state`, `keycloak`); the Keycloak database dump is the realm
     recovery source (users, credentials, roles, clients and realm key components), not the
     rendered `realm.json`; realm keys are read from Keycloak's real `component` +
     `component_config` schema (Keycloak 26.8.1), requiring non-empty `privateKey`/`certificate`
     for RSA/ECDSA providers and `secret` for HMAC/AES providers; a missing realm table or the
     expected realm row is an error, never a valid zero summary (values are only counted, never
-    emitted);
+    emitted), and its `MIGRATION_MODEL` version is required and recorded as
+    `schema-versions.json["keycloak_version"]`;
   - `settings/...` — installation manifest, per-service env files, Dapr components/components
     config and infrastructure configuration;
   - `secrets/...` — deployed private secrets (DB passwords, Dapr tokens, WHEP key, Keycloak
     admin secrets), excluding `backup-recovery.key`;
   - `metadata/...` — manifest copy, `realm-summary.json`, `verification.json` (site_id, cfg/map
-    counts and canonical MD5 digests of the tree and rights rows, Keycloak realm counts including
+    counts and canonical MD5 digests of the tree rows (including `owner_id`) and rights rows,
+    Keycloak realm counts including
     realm keys with private material) and `schema-versions.json`.
 
 ## Maintenance pause and consistency
@@ -196,24 +201,62 @@ only writers that actually mutate a backed-up database pass the barrier.
 ## Restore (isolated, no old credentials activated)
 
 `ta-install restore --root <clean-root> --installation <id> --bundle <file> --recovery-key-file <file>`
+(with `TAVMS_KEYCLOAK_BIN` naming Keycloak's `kc.sh`/`kc.bat` or a launcher for the isolated
+administrator reconciliation).
 
+- Every attempt is journaled in `installations/<id>/restore-journal.json` before any check: attempt
+  id, owner/site/period, phase (`started`/`validating`/`validated`/`loading`/`verifying`/
+  `reconciling-keycloak`/`finalizing`/`failed`/`verified`), per-database status
+  (`pending`/`loading`/`loaded`/`verified`/`cleaned`/`failed`) and per-file status (`restore-gate`,
+  `realm-import-marker`, `keycloak-admin`). Wrong key, truncated/tampered bundle, non-empty target,
+  layout mismatch, schema/version mismatch and cancelled attempts are all recorded; secrets and
+  keys are never written to the journal.
 - Decrypts and verifies the bundle (hashes, sizes, complete consistency mark and barrier proof,
   header/manifest identity agreement) in a streaming first pass with bounded memory before
-  touching the target; the second pass streams each database part directly into `psql`.
-- Requires a freshly applied manifest on the target root with the same Site identity/layout
-  (same slot, database names and realm name). Every target database must have no user tables;
-  otherwise the restore is refused. Target database roles/passwords and freshly generated secrets
-  are used, not the source ones: old service secrets, recovery key, Dapr tokens and database
-  passwords from the bundle are never installed into the target layout.
-- Restores each `db/<key>.sql` through `psql --single-transaction --set ON_ERROR_STOP=1`, then
-  closes legacy enrollment (`deployment.enrollment_open = false`).
+  touching the target. Before any load it also validates the target's 47a manifest with the
+  planner and compares the bundle's Site identity and layout with the target: installation id,
+  profile, slot, database names, Keycloak realm, client and administrator username must agree
+  (a slot is placement, not identity), and the metadata must name every target database, the
+  recorded schema versions and a Keycloak migration model version.
+- The target is a freshly applied manifest on a separate root; its working start is forbidden
+  until verification completes: the marker `installations/<id>/restore.pending` is written before
+  the first database load and removed only after a verified restore, and `TaVmsHost` and systemd
+  slot units refuse to start while it exists. The source installation is never modified.
+- Requires every target database to have no user objects; extension-owned objects (PostGIS
+  `spatial_ref_sys`, installed by the provisioner) are ignored through `pg_depend`, so a target
+  prepared with PostGIS still counts as clean, while one user table still blocks the restore.
+  Target database roles/passwords and freshly generated secrets are used, not the source ones:
+  old service secrets, recovery key, Dapr tokens and database passwords from the bundle are
+  never installed into the target layout.
+- Restores each `db/<key>.sql` through `psql --single-transaction --set ON_ERROR_STOP=1` as the
+  unprivileged database owner (the dump omits comments and extension-owned configuration tables
+  and the Keycloak dump carries its migration model version, so pre-created extensions need no
+  superuser), then closes legacy enrollment (`deployment.enrollment_open = false`).
+- Retry after failure or interruption is safe: for the same target, Site/period and bundle
+  identity, only the databases recorded as `loading`/`loaded`/`verified` in the unfinished
+  attempt's own journal entry and covered by its own restore marker are cleaned (non-extension
+  objects are dropped) and reloaded; a different bundle, a foreign marker or a non-empty target
+  without such an own unfinished record is refused. A partial Site never reads as verified.
 - Computes the same verification summary on the restored databases and compares it with the
-  bundle's `metadata/verification.json`: `site_id`, cfg/map counts and tree/rights digests, and
-  the Keycloak realm summary read back from the restored database (users, credentials, roles,
-  clients, realm keys with private material). It also compares every database's
-  `schema_migrations` list with the bundle. Any mismatch fails the restore and is journaled.
-- On success the result names the restored `site_id` and the journal path. A failed attempt is
-  never reported as verified.
+  bundle's `metadata/verification.json`: `site_id`, cfg/map counts and tree/rights digests (the
+  tree digest includes `objects.owner_id`), and the Keycloak realm summary read back from the
+  restored database (users, credentials, roles, clients, realm keys with private material). It
+  also compares every database's `schema_migrations` list and the Keycloak migration model version
+  with the bundle, and checks the restored map for broken `owner_id` (must name an original),
+  `parent_id` and `rights` references. Any mismatch fails the restore and is journaled.
+- Reconciles administrator access with the target secrets: Keycloak's full dump carries the
+  source's administrator credentials, and `KC_BOOTSTRAP_ADMIN_*` does not change an existing user.
+  The restore adds a temporary master administrator with Keycloak's offline `bootstrap-admin
+  user`, starts a short-lived loopback-only Keycloak on the restored database, resets the
+  master-realm administrator and the application realm's initial administrator (`admin`) to the
+  target's `KEYCLOAK_ADMIN_PASSWORD` / `KEYCLOAK_REALM_ADMIN_PASSWORD` through Keycloak's Admin
+  REST API, verifies both can log in, and removes the temporary administrator before stopping the
+  process. Users, roles, clients and realm keys of the application realm stay intact; the
+  source's administrator passwords no longer work.
+- Writes `instances/<slot>/keycloak/imported` after reconciliation so the first working start does
+  not import the freshly rendered realm template over the restored realm, releases the restore
+  marker, and marks the attempt verified. On success the result names the restored `site_id` and
+  the journal path; a failed attempt is never reported as verified.
 
 ## Status and limitations (2026-12-29)
 
@@ -233,14 +276,22 @@ only writers that actually mutate a backed-up database pass the barrier.
   clean Site, realm-from-DB checks on the real schema, concurrent realm write excluded by the
   per-database snapshot, retry reuse in a new process, damaged/foreign publication slot refusal,
   ENOSPC and cancellation cleanup, free-space refusal, missing-realm refusal, mismatch rejection,
-  journal, target verification, private-tmp target refusal, and the real CLI process contract;
+  journal of wrong key/truncation/non-empty/layout/model/link failures without secrets, restore
+  into a PostGIS/extension-provisioned target by the unprivileged owner, mid-restore failure on
+  the third database with safe retry cleaning only its own objects, `objects.owner_id` digest and
+  broken-reference refusal, installation layout/slot/database/realm mismatch refusal, restore
+  gate startup check, journal, target verification, private-tmp target refusal, and the real CLI
+  process contract;
   `BackupTaskSpoolTests`: dispatcher/request/result protocol, barrier options and refusal paths;
   renderer tests and `scripts/tests/installation-systemd-test.sh` for the dedicated task
   user/units/permissions). `scripts/tests/installation-keycloak-backup-test.sh`
-  runs a real Keycloak 26.8.1 container against PostgreSQL: imports the rendered realm, creates a
-  user and role, backs up, restores into a clean Site on a second PostgreSQL, verifies the
-  restored key material/credentials hashes and a password login (including the same signing
-  `kid`).
+  runs real Keycloak 26.8.1 containers against PostgreSQL: imports the rendered realm, creates a
+  user and role, backs up, restores into a clean Site on a second PostgreSQL prepared with the
+  extensions, verifies the restored key material/credentials hashes, a password login (including
+  the same signing `kid`), that the restored master and application-realm administrators use the
+  destination secrets, that the source administrator passwords are refused, that the temporary
+  restore administrator is gone, and that a new user created through the Admin REST API can log
+  in.
 - The systemd renderer provisions the dedicated backup task described above; waiting for a real
   root run of `install.sh`, `systemctl` and a restart under the separate backup/slot UIDs remains
   unverified (no root in the development environment). Wiring the same local task for
@@ -256,4 +307,7 @@ only writers that actually mutate a backed-up database pass the barrier.
   PostgreSQL snapshot under the confirmed barrier; `SiteBackupTaskTests` inserts a realm row
   racing the dump and proves the bundle restores the pre-write snapshot, so a realm change
   during export is excluded rather than half-copied and R1 is closed. The >2 GiB test uses a
-  sparse file part; a real 2 GiB database export was not run.
+  sparse file part; a real 2 GiB database export was not run. The isolated restore was exercised
+  against real Keycloak through a container launcher for `TAVMS_KEYCLOAK_BIN`; a live host run of
+  `restore` against the systemd/Windows Keycloak installation and a live service-start refusal
+  under systemd or `TaVmsHost` were not performed (renderer/unit checks cover the gate).
