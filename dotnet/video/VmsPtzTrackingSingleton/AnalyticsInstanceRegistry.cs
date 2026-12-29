@@ -1,3 +1,4 @@
+using VmsLog;
 using System.Collections.Concurrent;
 using Dapr.Client;
 using Vms.Analytics;
@@ -48,7 +49,7 @@ public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
     _list = list;
     _logger = logger;
     _clientFactory = clientFactory
-      ?? (appId => new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprClient.CreateInvocationInvoker(appId)));
+      ?? (appId => new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprInvocation.CreateInvoker(appId)));
   }
 
   public IReadOnlyList<string> Ids => _ids;

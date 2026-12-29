@@ -1,3 +1,4 @@
+using VmsLog;
 using System;
 using System.Collections.Concurrent;
 using System.Threading;
@@ -76,6 +77,6 @@ namespace VmsMap.Clients
     // One invoker per node, reused: the follower asks every flagged camera every five seconds.
     private DeviceIoService.DeviceIoServiceClient Client(string onvifAppId) =>
       _clients.GetOrAdd(onvifAppId, appId => new DeviceIoService.DeviceIoServiceClient(
-        DaprClient.CreateInvocationInvoker(appId)));
+        DaprInvocation.CreateInvoker(appId)));
   }
 }

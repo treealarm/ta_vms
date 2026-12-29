@@ -1,3 +1,4 @@
+using VmsLog;
 using System;
 using System.Collections.Concurrent;
 using System.Threading;
@@ -31,7 +32,7 @@ namespace VmsMap.Clients
       string appId, ExecuteCommandRequest request, TimeSpan timeout, CancellationToken ct) =>
       _clients.GetOrAdd(appId, static id =>
           new DeviceIntegration.DeviceIntegrationClient(
-            DaprClient.CreateInvocationInvoker(id)))
+            DaprInvocation.CreateInvoker(id)))
         .ExecuteCommandAsync(
           request,
           new CallOptions(

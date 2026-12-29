@@ -1,3 +1,4 @@
+using VmsLog;
 using System.Collections.Concurrent;
 using Dapr.Client;
 using Grpc.Core;
@@ -26,7 +27,7 @@ public sealed class DaprAdapterHealthClient : IAdapterHealthClient
   public Task<HealthResponse> HealthAsync(string appId, CancellationToken ct) =>
     _clients.GetOrAdd(appId, static id =>
         new DeviceIntegration.DeviceIntegrationClient(
-          DaprClient.CreateInvocationInvoker(id)))
+          DaprInvocation.CreateInvoker(id)))
       .HealthAsync(
         new HealthRequest(),
         new CallOptions(deadline: DateTime.UtcNow.Add(ProbeTimeout), cancellationToken: ct))

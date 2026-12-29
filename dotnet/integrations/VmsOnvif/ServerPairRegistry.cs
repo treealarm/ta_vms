@@ -1,3 +1,4 @@
+using VmsLog;
 using Dapr.Client;
 using Vms.Cfg;
 using Vms.Fs;
@@ -46,7 +47,7 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, string ownServe
   public FsService.FsServiceClient GetFsClient()
   {
     var fsId = _fsId ?? throw new InvalidOperationException("ServerPairRegistry not initialized");
-    return new FsService.FsServiceClient(DaprClient.CreateInvocationInvoker(fsId));
+    return new FsService.FsServiceClient(DaprInvocation.CreateInvoker(fsId));
   }
 
   /// <summary>The analytics app id of this node; empty when the node runs no analytics.</summary>
@@ -60,5 +61,5 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg, string ownServe
     string.IsNullOrWhiteSpace(_analyticsId)
       ? null
       : _analyticsClient ??= new Vms.Analytics.VmsAnalyticsService.VmsAnalyticsServiceClient(
-          DaprClient.CreateInvocationInvoker(_analyticsId));
+          DaprInvocation.CreateInvoker(_analyticsId));
 }

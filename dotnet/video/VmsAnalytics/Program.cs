@@ -33,9 +33,9 @@ builder.AddVmsDebugState();
 
 builder.Services.AddSingleton(new AnalyticsNode(ownServerId));
 builder.Services.AddSingleton(_ =>
-  new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+  new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton(_ =>
-  new StorageService.StorageServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+  new StorageService.StorageServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton<ServerPairRegistry>();
 builder.Services.AddSingleton<CameraStorageResolver>();
 builder.Services.AddSingleton<ICameraStorageLookup>(sp => sp.GetRequiredService<CameraStorageResolver>());
@@ -62,7 +62,7 @@ if (workerAppIds.Length > 0)
     workerAppIds.ToDictionary(
       appId => appId,
       IAnalyticsWorkerClient (appId) => new AnalyticsWorkerClient(
-        new AnalyticsService.AnalyticsServiceClient(DaprClient.CreateInvocationInvoker(appId))))));
+        new AnalyticsService.AnalyticsServiceClient(DaprInvocation.CreateInvoker(appId))))));
   builder.Services.AddSingleton<AnalyticsWatchCache>();
   builder.Services.AddSingleton<IAnalyticsWatchStop, AnalyticsWatchStop>();
   builder.Services.AddSingleton<WatchGenerationTracker>();

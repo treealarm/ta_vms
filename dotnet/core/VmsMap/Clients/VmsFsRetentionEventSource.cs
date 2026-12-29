@@ -1,3 +1,4 @@
+using VmsLog;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -31,7 +32,7 @@ namespace VmsMap.Clients
       var fsId = await _servers.FsForServerAsync(camera.ServerId, ct);
 
       var client = new FsService.FsServiceClient(
-        DaprClient.CreateInvocationInvoker(fsId));
+        DaprInvocation.CreateInvoker(fsId));
 
       var start = DateTime.SpecifyKind(alarmStartTs, DateTimeKind.Utc);
       var response = await client.ListRetentionEventsAsync(

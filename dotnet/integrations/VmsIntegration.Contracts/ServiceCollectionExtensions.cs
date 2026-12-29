@@ -1,3 +1,4 @@
+using VmsLog;
 using Dapr.Client;
 using Dapr.Messaging.PublishSubscribe;
 using Microsoft.Extensions.Configuration;
@@ -61,7 +62,7 @@ public static class ServiceCollectionExtensions
     // id, so nothing here knows a URL. The invoker owns its Dapr client; no DaprClient is exposed
     // to DI for invocation alone.
     services.TryAddSingleton(_ => new CfgService.CfgServiceClient(
-      DaprClient.CreateInvocationInvoker(options.CfgAppId)));
+      DaprInvocation.CreateInvoker(options.CfgAppId)));
 
     services.AddSingleton<IntegrationManifestLoader>();
     services.AddHostedService<IntegrationRegistrationService>();

@@ -1,3 +1,4 @@
+using VmsLog;
 using System;
 using System.Collections.Concurrent;
 using System.Threading;
@@ -69,6 +70,6 @@ namespace VmsMap.Clients
 
     private OnvifService.OnvifServiceClient Client(string onvifAppId) =>
       _clients.GetOrAdd(onvifAppId, appId => new OnvifService.OnvifServiceClient(
-        DaprClient.CreateInvocationInvoker(appId)));
+        DaprInvocation.CreateInvoker(appId)));
   }
 }

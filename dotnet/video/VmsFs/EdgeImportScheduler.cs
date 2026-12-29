@@ -1,3 +1,4 @@
+using VmsLog;
 using Dapr.Client;
 using Vms.Cfg;
 using Vms.Control;
@@ -129,7 +130,7 @@ public sealed class EdgeImportScheduler(
     OwnServerId = serverId;
     _onvif = onvifAppId is null
       ? null
-      : new OnvifService.OnvifServiceClient(DaprClient.CreateInvocationInvoker(onvifAppId));
+      : new OnvifService.OnvifServiceClient(DaprInvocation.CreateInvoker(onvifAppId));
     _scopeReady = true;
   }
 
@@ -501,7 +502,7 @@ public sealed class EdgeImportScheduler(
       };
 
     var control = new CameraControlService.CameraControlServiceClient(
-      DaprClient.CreateInvocationInvoker(setup.ServerId));
+      DaprInvocation.CreateInvoker(setup.ServerId));
 
     try
     {

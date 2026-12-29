@@ -1,3 +1,4 @@
+using VmsLog;
 using System.Collections.Concurrent;
 using Dapr.Client;
 using Vms.Analytics;
@@ -59,7 +60,7 @@ public sealed class CfgAnalyticsInstanceDirectory(CfgService.CfgServiceClient cf
 
   public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>
     _clients.GetOrAdd(analyticsId, static id =>
-      new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprClient.CreateInvocationInvoker(id)));
+      new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprInvocation.CreateInvoker(id)));
 }
 
 // VmsAnalytics's part of a device's history: detection rows, their embeddings and crop files. The

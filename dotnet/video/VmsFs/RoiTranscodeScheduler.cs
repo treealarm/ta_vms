@@ -1,3 +1,4 @@
+using VmsLog;
 using Grpc.Core;
 using Dapr.Client;
 using Roi.Transcode;
@@ -171,7 +172,7 @@ public sealed class RoiTranscodeScheduler(
         }
 
         client ??= new RoiFileTranscode.RoiFileTranscodeClient(
-          DaprClient.CreateInvocationInvoker(_roiAppId));
+          DaprInvocation.CreateInvoker(_roiAppId));
         var result = await SweepAsync(client, ct);
         _nextDelay = result == SweepResult.Worked ? Breath : Tick;
       }

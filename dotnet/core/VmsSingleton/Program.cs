@@ -31,7 +31,7 @@ builder.Services.AddSingleton<SingletonServiceImpl>();
 
 var cfgAppId = Require("DAPR_CFG_APP_ID");
 builder.Services.AddSingleton(_ =>
-  new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+  new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 
 // ── Event routing ───────────────────────────────────────────────────────────────────────────────
 // What reacts to a journal event, and the state of the reactions already under way. VmsSingleton is
@@ -42,7 +42,7 @@ var mapAppId = Require("DAPR_MAP_APP_ID");
 var stateStoreName = Require("DAPR_STATE_STORE_NAME");
 
 builder.Services.AddSingleton(_ =>
-  new MapService.MapServiceClient(DaprClient.CreateInvocationInvoker(mapAppId)));
+  new MapService.MapServiceClient(DaprInvocation.CreateInvoker(mapAppId)));
 
 builder.Services.AddSingleton<IMapGateway, MapGateway>();
 builder.Services.AddSingleton<MediaServerRegistry>();

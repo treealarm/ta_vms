@@ -25,12 +25,12 @@ builder.Services.AddDaprPubSubClient();
 
 var cfgAppId = Require("DAPR_CFG_APP_ID");
 builder.Services.AddSingleton(_ =>
-  new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+  new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 
 // Spaces, placements, landmarks and their calibrations: the map owns them now.
 var mapAppId = Require("DAPR_MAP_APP_ID");
 builder.Services.AddSingleton(_ =>
-  new Vms.Map.MapService.MapServiceClient(DaprClient.CreateInvocationInvoker(mapAppId)));
+  new Vms.Map.MapService.MapServiceClient(DaprInvocation.CreateInvoker(mapAppId)));
 
 // VmsAnalytics runs per node; the live detection stream fans out across the instances listed in
 // VmsCfg's node registry (analytics_id), refreshed in the background.

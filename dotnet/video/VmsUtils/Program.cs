@@ -22,7 +22,7 @@ builder.Services.AddDaprClient();
 // One client for the lifetime of the process: the previous per-request construction churned a Dapr
 // invocation channel on every reader-count poll.
 builder.Services.AddSingleton(_ =>
-  new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+  new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton(sp => new MediaMtxServerCache(
   sp.GetRequiredService<CfgService.CfgServiceClient>(),
   sp.GetRequiredService<DaprClient>(),

@@ -33,9 +33,9 @@ builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database.ConnectionSt
 builder.Services.AddDbContextFactory<ClipsDbContext>(options =>
   options.UseNpgsql(database.ConnectionString));
 builder.Services.AddSingleton(_ =>
-  new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+  new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton(_ =>
-  new StorageService.StorageServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+  new StorageService.StorageServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton<ICameraPolicySnapshotStore, PostgresCameraPolicySnapshotStore>();
 builder.Services.AddSingleton<CameraConfigCache>();
 builder.Services.AddSingleton<CameraSetupCache>();

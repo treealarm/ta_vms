@@ -1,3 +1,4 @@
+using VmsLog;
 using Dapr.Client;
 using Google.Protobuf.WellKnownTypes;
 using Vms.Fs;
@@ -19,7 +20,7 @@ public sealed class NodeActions(MediaServerRegistry servers) : INodeActions
   {
     var node = await Require(cameraId, ct);
 
-    var client = new FsService.FsServiceClient(DaprClient.CreateInvocationInvoker(node.FsId));
+    var client = new FsService.FsServiceClient(DaprInvocation.CreateInvoker(node.FsId));
     var response = await client.RetainEventAsync(
       new RetainEventRequest
       {
@@ -44,7 +45,7 @@ public sealed class NodeActions(MediaServerRegistry servers) : INodeActions
     var node = await Require(cameraId, ct);
 
     var client = new DeviceIoService.DeviceIoServiceClient(
-      DaprClient.CreateInvocationInvoker(node.OnvifId));
+      DaprInvocation.CreateInvoker(node.OnvifId));
     var response = await client.SetRelayOutputStateAsync(
       new SetRelayOutputStateRequest { SourceId = cameraId, Token = token, Active = active },
       deadline: DateTime.UtcNow.Add(CallTimeout),

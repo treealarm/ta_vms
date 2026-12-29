@@ -1,3 +1,4 @@
+using VmsLog;
 using System.Text.Json.Nodes;
 using Dapr.Client;
 using Grpc.Core;
@@ -37,7 +38,7 @@ public sealed class IntegrationInstanceConfigLoader
   {
     ArgumentException.ThrowIfNullOrWhiteSpace(cfgAppId);
     return new IntegrationInstanceConfigLoader(
-      new CfgService.CfgServiceClient(DaprClient.CreateInvocationInvoker(cfgAppId)));
+      new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
   }
 
   public async Task<IntegrationInstanceConfig> LoadAsync(

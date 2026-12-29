@@ -1,3 +1,4 @@
+using VmsLog;
 using Dapr.Client;
 using Vms.Cfg;
 using Vms.Control;
@@ -28,7 +29,7 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg)
     if (!map.TryGetValue(serverId, out var fsId) || string.IsNullOrWhiteSpace(fsId))
       throw new InvalidOperationException($"No FS paired for server '{serverId}'");
 
-    return new FsService.FsServiceClient(DaprClient.CreateInvocationInvoker(fsId));
+    return new FsService.FsServiceClient(DaprInvocation.CreateInvoker(fsId));
   }
 
   public virtual CameraControlService.CameraControlServiceClient GetMediaClient(string? serverId)
@@ -36,6 +37,6 @@ public class ServerPairRegistry(CfgService.CfgServiceClient cfg)
     if (string.IsNullOrWhiteSpace(serverId))
       throw new InvalidOperationException("serverId must not be empty for media server requests");
 
-    return new CameraControlService.CameraControlServiceClient(DaprClient.CreateInvocationInvoker(serverId));
+    return new CameraControlService.CameraControlServiceClient(DaprInvocation.CreateInvoker(serverId));
   }
 }

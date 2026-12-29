@@ -37,21 +37,21 @@ builder.Services.AddSwaggerGen();
 var loggerAppId = Require("DAPR_LOGGER_APP_ID");
 builder.Services.AddSingleton(_ =>
   new LogService.LogServiceClient(
-    DaprClient.CreateInvocationInvoker(loggerAppId)));
+    DaprInvocation.CreateInvoker(loggerAppId)));
 
 var cfgAppId = Require("DAPR_CFG_APP_ID");
 builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(
-    DaprClient.CreateInvocationInvoker(cfgAppId)));
+    DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton(_ =>
   new StorageService.StorageServiceClient(
-    DaprClient.CreateInvocationInvoker(cfgAppId)));
+    DaprInvocation.CreateInvoker(cfgAppId)));
 
 // Spaces, plans, placements, landmarks and calibrations: the map service owns them.
 var mapAppId = Require("DAPR_MAP_APP_ID");
 builder.Services.AddSingleton(_ =>
   new Vms.Map.MapService.MapServiceClient(
-    DaprClient.CreateInvocationInvoker(mapAppId)));
+    DaprInvocation.CreateInvoker(mapAppId)));
 
 builder.Services.AddSingleton<ServerPairRegistry>();
 builder.Services.AddSingleton<CfgHealthProbe>();
@@ -72,11 +72,11 @@ builder.Services.AddSingleton<PtzCalibrationService>();
 // reports from the whole system in memory, which only one instance can do.
 var singletonAppId = Require("DAPR_SINGLETON_APP_ID");
 builder.Services.AddSingleton(_ =>
-  new SingletonService.SingletonServiceClient(DaprClient.CreateInvocationInvoker(singletonAppId)));
+  new SingletonService.SingletonServiceClient(DaprInvocation.CreateInvoker(singletonAppId)));
 
 var utilsAppId = Require("DAPR_UTILS_APP_ID");
 builder.Services.AddSingleton(_ =>
-  new UtilsService.UtilsServiceClient(DaprClient.CreateInvocationInvoker(utilsAppId)));
+  new UtilsService.UtilsServiceClient(DaprInvocation.CreateInvoker(utilsAppId)));
 
 // VmsAnalytics runs per node: the directory of instances comes from ServerPairRegistry (VmsCfg's
 // ListMediaServers, refreshed by ServerPairInitializer); AnalyticsRouter routes/fans out per call.
@@ -88,7 +88,7 @@ builder.Services.AddSingleton<AnalyticsLiveFanout>();
 var ptzTrackingAppId = Require("DAPR_PTZ_TRACKING_APP_ID");
 builder.Services.AddSingleton(_ =>
   new Vms.PtzTracking.PtzTrackingService.PtzTrackingServiceClient(
-    DaprClient.CreateInvocationInvoker(ptzTrackingAppId)));
+    DaprInvocation.CreateInvoker(ptzTrackingAppId)));
 
 builder.Services.AddSingleton<ICameraManager, CameraManager>();
 builder.Services.AddSingleton<MonitorManager>();

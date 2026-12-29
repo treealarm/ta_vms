@@ -1,3 +1,4 @@
+using VmsLog;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -102,6 +103,6 @@ namespace VmsMap.Clients
     // One invoker per node, reused: an event walk and a sweep may both ask the same VmsFs.
     private FsService.FsServiceClient Client(string fsAppId) =>
       _clients.GetOrAdd(fsAppId, appId => new FsService.FsServiceClient(
-        DaprClient.CreateInvocationInvoker(appId)));
+        DaprInvocation.CreateInvoker(appId)));
   }
 }

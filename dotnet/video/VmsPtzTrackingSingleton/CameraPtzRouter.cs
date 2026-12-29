@@ -1,3 +1,4 @@
+using VmsLog;
 using System.Collections.Concurrent;
 using Dapr.Client;
 using Grpc.Core;
@@ -105,7 +106,7 @@ public sealed class CameraPtzRouter(
   public PtzService.PtzServiceClient PtzClient(string onvifAppId) =>
     // One invoker per app id, reused: a tracking loop sends commands in bursts, and building a new
     // connection to daprd for each one is what ServerPairRegistry avoids for the joystick already.
-    new(_invokers.GetOrAdd(onvifAppId, appId => DaprClient.CreateInvocationInvoker(appId)));
+    new(_invokers.GetOrAdd(onvifAppId, appId => DaprInvocation.CreateInvoker(appId)));
 
   private async Task<string?> OnvifAppIdAsync(string serverId, CancellationToken ct)
   {

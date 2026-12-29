@@ -1,3 +1,4 @@
+using VmsLog;
 using System.Collections.Concurrent;
 using Dapr.Client;
 using Grpc.Core;
@@ -49,7 +50,7 @@ public class ServerPairRegistry(
   private readonly ConcurrentDictionary<string, DateTime> _unreachableSince = new();
   private readonly ConcurrentDictionary<string, CallInvoker> _invokers = new(StringComparer.Ordinal);
   private readonly Func<string, CallInvoker> _invokerFactory =
-    invokerFactory ?? (static id => DaprClient.CreateInvocationInvoker(id));
+    invokerFactory ?? (static id => DaprInvocation.CreateInvoker(id));
 
   /// <summary>False until the server↔FS map has been read from VmsCfg at least once.</summary>
   public bool IsInitialized => _serverToFs is not null;

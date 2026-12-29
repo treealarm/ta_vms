@@ -1,3 +1,4 @@
+using VmsLog;
 using Dapr.Client;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
@@ -25,7 +26,7 @@ public sealed class AlarmRecordingService(
     new(deadline: DateTime.UtcNow.Add(MediaCallTimeout), cancellationToken: ct);
 
   private static CameraControlService.CameraControlServiceClient GetMediaClient(string serverId) =>
-    new(DaprClient.CreateInvocationInvoker(serverId));
+    new(DaprInvocation.CreateInvoker(serverId));
 
   public async Task TryActivateAsync(string cameraId, string? streamName, DateTime until, CancellationToken ct)
   {
