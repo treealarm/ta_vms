@@ -58,6 +58,14 @@ public sealed class DaprInvocationTests
   }
 
   [Fact]
+  public void Create_invoker_builds_the_dapr_wrapper_once()
+  {
+    var invoker = DaprInvocation.CreateInvoker("vmssingleton");
+
+    Assert.NotNull(invoker);
+  }
+
+  [Fact]
   public void Streaming_calls_carry_exactly_one_dapr_stream_header()
   {
     var inner = new RecordingInvoker();

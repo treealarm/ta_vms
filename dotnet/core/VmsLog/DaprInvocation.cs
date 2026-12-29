@@ -1,4 +1,3 @@
-using VmsLog;
 using Dapr.Client;
 using Grpc.Core;
 
@@ -17,7 +16,7 @@ public static class DaprInvocation
   public const string StreamHeader = "dapr-stream";
 
   public static CallInvoker CreateInvoker(string appId) =>
-    new DaprStreamCallInvoker(DaprInvocation.CreateInvoker(appId));
+    new DaprStreamCallInvoker(DaprClient.CreateInvocationInvoker(appId));
 
   /// <summary>Returns the options with exactly one <c>dapr-stream: true</c> entry. The rest of the
   /// caller's metadata is kept unchanged; <c>dapr-app-id</c> is not added here because the SDK's
