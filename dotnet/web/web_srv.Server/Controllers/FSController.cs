@@ -17,7 +17,8 @@ namespace web_srv.Server.Controllers;
 public sealed class FSController(
   ICameraManager manager,
   ServerPairRegistry registry,
-  IRightsService access) : ControllerBase
+  IRightsService access,
+  ILogger<FSController> logger) : ControllerBase
 {
   private static readonly TimeSpan FrameJpegTimeout = TimeSpan.FromSeconds(15);
 
@@ -360,10 +361,18 @@ public sealed class FSController(
           return new FsFanOutBatch<ListRetentionEventsResponse>(
             [new FsFanOutResult<ListRetentionEventsResponse>(fsId, client, resp)], []);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+          throw new OperationCanceledException("retention events call cancelled", ct);
+        }
+        catch (RpcException ex) when (ct.IsCancellationRequested)
+        {
+          throw new OperationCanceledException("retention events call cancelled", ex, ct);
+        }
         catch (RpcException ex)
         {
           return new FsFanOutBatch<ListRetentionEventsResponse>(
-            [], [new FsFanOutFailure(fsId, $"{ex.StatusCode}: {ex.Status.Detail}", SkippedByCooldown: false)]);
+            [], [ServerPairRegistry.FailureFromRpc(fsId, ex)]);
         }
       }
       return new FsFanOutBatch<ListRetentionEventsResponse>([], []);
@@ -372,27 +381,67 @@ public sealed class FSController(
     return await registry.FanOutFsAsync((c, o) => c.ListRetentionEventsAsync(grpcReq, o).ResponseAsync, ct);
   }
 
-  // The unavailable-source list is shown only to a caller who may see those cameras. A source
-  // that holds only cameras outside the caller's scope is not disclosed.
-  private async Task<List<string>> VisibleUnavailableSourcesAsync(
+  private enum SourceVisibility { Visible, NotVisible, Unconfirmed }
+
+  // How much of a failing source's name may be disclosed to this caller. Visible means a camera
+  // in the caller's scope is currently assigned to a node paired with that FS; NotVisible means
+  // this caller has no camera on it; Unconfirmed means the route could not be read (an unknown
+  // server pairing, or VmsCfg failing) and therefore the identifier must not be disclosed.
+  private async Task<SourceVisibility> SourceVisibilityAsync(
+    string fsId, RightsScope scope, CancellationToken ct)
+  {
+    var serverIds = registry.ServerIdsForFs(fsId);
+    if (serverIds.Count == 0)
+      return SourceVisibility.Unconfirmed;
+
+    foreach (var serverId in serverIds)
+    {
+      try
+      {
+        var cameraIds = await manager.CameraIdsOnServer(serverId, ct);
+        if (cameraIds.Any(scope.Contains))
+          return SourceVisibility.Visible;
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(ex,
+          "Could not read cameras on server '{ServerId}' for failing FS source '{FsId}'", serverId, fsId);
+        return SourceVisibility.Unconfirmed;
+      }
+    }
+    return SourceVisibility.NotVisible;
+  }
+
+  // Reliability of the result and disclosure of source names are two separate answers: any
+  // completeness-affecting failure makes the listing partial, while unavailableSources names only
+  // the sources whose link to a camera in the caller's scope is confirmed. Retrieval is indexed
+  // per server (camera_setup(server_id, camera_id)) instead of listing every camera.
+  private async Task<(IReadOnlyList<string> VisibleSources, bool Incomplete)> ClassifyUnavailableAsync(
     IReadOnlyList<FsFanOutFailure> failures, RightsScope scope, CancellationToken ct)
   {
-    if (failures.Count == 0)
-      return [];
-    if (scope.All)
-      return failures.Select(f => f.FsId).Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList();
+    var significant = failures.Where(f => f.AffectsCompleteness).ToList();
+    if (significant.Count == 0)
+      return ([], false);
 
-    var cameras = await manager.List(ct);
-    var allowedFs = new HashSet<string>(StringComparer.Ordinal);
-    foreach (var cam in cameras)
+    static List<string> Sorted(IEnumerable<string> ids) => ids
+      .Distinct(StringComparer.Ordinal)
+      .OrderBy(id => id, StringComparer.Ordinal)
+      .ToList();
+
+    if (scope.All)
+      return (Sorted(significant.Select(f => f.FsId)), true);
+
+    var visible = new List<string>();
+    foreach (var failure in significant)
     {
-      if (string.IsNullOrEmpty(cam.CameraId) || !scope.Contains(cam.CameraId))
-        continue;
-      if (registry.TryGetFsId(cam.ServerId) is { } fsId)
-        allowedFs.Add(fsId);
+      if (await SourceVisibilityAsync(failure.FsId, scope, ct) == SourceVisibility.Visible)
+        visible.Add(failure.FsId);
     }
-    return failures.Select(f => f.FsId).Where(allowedFs.Contains)
-      .Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList();
+    return (Sorted(visible), true);
   }
 
   // cameraId is an optional filter here; without it the action scopes the fan-out itself.
@@ -484,7 +533,7 @@ public sealed class FSController(
       },
       ct);
     var groups = listing.Groups.Select(BuildGroup).ToList();
-    var unavailableSources = await VisibleUnavailableSourcesAsync(listing.Failures, eventScope, ct);
+    var (unavailableSources, incomplete) = await ClassifyUnavailableAsync(listing.Failures, eventScope, ct);
     // The cursor comes from the merge before completion (monotonic across pages); HasMore may also
     // be true with an empty page, when every group on it was filtered out by rights or the floor
     // stopped the page, and the client still needs the cursor to continue. When a source did not
@@ -496,12 +545,63 @@ public sealed class FSController(
       Groups  = groups,
       NextBeforeAlarmStart = listing.HasMore ? listing.NextBeforeAlarmStart : null,
       NextBeforeEventId = listing.HasMore ? listing.NextBeforeEventId : null,
-      Incomplete = unavailableSources.Count > 0,
-      UnavailableSources = unavailableSources,
+      Incomplete = incomplete,
+      UnavailableSources = unavailableSources.ToList(),
       RetryBeforeAlarmStart = listing.RetryBeforeAlarmStart,
       RetryBeforeEventId = listing.RetryBeforeEventId,
     });
   }
+
+  private enum EventLookupOutcome { Found, Absent, Unavailable, RequestError }
+
+  private sealed record EventLookup(
+    EventLookupOutcome Outcome,
+    GetRecordingsResponse? Clips,
+    IReadOnlyList<string> UnavailableSources);
+
+  // The one lookup both event endpoints share. A source answering NotFound is a legitimate
+  // "not on this source" (absent), not an outage: only a source that really failed turns an
+  // unanswered event into 503. A denied episode answers exactly like a missing one (Absent), so
+  // its existence is not disclosed through a different status or body.
+  private async Task<EventLookup> LookupEventClipsAsync(
+    string eventUuid, RightsScope scope, CancellationToken ct)
+  {
+    var clipBatch = await registry.FanOutFsAsync(
+      (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest { EventUuid = eventUuid }, o).ResponseAsync, ct);
+    var clipResponses = clipBatch.Results;
+    var clipsResp = (clipResponses.FirstOrDefault(r => r.Value.Recordings.Count > 0)
+      ?? clipResponses.FirstOrDefault())?.Value;
+
+    if (clipsResp is not null)
+    {
+      // An episode belongs to exactly one camera, so this is a check rather than a filter.
+      var episodeCamera = clipsResp.Recordings.FirstOrDefault()?.CameraId;
+      if (episodeCamera is not null && !scope.Contains(episodeCamera))
+        return new EventLookup(EventLookupOutcome.Absent, null, []);
+      return new EventLookup(EventLookupOutcome.Found, clipsResp, []);
+    }
+
+    if (clipBatch.Failures.Any(f => f.Kind == FsFanOutFailureKind.RequestError))
+      return new EventLookup(EventLookupOutcome.RequestError, null, []);
+
+    var (visibleSources, incomplete) = await ClassifyUnavailableAsync(clipBatch.Failures, scope, ct);
+    return incomplete
+      ? new EventLookup(EventLookupOutcome.Unavailable, null, visibleSources)
+      : new EventLookup(EventLookupOutcome.Absent, null, []);
+  }
+
+  private static IActionResult? EventLookupError(EventLookup lookup) => lookup.Outcome switch
+  {
+    EventLookupOutcome.Absent => new NotFoundObjectResult(new { error = "event not found" }),
+    EventLookupOutcome.RequestError => new BadRequestObjectResult(new { error = "the archive rejected the event query" }),
+    EventLookupOutcome.Unavailable => new ObjectResult(new
+    {
+      error = "an archive source did not answer; the event may be on it",
+      unavailableSources = lookup.UnavailableSources,
+    })
+    { StatusCode = StatusCodes.Status503ServiceUnavailable },
+    _ => null,
+  };
 
   [RequiresRight(RightActions.ViewArchive, Source = RightSource.Action)]
   [HttpGet("event-playlists")]
@@ -513,29 +613,11 @@ public sealed class FSController(
     if (!Guid.TryParse(eventUuid, out _))
       return BadRequest(new { error = "valid eventUuid is required" });
 
-    // Fan-out to all FS instances — an episode lives on the FS that stored it; take the one
-    // that actually has clips for it.
-    var clipBatch = await registry.FanOutFsAsync(
-      (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest { EventUuid = eventUuid }, o).ResponseAsync, ct);
-    var clipResponses = clipBatch.Results;
-    var clipsResp = (clipResponses.FirstOrDefault(r => r.Value.Recordings.Count > 0) ?? clipResponses.FirstOrDefault())?.Value;
-
-    if (clipsResp is null)
-      return clipBatch.Complete
-        ? NotFound(new { error = "event not found" })
-        : StatusCode(StatusCodes.Status503ServiceUnavailable, new
-        {
-          error = "an archive source did not answer; the event may be on it",
-          unavailableSources = clipBatch.Failures.Select(f => f.FsId).Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList(),
-        });
-
-    // An episode belongs to exactly one camera, so this is a check rather than a filter. Denials
-    // answer 404 like a missing episode would: a 403 here would confirm that the episode exists on
-    // a camera the caller cannot see.
-    var episodeCamera = clipsResp.Recordings.FirstOrDefault()?.CameraId;
-    if (episodeCamera is not null
-      && !await access.IsAllowedAsync(User, episodeCamera, RightActions.ViewArchive, ct))
-      return NotFound(new { error = "event not found" });
+    var scope = await access.ScopeAsync(User, RightActions.ViewArchive, ct);
+    var lookup = await LookupEventClipsAsync(eventUuid, scope, ct);
+    if (EventLookupError(lookup) is { } lookupError)
+      return lookupError;
+    var clipsResp = lookup.Clips!;
 
     // Split a long event into <=3-min playback chunks: building one HLS source over hundreds of
     // clips reads a sidx per clip and trips the player's manifest timeout. Each (chunk, stream) is a
@@ -618,29 +700,11 @@ public sealed class FSController(
     if (!Guid.TryParse(eventUuid, out _))
       return BadRequest(new { error = "valid eventUuid is required" });
 
-    // Fan-out to all FS instances — an episode lives on the FS that stored it; take the one
-    // that actually has clips for it.
-    var clipBatch = await registry.FanOutFsAsync(
-      (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest { EventUuid = eventUuid }, o).ResponseAsync, ct);
-    var clipResponses = clipBatch.Results;
-    var clipsResp = (clipResponses.FirstOrDefault(r => r.Value.Recordings.Count > 0) ?? clipResponses.FirstOrDefault())?.Value;
-
-    if (clipsResp is null)
-      return clipBatch.Complete
-        ? NotFound(new { error = "event not found" })
-        : StatusCode(StatusCodes.Status503ServiceUnavailable, new
-        {
-          error = "an archive source did not answer; the event may be on it",
-          unavailableSources = clipBatch.Failures.Select(f => f.FsId).Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList(),
-        });
-
-    // An episode belongs to exactly one camera, so this is a check rather than a filter. Denials
-    // answer 404 like a missing episode would: a 403 here would confirm that the episode exists on
-    // a camera the caller cannot see.
-    var episodeCamera = clipsResp.Recordings.FirstOrDefault()?.CameraId;
-    if (episodeCamera is not null
-      && !await access.IsAllowedAsync(User, episodeCamera, RightActions.ViewArchive, ct))
-      return NotFound(new { error = "event not found" });
+    var scope = await access.ScopeAsync(User, RightActions.ViewArchive, ct);
+    var lookup = await LookupEventClipsAsync(eventUuid, scope, ct);
+    if (EventLookupError(lookup) is { } lookupError)
+      return lookupError;
+    var clipsResp = lookup.Clips!;
 
     var clips = clipsResp.Recordings
       .Select(ToRecordingDto)
@@ -672,11 +736,12 @@ public sealed class FSController(
       })
       .ToList();
 
+    var significantFailures = batch.Failures.Where(f => f.AffectsCompleteness).ToList();
     return Ok(new FsActivityResponseDto
     {
       Events = sorted,
-      Incomplete = batch.Failures.Count > 0,
-      UnavailableSources = batch.Failures.Select(f => f.FsId).Distinct(StringComparer.Ordinal)
+      Incomplete = significantFailures.Count > 0,
+      UnavailableSources = significantFailures.Select(f => f.FsId).Distinct(StringComparer.Ordinal)
         .OrderBy(id => id, StringComparer.Ordinal).ToList(),
     });
   }

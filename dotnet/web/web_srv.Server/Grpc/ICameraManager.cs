@@ -7,6 +7,12 @@ namespace web_srv
     Task<bool> Add(CameraSetupDto dto, CancellationToken ct = default);
     Task<bool> Remove(string id, CancellationToken ct = default);
     Task<List<CameraSetupDto>> List(CancellationToken ct = default);
+    /// <summary>
+    /// Camera ids currently assigned to one deployment node, read from the indexed
+    /// camera_setup(server_id, camera_id) route — not the full camera listing. Used to decide
+    /// whether a failing archive source may hold cameras the caller is allowed to see.
+    /// </summary>
+    Task<IReadOnlyList<string>> CameraIdsOnServer(string serverId, CancellationToken ct = default);
     /// <summary>Camera ids that have an enabled analytics watch (used to gate the live bbox overlay).</summary>
     Task<HashSet<string>> AnalyticsEnabledCameraIds(CancellationToken ct = default);
     /// <summary>Whether one camera has an enabled analytics watch (per-camera variant for the state poll).</summary>

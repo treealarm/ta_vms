@@ -350,6 +350,106 @@ public sealed class ServerPairRegistryTests
   }
 
   [Fact]
+  public async Task Fan_out_classifies_not_found_and_invalid_argument_as_non_outage_outcomes()
+  {
+    var registry = Registry(
+      () => new ListMediaServersResponse
+      {
+        Servers =
+        {
+          new MediaServerNode { ServerId = "vms", FsId = FsGood },
+          new MediaServerNode { ServerId = "vms-2", FsId = FsDead },
+        },
+      },
+      id => new DelegateInvoker(_ =>
+        id == FsGood
+          ? throw new RpcException(new Status(StatusCode.NotFound, "event not found"))
+          : throw new RpcException(new Status(StatusCode.InvalidArgument, "bad request"))));
+    await registry.InitAsync();
+
+    Task<ListRetentionEventsResponse> Call(FsService.FsServiceClient c, CallOptions o) =>
+      c.ListRetentionEventsAsync(new ListRetentionEventsRequest(), o).ResponseAsync;
+
+    var batch = await registry.FanOutFsAsync(Call, CancellationToken.None);
+
+    var absent = Assert.Single(batch.Failures, f => f.FsId == FsGood);
+    Assert.Equal(FsFanOutFailureKind.Absent, absent.Kind);
+    Assert.False(absent.AffectsCompleteness);
+    var badRequest = Assert.Single(batch.Failures, f => f.FsId == FsDead);
+    Assert.Equal(FsFanOutFailureKind.RequestError, badRequest.Kind);
+    Assert.True(badRequest.AffectsCompleteness);
+    Assert.False(batch.Complete);
+    // Neither a NotFound nor a bad request puts the source in cooldown: the next call reaches it.
+    var repeated = await registry.FanOutFsAsync(Call, CancellationToken.None);
+    Assert.DoesNotContain(repeated.Failures, f => f.SkippedByCooldown);
+    Assert.Equal(FsFanOutFailureKind.Absent, Assert.Single(repeated.Failures, f => f.FsId == FsGood).Kind);
+    Assert.Equal(FsFanOutFailureKind.RequestError, Assert.Single(repeated.Failures, f => f.FsId == FsDead).Kind);
+  }
+
+  [Fact]
+  public async Task Fan_out_only_not_found_answers_are_complete_and_carry_the_absent_outcome()
+  {
+    var registry = Registry(
+      () => new ListMediaServersResponse
+      {
+        Servers = { new MediaServerNode { ServerId = "vms", FsId = FsGood } },
+      },
+      _ => new DelegateInvoker(_ => throw new RpcException(new Status(StatusCode.NotFound, "event not found"))));
+    await registry.InitAsync();
+
+    var batch = await registry.FanOutFsAsync(
+      (c, o) => c.GetClipsForEventAsync(new GetClipsForEventRequest(), o).ResponseAsync,
+      CancellationToken.None);
+
+    Assert.Empty(batch.Results);
+    var failure = Assert.Single(batch.Failures);
+    Assert.Equal(FsFanOutFailureKind.Absent, failure.Kind);
+    Assert.True(batch.Complete);
+  }
+
+  [Fact]
+  public async Task Fan_out_client_cancellation_propagates_without_tripping_cooldown()
+  {
+    var calls = 0;
+    var registry = Registry(
+      () => new ListMediaServersResponse
+      {
+        Servers = { new MediaServerNode { ServerId = "vms", FsId = FsGood } },
+      },
+      _ => new DelegateInvoker(_ =>
+      {
+        calls++;
+        throw new RpcException(new Status(StatusCode.Cancelled, "cancelled"));
+      }));
+    await registry.InitAsync();
+    using var cts = new CancellationTokenSource();
+    cts.Cancel();
+
+    Task<ListRetentionEventsResponse> Call(FsService.FsServiceClient c, CallOptions o) =>
+      c.ListRetentionEventsAsync(new ListRetentionEventsRequest(), o).ResponseAsync;
+
+    await Assert.ThrowsAnyAsync<OperationCanceledException>(
+      () => registry.FanOutFsAsync(Call, cts.Token));
+
+    // The cancelled call must not leave the instance in cooldown: the next request reaches it.
+    var next = await registry.FanOutFsAsync(Call, CancellationToken.None);
+    Assert.Equal(2, calls);
+    Assert.Equal(FsFanOutFailureKind.Cancelled, Assert.Single(next.Failures).Kind);
+    Assert.False(Assert.Single(next.Failures).SkippedByCooldown);
+  }
+
+  [Fact]
+  public async Task Server_ids_for_a_fs_follow_the_active_pairing()
+  {
+    var registry = Registry(OneServer);
+    await registry.InitAsync();
+
+    Assert.Equal(["vms"], registry.ServerIdsForFs(FsGood));
+    Assert.Empty(registry.ServerIdsForFs("vmsfs-unknown"));
+    Assert.Empty(registry.ServerIdsForFs(null));
+  }
+
+  [Fact]
   public async Task All_sources_in_cooldown_are_probed_again_instead_of_returning_nothing()
   {
     var attempts = 0;

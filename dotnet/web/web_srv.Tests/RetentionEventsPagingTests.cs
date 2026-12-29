@@ -106,7 +106,7 @@ public sealed class RetentionEventsPagingTests
         // B does not answer the completion fan-out; its already fetched episodes must survive.
         return Task.FromResult(new FsFanOutBatch<ListRetentionEventsResponse>(
           [instanceA.Complete(eventIds)],
-          [new FsFanOutFailure(instanceB.FsId, "Unavailable: down", SkippedByCooldown: false)]));
+          [new FsFanOutFailure(instanceB.FsId, "Unavailable: down", FsFanOutFailureKind.Unavailable)]));
       },
       CancellationToken.None);
 
@@ -155,7 +155,7 @@ public sealed class RetentionEventsPagingTests
     var retryEventId = "previous-event";
     var responses = new FsFanOutBatch<ListRetentionEventsResponse>(
       [instanceA.List(null, null, limit: 10)],
-      [new FsFanOutFailure(FsB, "cooldown after a recent failure", SkippedByCooldown: true)]);
+      [new FsFanOutFailure(FsB, "cooldown after a recent failure", FsFanOutFailureKind.SkippedByCooldown)]);
 
     var listing = await RetentionEventsPager.BuildPageAsync(
       responses,
@@ -197,7 +197,7 @@ public sealed class RetentionEventsPagingTests
       null,
       (eventIds, _) => Task.FromResult(new FsFanOutBatch<ListRetentionEventsResponse>(
         [instanceA.Complete(eventIds)],
-        [new FsFanOutFailure(instanceB.FsId, "cooldown after a recent failure", SkippedByCooldown: true)])),
+        [new FsFanOutFailure(instanceB.FsId, "cooldown after a recent failure", FsFanOutFailureKind.SkippedByCooldown)])),
       CancellationToken.None);
 
     Assert.True(listing.Incomplete);

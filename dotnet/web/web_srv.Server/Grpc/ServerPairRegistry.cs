@@ -12,18 +12,45 @@ namespace web_srv;
 
 public sealed record FsFanOutResult<T>(string FsId, FsService.FsServiceClient Client, T Value);
 
+/// <summary>
+/// Why a fan-out call to one FS instance did not produce a value. The kind is the outcome the
+/// HTTP layer maps to: a legitimate "not on this source" (NotFound) is not an outage, a bad
+/// request is not an outage either, and only a genuine transport/server failure marks the source
+/// for cooldown.
+/// </summary>
+public enum FsFanOutFailureKind
+{
+  /// <summary>The source answered that the requested item is not in its archive (gRPC NotFound).</summary>
+  Absent,
+  /// <summary>The source could not be reached or failed with a transport/server error.</summary>
+  Unavailable,
+  /// <summary>The source was not contacted because a recent failure is still in cooldown.</summary>
+  SkippedByCooldown,
+  /// <summary>The source rejected the request itself (gRPC InvalidArgument): a 400, not an outage.</summary>
+  RequestError,
+  /// <summary>The call was cancelled at the source without the caller cancelling its token.</summary>
+  Cancelled,
+}
+
 /// <summary>One FS instance that did not contribute to a fan-out answer, and why.</summary>
-public sealed record FsFanOutFailure(string FsId, string Reason, bool SkippedByCooldown);
+public sealed record FsFanOutFailure(string FsId, string Reason, FsFanOutFailureKind Kind)
+{
+  /// <summary>Kept as a readable name; true only for a source skipped without being contacted.</summary>
+  public bool SkippedByCooldown => Kind == FsFanOutFailureKind.SkippedByCooldown;
+
+  /// <summary>False only for an explicit NotFound: the source answered, it just has nothing.</summary>
+  public bool AffectsCompleteness => Kind != FsFanOutFailureKind.Absent;
+}
 
 /// <summary>
-/// A fan-out answer: what came back and what did not. An empty Results with failures is an
-/// incomplete answer, never proof that the archive holds nothing.
+/// A fan-out answer: what came back and what did not. An empty Results with a completeness-affecting
+/// failure is an incomplete answer, never proof that the archive holds nothing.
 /// </summary>
 public sealed record FsFanOutBatch<T>(
   IReadOnlyList<FsFanOutResult<T>> Results,
   IReadOnlyList<FsFanOutFailure> Failures)
 {
-  public bool Complete => Failures.Count == 0;
+  public bool Complete => Failures.All(f => !f.AffectsCompleteness);
 }
 
 public class ServerPairRegistry(
@@ -152,6 +179,23 @@ public class ServerPairRegistry(
       throw new InvalidOperationException($"No FS paired for server '{serverId}'");
 
     return fsId;
+  }
+
+  /// <summary>
+  /// Every active server paired with one FS instance. Used to decide which cameras a failing
+  /// source could belong to without re-reading the registry. Empty when the FS is not mapped (or
+  /// the registry has not loaded), which callers treat as "cannot confirm a camera link".
+  /// </summary>
+  public IReadOnlyList<string> ServerIdsForFs(string? fsId)
+  {
+    var map = _serverToFs;
+    if (map is null || string.IsNullOrWhiteSpace(fsId))
+      return [];
+    return map
+      .Where(pair => string.Equals(pair.Value, fsId, StringComparison.OrdinalIgnoreCase))
+      .Select(pair => pair.Key)
+      .OrderBy(id => id, StringComparer.Ordinal)
+      .ToList();
   }
 
   // The invoker factory owns the one cached CallInvoker per app id for the process lifetime, so a
@@ -288,6 +332,23 @@ public class ServerPairRegistry(
   // Callers that merge answers use the failures to report an incomplete result instead of an empty
   // archive. A dead instance fails fast and enters a cooldown so it doesn't cost every subsequent
   // request the full FanOutTimeout; a skipped instance is still reported in Failures.
+  /// <summary>
+  /// The typed outcome of a failed FS call. NotFound means the source answered "not here" and is
+  /// not an outage; InvalidArgument rejected the request; Cancelled is a source-side abort;
+  /// everything else is treated as the source being unavailable (and trips its cooldown).
+  /// </summary>
+  public static FsFanOutFailureKind ClassifyRpcStatus(StatusCode statusCode) => statusCode switch
+  {
+    StatusCode.NotFound => FsFanOutFailureKind.Absent,
+    StatusCode.InvalidArgument => FsFanOutFailureKind.RequestError,
+    StatusCode.Cancelled => FsFanOutFailureKind.Cancelled,
+    _ => FsFanOutFailureKind.Unavailable,
+  };
+
+  /// <summary>Builds a typed failure for a single direct FS call that did not go through fan-out.</summary>
+  public static FsFanOutFailure FailureFromRpc(string fsId, RpcException ex) =>
+    new(fsId, $"{ex.StatusCode}: {ex.Status.Detail}", ClassifyRpcStatus(ex.StatusCode));
+
   public async Task<FsFanOutBatch<T>> FanOutFsAsync<T>(
     Func<FsService.FsServiceClient, CallOptions, Task<T>> call, CancellationToken ct)
   {
@@ -297,7 +358,7 @@ public class ServerPairRegistry(
     foreach (var id in all)
     {
       if (_unreachableSince.TryGetValue(id, out var since) && DateTime.UtcNow - since < UnreachableCooldown)
-        failures.Add(new FsFanOutFailure(id, "cooldown after a recent failure", SkippedByCooldown: true));
+        failures.Add(new FsFanOutFailure(id, "cooldown after a recent failure", FsFanOutFailureKind.SkippedByCooldown));
       else
         candidates.Add(id);
     }
@@ -319,13 +380,20 @@ public class ServerPairRegistry(
         return (Result: new FsFanOutResult<T>(fsId, client, value),
           Failure: (FsFanOutFailure?)null);
       }
+      catch (RpcException ex) when (ct.IsCancellationRequested)
+      {
+        // The caller aborted: that is not a source failure and must neither mark it unreachable
+        // nor turn into an incomplete page. Propagate cancellation instead.
+        throw new OperationCanceledException("FS fan-out cancelled", ex, ct);
+      }
       catch (RpcException ex)
       {
-        // NotFound is a legitimate "not on this instance" answer, Cancelled means the caller aborted,
-        // and InvalidArgument is a bad-request (client) error — none indicate an outage, so they don't
-        // trip the cooldown (a single malformed id must not suppress an instance for everyone).
-        var outage = ex.StatusCode is not (StatusCode.NotFound or StatusCode.Cancelled or StatusCode.InvalidArgument);
-        if (outage)
+        var kind = ClassifyRpcStatus(ex.StatusCode);
+        // NotFound is a legitimate "not on this instance" answer, Cancelled means the source
+        // aborted, and InvalidArgument is a bad-request (client) error — none indicate an outage,
+        // so they don't trip the cooldown (a single malformed id must not suppress an instance
+        // for everyone).
+        if (kind == FsFanOutFailureKind.Unavailable)
         {
           var firstFailure = !_unreachableSince.ContainsKey(fsId);
           _unreachableSince[fsId] = DateTime.UtcNow;
@@ -334,13 +402,14 @@ public class ServerPairRegistry(
               "FS instance '{FsId}' dropped from fan-out ({Status}) — skipping it for {Cooldown}s; its results are missing from merged responses until it recovers",
               fsId, ex.StatusCode, UnreachableCooldown.TotalSeconds);
         }
-        var reason = outage
-          ? $"{ex.StatusCode}: {ex.Status.Detail}"
-          : $"{ex.StatusCode}: {ex.Status.Detail}";
         return (Result: (FsFanOutResult<T>?)null,
-          Failure: (FsFanOutFailure?)new FsFanOutFailure(fsId, reason, SkippedByCooldown: false));
+          Failure: (FsFanOutFailure?)FailureFromRpc(fsId, ex));
       }
-      catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw new OperationCanceledException("FS fan-out cancelled", ct);
+      }
+      catch (Exception ex)
       {
         var firstFailure = !_unreachableSince.ContainsKey(fsId);
         _unreachableSince[fsId] = DateTime.UtcNow;
@@ -349,7 +418,7 @@ public class ServerPairRegistry(
             "FS instance '{FsId}' dropped from fan-out — skipping it for {Cooldown}s; its results are missing from merged responses until it recovers",
             fsId, UnreachableCooldown.TotalSeconds);
         return (Result: (FsFanOutResult<T>?)null,
-          Failure: (FsFanOutFailure?)new FsFanOutFailure(fsId, ex.Message, SkippedByCooldown: false));
+          Failure: (FsFanOutFailure?)new FsFanOutFailure(fsId, ex.Message, FsFanOutFailureKind.Unavailable));
       }
     });
 

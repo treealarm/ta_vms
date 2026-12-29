@@ -113,6 +113,31 @@ public class CameraManager : ICameraManager
     return cameras;
   }
 
+  public async Task<IReadOnlyList<string>> CameraIdsOnServer(string serverId, CancellationToken ct = default)
+  {
+    if (string.IsNullOrWhiteSpace(serverId))
+      return [];
+
+    var ids = new List<string>();
+    var token = string.Empty;
+    do
+    {
+      var page = await _cfgClient.ListDevicesAsync(new ListDevicesRequest
+      {
+        Kind = "camera",
+        ContainerId = serverId,
+        OrderBy = "id",
+        PageSize = 500,
+        PageToken = token,
+      }, CfgOptions(ct));
+      ids.AddRange(page.Devices.Select(d => d.Id));
+      token = page.NextPageToken;
+    }
+    while (!string.IsNullOrEmpty(token));
+
+    return ids;
+  }
+
   public async Task<HashSet<string>> AnalyticsEnabledCameraIds(CancellationToken ct = default) =>
     await GetAnalyticsEnabledAsync(ct);
 
