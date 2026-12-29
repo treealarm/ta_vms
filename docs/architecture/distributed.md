@@ -328,23 +328,30 @@ backup bundle, maintenance pause and isolated restore are described in
 ## SiteLink/NodeLink transport between contours (plan 47c, in progress)
 
 `SiteLink` and `NodeLink` are modules of each contour's one `VmsSingleton`, not new applications.
-Their transport is enabled only when the complete `VMS_LINK_*` configuration is present; the
-legacy standalone/core and link-less manifest starts keep their existing path. A manifest `node`
-`VmsSingleton` builds only its local process set and `NodeLink`: it does not construct the Site's
-`MapGateway`, event router, schedules, backup or purge. On a Site, linked node app ids are called
-through the local SiteLink gateway with the target app id in the `x-vms-target-app-id` metadata
-field (`VMS_LINK_FORWARD_APP_ID` and `VMS_LINK_REMOTE_APP_IDS` configure that forwarding); the
-target id is never sent as `dapr-app-id`, and `DaprServiceInvokerFactory` owns the cached
-`CallInvoker`s instead of `ServerPairRegistry`.
+Each manifest site and node instance includes `vmssingleton` (a Node's `VmsSingleton` builds only
+its local process set and `NodeLink`: no `MapGateway`, event router, schedules, backup or purge),
+and their transport is enabled only when the complete `VMS_LINK_*` configuration is present; the
+legacy standalone/core and link-less manifest starts keep their existing path. On a Site, linked
+node app ids are called through the local SiteLink gateway with the target app id in the
+`x-vms-target-app-id` metadata field (`VMS_LINK_FORWARD_APP_ID` and `VMS_LINK_REMOTE_APP_IDS`
+configure that forwarding); the target id is never sent as `dapr-app-id`, and
+`DaprServiceInvokerFactory` owns the cached `CallInvoker`s instead of `ServerPairRegistry`.
 
-The link entry is a separate loopback HTTP/2 listener with mTLS, behind the installation's L4
-forwarder (plain Docker `ports:` DNAT does not reach a loopback listener; a TCP forwarder in the
-same namespace is required and is not rendered yet). The local Dapr listener and the link listener
-have separate route sets selected by the port the request arrived on, never by a Host header; the
-link listener serves only `vms.link.LinkControl/OpenSession` on Site and the allowlisted typed FS
-handlers on Node. Reflection and arbitrary proxy paths are not mapped. Peer authentication checks
-the certificate chain against the link CA, expiry, SHA-256 fingerprint and identity pinned in the
-membership record, then the active membership and session — socket state alone is not proof.
+The link entry is a separate loopback HTTP/2 listener with mTLS. The installation planner reserves
+`vmssingleton.link` (the listener) and `vmssingleton.link-forward` (the published L4 entry) for
+every site/node instance; they stay unused until the link is rendered. `ta-install render
+--platform compose --link-fixture <dir>` turns them on with the 47c test CA, certificates and
+membership JSON (materialized into `instances/<slot>/secrets/link`, mounted read-only at
+`/run/secrets/link`): a `link-forward-<slot>` container in the same netns runs `alpine/socat`
+and relays raw TCP from the published port to `127.0.0.1:<vmssingleton.link>` without terminating
+TLS, because plain Docker `ports:` DNAT cannot reach a loopback listener. The other platform
+renderers refuse the fixture and 47h replaces it with product bootstrap and membership. The local
+Dapr listener and the link listener have separate route sets selected by the port the request
+arrived on, never by a Host header; the link listener serves only
+`vms.link.LinkControl/OpenSession` on Site and the allowlisted typed handlers on Node. Reflection
+and arbitrary proxy paths are not mapped. Peer authentication checks the certificate chain against
+the link CA, expiry, SHA-256 fingerprint and identity pinned in the membership record, then the
+active membership and session — socket state alone is not proof.
 
 `proto/vms_link.proto` defines the Node-initiated duplex control session: hello/welcome negotiate
 protocol version `[1, 1]`, exchange authority/member/membership/link ids, capabilities, applied
@@ -365,4 +372,14 @@ remaining deadline and cancellation, bound call duration and archive transfer si
 stream write, dispose readers/leases in `finally`, and copy only allowlisted trailers. A reverse
 direction failure is recorded separately from the active control session. Code inside the Site's
 `VmsSingleton` uses `ISiteLinkFsClient` directly instead of invoking its own Dapr app id; other
-node RPCs (event-router retention, ONVIF relay, analytics purge) are not in the 47c allowlist yet.
+node RPCs (event-router retention, ONVIF relay, analytics purge) stay on their existing Dapr path
+until the 47g client transfer adds their typed routes.
+
+`VmsSingleton.Tests/LinkDaprLiveTests` runs the full chain through real `daprd` sidecars with the
+SQLite resolver and `dapr-stream` metadata on both hops: Site client → Site daprd → Site
+`vmssingleton` → mTLS link → Node `vmssingleton` → Node daprd → VmsFs fixture. It covers scope
+filtering, first chunk before RPC end, slow-reader backpressure with concurrent heartbeats,
+cancellation from both sides, deadlines, midway disconnects, errors after a partial stream with
+allowlisted trailers, target substitution, stale sessions, a second control stream, and wire
+metadata (including that the plain SDK invoker adds no `dapr-stream`). The tests are skipped when
+no `daprd` binary is installed and were run against 1.18.3 and the Compose image's 1.18.12.

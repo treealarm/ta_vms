@@ -100,7 +100,7 @@
   Внешний gRPC не Dapr. Переносить оставшийся deadline, статус и разрешённые trailers; связать
   `ServerCallContext.CancellationToken`, отмену сессии и downstream call, ждать каждый `WriteAsync`,
   освобождать reader и слот в `finally`. Подписка после обрыва создаётся клиентом заново, не Dapr.
-- [ ] На фикстуре выполнить `GetFsActivity` и [ReadArchiveTs](../../proto/vms_fs.proto) через всю
+- [x] На фикстуре выполнить `GetFsActivity` и [ReadArchiveTs](../../proto/vms_fs.proto) через всю
   цепочку: первый chunk до окончания RPC, медленный читатель и параллельный heartbeat, побайтовое
   сравнение, отмена с обеих сторон, deadline, разрыв посередине, ошибка после первой порции.
   Нет буферизации файла, утечки слотов и скрытого повтора. Проверить подмену цели, повтор старой
@@ -269,3 +269,87 @@
   реализован; MediaMTX при недоступном внешнем сервере вживую не проверялся; готовность/повтор
   ошибок обязательной настройки в порядке запуска частично уже есть в Supervisor/provisioner, но
   отдельной проверки «готовности операцией» и «канала в unprovisioned» нет.
+
+### Раздел 3 — живой прогон через реальные daprd и проводка ta_install (2026-12-29)
+
+Сделано и проверено:
+
+- **Живая фикстура через реальные `daprd`** — `VmsSingleton.Tests/LinkDaprLiveTests` (+ поддержка
+  `LinkDaprLiveTestSupport.cs`) поднимает два контура настоящими процессами `VmsSingleton` в ролях
+  site/node, четырьмя `daprd` (SQLite name resolver, отдельные API/app-токены, in-memory
+  state/pubsub), L4 TCP-прокси перед обоими link-входами (сырой TCP, без TLS-терминации) и
+  VmsFs-фикстуру за Node-сайдкаром: Site-клиент → Site daprd → Site vmssingleton → mTLS → Node
+  vmssingleton → Node daprd → локальная пара (`vmsfs-east`). 12 сценариев: фильтр scope и
+  отсутствие пользовательских/сайтовых секретов и Dapr-заголовков на Node-приложении; первый chunk
+  до окончания RPC; медленный читатель с подтверждённой обратной связью (фикстура не успевает
+  записать все 12 MiB) при живых heartbeat (>12 интервалов, сессия не истекает); побайтовое
+  сравнение; отмена клиентом с доставкой до локальной пары и освобождением слота; deadline с
+  передачей уменьшенного срока и отменой downstream; отмена сервером после порции; ошибка после
+  порции с сохранением статуса/detail и только разрешённого trailer; обрыв обратного TCP-плеча
+  посередине потока с отменой downstream и восстановлением следующего вызова; обрыв управляющего
+  плеча и переподключение новым сеансом; второй управляющий поток (отмена активного вызова,
+  закрытие старой сессии, отказ стойкого `x-vms-link-session` с `Aborted`, отказ без сессии);
+  подмена цели/поддельные server/session заголовки (пересобираются по membership), обход через
+  прямой app id в Site Dapr (отказ, фикстура не вызвана), неактивное членство. Отдельный
+  `LiveMetadataWorld` (caller-сайдкар + inspector-приложение за своим сайдкаром) фиксирует
+  metadata на проводе: `DaprInvocation`/`LinkInvocation`/`DaprServiceInvokerFactory` дают ровно один
+  `dapr-stream=true` (дубль от вызывающего удаляется), один `x-vms-target-app-id`, `dapr-callee-app-id`
+  = forward app id, `dapr-caller-app-id` = app id вызывающего сайдкара, `dapr-app-id` до приложения
+  не доходит; голый `DaprClient.CreateInvocationInvoker` на потоковом вызове `dapr-stream` не
+  добавляет; unary — без `dapr-stream`. Тесты помечены `DaprFact` и пропускаются, если `daprd`
+  недоступен (проверено: 12 skipped).
+- **Прогон на версиях**: локальный `~/.dapr/bin/daprd` 1.18.3 и бинарник Compose-образа
+  `daprio/daprd:latest` 1.18.12 (digest
+  `sha256:af48a870dbcdf59948b9583cd0c2d8da3461dd63317eb82a7f1b7fd8e9235d5f`, извлечён из образа):
+  по 12/12 в нескольких прогонах подряд. `.NET Dapr SDK` 1.18.7 и Windows `versions.json` 1.18.7
+  вживую на Windows не запускались. Наблюдения по проводу: Dapr 1.18.3/1.18.12 доставляет
+  `dapr-stream=true` приложению и сам выставляет `dapr-caller/callee-app-id`; голый SDK без
+  `dapr-stream` на этих сборках серверный поток всё же пропускает, но заголовок на проводе не
+  ставит; повторённые значения gRPC-metadata Dapr склеивает через запятую (поэтому дубль
+  `x-vms-target-app-id` приходит одним значением и отклоняется как неизвестная цель; отказ по
+  настоящим дублям проверен in-process тестом). Статус, detail и разрешённые trailers после
+  частичного потока доходят через оба сайдкара и mTLS-мост. Параллельная миграция SQLite-resolver
+  при одновременном старте сайдкаров падает `SQLITE_BUSY` даже с `busyTimeout` — в фикстуре
+  сайдкары каждого контура стартуют поочерёдно.
+- **Провода 47c в `ta_install`**: `Node`-профиль каталога услуг и плана получил `vmssingleton`
+  (один singleton на контур, на Node он несёт `NodeLink`/локальные таймеры 47e). Планировщик
+  резервирует `vmssingleton.link` (loopback mTLS-listener) и `vmssingleton.link-forward`
+  (публикуемый L4-вход) каждому site/node-экземпляру. Добавлен тестовый флаг
+  `ta-install render --platform compose --link-fixture <dir>`: `link-fixture.json` описывает CA,
+  membership и identity/cert/key по `role/localName`; `--apply` копирует их в
+  `instances/<slot>/secrets/link/` (каталог 0700, файлы 0600), Compose получает `VMS_LINK_*`,
+  read-only mount `/run/secrets/link`, `link-forward-<slot>` (`alpine/socat:latest`) в том же
+  netns, публикующий `0.0.0.0:<link-forward>:<link-forward>` и пробрасывающий сырой TCP на
+  `127.0.0.1:<vmssingleton.link>` без TLS-терминации. Без фикстуры link остаётся выключенным;
+  systemd/kubernetes/windows renderer'ы отклоняют фикстуру. Golden-фикстуры планов и рендеров
+  обновлены. Проверено: `TaVmsHost.Tests` 151/151 (включая новые тесты рендера/материализации
+  link-фикстуры), `installation-plan-test.sh`, `installation-systemd-test.sh`,
+  `installation-windows-test.sh`, `instances-render-test.sh`; новый живой
+  `installation-link-compose-test.sh` поднимает отрендеренные netns и forwarder, гоняет сырые
+  байты (включая префикс TLS record) через опубликованный порт в echo-слушатель на loopback
+  внутри netns, подтверждает неизменность байт и недоступность loopback-listener'а с хоста.
+  `installation-isolation-test.sh` на этой машине по-прежнему упирается в отсутствие pgvector в
+  локальном `treealarm/postgres:latest` (как отмечено выше).
+- **Документация**: `docs/architecture/distributed.md` (SiteLink/NodeLink, роли node/site
+  `vmssingleton`, link-фикстура Compose и forwarder, живые тесты), `tools/TaVms.Install/README.md`
+  (флаг `--link-fixture`, формат дескриптора, порты, поведение по платформам).
+- **Проверки**: `VmsSingleton.Tests` 82/82 (70 прежних + 12 живых), `web_srv.Tests` 159/159,
+  `dotnet build` VmsSingleton/VmsSingleton.Tests; живые тесты стабильны в серии прогонов на обеих
+  версиях `daprd`.
+
+Проблемы и невыполненное:
+
+- Раздел 3 (вне критерия закрытия): проверки на Linux и Windows без Site после перезагрузки
+  (invocation, чтение state, доставка двум app id, локальный PTZ через тестового актора, повтор
+  миграций), истёкший внешний сертификат/остановка Site/две одинаковые пары на живом контуре
+  сверх in-process-тестов, трасса старта и сравнение числа процессов/RAM/CPU/диска со старым
+  standalone, контроль состава co-hosted Site + 2 Node — не выполнялись.
+- Живая фикстура использует VmsFs-фикстуру за реальным Node-сайдкаром, а не отдельный процесс
+  настоящего `VmsFs` (ему нужны БД и VmsCfg); локальная пара адресуется реальным app id через
+  SQLite-resolver и токены. Проводка `--link-fixture` реализована только для Compose; сертификаты
+  и membership в 47c — внешняя тестовая фикстура, продуктовый bootstrap/detach и API членства
+  остаются на 47d/47h (счётчики сессий `FileLinkMembership` в памяти).
+- Остальные typed-маршруты и перевод внутренних клиентов singleton'а (`NodeActions.RetainEvent`,
+  ONVIF relay, `AnalyticsDeviceHistoryOwner` purge) не добавлялись: по контракту 47 «доставка и
+  перевод клиентов — 47g», в 47c в allowlist остаются `GetFsActivity`/`ReadArchiveTs`; локальный
+  интерфейс `ISiteLinkFsClient` для вызовов внутри singleton'а уже есть.
