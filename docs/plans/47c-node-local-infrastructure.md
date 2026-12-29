@@ -126,8 +126,11 @@
 - **CI `ta_install`** — сначала починена краснота на Windows-раннере: рендеримые YAML/JSON
   переводятся в LF на любой ОС, golden-фикстуры сравниваются после нормализации переводов строк,
   пути в слотах строятся с разделителем платформы; статический тест утечки секретов пропускает
-  материализованный `keycloak-realm.json` (он секретный по замыслу 47b). `TaVmsHost.Tests`
-  149/149 на Linux; Windows-раннер на ветке ещё не перезапускался.
+  материализованный `keycloak-realm.json` (он секретный по замыслу 47b); исправлена коллизия
+  имени `$root` с типизированным параметром `[string] $Root` в `Stop-TaVms.ps1` (PowerShell
+  приводил PathInfo к строке, и legacy-деинсталляция падала с 1603). `TaVmsHost.Tests` 149/149
+  на Linux; проверено на Windows-раннере ветки: job `installer` (Test TaVmsHost, Install,
+  Smoke test, Uninstall) прошёл полностью; job'ы core/upgrade ещё шли на момент записи.
 - **Один изолированный netns на контур в Compose** — `ComposeRenderer` рендерит стабильный
   сервис `netns-<slot>` (`alpine:latest`, `networks: [contour, infra]`), а все приложения,
   sidecar'ы, placement, Keycloak и MediaMTX контура работают через
