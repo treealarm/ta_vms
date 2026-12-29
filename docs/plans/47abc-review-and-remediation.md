@@ -258,7 +258,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   чистая установка, настоящий запуск от целевых пользователей, provisioning, перезапуск, доступ
   к своим БД и vhost, отказ второму UID; отдельно доступ задачи копирования по R4.
 
-- [ ] **A8 · P1. Первая установка Windows требует файлов, которые ещё не созданы.**
+- [x] **A8 · P1. Первая установка Windows требует файлов, которые ещё не созданы.**
   `windows/README.md:52–57`, `windows/scripts/TaVmsSlots.ps1:64–89,279–284,304–306`.
   `Get-SlotContext` требует `instance.json` и `infrastructure.json` до `render`; передача путей
   `robocopy` через `Start-Process -ArgumentList` некорректна при пробелах. Сначала разрешить
@@ -266,7 +266,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   отдельными аргументами и учитывать коды возврата `robocopy`. Проверка: чистая Windows, только
   документированные действия, стандартный `Program Files`, повтор и откат при ошибке staging.
 
-- [ ] **A9 · P1. Готовность службы Windows не означает готовность слота.**
+- [x] **A9 · P1. Готовность службы Windows не означает готовность слота.**
   `windows/TaVmsHost/Infrastructure.cs:99–109,335–339`, `InfrastructureProvisioner.cs:157–161`,
   `windows/TaVmsHost/Supervisor.cs:42–46`, `windows/scripts/TaVmsSlots.ps1:366–380`.
   Проверка RabbitMQ использует `/` вместо выданного vhost, повтор не ограничен, а установщик
@@ -274,7 +274,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   готовность через операцию в нужном слоте до фиксации версии. Свежий брокер с правами только
   своего vhost должен работать; неверный vhost — диагностируемый отказ и rollback без остановки соседа.
 
-- [ ] **A10 · P0. Обслуживание Windows может затронуть соседа.**
+- [x] **A10 · P0. Обслуживание Windows может затронуть соседа.**
   `windows/scripts/TaVmsSlots.ps1:69–89,201,220–238,414–469`, `Uninstall-TaVms.ps1:26–42`,
   `Stop-TaVms.ps1:41–50`, `windows/installer/Package/Package.wxs:146,177–181`.
   ID установки и слот читаются независимо, защита общего MSI ищет `manifest.json` вместо
@@ -891,3 +891,19 @@ web/vmscfg/vmsmap, тест собирает локальные образы и�
 из контейнерного образа. Красный прогон новых тестов на исходном коде отдельно не снимался
 (тесты написаны вместе с исправлениями). Windows- и Kubernetes-рендеры задач не поддерживают
 намеренно. Следующий шаг — `autonomous-nodes/47abc-03c-windows-slots` (A8–A10).
+
+**2026-12-29 — этап 03c-windows-slots, A8–A10.** Ветки `autonomous-nodes/47abc-03c-windows-slots`: `../ta_install` от `main` (`a1651db`), код и тесты — `767b079`; `ta_vms` от `master` (`c8c336a6`), документация — следующим коммитом. 03d (A11), 47d–47i не затрагивались; данные оператора и привилегированные разрушающие операции не использовались.
+
+Сделано:
+
+- **A8.** `TaVmsSlots.ps1`: `Get-SlotPaths` резолвит только пути и не читает json; `Install-TaVmsSlot` сначала проверяет пару с активным манифестом и реестром (`ta-install slot verify --phase manifest`), затем выполняет `render --apply`, и только после этого читает полный контекст (`Get-SlotContext` с `--phase full`). `robocopy` получает пути отдельными аргументами (`& robocopy.exe $installDir $stagingDir …`), коды возврата `>=8` считаются ошибкой. Копирование идёт во временный `.staging-<guid>`, затем каталог версии переключается через `.backup-<guid>`; ошибка staging оставляет работающую прежнюю версию, ошибка после остановки/запуска восстанавливает stage, binPath и перезапускает старую версию; повторная установка чистит временные каталоги. `windows/README.md` описывает фактический порядок первой установки (apply → installer сам рендерит файлы), пути с пробелами и повторы.
+- **A9.** `Infrastructure.SlotRabbitMqFactory` подключается к vhost из `plan.Broker["vhost"]` (пустой/отсутствующий vhost — отказ, без fallback на `/`); `WaitForSlotInfrastructureAsync` ограничен по времени (`SlotInfraReadyTimeout` 60 с, общий дедлайн на шаги, последняя ошибка и имя vhost в диагностике), `RetryAsync` поддерживает таймаут; `InfrastructureProvisioner` отказывает при отсутствии vhost/user в плане. `Supervisor.Ready`, команда control pipe `ready` и `TaVmsHost ready --root … --installation … --slot … --timeout …`: выполняет реальную операцию слота (его БД и RabbitMQ vhost) и ждёт завершения упорядоченного старта supervisor. Установщик после `Start-Service` вызывает `$exe ready` и только затем переключает firewall/registry; ошибка готовности откатывает только этот слот. Неверный vhost даёт диагностируемый отказ `TaVmsHost ready`/supervisor с именем vhost и rollback без остановки соседа.
+- **A10.** Общий C# guard `WindowsSlotGuard`/`WindowsSlotOperations`/`WindowsSlotActions` с подменяемыми файловой системой и SCM (`IWindowsSlotFileSystem`, `IWindowsSlotActions`, `IWindowsServiceState`) и командами CLI `ta-install slot verify|stop|uninstall|package-check|legacy-check`. Полная проверка сверяет `installationId`/`slot`/root/имена/пути между активным манифестом, `instance.json`, `infrastructure.json` и `registry.json` (активная установка, резервации slot/name/path), отказ происходит до первого действия. `Install-TaVmsSlot`, `Stop-TaVmsSlot`, `Uninstall-TaVmsSlot` и `Uninstall-TaVms.ps1` используют проверку до любого stop/repair/update/uninstall; `Stop-TaVmsSlot` и удаление сервиса/stage делегированы CLI. Защита общего MSI в `Uninstall-TaVms.ps1`/`Assert-NoSlotsForLegacyUninstall` читает `registry.json` и службы SCM и учитывает все зарегистрированные слоты, слот-сервисы, инфраструктурные сервисы установок и legacy-службы хоста (а не один `manifest.json`). `Stop-TaVms.ps1` legacy-режима защищает деревья процессов слот-сервисов `TaVmsHost-*`, `TaVms.Postgres-*`, `TaVms.RabbitMQ-*`. Инфраструктура установки копирует двоичные файлы `pgsql`/`erlang`/`rabbitmq` в `<root>/installations/<id>/infrastructure/bin` и регистрирует PostgreSQL/RabbitMQ на них (с read/execute ACL), поэтому обновление/удаление общего MSI не заменяет и не останавливает работающую инфраструктуру; `Package.wxs` пропускает legacy `TaVmsStop` в slot-режиме (`NOT TAVMSSLOT`).
+- Тесты: новый `WindowsSlotMaintenanceTests` (7: manifest-phase до render/full после, подменённые id/instance/имя/инфраструктура/неактивный реестр до первого SCM/file действия, stop/uninstall трогают только свой сервис/каталог, host-wide package guard, legacy guard, vhost в фабрике RabbitMQ и отказ без vhost, ограниченный retry с последней ошибкой). В `scripts/tests/installation-windows-test.sh` добавлены статические проверки A8–A10 (порядок verify→render→context, отдельные аргументы robocopy и коды возврата, staging/rollback, `ready` до firewall/registry, CLI-guard перед действиями, инфраструктурные бинарники, защита процесса соседа, `NOT TAVMSSLOT`) и CLI-регрессии `slot verify/stop/package-check/legacy-check` на реальном отрендеренном root, включая перепутанные id и последний слот.
+
+Прогоны (Linux, .NET SDK 10.0.116):
+
+- До изменений: `TaVmsHost.Tests` 182/182; `installation-windows-test.sh` — `all checks passed`.
+- После: `TaVmsHost.Tests` 189/189 (0 пропущено, 7 новых); `installation-windows-test.sh` — `all checks passed`; затронутые `installation-plan-test.sh` и `instances-render-test.sh` — `all checks passed`. `dotnet build TaVmsHost.Tests` — 0 ошибок (прежние предупреждения CA1416/xUnit).
+
+Проблемы и границы: живой Windows-стенд (чистая Windows, `Program Files` с пробелами, реальный MSI/Burn upgrade/rollback, две установки на одноразовой VM с непрерывными запросами к соседу, реальный SCM/WFP) в этом этапе не выполнялся — PowerShell-скрипты проверены статически (pwsh на Linux отсутствует), логика guard/stop/uninstall — C#-тестами с подменёнными SCM и файловыми действиями; сборка WiX Windows-only. Старый установленный пакет при `RemoveExistingProducts` исполняет собственную версию скриптов, поэтому защита опирается на текущие скрипты и вынесенные бинарники инфраструктуры; релиз ещё не выпущен. Следующий незакрытый шаг — `autonomous-nodes/47abc-03d-kubernetes` (A11).

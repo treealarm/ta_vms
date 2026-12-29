@@ -281,3 +281,24 @@
 оборудование (`dri`/`vaapi`/`qsv`, `nvidia`/`nvenc`, `gpu`, `media-foundation`, пути устройств).
 Проверки объявленных требований работают в `plan`/`apply`/`render` до побочных действий;
 подробности и прогоны — в [47abc §8](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
+
+
+**Прогресс 47abc 03c (2026-12-29).** Ветки `autonomous-nodes/47abc-03c-windows-slots`:
+`../ta_install` (`767b079`), `ta_vms` (документация — этим коммитом); подробности и прогоны —
+в [47abc §8](47abc-review-and-remediation.md#8-прогресс-и-проблемы), пункты A8–A10.
+
+- **A8.** Первая установка Windows: резолв активного манифеста и путей до `render`, чтение
+  `instance.json`/`infrastructure.json` после; `robocopy` отдельными аргументами с проверкой
+  кодов возврата; staging во временный каталог с backup/rollback и повтором; README обновлён.
+- **A9.** Слот-проверка RabbitMQ использует `plan.Broker["vhost"]`; ожидание инфраструктуры
+  ограничено и диагностично; `TaVmsHost ready` проверяет реальную операцию слота и готовность
+  supervisor, установщик ждёт её до переключения firewall/registry; неверный vhost откатывает
+  только свой слот.
+- **A10.** Общий C# guard и команды `ta-install slot verify|stop|uninstall|package-check|
+  legacy-check` сверяют пару с активным манифестом, instance и `registry.json` до первого
+  действия; удаление общего MSI блокируется всеми зарегистрированными слотами и службами хоста;
+  legacy stop не трогает деревья процессов слот-сервисов; инфраструктура установки работает из
+  `<root>/installations/<id>/infrastructure/bin`, отдельно от обновления MSI; `TaVmsStop`
+  пропускается в slot-режиме. **Не выполнено:** живой Windows-стенд (MSI/Burn, SCM/WFP,
+  обновление/rollback двух установок на одноразовой VM) — проверено статически и C#-тестами с
+  подменёнными SCM/файловыми действиями.
