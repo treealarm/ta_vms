@@ -318,6 +318,34 @@ CLI so no second port/name allocator exists.
   roll back on failure, and legacy uninstall refuses while slot services exist.
 - `TaVmsHost` in slot mode verifies each slot database through its own owner role and imports each
   site slot's Keycloak realm from its own generated realm file.
+- A Node's optional `roitrc` and `analytics-worker` processes are enabled only by the manifest's
+  `tasks` declaration (`"analytics"`, `"roi"` — the 47f assignment fixture). A Node without tasks
+  runs neither process nor its sidecar/unit/target: no app id, port (`analytics-worker.rtsp`
+  included), token or `MEDIA_SERVER_PAIRS` ROI target is emitted and
+  `DAPR_ANALYTICS_WORKER_APP_IDS` is empty. When enabled, one plan gives the suffixed app ids and
+  ports, loopback binds (`ANALYTICS_GRPC_BIND`, `ANALYTICS_RTSP_BIND`,
+  `ANALYTICS_ADVERTISE_HOST`, `GRPC_ROI_BIND`), the worker model path (`/models` for containers,
+  `<install-prefix>/video_a/models` for systemd) and `ROI_ALLOWED_ROOTS` confined to that slot's
+  storage; the tasks are supported on compose and systemd and refused on windows and kubernetes
+  before any side effect. The `video_a` worker binds its gRPC server to loopback by default
+  (`ANALYTICS_GRPC_BIND`), takes the RTSP push bind from `ANALYTICS_RTSP_BIND` (legacy default
+  `0.0.0.0`, manifest loopback) and validates the Dapr sidecar's `dapr-api-token` against
+  `APP_API_TOKEN` on every gRPC callback when set.
+- Shareable defaults from `--base-env` are kept as an owner-only snapshot under
+  `installations/<id>/base.env` (credentials filtered out), so a later apply or render without
+  `--base-env` — in particular `apply --provision` after a render with `--base-env` — reuses the
+  same effective settings instead of rewriting service env files with missing values. Each
+  process's required environment (ports, database block, Dapr app ids, tokens, Keycloak and
+  worker/ROI parameters) is validated before a render/apply switches service env files or
+  platform artifacts; missing keys fail naming the instance, service and keys.
+- Native systemd install scripts grant each slot and infrastructure user execute-only traversal
+  on the closed ancestor chain (a named execute-only POSIX ACL entry, `setfacl`, with an
+  execute-only fallback where ACL tooling is absent) without opening or listing the installation
+  root; the slot user owns only its own tree. PostgreSQL and RabbitMQ units run installed copies
+  under `/etc/treealarm/` (`postgres-init-<id>.sh`, `rabbitmq-init-<id>.sh`), and the broker
+  bootstrap builds its runtime config from the secret-free rendered `rabbitmq.conf` plus the
+  prepared owner-only `rabbitmq-admin.env` (`default_user`/`default_pass`/`default_permissions`
+  from RabbitMQ's config schema), so the administrator exists before provisioning.
 
 The current standalone/core launches in `../ta_install` are not switched to manifest apply yet;
 that cutover is plan 47i.

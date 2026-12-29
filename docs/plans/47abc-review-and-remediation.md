@@ -182,7 +182,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   не подменять один другим молча. Тесты с имитацией процессов: один checkout, два слота, один app id,
   чужой PID, повторный запуск и освобождение; без слота сохранить прежний F5.
 
-- [ ] **A2 · P1. План Node требует необязательные процессы с неверными параметрами.**
+- [x] **A2 · P1. План Node требует необязательные процессы с неверными параметрами.**
   `../ta_install/tools/TaVms.Install/{ServiceCatalog.cs:40–59,InstallationPlanner.cs:433–448,
   PlatformCatalog.cs:31,ServiceMaterializer.cs:139–167}`. `roitrc` и `analytics-worker` входят
   безусловно, хотя 47c:114–116 требует не запускать их без назначения. Для worker задаётся
@@ -239,7 +239,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   3. Регрессии: каждый вид коллизии отдельно, выключенный слот, перенос на другой хост,
      собственный повторный apply, запрет Core на всех входах CLI. Сохранить исходные имена при импорте.
 
-- [ ] **A6 · P1. Provisioning стирает обязательный env.** `InstallationApplier.cs:138–145`,
+- [x] **A6 · P1. Provisioning стирает обязательный env.** `InstallationApplier.cs:138–145`,
   `ServiceMaterializer.cs:138–145,227–233`, `scripts/tests/installation-compose-test.sh:50–53,81–85,120,158`.
   После рендера с `--base-env` повторный `apply --provision` без него перезаписывает per-service
   env без части значений, например `DAPR_LOGGER_APP_ID`, обязательного для
@@ -808,3 +808,86 @@ kubernetes без локальных бинарников, отказ `apply` д
 исполняемых файлов и оборудования платформы выполняется только в `preflight`/`--check-host`
 (чтобы рендер конфигурации до установки бинарников оставался возможен), а объявленные в
 манифесте требования — на всех входах.
+
+**2026-12-29 — этап 03b-linux-runtime, A2, A6, A7 (A7 частично).** Ветки
+`autonomous-nodes/47abc-03b-linux-runtime`: `../ta_install` от `main` (`04002b3`), код и тесты —
+`ca332f2`; `../video_a` от `main` (`68cfdbe`), код — `7434441`; `ta_vms` от `master`
+(`6a2ad36f`), тест — `ae740f8f` (документация — следующим коммитом). 03c–03d и 47d–47i не
+затрагивались; данные оператора не использовались.
+
+Сделано:
+
+- **A2.** В манифест добавлены необязательные `tasks` узла (`analytics`/`roi` — фикстура до
+  47f; отказ на site, дубли и неизвестные значения). Без задач `roitrc` и `analytics-worker` не
+  входят в план: нет процессов, sidecar, юнитов, сервисов Compose, портов, app id, токенов и
+  целей в `MEDIA_SERVER_PAIRS`; `DAPR_ANALYTICS_WORKER_APP_IDS` пуст у VmsAnalytics, пятая часть
+  пары пуста, `roiId` отсутствует. С задачами один план даёт суффиксные app id
+  (`analytics-worker-<name>`, `roitrc-<name>`), app-порт и зарезервированный порт push-RTSP
+  (`analytics-worker.rtsp`, offset в app-полосе), loopback bind/advertise и путь моделей
+  (`/models` в контейнерах, `<install-prefix>/video_a/models` в systemd), `ROI_ALLOWED_ROOTS`
+  только на storage своего слота; ROI не получает тома data/exports. `PlatformCatalog` использует
+  реальное имя `ANALYTICS_GRPC_PORT`; `DAPR_ANALYTICS_WORKER_APP_IDS` выводится из плана слота
+  (в том числе суффикс именованного Node) и не берётся из базового env. Задачи разрешены только
+  на `compose`/`systemd`; `windows`/`kubernetes` отклоняются до побочных действий (render,
+  preflight). В `../video_a` gRPC слушает `ANALYTICS_GRPC_BIND` (по умолчанию 127.0.0.1), RTSP
+  push — `ANALYTICS_RTSP_BIND` (legacy default 0.0.0.0, манифест — loopback), а каждый callback
+  обеих gRPC-служб проверяет `APP_API_TOKEN` по `dapr-api-token`; старые имена `APP_ID`,
+  `ANALYTICS_GRPC_PORT`, `analytics-worker` не менялись.
+- **A6.** Отфильтрованный снимок shareable-параметров `--base-env` пишется owner-only в
+  `installations/<id>/base.env` (без паролей/токенов/ключей); `apply`/`render` без `--base-env`
+  (в том числе `apply --provision` после рендера) переиспользуют сохранённые эффективные
+  настройки, включая платформенный путь моделей systemd, поэтому наборы ключей и значения
+  per-service env не меняются. До записи env-файлов/рендера проверяется контракт обязательных
+  параметров каждого процесса (порты, блок БД, Dapr app id, токены, Keycloak, worker/ROI);
+  отсутствие ключа — ошибка с именем инстанса, сервиса и ключей; `render --apply` требует
+  полный контракт и для новой установки.
+- **A7.** Установочные скрипты systemd не открывают корень `chmod 0755`, а дают только нужным
+  пользователям execute-only проход по закрытой цепочке родителей через `setfacl` (fallback
+  `o+x` без ACL-утилит), владелец слота — только своё дерево; каталоги установки закрыты 0700.
+  Юнит PostgreSQL и RabbitMQ используют установленные копии
+  `/etc/treealarm/{postgres-init,rabbitmq-init}-<id>.sh`; bootstrap RabbitMQ собирает
+  owner-only runtime-конфиг из secret-free `rabbitmq.conf` и подготовленного
+  `rabbitmq-admin.env` (`default_user`/`default_pass`/`default_permissions`), рендер-файл
+  секретов не содержит. Реальный запуск от целевых пользователей под root не выполнен
+  (`sudo -n` недоступен), поэтому A7 остаётся открытым.
+
+Тесты: `InstallationRuntimeTests` (пустой узел; задачи и реальные id/порты/bind/env/токены/тома;
+systemd-путь моделей и сохранение после повторного apply; отказ платформ; отказ контракта до
+записи env; повторный apply без base-env совпадает по ключам/значениям и не сохраняет секреты;
+systemd ACL/установленные init/исполнение bootstrap брокера); обновлены
+`InstallationManifestTests`, `HostPreflightTests`, `PlatformRenderTests` и golden-фикстуры;
+новый `scripts/tests/installation-worker-live-test.sh` (два Node с задачами и пустой Node:
+env/порты/изоляция/отказ неподдерживаемых платформ; запуск реальных `video_a` worker и
+`roitrc` на плановых loopback-портах); в `VmsAnalytics.Tests` новый `WorkerDaprLiveTests`
+(реальный worker + два реальных `daprd` с общим SQLite resolver: вызов через
+`DaprInvocation`/`AnalyticsWorkerClient` из VmsAnalytics, отказ прямых callback без
+`APP_API_TOKEN` и с чужим токеном, loopback-bind по `/proc/net/tcp*`). Расширены
+`installation-compose-test.sh` (сравнение ключей/значений env до/после `apply --provision`,
+живой запуск web, VmsCfg, VmsMap и их sidecar из отрендеренного Compose, `/api/health`),
+`installation-systemd-test.sh` (ACL/установленные пути/исполнение bootstrap) и
+`installation-plan-test.sh` (отказ `render --apply` без базовых настроек). Попутно исправлен
+`installation-dapr-isolation-test.sh`: он использовал legacy-сервис `vmsbacnet`, которого нет в
+новом Site-плане, заменён на `web-vms`.
+
+Прогоны (Linux, .NET SDK 10.0.116):
+
+- До изменений: `TaVmsHost.Tests` 172/172; `installation-plan-test.sh`,
+  `installation-systemd-test.sh` — `all checks passed`; `video_a` ctest 1/1.
+- После: `TaVmsHost.Tests` 182/182 (0 пропущено); `installation-plan-test.sh`,
+  `installation-systemd-test.sh`, `installation-windows-test.sh`,
+  `installation-worker-live-test.sh` — `all checks passed`; Docker-стенды:
+  `installation-compose-test.sh` (с пересобранным из `docker/postgres` продуктным образом
+  PostgreSQL с pgvector; четыре слота и два комплекта инфраструктуры), `installation-isolation-test.sh`,
+  `installation-dapr-isolation-test.sh`, `installation-node-slots-dapr-test.sh`,
+  `installation-link-compose-test.sh` — `all checks passed`; `video_a` сборка и ctest 1/1;
+  `dotnet build dotnet/ta_vms.sln` — 0 ошибок; `VmsAnalytics.Tests` 138 passed, 55 skipped
+  (PostgreSQL-скрипты без DSN), включая `WorkerDaprLiveTests` 1/1.
+
+Проблемы и границы: A7 не проверен настоящим запуском systemd под root (нужны пользователи,
+provisioning, перезапуск и проверка своих БД/vhost — sudo без пароля недоступен); доступ задачи
+копирования по R4 не проверялся (07a). Для Compose-стенда, где не было продуктовых образов
+web/vmscfg/vmsmap, тест собирает локальные образы из Release-сборок соседнего `ta_vms` и
+удаляет их при завершении; worker в живом стенде запускался из локальной сборки `video_a`, не
+из контейнерного образа. Красный прогон новых тестов на исходном коде отдельно не снимался
+(тесты написаны вместе с исправлениями). Windows- и Kubernetes-рендеры задач не поддерживают
+намеренно. Следующий шаг — `autonomous-nodes/47abc-03c-windows-slots` (A8–A10).
