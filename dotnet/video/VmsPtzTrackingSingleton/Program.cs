@@ -22,6 +22,7 @@ var grpcPort = RequirePort("PTZ_TRACKING_VMS_PORT");
 
 builder.Services.AddGrpc();
 builder.Services.AddDaprPubSubClient();
+builder.Services.AddSingleton(VmsLog.AnalyticsAvailability.FromEnvironment());
 
 var cfgAppId = Require("DAPR_CFG_APP_ID");
 builder.Services.AddSingleton(_ =>

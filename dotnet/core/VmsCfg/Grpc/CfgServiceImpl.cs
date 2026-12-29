@@ -381,7 +381,7 @@ namespace VmsCfg
     private static DeploymentNode ToProto(DbMediaServerNode n) => new()
     {
       ServerId = n.ServerId, Name = n.Name, Address = n.Address, MediaMtx = n.MediaMtx, Configured = n.Configured,
-      Active = n.Active,
+      Active = n.Active, AnalyticsId = n.AnalyticsId,
       EnrolledAt = Timestamp.FromDateTime(DateTime.SpecifyKind(n.EnrolledAt, DateTimeKind.Utc)),
     };
 

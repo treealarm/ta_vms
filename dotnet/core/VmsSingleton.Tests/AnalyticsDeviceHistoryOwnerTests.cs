@@ -78,12 +78,25 @@ public class AnalyticsDeviceHistoryOwnerTests
   }
 
   [Fact]
-  public async Task EmptyDirectoryMeansThereIsNoAnalyticsHistoryToPurge()
+  public async Task NoAnalyticsEverConfiguredMeansThereIsNothingToPurge()
   {
-    var directory = new FakeDirectory();
+    var directory = new FakeDirectory { Outcome = AnalyticsOwnerLookup.NeverExisted };
     var owner = new AnalyticsDeviceHistoryOwner(directory, NullLogger<AnalyticsDeviceHistoryOwner>.Instance);
 
     Assert.False(await owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
+  }
+
+  [Fact]
+  public async Task UnavailableOwnerKeepsTheDeviceDeletingInsteadOfReportingSuccess()
+  {
+    var directory = new FakeDirectory
+    {
+      Outcome = AnalyticsOwnerLookup.Unavailable("historical analytics owner is not active"),
+    };
+    var owner = new AnalyticsDeviceHistoryOwner(directory, NullLogger<AnalyticsDeviceHistoryOwner>.Instance);
+
+    Assert.True(await owner.PurgeBatchAsync(Kind, DeviceId, BatchSize, default));
+    Assert.Equal(1, directory.Calls);
   }
 
   [Fact]
@@ -98,16 +111,17 @@ public class AnalyticsDeviceHistoryOwnerTests
   private sealed class FakeDirectory(params string[] ids) : IAnalyticsInstanceDirectory
   {
     public List<string> Ids { get; } = [.. ids];
+    public AnalyticsOwnerLookup? Outcome { get; set; }
     public Dictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> Clients { get; } = [];
     public Exception? Failure { get; set; }
     public int Calls { get; private set; }
 
-    public Task<IReadOnlyList<string>> ListAnalyticsIdsAsync(CancellationToken ct)
+    public Task<AnalyticsOwnerLookup> LookupAsync(CancellationToken ct)
     {
       Calls++;
       if (Failure is not null)
-        return Task.FromException<IReadOnlyList<string>>(Failure);
-      return Task.FromResult<IReadOnlyList<string>>(Ids);
+        return Task.FromException<AnalyticsOwnerLookup>(Failure);
+      return Task.FromResult(Outcome ?? AnalyticsOwnerLookup.OfInstances(Ids));
     }
 
     public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>

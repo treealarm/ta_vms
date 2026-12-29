@@ -9,12 +9,20 @@ namespace VmsPtzTrackingSingleton.Grpc;
 ///
 /// Which cameras track at all is not decided here -- that is configuration, reconciled by
 /// <see cref="TrackingReconciler"/>.
-public sealed class PtzTrackingServiceImpl(TrackingSessionManager manager)
+public sealed class PtzTrackingServiceImpl(
+  TrackingSessionManager manager,
+  VmsLog.AnalyticsAvailability? availability = null)
   : PtzTrackingService.PtzTrackingServiceBase
 {
+  private readonly VmsLog.AnalyticsAvailability _availability =
+    availability ?? VmsLog.AnalyticsAvailability.FromEnvironment();
+
   public override async Task<SetTargetResponse> SetTarget(
     SetTargetRequest request, ServerCallContext context)
   {
+    if (_availability.Unavailable)
+      return new SetTargetResponse { Success = false, Error = _availability.Reason };
+
     var target = request.Target is null
       ? null
       : new TargetKey(request.Target.Source, request.Target.TrackId, request.Target.Kind);
@@ -184,6 +192,8 @@ public sealed class PtzTrackingServiceImpl(TrackingSessionManager manager)
     ListTrackingStatesRequest request, ServerCallContext context)
   {
     var response = new ListTrackingStatesResponse();
+    if (_availability.Unavailable)
+      return Task.FromResult(response);
     foreach (var state in manager.States())
     {
       var message = new TrackingState

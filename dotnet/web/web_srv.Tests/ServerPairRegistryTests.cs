@@ -112,6 +112,40 @@ public sealed class ServerPairRegistryTests
   }
 
   [Fact]
+  public async Task Site_profile_disables_analytics_without_breaking_ordinary_routing()
+  {
+    var registry = new ServerPairRegistry(
+      new CfgService.CfgServiceClient(new DelegateInvoker(name =>
+        name == "ListMediaServers"
+          ? new ListMediaServersResponse
+          {
+            Servers =
+            {
+              new MediaServerNode
+              {
+                ServerId = "vms", FsId = FsGood, OnvifId = "vmsonvif", LoggerId = "vmslogger",
+                AnalyticsId = "vmsanalytics", Status = "unknown",
+              },
+            },
+          }
+          : throw new RpcException(new Status(StatusCode.Unimplemented, name)))),
+      NullLogger<ServerPairRegistry>.Instance,
+      new TestInvokerFactory(null),
+      VmsLog.AnalyticsAvailability.UnavailableSite);
+
+    await registry.InitAsync();
+
+    Assert.Equal(VmsLog.AnalyticsAvailability.SiteUnavailableReason, registry.UnavailableReason);
+    Assert.Empty(registry.AllAnalyticsIds);
+    Assert.Null(registry.AnalyticsIdForServer("vms"));
+    var refused = Assert.Throws<ServiceNotReadyException>(() => registry.ClientFor("vmsanalytics"));
+    Assert.Equal(VmsLog.AnalyticsAvailability.SiteUnavailableReason, refused.Message);
+    // Ordinary node routing is untouched.
+    Assert.Equal([FsGood], registry.AllFsIds);
+    Assert.Equal(FsGood, registry.TryGetFsId("vms"));
+  }
+
+  [Fact]
   public async Task An_unreachable_registry_is_not_ready_and_keeps_no_empty_fake_configuration()
   {
     var registry = Registry(() =>

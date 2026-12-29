@@ -619,6 +619,9 @@ message DeploymentNode {
   // Active rows serve routing and assignment checks. Rows registered without admission or kept as
   // historical sources stay listed here but are excluded from active selection.
   bool active = 7;
+  // The VmsAnalytics instance this node runs, or empty. Listed for every registered row, active or
+  // historical, so a purge can tell "analytics never existed here" from "its owner is unavailable".
+  string analytics_id = 8;
 }
 
 message ListNodesResponse {

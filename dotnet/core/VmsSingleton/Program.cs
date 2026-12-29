@@ -123,8 +123,12 @@ else
   // Permanent device deletion: the durable queue is VmsCfg's deleting status; every history owner
   // cleans its own slice in small idempotent batches before VmsCfg removes the registry row.
   // VmsAnalytics runs per node: the history purge fans out across every instance registered in
-  // VmsCfg's node registry (analytics_id).
-  builder.Services.AddSingleton<IAnalyticsInstanceDirectory, CfgAnalyticsInstanceDirectory>();
+  // VmsCfg's node registry (analytics_id). A new Site has no archive analytics until 47f.
+  builder.Services.AddSingleton(AnalyticsAvailability.FromEnvironment());
+  builder.Services.AddSingleton<IAnalyticsInstanceDirectory>(sp =>
+    new CfgAnalyticsInstanceDirectory(
+      sp.GetRequiredService<CfgService.CfgServiceClient>(),
+      sp.GetRequiredService<AnalyticsAvailability>()));
 
   builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
   builder.Services.AddSingleton<IDeviceHistoryOwner, AnalyticsDeviceHistoryOwner>();

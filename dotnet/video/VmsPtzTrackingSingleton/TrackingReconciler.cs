@@ -22,7 +22,8 @@ namespace VmsPtzTrackingSingleton;
 public sealed class TrackingReconciler(
   TrackingPolicyCache policies,
   TrackingSessionManager manager,
-  ILogger<TrackingReconciler> logger) : IHostedService, IDisposable
+  ILogger<TrackingReconciler> logger,
+  VmsLog.AnalyticsAvailability? availability = null) : IHostedService, IDisposable
 {
   /// Long enough to be a backstop rather than a polling loop: events do the timely work.
   private static readonly TimeSpan Idle = TimeSpan.FromMinutes(2);
@@ -32,6 +33,9 @@ public sealed class TrackingReconciler(
   private readonly CancellationTokenSource _cts = new();
   // A signal rather than a queue: several events arriving together want one reconcile, not four.
   private readonly SemaphoreSlim _wake = new(0, 1);
+  private readonly VmsLog.AnalyticsAvailability _availability =
+    availability ?? VmsLog.AnalyticsAvailability.FromEnvironment();
+  private bool _reportedUnavailable;
   private Task? _loop;
 
   /// <summary>Asks for a reconcile as soon as one can be run.</summary>
@@ -67,8 +71,18 @@ public sealed class TrackingReconciler(
   }
 
   /// <returns>False when the configuration could not be read, so it is worth retrying sooner.</returns>
-  private async Task<bool> ReconcileOnceAsync(CancellationToken ct)
+  internal async Task<bool> ReconcileOnceAsync(CancellationToken ct)
   {
+    if (_availability.Unavailable)
+    {
+      if (!_reportedUnavailable)
+      {
+        _reportedUnavailable = true;
+        logger.LogWarning("PTZ tracking is disabled: {Reason}", _availability.Reason);
+      }
+      return true;
+    }
+
     try
     {
       var wanted = await policies.ListAsync(ct);

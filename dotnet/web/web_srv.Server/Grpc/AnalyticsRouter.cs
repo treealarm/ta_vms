@@ -9,6 +9,8 @@ namespace web_srv;
 /// </summary>
 public interface IAnalyticsDirectory
 {
+  /// <summary>Why archive analytics cannot be addressed in this profile, or null when it can.</summary>
+  string? UnavailableReason { get; }
   IReadOnlyList<string> AllAnalyticsIds { get; }
   string? AnalyticsIdForServer(string? serverId);
   VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId);
@@ -35,6 +37,12 @@ public sealed class AnalyticsRouter(
 {
   private static readonly TimeSpan FanOutTimeout = TimeSpan.FromSeconds(3);
 
+  /// <summary>True when this deployment profile can address archive analytics at all.</summary>
+  public bool Available => directory.UnavailableReason is null;
+
+  /// <summary>Why archive analytics is unavailable in this profile, or null when it is available.</summary>
+  public string? UnavailableReason => directory.UnavailableReason;
+
   /// <summary>A failure that means "this instance is not the one to ask, try another".</summary>
   internal static bool RetryAnotherInstance(RpcException ex, CancellationToken ct) =>
     !ct.IsCancellationRequested
@@ -43,6 +51,9 @@ public sealed class AnalyticsRouter(
   /// <summary>The camera's node analytics id, or null when the camera is unknown or its node names none.</summary>
   public async Task<string?> AnalyticsIdForCameraAsync(string cameraId, CancellationToken ct)
   {
+    if (directory.UnavailableReason is not null)
+      return null;
+
     try
     {
       var serverId = await cameras.ResolveServerIdAsync(cameraId, ct);
@@ -252,6 +263,9 @@ public sealed class AnalyticsRouter(
 
   private IReadOnlyList<string> RequireInstances()
   {
+    if (directory.UnavailableReason is { } reason)
+      throw new ServiceNotReadyException(reason);
+
     var ids = directory.AllAnalyticsIds;
     if (ids.Count == 0)
       throw new ServiceNotReadyException(

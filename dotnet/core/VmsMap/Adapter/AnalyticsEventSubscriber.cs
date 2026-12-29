@@ -57,22 +57,36 @@ namespace VmsMap.Adapter
     private readonly IServiceScopeFactory _scopes;
     private readonly AnalyticsSubscriptionGate _gate;
     private readonly ILogger<AnalyticsEventSubscriber> _logger;
+    private readonly AnalyticsAvailability _availability;
     private readonly CancellationTokenSource _cts = new();
+
+    internal bool IsSubscribed { get; private set; }
 
     public AnalyticsEventSubscriber(
       DaprPublishSubscribeClient pubSub,
       IServiceScopeFactory scopes,
       AnalyticsSubscriptionGate gate,
-      ILogger<AnalyticsEventSubscriber> logger)
+      ILogger<AnalyticsEventSubscriber> logger,
+      AnalyticsAvailability? availability = null)
     {
       _pubSub = pubSub ?? throw new ArgumentNullException(nameof(pubSub));
       _scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
       _gate = gate ?? throw new ArgumentNullException(nameof(gate));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+      _availability = availability ?? AnalyticsAvailability.FromEnvironment();
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+      if (_availability.Unavailable)
+      {
+        // Explicitly off in a new Site until plan 47f provides archive analytics: no subscription,
+        // no calls to VmsCfg or the state store, and a message that somehow arrives is dropped.
+        _logger.LogWarning("analytics-event subscriber is disabled: {Reason}", _availability.Reason);
+        return Task.CompletedTask;
+      }
+
+      IsSubscribed = true;
       var options = new DaprSubscriptionOptions(
         new MessageHandlingPolicy(TimeSpan.FromSeconds(10), TopicResponseAction.Retry));
 
@@ -88,6 +102,9 @@ namespace VmsMap.Adapter
     private async Task<TopicResponseAction> HandleAnalyticsAsync(
       TopicMessage message, CancellationToken ct)
     {
+      if (_availability.Unavailable)
+        return TopicResponseAction.Success;
+
       var evt = ReadPayload(message);
       if (evt is null || evt.DetectionUid == Guid.Empty || !Guid.TryParse(evt.CameraId, out _))
         return TopicResponseAction.Drop;
@@ -146,6 +163,8 @@ namespace VmsMap.Adapter
     private Task<TopicResponseAction> HandleSubscriptionsChangedAsync(
       TopicMessage message, CancellationToken ct)
     {
+      if (_availability.Unavailable)
+        return Task.FromResult(TopicResponseAction.Success);
       // The signal only: the version key is the truth, and the gate checks it on its own clock.
       _gate.Invalidate();
       return Task.FromResult(TopicResponseAction.Success);

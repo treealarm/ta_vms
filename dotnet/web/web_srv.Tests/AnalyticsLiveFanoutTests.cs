@@ -182,6 +182,7 @@ public sealed class AnalyticsLiveFanoutTests
 
   private sealed class FanoutDirectory(params string[] ids) : IAnalyticsDirectory
   {
+    public string? UnavailableReason { get; set; }
     public List<string> Ids { get; } = [.. ids];
     public Dictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> Clients { get; } =
       new(StringComparer.OrdinalIgnoreCase);

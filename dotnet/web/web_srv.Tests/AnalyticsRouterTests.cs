@@ -50,6 +50,44 @@ public sealed class AnalyticsRouterTests
   }
 
   [Fact]
+  public async Task DisabledProfileReportsUnavailableWithoutAskingANode()
+  {
+    const string reason = VmsLog.AnalyticsAvailability.SiteUnavailableReason;
+    var directory = new FakeDirectory(AnalyticsA)
+    {
+      UnavailableReason = reason,
+    };
+    directory.Clients[AnalyticsA] = new FakeAnalyticsClient();
+    var resolver = new FakeCameraResolver { ServerId = ServerA };
+    directory.ServerToAnalytics[ServerA] = AnalyticsA;
+    var router = Create(directory, resolver);
+
+    Assert.False(router.Available);
+    Assert.Equal(reason, router.UnavailableReason);
+    Assert.Null(await router.AnalyticsIdForCameraAsync(CameraId, default));
+    var error = await Assert.ThrowsAsync<ServiceNotReadyException>(
+      () => router.ListDetectionsAsync(new ListDetectionsRequest(), default));
+    Assert.Equal(reason, error.Message);
+    await Assert.ThrowsAsync<ServiceNotReadyException>(
+      () => router.GetAnalyticsActivityAsync(10, default));
+    Assert.Equal(0, directory.AllIdsCalls);
+    Assert.Equal(0, directory.Clients[AnalyticsA].ListCalls);
+  }
+
+  [Fact]
+  public async Task LiveStreamReportsUnavailableInsteadOfHangingAnEmptyStream()
+  {
+    const string reason = VmsLog.AnalyticsAvailability.SiteUnavailableReason;
+    var directory = new FakeDirectory(AnalyticsA) { UnavailableReason = reason };
+    var controller = new AnalyticsLiveController(
+      new AnalyticsLiveFanout(directory, NullLogger<AnalyticsLiveFanout>.Instance), null!);
+
+    var error = await Assert.ThrowsAsync<ServiceNotReadyException>(() => controller.Live(default));
+    Assert.Equal(reason, error.Message);
+    await Assert.ThrowsAsync<ServiceNotReadyException>(() => controller.LiveEvents(default));
+  }
+
+  [Fact]
   public async Task CropBytesAreFetchedFromTheOriginNodeNamedByMetadata()
   {
     var local = new FakeAnalyticsClient
@@ -229,13 +267,21 @@ public sealed class AnalyticsRouterTests
 
   internal sealed class FakeDirectory(params string[] ids) : IAnalyticsDirectory
   {
+    public string? UnavailableReason { get; set; }
+    public int AllIdsCalls { get; private set; }
     public List<string> Ids { get; } = [.. ids];
     public Dictionary<string, FakeAnalyticsClient> Clients { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> ServerToAnalytics { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Exception? Failure { get; set; }
 
-    public IReadOnlyList<string> AllAnalyticsIds =>
-      Failure is not null ? throw Failure : Ids;
+    public IReadOnlyList<string> AllAnalyticsIds
+    {
+      get
+      {
+        AllIdsCalls++;
+        return Failure is not null ? throw Failure : Ids;
+      }
+    }
 
     public string? AnalyticsIdForServer(string? serverId) =>
       serverId is not null && ServerToAnalytics.TryGetValue(serverId, out var id) ? id : null;

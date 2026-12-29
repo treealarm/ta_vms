@@ -426,7 +426,7 @@ public sealed class SiteIdentityPostgresTests
       Environment.SetEnvironmentVariable("TAVMS_INSTALLATION_PROFILE", "site");
       Environment.SetEnvironmentVariable(
         "MEDIA_SERVER_PAIRS",
-        "imported:fs-imported:onvif-imported:logger-imported,test-node:fs-test:onvif-test:logger-test");
+        "imported:fs-imported:onvif-imported:logger-imported,test-node:fs-test:onvif-test:logger-test::analytics-test");
       Environment.SetEnvironmentVariable("VMS_MTX_HOST", "");
       Environment.SetEnvironmentVariable("VMS_STORAGE_BASE_PATH", "");
       var profile = DeploymentProfile.FromEnvironment();
@@ -446,13 +446,16 @@ public sealed class SiteIdentityPostgresTests
 
       var listedNodes = await cfg.ListNodes(new Empty(), TestServerCallContext.Default);
       Assert.Equal(2, listedNodes.Nodes.Count);
-      Assert.True(listedNodes.Nodes.Single(n => n.ServerId == "test-node").Active);
+      var listedTestNode = listedNodes.Nodes.Single(n => n.ServerId == "test-node");
+      Assert.True(listedTestNode.Active);
+      Assert.Equal("analytics-test", listedTestNode.AnalyticsId);
       Assert.False(listedNodes.Nodes.Single(n => n.ServerId == "imported").Active);
 
       var listedServers = await cfg.ListMediaServers(
         new ListMediaServersRequest(), TestServerCallContext.Default);
       var activeServer = Assert.Single(listedServers.Servers);
       Assert.Equal("test-node", activeServer.ServerId);
+      Assert.Equal("analytics-test", activeServer.AnalyticsId);
 
       var instance = Assert.Single(await OnvifInstancesAsync(db));
       Assert.Equal("onvif-test", instance.AppId);

@@ -29,11 +29,14 @@ public sealed record FsFanOutBatch<T>(
 public class ServerPairRegistry(
   CfgService.CfgServiceClient cfg,
   ILogger<ServerPairRegistry> logger,
-  IServiceInvokerFactory invokers)
+  IServiceInvokerFactory invokers,
+  AnalyticsAvailability? analyticsAvailability = null)
   : IAnalyticsDirectory
 {
   private static readonly TimeSpan FanOutTimeout = TimeSpan.FromSeconds(3);
   private static readonly TimeSpan UnreachableCooldown = TimeSpan.FromSeconds(30);
+  private readonly AnalyticsAvailability _analytics =
+    analyticsAvailability ?? AnalyticsAvailability.FromEnvironment();
 
   // volatile: ServerPairInitializer replaces these references every refresh while request threads
   // read them without any lock. All maps are built locally and published together only after a
@@ -191,19 +194,27 @@ public class ServerPairRegistry(
 
   // ── Analytics directory (IAnalyticsDirectory) ────────────────────────────────────────────
 
+  /// <summary>Why archive analytics cannot be addressed in this profile, or null when it can.</summary>
+  public string? UnavailableReason => _analytics.Unavailable ? _analytics.Reason : null;
+
   /// <summary>Every registered VmsAnalytics app id, distinct and ordered for deterministic retries.</summary>
   public IReadOnlyList<string> AllAnalyticsIds =>
-    (_serverToAnalytics ?? throw new ServiceNotReadyException(
-      "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError))
-      .Values
-      .Where(id => !string.IsNullOrWhiteSpace(id))
-      .Distinct(StringComparer.OrdinalIgnoreCase)
-      .OrderBy(id => id, StringComparer.Ordinal)
-      .ToList();
+    UnavailableReason is not null
+      ? []
+      : (_serverToAnalytics ?? throw new ServiceNotReadyException(
+        "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError))
+        .Values
+        .Where(id => !string.IsNullOrWhiteSpace(id))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(id => id, StringComparer.Ordinal)
+        .ToList();
 
   /// <summary>The analytics app id of a node, or null when that node names none.</summary>
   public string? AnalyticsIdForServer(string? serverId)
   {
+    if (UnavailableReason is not null)
+      return null;
+
     var map = _serverToAnalytics ?? throw new ServiceNotReadyException(
       "Configuration service (VmsCfg) has not answered yet — see GET /api/health", _lastInitError);
     if (string.IsNullOrWhiteSpace(serverId))
@@ -213,8 +224,12 @@ public class ServerPairRegistry(
       : null;
   }
 
-  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>
-    new(Invoker(analyticsId));
+  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId)
+  {
+    if (UnavailableReason is { } reason)
+      throw new ServiceNotReadyException(reason);
+    return new(Invoker(analyticsId));
+  }
 
   private string ResolveOnvifId(string? serverId)
   {

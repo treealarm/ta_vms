@@ -31,6 +31,9 @@ public class AnalyticsLiveController(
   [HttpGet("live")]
   public async Task Live(CancellationToken ct)
   {
+    if (_fanout.UnavailableReason is { } unavailable)
+      throw new ServiceNotReadyException(unavailable);
+
     Response.Headers.ContentType = "text/event-stream";
     Response.Headers.CacheControl = "no-cache";
     Response.Headers["X-Accel-Buffering"] = "no"; // don't let a reverse proxy buffer the stream
@@ -89,6 +92,9 @@ public class AnalyticsLiveController(
   [HttpGet("live-events")]
   public async Task LiveEvents(CancellationToken ct)
   {
+    if (_fanout.UnavailableReason is { } unavailable)
+      throw new ServiceNotReadyException(unavailable);
+
     Response.Headers.ContentType = "text/event-stream";
     Response.Headers.CacheControl = "no-cache";
     Response.Headers["X-Accel-Buffering"] = "no";

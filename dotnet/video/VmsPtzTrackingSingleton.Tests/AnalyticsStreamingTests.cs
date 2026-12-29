@@ -4,6 +4,7 @@ using Grpc.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Analytics;
 using Vms.Cfg;
+using Vms.PtzTracking;
 
 namespace VmsPtzTrackingSingleton.Tests;
 
@@ -166,6 +167,56 @@ public sealed class AnalyticsStreamingTests
     Assert.Equal(["vmsanalytics-renamed"], registry.Ids);
   }
 
+  [Fact]
+  public async Task SiteProfileNeverDiscoversOrAddressesNodeAnalytics()
+  {
+    var calls = 0;
+    var registry = new AnalyticsInstanceRegistry(
+      _ =>
+      {
+        Interlocked.Increment(ref calls);
+        return Task.FromResult(new ListMediaServersResponse
+        {
+          Servers = { new MediaServerNode { ServerId = "test-node", AnalyticsId = AnalyticsA } },
+        });
+      },
+      NullLogger<AnalyticsInstanceRegistry>.Instance,
+      _ => throw new InvalidOperationException("node analytics must not be created"),
+      VmsLog.AnalyticsAvailability.UnavailableSite);
+
+    await registry.RefreshAsync(default);
+    registry.RequestRefresh();
+    await registry.RefreshAsync(default);
+
+    Assert.Equal(0, calls);
+    Assert.Empty(registry.Ids);
+    Assert.Equal(VmsLog.AnalyticsAvailability.SiteUnavailableReason, registry.UnavailableReason);
+    Assert.Throws<InvalidOperationException>(() => registry.ClientFor(AnalyticsA));
+  }
+
+  [Fact]
+  public async Task DisabledSiteRejectsTargetsAndReportsNoTrackingStates()
+  {
+    var service = new VmsPtzTrackingSingleton.Grpc.PtzTrackingServiceImpl(
+      null!, VmsLog.AnalyticsAvailability.UnavailableSite);
+
+    var target = await service.SetTarget(new SetTargetRequest { CameraId = "cam-a" }, null!);
+    Assert.False(target.Success);
+    Assert.Equal(VmsLog.AnalyticsAvailability.SiteUnavailableReason, target.Error);
+
+    var states = await service.ListTrackingStates(new ListTrackingStatesRequest(), null!);
+    Assert.Empty(states.States);
+  }
+
+  [Fact]
+  public async Task ReconcilerSkipsPoliciesWhenAnalyticsIsDisabled()
+  {
+    using var reconciler = new TrackingReconciler(
+      null!, null!, NullLogger<TrackingReconciler>.Instance, VmsLog.AnalyticsAvailability.UnavailableSite);
+
+    Assert.True(await reconciler.ReconcileOnceAsync(default));
+  }
+
   private static async IAsyncEnumerable<AnalyticsActivityEntry> WaitThen(
     string cameraId, long trackId, [EnumeratorCancellation] CancellationToken ct = default)
   {
@@ -218,6 +269,7 @@ public sealed class AnalyticsStreamingTests
 
   private sealed class FakeInstances(params string[] ids) : IAnalyticsInstances
   {
+    public string? UnavailableReason => null;
     public List<string> Ids { get; } = [.. ids];
     public Dictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> Clients { get; } =
       new(StringComparer.OrdinalIgnoreCase);

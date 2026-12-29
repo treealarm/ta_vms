@@ -9,6 +9,8 @@ namespace VmsPtzTrackingSingleton;
 /// <summary>The VmsAnalytics instances this service reads live detections from.</summary>
 public interface IAnalyticsInstances
 {
+  /// <summary>Why archive analytics is disabled in this profile, or null when it is available.</summary>
+  string? UnavailableReason { get; }
   IReadOnlyList<string> Ids { get; }
   Task RefreshAsync(CancellationToken ct);
   VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId);
@@ -28,6 +30,7 @@ public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
   private readonly Func<CancellationToken, Task<ListMediaServersResponse>> _list;
   private readonly ILogger<AnalyticsInstanceRegistry> _logger;
   private readonly Func<string, VmsAnalyticsService.VmsAnalyticsServiceClient> _clientFactory;
+  private readonly AnalyticsAvailability _availability;
   private readonly ConcurrentDictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> _clients = new(StringComparer.OrdinalIgnoreCase);
   private readonly SemaphoreSlim _refreshLock = new(1, 1);
   private volatile IReadOnlyList<string> _ids = [];
@@ -37,31 +40,46 @@ public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
     CfgService.CfgServiceClient cfg, ILogger<AnalyticsInstanceRegistry> logger)
     : this(
       ct => cfg.ListMediaServersAsync(new ListMediaServersRequest(), cancellationToken: ct).ResponseAsync,
-      logger, null)
+      logger, null, null)
   {
   }
 
   internal AnalyticsInstanceRegistry(
     Func<CancellationToken, Task<ListMediaServersResponse>> list,
     ILogger<AnalyticsInstanceRegistry> logger,
-    Func<string, VmsAnalyticsService.VmsAnalyticsServiceClient>? clientFactory)
+    Func<string, VmsAnalyticsService.VmsAnalyticsServiceClient>? clientFactory,
+    AnalyticsAvailability? availability = null)
   {
     _list = list;
     _logger = logger;
+    _availability = availability ?? AnalyticsAvailability.FromEnvironment();
     _clientFactory = clientFactory
       ?? (appId => new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprInvocation.CreateInvoker(appId)));
   }
 
-  public IReadOnlyList<string> Ids => _ids;
+  public string? UnavailableReason => _availability.Unavailable ? _availability.Reason : null;
+
+  public IReadOnlyList<string> Ids => _availability.Unavailable ? [] : _ids;
 
   /// <summary>Marks the next RefreshAsync as due now (a device-config-changed signal).</summary>
   public void RequestRefresh() => Interlocked.Exchange(ref _nextRefreshTicks, 0);
 
-  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>
-    _clients.GetOrAdd(analyticsId, _clientFactory);
+  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId)
+  {
+    if (_availability.Unavailable)
+      throw new InvalidOperationException(_availability.Reason);
+    return _clients.GetOrAdd(analyticsId, _clientFactory);
+  }
 
   public async Task RefreshAsync(CancellationToken ct)
   {
+    if (_availability.Unavailable)
+    {
+      // New Site before 47f: no node analytics are addressed, even if a test pair names one.
+      _ids = [];
+      return;
+    }
+
     var now = DateTime.UtcNow.Ticks;
     var next = Interlocked.Read(ref _nextRefreshTicks);
     if (now < next)

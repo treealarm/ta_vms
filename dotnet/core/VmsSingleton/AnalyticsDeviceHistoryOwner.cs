@@ -6,51 +6,103 @@ using Vms.Cfg;
 
 namespace VmsSingleton;
 
+/// <summary>
+/// What the analytics history owner lookup found: addressable instances, proof that this
+/// deployment never had analytics, or an owner that cannot be reached.
+/// </summary>
+public enum AnalyticsOwnerOutcome
+{
+  Instances,
+  NeverExisted,
+  Unavailable,
+}
+
+public sealed record AnalyticsOwnerLookup(
+  AnalyticsOwnerOutcome Outcome, IReadOnlyList<string> Ids, string? Reason = null)
+{
+  public static AnalyticsOwnerLookup OfInstances(IReadOnlyList<string> ids) =>
+    new(AnalyticsOwnerOutcome.Instances, ids);
+  public static AnalyticsOwnerLookup NeverExisted { get; } =
+    new(AnalyticsOwnerOutcome.NeverExisted, []);
+  public static AnalyticsOwnerLookup Unavailable(string reason) =>
+    new(AnalyticsOwnerOutcome.Unavailable, [], reason);
+}
+
 /// <summary>The deployment's VmsAnalytics instances, from VmsCfg's node registry.</summary>
 public interface IAnalyticsInstanceDirectory
 {
-  Task<IReadOnlyList<string>> ListAnalyticsIdsAsync(CancellationToken ct);
+  Task<AnalyticsOwnerLookup> LookupAsync(CancellationToken ct);
   VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId);
 }
 
 /// <summary>
-/// Reads the node registry (ListMediaServers -> analytics_id) for a short TTL. A failed read
-/// throws rather than returning an empty list: the purge then keeps the device deleting instead
-/// of treating an unavailable VmsCfg as "no analytics history left".
+/// Reads the node registry for a short TTL: active nodes with analytics_id from ListMediaServers,
+/// and every registered node's analytics_id (including historical rows) from ListNodes. A failed
+/// read throws rather than answering "never existed": the purge then keeps the device deleting
+/// instead of treating an unavailable VmsCfg as "no analytics history left".
 /// </summary>
-public sealed class CfgAnalyticsInstanceDirectory(CfgService.CfgServiceClient cfg)
-  : IAnalyticsInstanceDirectory
+public sealed class CfgAnalyticsInstanceDirectory(
+  CfgService.CfgServiceClient cfg,
+  AnalyticsAvailability? availability = null) : IAnalyticsInstanceDirectory
 {
   private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(30);
+  private readonly AnalyticsAvailability _availability =
+    availability ?? AnalyticsAvailability.FromEnvironment();
   private readonly SemaphoreSlim _lock = new(1, 1);
   private readonly ConcurrentDictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> _clients =
     new(StringComparer.OrdinalIgnoreCase);
-  private volatile IReadOnlyList<string>? _ids;
+  private volatile AnalyticsOwnerLookup? _lookup;
   private DateTime _fetchedAtUtc = DateTime.MinValue;
 
-  public async Task<IReadOnlyList<string>> ListAnalyticsIdsAsync(CancellationToken ct)
+  public async Task<AnalyticsOwnerLookup> LookupAsync(CancellationToken ct)
   {
-    var ids = _ids;
-    if (ids is not null && DateTime.UtcNow - _fetchedAtUtc < Ttl)
-      return ids;
+    var lookup = _lookup;
+    if (lookup is not null && DateTime.UtcNow - _fetchedAtUtc < Ttl)
+      return lookup;
 
     await _lock.WaitAsync(ct);
     try
     {
-      ids = _ids;
-      if (ids is not null && DateTime.UtcNow - _fetchedAtUtc < Ttl)
-        return ids;
+      lookup = _lookup;
+      if (lookup is not null && DateTime.UtcNow - _fetchedAtUtc < Ttl)
+        return lookup;
 
-      var resp = await cfg.ListMediaServersAsync(new ListMediaServersRequest(), cancellationToken: ct);
-      ids = resp.Servers
+      var active = await cfg.ListMediaServersAsync(new ListMediaServersRequest(), cancellationToken: ct);
+      var activeIds = active.Servers
         .Where(s => !string.IsNullOrWhiteSpace(s.AnalyticsId))
         .Select(s => s.AnalyticsId)
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .OrderBy(id => id, StringComparer.Ordinal)
         .ToList();
-      _ids = ids;
+
+      if (activeIds.Count > 0)
+      {
+        lookup = _availability.Unavailable
+          ? AnalyticsOwnerLookup.Unavailable(_availability.Reason!)
+          : AnalyticsOwnerLookup.OfInstances(activeIds);
+      }
+      else
+      {
+        var nodes = await cfg.ListNodesAsync(new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct);
+        var historical = nodes.Nodes
+          .Where(n => !string.IsNullOrWhiteSpace(n.AnalyticsId))
+          .ToList();
+        if (historical.Count == 0)
+        {
+          lookup = AnalyticsOwnerLookup.NeverExisted;
+        }
+        else
+        {
+          lookup = _availability.Unavailable
+            ? AnalyticsOwnerLookup.Unavailable(_availability.Reason!)
+            : AnalyticsOwnerLookup.Unavailable(
+              "analytics instances of historical or inactive nodes are not addressable");
+        }
+      }
+
+      _lookup = lookup;
       _fetchedAtUtc = DateTime.UtcNow;
-      return ids;
+      return lookup;
     }
     finally
     {
@@ -58,9 +110,13 @@ public sealed class CfgAnalyticsInstanceDirectory(CfgService.CfgServiceClient cf
     }
   }
 
-  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId) =>
-    _clients.GetOrAdd(analyticsId, static id =>
+  public VmsAnalyticsService.VmsAnalyticsServiceClient ClientFor(string analyticsId)
+  {
+    if (_availability.Unavailable)
+      throw new InvalidOperationException(_availability.Reason);
+    return _clients.GetOrAdd(analyticsId, static id =>
       new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprInvocation.CreateInvoker(id)));
+  }
 }
 
 // VmsAnalytics's part of a device's history: detection rows, their embeddings and crop files. The
@@ -79,10 +135,10 @@ public sealed class AnalyticsDeviceHistoryOwner(
   public async Task<bool> PurgeBatchAsync(
     string kind, string id, int batchSize, CancellationToken ct)
   {
-    IReadOnlyList<string> analyticsIds;
+    AnalyticsOwnerLookup lookup;
     try
     {
-      analyticsIds = await directory.ListAnalyticsIdsAsync(ct);
+      lookup = await directory.LookupAsync(ct);
     }
     catch (OperationCanceledException) when (ct.IsCancellationRequested)
     {
@@ -96,8 +152,34 @@ public sealed class AnalyticsDeviceHistoryOwner(
       return true;
     }
 
+    switch (lookup.Outcome)
+    {
+      case AnalyticsOwnerOutcome.NeverExisted:
+        // No active or historical node names an analytics instance: this deployment never had
+        // analytics history to purge.
+        logger.LogDebug(
+          "No analytics history owner exists in this deployment; {Kind} '{Id}' has nothing to purge",
+          kind, id);
+        return false;
+
+      case AnalyticsOwnerOutcome.Unavailable:
+        // The owner exists or may exist (historical pair, disabled Site profile) but cannot be
+        // asked or is explicitly off until 47f: completion would be a false success.
+        logger.LogWarning(
+          "Analytics history owner is unavailable ({Reason}); keeping {Kind} '{Id}' deleting",
+          lookup.Reason, kind, id);
+        return true;
+
+      case AnalyticsOwnerOutcome.Instances:
+        break;
+
+      default:
+        throw new InvalidOperationException($"Unknown analytics owner outcome {lookup.Outcome}");
+    }
+
+    var analyticsIds = lookup.Ids;
     if (analyticsIds.Count == 0)
-      return false;
+      return true;
 
     var request = new PurgeDeviceHistoryBatchRequest
     {

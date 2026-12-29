@@ -119,6 +119,7 @@ builder.Services.AddSingleton<VmsOnvifCameraSource>();
 builder.Services.AddSingleton<ICameraGeoSource>(sp => sp.GetRequiredService<VmsOnvifCameraSource>());
 
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(AnalyticsAvailability.FromEnvironment());
 
 // The tree's shape is read once per process and reused by the journal's visibility pass.
 // Rights rows are not cached; a cold load is serialized so publication order matches the

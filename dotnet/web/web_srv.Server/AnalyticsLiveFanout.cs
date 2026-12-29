@@ -23,6 +23,9 @@ public sealed class AnalyticsLiveFanout(
   public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(30);
   public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(5);
 
+  /// <summary>Why archive analytics is unavailable in this profile, or null when it is available.</summary>
+  public string? UnavailableReason => directory.UnavailableReason;
+
   public AnalyticsLiveSession<T> Open<T>(
     Func<VmsAnalyticsService.VmsAnalyticsServiceClient, CallOptions, AsyncServerStreamingCall<T>> open,
     CancellationToken ct) =>

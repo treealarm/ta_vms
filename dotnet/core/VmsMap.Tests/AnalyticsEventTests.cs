@@ -1,6 +1,13 @@
 using System;
 using System.Linq;
+using Dapr.Client;
+using Dapr.Messaging.PublishSubscribe;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Vms.Cfg;
+using VmsLog;
 using VmsMap.Adapter;
+using VmsMap.Clients;
 using VmsMap.Domain;
 
 namespace VmsMap.Tests;
@@ -25,6 +32,43 @@ public class AnalyticsEventTests
   private static AnalyticsEventMessage Message(Guid? detectionUid = null, string? objectId = ReidObjectId) =>
     new(detectionUid ?? DetectionUid, CameraId, DetectionKind, 0.87f, objectId,
       new DateTimeOffset(2026, 11, 6, 12, 0, 0, TimeSpan.Zero));
+
+  private sealed class FakePubSub() : DaprPublishSubscribeClient(null!, new HttpClient())
+  {
+    public int Subscriptions { get; private set; }
+
+    public override Task<IAsyncDisposable> SubscribeAsync(
+      string pubSubName, string topicName, DaprSubscriptionOptions options,
+      TopicMessageHandler messageHandler, CancellationToken cancellationToken = default)
+    {
+      Subscriptions++;
+      throw new NotSupportedException("a disabled subscriber must not subscribe");
+    }
+  }
+
+  [Fact]
+  public async Task DisabledSiteProfileDoesNotSubscribeToAnalyticsEvents()
+  {
+    var pubSub = new FakePubSub();
+    using var services = new ServiceCollection().BuildServiceProvider();
+    var gate = new AnalyticsSubscriptionGate(
+      new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker("vmscfg")),
+      new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build(),
+      "statestore",
+      NullLogger<AnalyticsSubscriptionGate>.Instance);
+    var subscriber = new AnalyticsEventSubscriber(
+      pubSub,
+      services.GetRequiredService<IServiceScopeFactory>(),
+      gate,
+      NullLogger<AnalyticsEventSubscriber>.Instance,
+      AnalyticsAvailability.UnavailableSite);
+
+    await subscriber.StartAsync(default);
+
+    Assert.False(subscriber.IsSubscribed);
+    await subscriber.StopAsync(default);
+    subscriber.Dispose();
+  }
 
   [Fact]
   public void TheEventIdIsTheDetectionsUid()
