@@ -188,7 +188,7 @@
 
 Ветка `autonomous-nodes/47abc-04-site-registry`, `ta_vms` `357e05fd` (B1), `10b1a7c0` (B2),
 `f196a5a1` (B3) и коммит документации. Подробности, тесты и прогоны — в
-[47abc](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
+[47abc 04](47abc-review-and-remediation.md#итоги-04).
 
 - **Действующее назначение узла (B1).** ONVIF-проекция (builtin-строка, размещение, backfill
   устройств), назначение устройств при регистрации и выбор исполнителя следуют одному критерию
@@ -214,7 +214,7 @@
 
 Ветка `autonomous-nodes/47abc-05-archive-results`, `ta_vms` `053255ab` (B4–B5), `fa8377c1` (B6) и
 коммит документации. Подробности, тесты и прогоны — в
-[47abc](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
+[47abc 05](47abc-review-and-remediation.md#итоги-05).
 
 - **Типизированные исходы архива (B4).** `NotFound` источника — штатное «нет на этом источнике», а
   не сбой: все ответили «нет» → 404 вместо 503, `InvalidArgument` → 400, отмена клиента
@@ -236,7 +236,7 @@
 
 Ветки `autonomous-nodes/47abc-06-backup-barrier`: `ta_vms` (R1/R2 в VmsCfg и VmsMap, R2/R3 в
 VmsSingleton, R3 в VmsCfg/web) и `../ta_install` (`verify-target`). Подробности, тесты и прогоны —
-в [47abc](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
+в [47abc 06](47abc-review-and-remediation.md#итоги-06).
 
 - **Барьер и попытки (R1/R2).** Пауза обслуживания стала версионированным двухфазным барьером с
   `attempt_id`: подготовка с ожиданием завершения начатых записей всех реплик VmsCfg и
@@ -262,7 +262,7 @@ VmsSingleton, R3 в VmsCfg/web) и `../ta_install` (`verify-target`). Подро
 
 Ветки `autonomous-nodes/47abc-07a-backup-executor`: `../ta_install` (`7747a8e`, `374cd73`,
 `21b0184`, `cc91dd0`, `8e43beb`) и `ta_vms` (`9e716760`). Подробности, тесты и прогоны — в
-[47abc](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
+[47abc 07a](47abc-review-and-remediation.md#итоги-07a).
 
 - **Реальный CLI задачи (R4.1).** Поиск ключа восстановления получает разрешённый делегат
   окружения; отсутствующий ключ — одна JSON-строка ошибки и код 1, а не исключение. Планировщик
@@ -285,7 +285,7 @@ VmsSingleton, R3 в VmsCfg/web) и `../ta_install` (`verify-target`). Подро
 
 Ветка `autonomous-nodes/47abc-07b-backup-publication`: `ta_vms` `5c587126` и `../ta_install`
 `d8afbce`, документация — этим коммитом. Подробности, тесты и прогоны — в
-[47abc](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
+[47abc 07b](47abc-review-and-remediation.md#итоги-07b).
 
 - **Согласованный снимок и публикация (R6–R7).** Экспорт читает дамп каждой БД и её сводку
   (схемы, realm, `site_id`, верификацию) из одного экспортированного снимка PostgreSQL

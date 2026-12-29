@@ -86,6 +86,9 @@ Never re-grow a prod compose inside ta_vms.
 An open plan is written in `docs/plans/`. A finished plan moves to `docs/plans/archive/`; when work
 on a plan starts, its file is deleted or cut down to what is left.
 
+For plan 47, read by heading (`rg -n '^#{2,3} '` then `Read` with `offset`/`limit`), not whole
+journals. For [47abc](docs/plans/47abc-review-and-remediation.md), start with the first 24 lines.
+
 Write an idea into a plan or into `docs/plans/` **only when the operator proposes it and gives
 permission**. Never create a new plan or findings file automatically, on your own initiative, or
 silently — at minimum raise the question in the reply and wait for an explicit yes, and do not
