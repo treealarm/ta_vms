@@ -35,7 +35,7 @@ one.
 | [47a-role-profiles-and-installation-isolation.md](47a-role-profiles-and-installation-isolation.md) | Профили, манифест экземпляров, изоляция имён и ресурсов на одном хосте | крупный |
 | [47b-site-standalone-store.md](47b-site-standalone-store.md) | Site без Core, пустой реестр без фиктивного видеосервера, вход и восстановление магазина | крупный |
 | [47c-node-local-infrastructure.md](47c-node-local-infrastructure.md) | Локальный Dapr, модули связи в VmsSingleton и потоковые RPC внутри магазина | крупный |
-| [47abc-review-and-remediation.md](47abc-review-and-remediation.md) | **До 47d:** ревью 47a–47c, исправления Link, установщика, Site, архива и резервного копирования, сквозная приёмка | крупный, несколько веток |
+| [47abc-review-and-remediation.md](47abc-review-and-remediation.md) | **До 47d:** [текущий шаг](47abc-review-and-remediation.md#текущий-шаг) · [этапы и результаты](47abc-review-and-remediation.md#2-очерёдность-исправлений) · [приёмка](47abc-review-and-remediation.md#7-что-ещё-доказать-до-перехода-к-47d) | читать по разделам |
 | [47d-node-config-working-copy.md](47d-node-config-working-copy.md) | Версионированный срез, тома, выбор MediaMTX для Node и камер, локальный `VmsCfg`, постоянная запись, перенос и восстановление | крупный |
 | [47g-node-outbound-journal-and-site-exchange.md](47g-node-outbound-journal-and-site-exchange.md) | Журналы владельцев, пределы доставки, адресные RPC, общий MediaMTX и изоляция сеансов | крупный |
 | [47e-node-local-schedules-and-alarms.md](47e-node-local-schedules-and-alarms.md) | Локальные расписания, override, тревоги оборудования и реакции на датчики | крупный |
