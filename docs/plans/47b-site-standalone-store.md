@@ -261,7 +261,7 @@ VmsSingleton, R3 в VmsCfg/web) и `../ta_install` (`verify-target`). Подро
 ### Исправления 47abc, R4–R5 (2026-12-29)
 
 Ветки `autonomous-nodes/47abc-07a-backup-executor`: `../ta_install` (`7747a8e`, `374cd73`,
-`21b0184`) и `ta_vms` (`9e716760`). Подробности, тесты и прогоны — в
+`21b0184`, `cc91dd0`) и `ta_vms` (`9e716760`). Подробности, тесты и прогоны — в
 [47abc](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
 
 - **Реальный CLI задачи (R4.1).** Поиск ключа восстановления получает разрешённый делегат

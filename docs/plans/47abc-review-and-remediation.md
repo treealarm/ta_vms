@@ -1195,7 +1195,7 @@ Compose/Keycloak/Dapr; реальный `VmsMap`-процесс с барьер�
 `autonomous-nodes/47abc-07a-backup-executor`: `ta_vms` от `master` (`25c4e793`), код и тесты —
 `9e716760`, документация архитектуры и планов — следующим коммитом; `../ta_install` от `main`
 (`48bcffc`), коммиты `7747a8e` (R4–R5 CLI/Keycloak), `374cd73` (R4 локальная задача systemd),
-`21b0184` (CI) вместе с README. 47d–47i и данные оператора не
+`21b0184` (CI), `cc91dd0` (Windows temp) вместе с README. 47d–47i и данные оператора не
 использовались; живые systemd-прогоны под root, Compose/Windows-задача и снимок realm при
 параллельных изменениях (R6) не выполнялись.
 
