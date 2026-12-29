@@ -189,6 +189,77 @@
   сессия, второй поток) не выполнялись; проверки перезапуска Linux/Windows без Site, истёкшего
   сертификата, одинаковых пар, трасса старта и сравнение ресурсов со старым standalone — не
   выполнялись.
+
+### Раздел 2 — SiteLink/NodeLink и mTLS-транспорт (2026-12-29)
+
+Сделано и проверено:
+
+- **Найден и исправлен рекурсивный вызов `DaprInvocation.CreateInvoker`** — предыдущий коммит
+  вызывал сам себя вместо `DaprClient.CreateInvocationInvoker`, что давало stack overflow на первом
+  реальном вызове. Добавлен регрессионный тест `Create_invoker_builds_the_dapr_wrapper_once`.
+- **Общий слой вызова** — `VmsLog.LinkInvocation` (`x-vms-target-app-id`, `x-vms-target-server-id`,
+  `x-vms-link-session`, `CreateForwardedInvoker`, сборка metadata по allowlist) и
+  `DaprServiceInvokerFactory` (кэш одного `CallInvoker` на app id, перенаправление заданных
+  `VMS_LINK_REMOTE_APP_IDS` через `VMS_LINK_FORWARD_APP_ID` с целевым ID в отдельном поле).
+  `ServerPairRegistry` больше не создаёт и не кэширует `CallInvoker` сам — получает фабрику из DI.
+  Проверено: `web_srv.Tests` 159/159, включая метаданные unary/streaming, отсутствие
+  `dapr-app-id`/`dapr-stream`/токенов/bearer в межконтурной metadata, дубли и половинчатую
+  конфигурацию forwarding.
+- **Протокол и модули `SiteLink`/`NodeLink`** — `proto/vms_link.proto` (`LinkControl.OpenSession`,
+  hello/welcome/heartbeat, версия `[1,1]`, authority/member/membership/link id, capabilities,
+  applied generation/hash, cursors), `LinkOptions` (полный набор `VMS_LINK_*` обязателен; частичная
+  настройка отказывает с именем переменной; forwarding-переменные не включают link в
+  `VmsSingleton`), `FileLinkMembership` (тестовая JSON-фикстура, без БД транспорта), `LinkSession`
+  (lease вызова, отмена/закрытие сессии, освобождение каналов), `SiteLinkControlService` и
+  `NodeLinkSessionWorker` (исходящий duplex-поток, heartbeat, jittered backoff 1–60 с, сессия с
+  монотонным номером в рамках членства, замена соединения отменяет старый поток и активные
+  вызовы). `SiteLinkService`/`NodeLinkService` + typed gRPC handlers на `vms_fs.proto`
+  (`GrpcServices=Both`): allowlist `GetFsActivity`/`ReadArchiveTs`, фильтр camera/clip/limit в
+  запросе и ответе, deadline/таймаут вызова, отмена, лимит байт архива, ожидание каждого
+  `WriteAsync`, освобождение reader/lease в `finally`, перенос статуса и разрешённых trailers;
+  Site пересобирает metadata с нуля и не передаёт `dapr-app-id`, `dapr-stream`, API-токены и
+  bearer, Node берёт локальный app id только из собственной пары `MEDIA_SERVER_PAIRS` и вызывает
+  локальный Dapr с чистой metadata. `ISiteLinkFsClient` — локальный интерфейс для кода внутри
+  `VmsSingleton` без вызова собственного Dapr app id; обратная доступность фиксируется в
+  `SiteLinkState` отдельно от активной управляющей сессии.
+- **Раздельные входы и DI по роли** — `VmsSingleton` читает `TAVMS_ROLE` до регистрации
+  Site-модулей: `node` не создаёт `MapGateway`, площадочный роутер, расписания, backup и purge,
+  не читает `DAPR_CFG_APP_ID`/`DAPR_MAP_APP_ID`/`DAPR_STATE_STORE_NAME`; связной контур
+  поднимает отдельный loopback HTTP/2-listener с mTLS (`Kestrel` server cert + обязательный
+  клиентский сертификат), локальный Dapr-listener и link-listener имеют разные наборы путей,
+  выбираемые по порту входа (не по `Host`), app-token проверяется только на локальном входе,
+  reflection/произвольные прокси не зарегистрированы. Сертификат peer'а проверяется по цепочке
+  собственного CA, сроку, SHA-256 отпечатку и CN из членства; состояние сокета не считается
+  доказательством членства.
+- **Проверки транспорта** — `VmsSingleton.Tests` 70/70, из них 13 новых с реальными Kestrel
+  Site/Node-хостами, сгенерированными CA/сертификатами и подменённой локальной парой: handshake и
+  `incompatible` при несовместимой версии, отказ чужого/просроченного сертификата и неверного
+  отпечатка, `GetFsActivity` через Site gateway с фильтром ответа, отсутствием Dapr/пользовательских
+  учётных данных на Node и отказом по limit/scope/inactive membership/неизвестной цели,
+  `ReadArchiveTs` с первым chunk до завершения RPC, побайтовым сравнением, отменой с доставкой до
+  локальной пары, deadline, ошибкой после первой порции с сохранением статуса и только
+  разрешённого trailer, разделением маршрутов входов и `Unimplemented` вне allowlist, заменой
+  второго управляющего потока (отмена активного вызова, отказ старой сессии), локальным
+  интерфейсом `ISiteLinkFsClient` и раздельной фиксацией отказа обратного направления при живой
+  управляющей сессии. `dotnet build dotnet/ta_vms.sln` — 0 ошибок.
+
+Проблемы и невыполненное по разделу 2:
+
+- Связной вход ещё не разворачивается `../ta_install`: планировщик/рендереры не выделяют
+  `VMS_LINK_PORT`, не кладут сертификаты/фикстуру членства и не поднимают L4 TCP-forwarder в том же
+  netns (обычный `ports:` DNAT до loopback не доходит). По умолчанию link выключен, поэтому
+  существующий запуск не ломается; bootstrap/сертификаты делает 47h. Команды и конфигурация для
+  живого запуска ещё не оформлены.
+- Проверки используют хосты Kestrel и подменённый локальный invoker, а не реальный `daprd` и
+  процесс `VmsFs`: metadata на проводе, полная цепочка через Dapr, медленный читатель и сравнение
+  ресурсов остаются разделом 3.
+- В allowlist только `GetFsActivity`/`ReadArchiveTs`: внутренние вызовы singleton'а к узлам
+  (`NodeActions.RetainEvent`, `VmsOnvif` relay, `AnalyticsDeviceHistoryOwner` purge) пока идут
+  прежним `DaprInvocation.CreateInvoker`; для них нужны отдельные typed handlers/маршруты.
+- `FileLinkMembership` — временная фикстура: счётчики сессий в памяти не переживают рестарт Site,
+  API членства/сессий `VmsCfg` и продуктовый detach не реализованы (47d/47h). Detach сейчас
+  выражается снятием `active` в фикстуре (новые вызовы отклоняются) и заменой/закрытием сессии
+  (активные вызовы отменяются).
 - Раздел 1: legacy-путь (`node.env`, `distributed.sh`, `node-db-init`, ограничение
   `POSTGRES_FS_*` в `Infrastructure.DatabaseNames/ResolveServer`) сознательно не менялся до 47i;
   manifest-слоты уже используют список БД из плана. Явные лимиты PostgreSQL/RabbitMQ не
