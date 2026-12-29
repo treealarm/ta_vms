@@ -302,3 +302,17 @@
   пропускается в slot-режиме. **Не выполнено:** живой Windows-стенд (MSI/Burn, SCM/WFP,
   обновление/rollback двух установок на одноразовой VM) — проверено статически и C#-тестами с
   подменёнными SCM/файловыми действиями.
+
+
+**Прогресс 47abc 03d (2026-12-29).** Ветки `autonomous-nodes/47abc-03d-kubernetes`:
+`../ta_install` (`fd9fb8b`), `ta_vms` (документация — этим коммитом); подробности и прогоны — в
+[47abc §8](47abc-review-and-remediation.md#8-прогресс-и-проблемы), пункт A11.
+
+- **A11.** Deployment Keycloak монтирует realm из Secret `keycloak-realm` (`secret.secretName`,
+  ключ `realm.json`) вместо ConfigMap; рендер проверяет весь граф ресурсов Kubernetes — тип,
+  namespace, имя и ключ ссылок Secret/ConfigMap, PVC, томов и `subPath`, аннотаций Dapr, Service,
+  DNS-ссылок и селекторов NetworkPolicy. Golden-фикстуры и README рендерера обновлены; добавлены
+  `KubernetesRenderTests` и `installation-kubernetes-test.sh` (импорт realm и вход в Keycloak из
+  отрендеренных Secret в изолированной Docker-сети). **Не выполнено:** старт в настоящем
+  Kubernetes-кластере/чистом namespace (в окружении нет кластера и CLI) — проверка рендера,
+  графа и контейнерного импорта realm пройдена, A11 остаётся открытым до прогона на кластере.
