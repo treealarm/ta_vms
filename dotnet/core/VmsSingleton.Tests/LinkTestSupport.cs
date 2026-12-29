@@ -36,6 +36,8 @@ internal static class LinkTestData
   public const string DeniedCamera = "camera-2";
   public const string AllowedClip = "11111111-1111-1111-1111-111111111111";
   public const string DeniedClip = "22222222-2222-2222-2222-222222222222";
+  public const string UnknownClip = "44444444-4444-4444-4444-444444444444";
+  public const string GetRecordingByUidMethod = "GetRecordingByUid";
   public const string TargetHeader = LinkInvocation.TargetAppIdHeader;
   public const string SessionHeader = LinkInvocation.SessionHeader;
   public const string ServerHeader = LinkInvocation.TargetServerIdHeader;
@@ -186,7 +188,9 @@ internal sealed class LinkTestWorld : IAsyncDisposable
 
   public LinkMembershipDocument BuildDocument(
     bool memberActive = true, string? memberIdentity = null, string? memberCertSha = null,
-    LinkMembershipScope? scope = null, string? reverseAddress = null) => new()
+    LinkMembershipScope? scope = null, string? reverseAddress = null,
+    IReadOnlyDictionary<string, string>? services = null,
+    IReadOnlyList<LinkMember>? extraMembers = null) => new()
   {
     AuthorityId = LinkTestData.AuthorityId,
     Site = new LinkSitePeer
@@ -206,12 +210,13 @@ internal sealed class LinkTestWorld : IAsyncDisposable
         CertSha256 = memberCertSha ?? LinkTlsMaterial.Sha256Fingerprint(NodeCertificate),
         ReverseAddress = reverseAddress ?? $"https://127.0.0.1:{NodeLinkPort}",
         Active = memberActive,
-        Services = new Dictionary<string, string>(StringComparer.Ordinal)
+        Services = services ?? new Dictionary<string, string>(StringComparer.Ordinal)
         {
           ["fs"] = LinkTestData.FsAppId,
         },
         Scope = scope ?? Scope,
       },
+      .. extraMembers ?? [],
     ],
   };
 
@@ -412,8 +417,16 @@ internal sealed class FakeFsInvoker : CallInvoker
     get { lock (_gate) return _calls.ToList(); }
   }
 
+  public Dictionary<string, string> RecordingCameras { get; } = new(StringComparer.OrdinalIgnoreCase)
+  {
+    [LinkTestData.AllowedClip] = LinkTestData.AllowedCamera,
+    [LinkTestData.DeniedClip] = LinkTestData.DeniedCamera,
+  };
+
   public Func<GetFsActivityRequest, CallOptions, Task<GetFsActivityResponse>> GetFsActivityHandler { get; set; } =
     (_, _) => Task.FromResult(new GetFsActivityResponse());
+
+  public Func<GetRecordingByUidRequest, CallOptions, Task<GetRecordingByUidResponse>>? GetRecordingByUidHandler { get; set; }
 
   public Func<ReadArchiveTsRequest, CallOptions, IAsyncEnumerator<ReadArchiveTsChunk>> ReadArchiveTsHandler { get; set; } =
     (_, _) => new ListEnumerator<ReadArchiveTsChunk>([]);
@@ -427,24 +440,59 @@ internal sealed class FakeFsInvoker : CallInvoker
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
   {
     Record(method.Name, options, request!);
-    if (method.Name != "GetFsActivity")
-      throw new NotSupportedException(method.Name);
-    var typed = (GetFsActivityRequest)(object)request!;
-    Task<GetFsActivityResponse> task;
-    try
+    if (method.Name == "GetFsActivity")
     {
-      task = GetFsActivityHandler(typed, options);
+      var typed = (GetFsActivityRequest)(object)request!;
+      Task<GetFsActivityResponse> task;
+      try
+      {
+        task = GetFsActivityHandler(typed, options);
+      }
+      catch (Exception ex)
+      {
+        task = Task.FromException<GetFsActivityResponse>(ex);
+      }
+      return (AsyncUnaryCall<TResponse>)(object)new AsyncUnaryCall<GetFsActivityResponse>(
+        task,
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
     }
-    catch (Exception ex)
+    if (method.Name == LinkTestData.GetRecordingByUidMethod)
     {
-      task = Task.FromException<GetFsActivityResponse>(ex);
+      var typed = (GetRecordingByUidRequest)(object)request!;
+      Task<GetRecordingByUidResponse> task;
+      try
+      {
+        task = HandleRecordingLookup(typed, options);
+      }
+      catch (Exception ex)
+      {
+        task = Task.FromException<GetRecordingByUidResponse>(ex);
+      }
+      return (AsyncUnaryCall<TResponse>)(object)new AsyncUnaryCall<GetRecordingByUidResponse>(
+        task,
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
     }
-    return (AsyncUnaryCall<TResponse>)(object)new AsyncUnaryCall<GetFsActivityResponse>(
-      task,
-      Task.FromResult(new Metadata()),
-      () => Status.DefaultSuccess,
-      () => new Metadata(),
-      () => { });
+    throw new NotSupportedException(method.Name);
+  }
+
+  private Task<GetRecordingByUidResponse> HandleRecordingLookup(
+    GetRecordingByUidRequest request, CallOptions options)
+  {
+    if (GetRecordingByUidHandler is not null)
+      return GetRecordingByUidHandler(request, options);
+    var response = new GetRecordingByUidResponse();
+    foreach (var uid in request.ClipUids)
+    {
+      if (RecordingCameras.TryGetValue(uid, out var cameraId))
+        response.Recordings.Add(new Recording { ClipUid = uid, CameraId = cameraId });
+    }
+    return Task.FromResult(response);
   }
 
   public override TResponse BlockingUnaryCall<TRequest, TResponse>(

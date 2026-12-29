@@ -16,6 +16,9 @@ public static class LinkRoutes
 {
   public const string GetFsActivity = "/vms.fs.FsService/GetFsActivity";
   public const string ReadArchiveTs = "/vms.fs.FsService/ReadArchiveTs";
+  // Internal lookup used by ReadArchiveTs on both boundaries to prove the clip's owner from the
+  // FS index before any byte is read; it is not exposed on the Site's local Dapr listener.
+  public const string GetRecordingByUid = "/vms.fs.FsService/GetRecordingByUid";
   public const string OpenSession = "/vms.link.LinkControl/OpenSession";
 
   public const string ServiceKindFs = "fs";
@@ -29,6 +32,7 @@ public static class LinkRoutes
     {
       [GetFsActivity] = new(GetFsActivity, ServiceKindFs),
       [ReadArchiveTs] = new(ReadArchiveTs, ServiceKindFs),
+      [GetRecordingByUid] = new(GetRecordingByUid, ServiceKindFs),
     };
 
   public static bool TryGetRoute(string? methodPath, out LinkRoute route)
@@ -49,6 +53,35 @@ public static class LinkRoutes
       ? route
       : throw new RpcException(new Status(StatusCode.PermissionDenied, $"link method '{methodPath}' is not allowed"));
 
+  /// <summary>Resolves exactly one active member by the pair (service kind, target app id).
+  /// A target under another kind, a missing declaration, or an ambiguous active pair is refused.</summary>
+  public static LinkMember ResolveTargetMember(
+    LinkMembershipDocument document, string serviceKind, string targetAppId)
+  {
+    if (string.IsNullOrWhiteSpace(serviceKind))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "service kind is required"));
+    if (string.IsNullOrWhiteSpace(targetAppId))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "target app id is required"));
+    var matches = document.FindByServiceRoute(serviceKind, targetAppId);
+    var active = matches.Where(m => m.Active).ToList();
+    if (active.Count == 0)
+    {
+      if (matches.Count > 0)
+        throw new RpcException(new Status(StatusCode.PermissionDenied, "link membership is not active"));
+      if (document.HasServiceAppIdUnderOtherKind(serviceKind, targetAppId))
+        throw new RpcException(new Status(
+          StatusCode.PermissionDenied,
+          $"target '{targetAppId}' is not a linked '{serviceKind}' service"));
+      throw new RpcException(new Status(
+        StatusCode.NotFound, $"target '{targetAppId}' is not a linked node service"));
+    }
+    if (active.Count > 1)
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        $"target '{targetAppId}' matches {active.Count} active '{serviceKind}' routes"));
+    return active[0];
+  }
+
   public static uint EffectiveGetFsActivityLimit(uint requested, LinkMembershipScope scope)
   {
     if (requested > MaxGetFsActivityLimit)
@@ -65,13 +98,74 @@ public static class LinkRoutes
   {
     if (string.IsNullOrWhiteSpace(request.ClipUid))
       throw new RpcException(new Status(StatusCode.InvalidArgument, "clip_uid is required"));
-    if (!scope.AllowsClip(request.ClipUid))
+    var clipUid = LinkIdentifier.Normalize(request.ClipUid);
+    if (!scope.AllowsClip(clipUid))
       throw new RpcException(new Status(
         StatusCode.PermissionDenied, $"clip '{request.ClipUid}' is outside the link scope"));
     if (request.Length > MaxArchiveTransferBytes)
       throw new RpcException(new Status(
         StatusCode.InvalidArgument, $"length exceeds the link maximum of {MaxArchiveTransferBytes} bytes"));
-    return request;
+    if (string.Equals(clipUid, request.ClipUid, StringComparison.Ordinal))
+      return request;
+    var copy = request.Clone();
+    copy.ClipUid = clipUid;
+    return copy;
+  }
+
+  public static GetRecordingByUidRequest FilterGetRecordingByUidRequest(
+    GetRecordingByUidRequest request, LinkMembershipScope scope)
+  {
+    if (request.ClipUids.Count == 0)
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "clip_uid is required"));
+    var normalized = new List<string>(request.ClipUids.Count);
+    var changed = false;
+    foreach (var raw in request.ClipUids)
+    {
+      if (string.IsNullOrWhiteSpace(raw))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "clip_uid is required"));
+      var uid = LinkIdentifier.Normalize(raw);
+      if (!scope.AllowsClip(uid))
+        throw new RpcException(new Status(
+          StatusCode.PermissionDenied, $"clip '{raw}' is outside the link scope"));
+      normalized.Add(uid);
+      if (!string.Equals(uid, raw, StringComparison.Ordinal))
+        changed = true;
+    }
+    if (!changed)
+      return request;
+    var copy = request.Clone();
+    copy.ClipUids.Clear();
+    copy.ClipUids.AddRange(normalized);
+    return copy;
+  }
+
+  public static GetRecordingByUidResponse FilterGetRecordingByUidResponse(
+    GetRecordingByUidResponse response, IEnumerable<string> requestedClipUids, LinkMembershipScope scope)
+  {
+    var requested = requestedClipUids
+      .Select(LinkIdentifier.Normalize)
+      .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var filtered = new GetRecordingByUidResponse();
+    filtered.Recordings.AddRange(response.Recordings.Where(r =>
+      requested.Contains(LinkIdentifier.Normalize(r.ClipUid)) &&
+      scope.AllowsCameraAndClip(r.CameraId, r.ClipUid)));
+    return filtered;
+  }
+
+  /// <summary>Requires a recording whose clip matches the requested id and whose owner camera is
+  /// proven by the FS index to be inside the member scope. The index owner is the recording's
+  /// own camera, never a current camera-to-node assignment.</summary>
+  public static Recording RequireAllowedRecording(
+    IEnumerable<Recording> recordings, string requestedClipUid, LinkMembershipScope scope)
+  {
+    var recording = recordings.FirstOrDefault(r => LinkIdentifier.Matches(r.ClipUid, requestedClipUid));
+    if (recording is null || string.IsNullOrWhiteSpace(recording.CameraId))
+      throw new RpcException(new Status(
+        StatusCode.NotFound, "clip not found or its owner cannot be established from the local index"));
+    if (!scope.AllowsCameraAndClip(recording.CameraId, recording.ClipUid))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, $"clip '{requestedClipUid}' is outside the link scope"));
+    return recording;
   }
 
   public static GetFsActivityRequest FilterGetFsActivityRequest(
@@ -86,12 +180,18 @@ public static class LinkRoutes
   }
 
   public static GetFsActivityResponse FilterGetFsActivityResponse(
-    GetFsActivityResponse response, LinkMembershipScope scope)
+    GetFsActivityResponse response, LinkMembershipScope scope, uint effectiveLimit)
   {
-    if (scope.CameraIds.Count == 0)
+    if (effectiveLimit == 0)
+      effectiveLimit = scope.EffectiveLimit(0);
+    if ((uint)response.Events.Count > effectiveLimit)
+      throw new RpcException(new Status(
+        StatusCode.ResourceExhausted,
+        $"fs activity response returned {response.Events.Count} events, exceeding the link limit of {effectiveLimit}"));
+    if (scope.CameraIds.Count == 0 && scope.ClipUids.Count == 0)
       return response;
     var filtered = new GetFsActivityResponse();
-    filtered.Events.AddRange(response.Events.Where(e => scope.AllowsCamera(e.CameraId)));
+    filtered.Events.AddRange(response.Events.Where(e => scope.AllowsCameraAndClip(e.CameraId, e.ClipUid)));
     return filtered;
   }
 }

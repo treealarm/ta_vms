@@ -53,19 +53,31 @@ public sealed class NodeLinkService(
     if (!string.Equals(serverId, self.ServerId, StringComparison.Ordinal))
       throw new RpcException(new Status(StatusCode.PermissionDenied, "target server does not match this node"));
 
-    var localAppId = localServices.ResolveAppId(route.ServiceKind);
-    if (self.Services.TryGetValue(route.ServiceKind, out var configured) &&
-        !string.Equals(configured, localAppId, StringComparison.OrdinalIgnoreCase))
+    if (!self.Services.TryGetValue(route.ServiceKind, out var configured) ||
+        string.IsNullOrWhiteSpace(configured))
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        $"node membership does not declare a '{route.ServiceKind}' service"));
+    string localAppId;
+    try
+    {
+      localAppId = localServices.ResolveAppId(route.ServiceKind);
+    }
+    catch (InvalidOperationException ex)
+    {
+      throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+    }
+    if (!string.Equals(configured, localAppId, StringComparison.OrdinalIgnoreCase))
       throw new RpcException(new Status(
         StatusCode.FailedPrecondition, "local node pair does not match the membership service app id"));
 
     return new AdmittedCall(self, session, localAppId);
   }
 
-  private CallOptions BuildCallOptions(LinkMember member, ServerCallContext context, CancellationToken ct) =>
+  private static CallOptions BuildCallOptions(DateTime deadline, CancellationToken ct) =>
     new(
       headers: null,
-      deadline: LinkCallHelper.ComputeDeadline(context, options),
+      deadline: deadline,
       cancellationToken: ct);
 
   public async Task<GetFsActivityResponse> GetFsActivityAsync(
@@ -78,15 +90,41 @@ public sealed class NodeLinkService(
     try
     {
       using var call = client.GetFsActivityAsync(
-        filtered, BuildCallOptions(admitted.Member, context, lease.Token));
+        filtered,
+        BuildCallOptions(LinkCallHelper.ComputeDeadline(context, options), lease.Token));
       var response = await call.ResponseAsync;
+      var scoped = LinkRoutes.FilterGetFsActivityResponse(response, admitted.Member.Scope, filtered.Limit);
       LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), context.ResponseTrailers);
-      return LinkRoutes.FilterGetFsActivityResponse(response, admitted.Member.Scope);
+      return scoped;
     }
     catch (Exception ex)
     {
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "NodeLink local call for '{ServerId}' failed", admitted.Member.ServerId);
+      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease.Token);
+    }
+  }
+
+  public async Task<GetRecordingByUidResponse> GetRecordingByUidAsync(
+    GetRecordingByUidRequest request, ServerCallContext context)
+  {
+    var admitted = await AdmitAsync(context, LinkRoutes.GetRecordingByUid);
+    var filtered = LinkRoutes.FilterGetRecordingByUidRequest(request, admitted.Member.Scope);
+    using var lease = admitted.Session.RegisterCall(context.CancellationToken);
+    var client = new FsService.FsServiceClient(invokers.Get(admitted.LocalAppId));
+    try
+    {
+      using var call = client.GetRecordingByUidAsync(
+        filtered,
+        BuildCallOptions(LinkCallHelper.ComputeDeadline(context, options), lease.Token));
+      var response = await call.ResponseAsync;
+      LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), context.ResponseTrailers);
+      return LinkRoutes.FilterGetRecordingByUidResponse(response, filtered.ClipUids, admitted.Member.Scope);
+    }
+    catch (Exception ex)
+    {
+      if (ex is not RpcException and not OperationCanceledException)
+        logger.LogWarning(ex, "NodeLink local lookup for '{ServerId}' failed", admitted.Member.ServerId);
       throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease.Token);
     }
   }
@@ -99,15 +137,24 @@ public sealed class NodeLinkService(
     var admitted = await AdmitAsync(context, LinkRoutes.ReadArchiveTs);
     var filtered = LinkRoutes.FilterReadArchiveTsRequest(request, admitted.Member.Scope);
     using var lease = admitted.Session.RegisterCall(context.CancellationToken);
+    var callDeadline = LinkCallHelper.ComputeDeadline(context, options);
     var client = new FsService.FsServiceClient(invokers.Get(admitted.LocalAppId));
     var limitBytes = filtered.Length == 0
       ? LinkRoutes.MaxArchiveTransferBytes
       : Math.Min(filtered.Length, LinkRoutes.MaxArchiveTransferBytes);
-    using var call = client.ReadArchiveTs(
-      filtered, BuildCallOptions(admitted.Member, context, lease.Token));
+    AsyncServerStreamingCall<ReadArchiveTsChunk>? call = null;
     ulong transferred = 0;
     try
     {
+      // Independently prove the clip's owner from this node's local FS index before the first
+      // byte; a forged request cannot name a camera that is not in the indexed recording.
+      using var lookupCall = client.GetRecordingByUidAsync(
+        new GetRecordingByUidRequest { ClipUids = { filtered.ClipUid } },
+        BuildCallOptions(callDeadline, lease.Token));
+      var lookup = await lookupCall.ResponseAsync;
+      LinkRoutes.RequireAllowedRecording(lookup.Recordings, filtered.ClipUid, admitted.Member.Scope);
+
+      call = client.ReadArchiveTs(filtered, BuildCallOptions(callDeadline, lease.Token));
       while (await call.ResponseStream.MoveNext(lease.Token))
       {
         var chunk = call.ResponseStream.Current;
@@ -125,6 +172,10 @@ public sealed class NodeLinkService(
         logger.LogWarning(ex, "NodeLink local stream for '{ServerId}' failed", admitted.Member.ServerId);
       throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease.Token);
     }
+    finally
+    {
+      call?.Dispose();
+    }
   }
 }
 
@@ -133,6 +184,10 @@ public sealed class NodeLinkFsGateway(NodeLinkService link) : FsService.FsServic
   public override Task<GetFsActivityResponse> GetFsActivity(
     GetFsActivityRequest request, ServerCallContext context) =>
     link.GetFsActivityAsync(request, context);
+
+  public override Task<GetRecordingByUidResponse> GetRecordingByUid(
+    GetRecordingByUidRequest request, ServerCallContext context) =>
+    link.GetRecordingByUidAsync(request, context);
 
   public override Task ReadArchiveTs(
     ReadArchiveTsRequest request,

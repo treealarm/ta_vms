@@ -280,7 +280,11 @@ public sealed class LinkTransportTests
     world.NodeInvokerFactory.Invoker.GetFsActivityHandler = (_, _) =>
     {
       var response = new GetFsActivityResponse();
-      response.Events.Add(new FsFileEvent { CameraId = LinkTestData.AllowedCamera });
+      response.Events.Add(new FsFileEvent
+      {
+        CameraId = LinkTestData.AllowedCamera,
+        ClipUid = LinkTestData.AllowedClip,
+      });
       return Task.FromResult(response);
     };
     await world.StartBothAsync();

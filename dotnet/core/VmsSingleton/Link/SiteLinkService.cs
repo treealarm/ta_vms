@@ -56,30 +56,23 @@ public sealed class SiteLinkService(
   private readonly ConcurrentDictionary<string, Lazy<ChannelLease>> _channels = new(StringComparer.Ordinal);
 
   public async Task<(LinkMembershipDocument Document, LinkMember Member)> ResolveTargetAsync(
-    Metadata? requestHeaders, CancellationToken ct)
+    Metadata? requestHeaders, string methodPath, CancellationToken ct)
   {
+    var route = LinkRoutes.RequireRoute(methodPath);
     var targetAppId = LinkInvocation.GetSingle(requestHeaders, LinkInvocation.TargetAppIdHeader);
     if (string.IsNullOrWhiteSpace(targetAppId))
       throw new RpcException(new Status(StatusCode.InvalidArgument, "target app id metadata is required"));
-    return await ResolveTargetAppIdAsync(targetAppId, ct);
+    return await ResolveTargetAsync(route, targetAppId, ct);
   }
 
-  public async Task<(LinkMembershipDocument Document, LinkMember Member)> ResolveTargetAppIdAsync(
-    string targetAppId, CancellationToken ct)
+  public async Task<(LinkMembershipDocument Document, LinkMember Member)> ResolveTargetAsync(
+    LinkRoute route, string targetAppId, CancellationToken ct)
   {
     if (string.IsNullOrWhiteSpace(targetAppId))
       throw new RpcException(new Status(StatusCode.InvalidArgument, "target app id is required"));
     var document = await membership.LoadAsync(ct);
-    var active = document.FindActiveByServiceAppId(targetAppId);
-    if (active is null)
-    {
-      var inactive = document.Members.FirstOrDefault(m =>
-        m.Services.Values.Any(id => string.Equals(id, targetAppId, StringComparison.OrdinalIgnoreCase)));
-      if (inactive is not null)
-        throw new RpcException(new Status(StatusCode.PermissionDenied, "link membership is not active"));
-      throw new RpcException(new Status(StatusCode.NotFound, $"target '{targetAppId}' is not a linked node service"));
-    }
-    return (document, active);
+    var member = LinkRoutes.ResolveTargetMember(document, route.ServiceKind, targetAppId);
+    return (document, member);
   }
 
   public LinkSession RequireSession(LinkMember member)
@@ -122,6 +115,7 @@ public sealed class SiteLinkService(
   public Task<GetFsActivityResponse> GetFsActivityAsync(
     GetFsActivityRequest request, ServerCallContext context) =>
     GetFsActivityAsync(
+      LinkRoutes.RequireRoute(LinkRoutes.GetFsActivity),
       RequireTargetHeader(context.RequestHeaders),
       request,
       context.Deadline == DateTime.MaxValue ? null : context.Deadline,
@@ -129,11 +123,18 @@ public sealed class SiteLinkService(
       context.ResponseTrailers,
       context.CancellationToken);
 
-  public async Task<GetFsActivityResponse> GetFsActivityAsync(
+  public Task<GetFsActivityResponse> GetFsActivityAsync(
     string targetAppId, GetFsActivityRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    GetFsActivityAsync(
+      LinkRoutes.RequireRoute(LinkRoutes.GetFsActivity),
+      targetAppId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private async Task<GetFsActivityResponse> GetFsActivityAsync(
+    LinkRoute route, string targetAppId, GetFsActivityRequest request, DateTime? deadline,
     Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
   {
-    var (_, member) = await ResolveTargetAppIdAsync(targetAppId, ct);
+    var (_, member) = await ResolveTargetAsync(route, targetAppId, ct);
     var filtered = LinkRoutes.FilterGetFsActivityRequest(request, member.Scope);
     var session = RequireSession(member);
     using var lease = session.RegisterCall(ct);
@@ -145,9 +146,10 @@ public sealed class SiteLinkService(
         BuildCallOptions(
           callerHeaders, member, session, LinkCallHelper.ComputeDeadline(deadline, options), lease.Token));
       var response = await call.ResponseAsync;
+      var scoped = LinkRoutes.FilterGetFsActivityResponse(response, member.Scope, filtered.Limit);
       state.RecordReverse(member.ServerId, true);
       LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), responseTrailers);
-      return LinkRoutes.FilterGetFsActivityResponse(response, member.Scope);
+      return scoped;
     }
     catch (Exception ex)
     {
@@ -164,6 +166,7 @@ public sealed class SiteLinkService(
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
     ServerCallContext context) =>
     ReadArchiveTsAsync(
+      LinkRoutes.RequireRoute(LinkRoutes.ReadArchiveTs),
       RequireTargetHeader(context.RequestHeaders),
       request,
       responseStream,
@@ -172,15 +175,24 @@ public sealed class SiteLinkService(
       context.ResponseTrailers,
       context.CancellationToken);
 
-  public async Task ReadArchiveTsAsync(
+  public Task ReadArchiveTsAsync(
     string targetAppId, ReadArchiveTsRequest request,
+    IServerStreamWriter<ReadArchiveTsChunk> responseStream,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ReadArchiveTsAsync(
+      LinkRoutes.RequireRoute(LinkRoutes.ReadArchiveTs),
+      targetAppId, request, responseStream, deadline, callerHeaders, responseTrailers, ct);
+
+  private async Task ReadArchiveTsAsync(
+    LinkRoute route, string targetAppId, ReadArchiveTsRequest request,
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
     DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
   {
-    var (_, member) = await ResolveTargetAppIdAsync(targetAppId, ct);
+    var (_, member) = await ResolveTargetAsync(route, targetAppId, ct);
     var filtered = LinkRoutes.FilterReadArchiveTsRequest(request, member.Scope);
     var session = RequireSession(member);
     using var lease = session.RegisterCall(ct);
+    var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options);
     var client = new FsService.FsServiceClient(GetInvoker(member, session));
     var limitBytes = filtered.Length == 0
       ? LinkRoutes.MaxArchiveTransferBytes
@@ -189,10 +201,17 @@ public sealed class SiteLinkService(
     ulong transferred = 0;
     try
     {
+      // Prove the record's owner from the Node's FS index before streaming any byte. The camera
+      // comes from the indexed recording, never from a caller-supplied field.
+      using var lookupCall = client.GetRecordingByUidAsync(
+        new GetRecordingByUidRequest { ClipUids = { filtered.ClipUid } },
+        BuildCallOptions(callerHeaders, member, session, callDeadline, lease.Token));
+      var lookup = await lookupCall.ResponseAsync;
+      LinkRoutes.RequireAllowedRecording(lookup.Recordings, filtered.ClipUid, member.Scope);
+
       call = client.ReadArchiveTs(
         filtered,
-        BuildCallOptions(
-          callerHeaders, member, session, LinkCallHelper.ComputeDeadline(deadline, options), lease.Token));
+        BuildCallOptions(callerHeaders, member, session, callDeadline, lease.Token));
       while (await call.ResponseStream.MoveNext(lease.Token))
       {
         var chunk = call.ResponseStream.Current;

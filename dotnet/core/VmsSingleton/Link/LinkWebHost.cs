@@ -42,9 +42,12 @@ public static class LinkWebHost
       throw new InvalidOperationException(
         $"Link member '{self.ServerId}' is not active in membership fixture '{options.MembershipPath}'");
     var resolver = services.GetRequiredService<ILocalServiceResolver>();
+    if (!self.Services.TryGetValue(LinkRoutes.ServiceKindFs, out var configured) ||
+        string.IsNullOrWhiteSpace(configured))
+      throw new InvalidOperationException(
+        $"Link member '{self.ServerId}' has no '{LinkRoutes.ServiceKindFs}' service in membership fixture '{options.MembershipPath}'");
     var fsAppId = resolver.ResolveAppId(LinkRoutes.ServiceKindFs);
-    if (self.Services.TryGetValue(LinkRoutes.ServiceKindFs, out var configured) &&
-        !string.Equals(configured, fsAppId, StringComparison.OrdinalIgnoreCase))
+    if (!string.Equals(configured, fsAppId, StringComparison.OrdinalIgnoreCase))
       throw new InvalidOperationException(
         $"MEDIA_SERVER_PAIRS fs app id '{fsAppId}' does not match membership fixture '{configured}' for '{self.ServerId}'");
   }

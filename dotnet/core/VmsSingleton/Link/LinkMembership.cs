@@ -2,7 +2,24 @@ using System.Text.Json;
 
 namespace VmsSingleton.Link;
 
-/// <summary>The object filter a link member's scope applies in both directions.</summary>
+/// <summary>Canonical comparison of link identifiers: GUIDs compare in one textual form and other
+/// ids compare case-insensitively after trimming.</summary>
+public static class LinkIdentifier
+{
+  public static string Normalize(string? value)
+  {
+    if (string.IsNullOrWhiteSpace(value))
+      return string.Empty;
+    var trimmed = value.Trim();
+    return Guid.TryParse(trimmed, out var guid) ? guid.ToString("D") : trimmed;
+  }
+
+  public static bool Matches(string? left, string? right) =>
+    string.Equals(Normalize(left), Normalize(right), StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>The object filter a link member's scope applies in both directions. Both axes are
+/// intersected: an object must satisfy the camera restriction and the clip restriction.</summary>
 public sealed record LinkMembershipScope
 {
   private const int DefaultMaxLimit = 1_000;
@@ -12,10 +29,15 @@ public sealed record LinkMembershipScope
   public uint MaxLimit { get; init; }
 
   public bool AllowsCamera(string? cameraId) =>
-    CameraIds.Count == 0 || (!string.IsNullOrEmpty(cameraId) && CameraIds.Contains(cameraId, StringComparer.OrdinalIgnoreCase));
+    CameraIds.Count == 0 ||
+    (!string.IsNullOrWhiteSpace(cameraId) && CameraIds.Any(id => LinkIdentifier.Matches(id, cameraId)));
 
   public bool AllowsClip(string? clipUid) =>
-    ClipUids.Count == 0 || (!string.IsNullOrEmpty(clipUid) && ClipUids.Contains(clipUid, StringComparer.OrdinalIgnoreCase));
+    ClipUids.Count == 0 ||
+    (!string.IsNullOrWhiteSpace(clipUid) && ClipUids.Any(id => LinkIdentifier.Matches(id, clipUid)));
+
+  public bool AllowsCameraAndClip(string? cameraId, string? clipUid) =>
+    AllowsCamera(cameraId) && AllowsClip(clipUid);
 
   public uint EffectiveLimit(uint requested)
   {
@@ -54,9 +76,18 @@ public sealed record LinkMembershipDocument
   public LinkSitePeer Site { get; init; } = new();
   public IReadOnlyList<LinkMember> Members { get; init; } = [];
 
-  public LinkMember? FindActiveByServiceAppId(string appId) =>
-    Members.FirstOrDefault(m => m.Active &&
-      m.Services.Values.Any(id => string.Equals(id, appId, StringComparison.OrdinalIgnoreCase)));
+  /// <summary>All members that declare <paramref name="serviceKind"/> with exactly
+  /// <paramref name="appId"/>; route resolution requires exactly one active match.</summary>
+  public IReadOnlyList<LinkMember> FindByServiceRoute(string serviceKind, string appId) =>
+    Members.Where(m =>
+        m.Services.TryGetValue(serviceKind, out var configured) &&
+        string.Equals(configured?.Trim(), appId.Trim(), StringComparison.OrdinalIgnoreCase))
+      .ToList();
+
+  public bool HasServiceAppIdUnderOtherKind(string serviceKind, string appId) =>
+    Members.Any(m => m.Services.Any(kv =>
+      !string.Equals(kv.Key, serviceKind, StringComparison.Ordinal) &&
+      string.Equals(kv.Value?.Trim(), appId.Trim(), StringComparison.OrdinalIgnoreCase)));
 
   public LinkMember? FindByServerId(string serverId) =>
     Members.FirstOrDefault(m => string.Equals(m.ServerId, serverId, StringComparison.OrdinalIgnoreCase));

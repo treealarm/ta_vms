@@ -39,6 +39,7 @@ internal static class LiveLinkData
   public const string DeniedCamera = "camera-2";
   public static readonly Guid AllowedClip = Guid.Parse("11111111-1111-1111-1111-111111111111");
   public static readonly Guid DeniedClip = Guid.Parse("22222222-2222-2222-2222-222222222222");
+  public static readonly Guid OutsideClip = Guid.Parse("33333333-3333-3333-3333-333333333333");
   public const uint AllowedLimit = 50;
   public const uint ScopeMaxLimit = 200;
   public const int HeartbeatMs = 100;
@@ -242,6 +243,25 @@ internal sealed class LiveFixtureFsState
   public Func<ReadArchiveTsRequest, IServerStreamWriter<ReadArchiveTsChunk>, ServerCallContext, Task> ReadArchiveTsHandler { get; set; } =
     (_, _, _) => Task.CompletedTask;
 
+  public Dictionary<string, string> RecordingCameras { get; } = new(StringComparer.OrdinalIgnoreCase)
+  {
+    [LiveLinkData.AllowedClip.ToString()] = LiveLinkData.AllowedCamera,
+    [LiveLinkData.DeniedClip.ToString()] = LiveLinkData.DeniedCamera,
+  };
+
+  public Func<GetRecordingByUidRequest, ServerCallContext, Task<GetRecordingByUidResponse>>? GetRecordingByUidHandler { get; set; }
+
+  public GetRecordingByUidResponse LookupRecordings(GetRecordingByUidRequest request)
+  {
+    var response = new GetRecordingByUidResponse();
+    foreach (var uid in request.ClipUids)
+    {
+      if (RecordingCameras.TryGetValue(uid, out var cameraId))
+        response.Recordings.Add(new Recording { ClipUid = uid, CameraId = cameraId });
+    }
+    return response;
+  }
+
   public IReadOnlyList<LiveRecordedFsCall> Calls
   {
     get { lock (_gate) return _calls.ToList(); }
@@ -264,6 +284,7 @@ internal sealed class LiveFixtureFs(LiveFixtureFsState state) : FsService.FsServ
 {
   private static readonly string MethodGetFsActivity = "GetFsActivity";
   private static readonly string MethodReadArchiveTs = "ReadArchiveTs";
+  private static readonly string MethodGetRecordingByUid = LinkTestData.GetRecordingByUidMethod;
 
   private LiveRecordedFsCall Capture(ServerCallContext context, string method, object request)
   {
@@ -310,6 +331,22 @@ internal sealed class LiveFixtureFs(LiveFixtureFsState state) : FsService.FsServ
     Capture(context, MethodReadArchiveTs, request);
     await state.ReadArchiveTsHandler(request, responseStream, context);
   }
+
+  public override async Task<GetRecordingByUidResponse> GetRecordingByUid(
+    GetRecordingByUidRequest request, ServerCallContext context)
+  {
+    Capture(context, MethodGetRecordingByUid, request);
+    return state.GetRecordingByUidHandler is not null
+      ? await state.GetRecordingByUidHandler(request, context)
+      : state.LookupRecordings(request);
+  }
+}
+
+internal static class LiveFixtureCalls
+{
+  public static IReadOnlyList<LiveRecordedFsCall> OfMethod(
+    this IEnumerable<LiveRecordedFsCall> calls, string method) =>
+    calls.Where(c => c.Method == method).ToList();
 }
 
 /// <summary>Plain L4 TCP forwarder on loopback: raw bytes only, no TLS termination.</summary>
@@ -525,7 +562,9 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
     File.Move(temp, MembershipPath, overwrite: true);
   }
 
-  public LinkMembershipDocument BuildDocument(bool memberActive = true, string? reverseAddress = null) => new()
+  public LinkMembershipDocument BuildDocument(
+    bool memberActive = true, string? reverseAddress = null,
+    IReadOnlyDictionary<string, string>? services = null) => new()
   {
     AuthorityId = LiveLinkData.AuthorityId,
     Site = new LinkSitePeer
@@ -545,7 +584,7 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
         CertSha256 = LinkTlsMaterial.Sha256Fingerprint(NodeCertificate),
         ReverseAddress = reverseAddress ?? $"https://127.0.0.1:{NodeLinkFront.Port}",
         Active = memberActive,
-        Services = new Dictionary<string, string>(StringComparer.Ordinal)
+        Services = services ?? new Dictionary<string, string>(StringComparer.Ordinal)
         {
           [LinkRoutes.ServiceKindFs] = LiveLinkData.FsAppId,
         },
