@@ -42,10 +42,14 @@ builder.Services.AddSingleton<IDeviceCatalog>(sp => new VmsCfgDeviceCatalog(
 builder.Services.AddSingleton<ICameraCatalog, VmsCfgCameraCatalog>();
 builder.Services.AddSingleton<ICameraStateSource, VmsCfgCameraStateSource>();
 builder.Services.AddSingleton<IMediaServerRegistry, VmsCfgMediaServerRegistry>();
-builder.Services.AddSingleton(sp => new VmsMap.Clients.MaintenanceStateReader(
-  sp.GetRequiredService<DaprClient>(), stateStoreName,
-  sp.GetRequiredService<ILogger<VmsMap.Clients.MaintenanceStateReader>>()));
-builder.Services.AddSingleton<VmsMap.Clients.MaintenanceInterceptor>();
+builder.Services.AddSingleton<IMapBarrierStateSource>(sp => new DaprMapBarrierStateSource(
+  sp.GetRequiredService<DaprClient>(), stateStoreName));
+builder.Services.AddSingleton<IMapBarrierParticipantStore, PostgresMapBarrierParticipantStore>();
+builder.Services.AddSingleton<MapMaintenanceGate>();
+builder.Services.AddSingleton<MapMaintenanceWriteState>();
+builder.Services.AddSingleton<MapMaintenanceSaveInterceptor>();
+builder.Services.AddSingleton<MapMaintenanceCommandInterceptor>();
+builder.Services.AddHostedService<MapMaintenanceBarrierService>();
 builder.Services.AddSingleton<IRetentionEventSource, VmsFsRetentionEventSource>();
 builder.Services.AddSingleton<ICameraVideoStateSource, VmsFsCameraVideoStateSource>();
 builder.Services.AddSingleton<ICameraReachabilityProbe, VmsOnvifReachabilityProbe>();
@@ -61,15 +65,7 @@ builder.Services.AddSingleton<IRightsVersionNotifier>(sp => new DaprRightsVersio
 
 var postgresConnStr = BuildPostgresConnectionString();
 
-// Migrations run on a data source of their own, disposed before the service's one is built.
-// Npgsql loads the database's types when a data source first connects, and PostGIS does not exist
-// until the migration creates it: a data source that connected first would keep a type catalog
-// without the geometry types, and the first figure or footprint write would fail until a restart.
-await using (var migrationSource = new NpgsqlDataSourceBuilder(postgresConnStr).Build())
-{
-  await new VmsDbMigrator(migrationSource, "VmsMap", builder.Environment.ContentRootPath, "7743512881")
-    .MigrateAsync();
-}
+var mapContentRoot = builder.Environment.ContentRootPath;
 
 builder.Services.AddSingleton(_ =>
 {
@@ -84,7 +80,10 @@ builder.Services.AddSingleton(_ =>
 builder.Services.AddDbContext<VmsMapDbContext>((sp, options) =>
   options.UseNpgsql(
     sp.GetRequiredService<NpgsqlDataSource>(),
-    npgsqlOptions => npgsqlOptions.UseNetTopologySuite()));
+    npgsqlOptions => npgsqlOptions.UseNetTopologySuite())
+   .AddInterceptors(
+     sp.GetRequiredService<MapMaintenanceSaveInterceptor>(),
+     sp.GetRequiredService<MapMaintenanceCommandInterceptor>()));
 
 // Repositories. They share the scoped context, so a transaction opened by the gRPC layer covers
 // every SaveChanges its steps make.
@@ -279,11 +278,29 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+
+// A new replica checks the backup barrier before migrating and registers itself after; a barrier
+// active at startup is waited out, and one that begins during the migration is recorded as a
+// violation so VmsCfg aborts that attempt. State-store access for this check fails closed.
+var maintenanceGate = app.Services.GetRequiredService<MapMaintenanceGate>();
+await maintenanceGate.StartupAsync(CancellationToken.None);
+
+// Migrations run on a data source of their own, disposed before the service's one is built.
+// Npgsql loads the database's types when a data source first connects, and PostGIS does not exist
+// until the migration creates it: a data source that connected first would keep a type catalog
+// without the geometry types, and the first figure or footprint write would fail until a restart.
+await using (var migrationSource = new NpgsqlDataSourceBuilder(postgresConnStr).Build())
+{
+  await new VmsDbMigrator(migrationSource, "VmsMap", mapContentRoot, "7743512881")
+    .MigrateAsync();
+}
+await maintenanceGate.AfterMigrationsAsync(CancellationToken.None);
+
 app.UseVmsDaprAppToken();
 
 app.MapGrpcService<MapServiceImpl>();
 
-app.Run();
+await app.RunAsync();
 
 static string Require(string name) =>
   Environment.GetEnvironmentVariable(name)

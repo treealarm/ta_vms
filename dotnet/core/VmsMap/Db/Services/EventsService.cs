@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using VmsMap.Clients;
 using VmsMap.Domain;
 
 namespace VmsMap.Db
@@ -22,11 +23,13 @@ namespace VmsMap.Db
 
     private readonly VmsMapDbContext _dbContext;
     private readonly IMapService _mapService;
+    private readonly MapMaintenanceGate? _maintenanceGate;
 
-    public EventsService(VmsMapDbContext context, IMapService mapService)
+    public EventsService(VmsMapDbContext context, IMapService mapService, MapMaintenanceGate? maintenanceGate = null)
     {
       _dbContext = context;
       _mapService = mapService;
+      _maintenanceGate = maintenanceGate;
     }
 
     public static List<ObjExtraPropertyDTO> ConvertDBExtraProps2DTO(List<EventProp>? props)
@@ -121,6 +124,8 @@ namespace VmsMap.Db
     {
       if (events.Count == 0)
         return [];
+      // The raw Npgsql path below bypasses the EF interceptors; the event writer is gated here.
+      using var hold = _maintenanceGate?.Enter();
 
       return _dbContext.Database.IsRelational()
         ? await InsertRelationalAsync(events)

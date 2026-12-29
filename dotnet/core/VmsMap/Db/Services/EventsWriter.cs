@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
+using VmsMap.Clients;
 using VmsMap.Domain;
 using VmsMap.Outbox;
 
@@ -21,13 +22,16 @@ namespace VmsMap.Db
     private readonly VmsMapDbContext _db;
     private readonly IEventsService _events;
     private readonly DeviceHistoryGate _history;
+    private readonly MapMaintenanceGate? _maintenanceGate;
 
     public EventsWriter(
-      VmsMapDbContext db, IEventsService events, DeviceHistoryGate? history = null)
+      VmsMapDbContext db, IEventsService events, DeviceHistoryGate? history = null,
+      MapMaintenanceGate? maintenanceGate = null)
     {
       _db = db ?? throw new ArgumentNullException(nameof(db));
       _events = events ?? throw new ArgumentNullException(nameof(events));
       _history = history ?? new DeviceHistoryGate(db);
+      _maintenanceGate = maintenanceGate;
     }
 
     public async Task<IReadOnlyList<string>> WriteAsync(
@@ -35,6 +39,9 @@ namespace VmsMap.Db
     {
       if (events.Count == 0)
         return [];
+      // The event and its outbox row are written with raw commands in one transaction; the whole
+      // unit is gated against the backup barrier.
+      using var hold = _maintenanceGate?.Enter();
 
       var ownsTransaction = _db.Database.IsRelational()
         && _db.Database.CurrentTransaction is null;
