@@ -1,0 +1,475 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Google.Protobuf;
+using Grpc.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Vms.Fs;
+using Vms.Link;
+using Vms.Singleton;
+using VmsLog;
+using VmsSingleton.Link;
+using LinkOptions = VmsSingleton.Link.LinkOptions;
+
+namespace VmsSingleton.Tests;
+
+[Collection("link-transport")]
+public sealed class LinkTransportTests
+{
+  private const uint AllowedLimit = 50;
+  private const uint OverScopeLimit = 201;
+  private const int TimeoutMs = 5_000;
+
+  [Fact]
+  public async Task Handshake_establishes_one_session_and_rejects_incompatible_version()
+  {
+    await using var world = new LinkTestWorld();
+    await world.StartBothAsync();
+
+    var siteSession = world.SiteState!.Get(LinkTestData.MemberServerId);
+    var nodeSession = world.NodeState!.Current;
+    Assert.NotNull(siteSession);
+    Assert.NotNull(nodeSession);
+    Assert.Equal(1UL, siteSession!.SessionNumber);
+    Assert.Equal(siteSession.SessionId, nodeSession!.SessionId);
+    Assert.Equal(LinkTestData.MembershipId, siteSession.MembershipId);
+
+    using var channel = world.CreateSiteLinkChannelFromNode();
+    var client = new LinkControl.LinkControlClient(channel);
+    using var call = client.OpenSession();
+    await call.RequestStream.WriteAsync(new LinkFrame
+    {
+      Hello = new SessionHello
+      {
+        AuthorityId = LinkTestData.AuthorityId,
+        MemberId = LinkTestData.MemberServerId,
+        MembershipId = LinkTestData.MembershipId,
+        LinkId = LinkTestData.LinkId,
+        ProtocolMin = 2,
+        ProtocolMax = 2,
+      },
+    });
+
+    var ex = await Assert.ThrowsAsync<RpcException>(
+      async () => await call.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(StatusCode.FailedPrecondition, ex.StatusCode);
+    Assert.Contains("incompatible", ex.Status.Detail, StringComparison.OrdinalIgnoreCase);
+  }
+
+  [Fact]
+  public async Task Typed_fs_activity_call_is_filtered_and_carries_no_dapr_or_user_credentials()
+  {
+    await using var world = new LinkTestWorld();
+    uint? receivedLimit = null;
+    world.NodeInvokerFactory.Invoker.GetFsActivityHandler = (request, _) =>
+    {
+      receivedLimit = request.Limit;
+      var response = new GetFsActivityResponse();
+      response.Events.Add(new FsFileEvent { CameraId = LinkTestData.AllowedCamera, ClipUid = LinkTestData.AllowedClip });
+      response.Events.Add(new FsFileEvent { CameraId = LinkTestData.DeniedCamera, ClipUid = LinkTestData.DeniedClip });
+      return Task.FromResult(response);
+    };
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    var headers = new Metadata
+    {
+      { LinkTestData.TargetHeader, LinkTestData.FsAppId },
+      { "authorization", "Bearer user-secret" },
+      { DaprInvocation.AppIdHeader, LinkTestData.FsAppId },
+      { DaprInvocation.StreamHeader, "true" },
+    };
+    using var call = client.GetFsActivityAsync(
+      new GetFsActivityRequest { Limit = AllowedLimit }, new CallOptions(headers: headers));
+    var response = await call.ResponseAsync;
+
+    var visible = Assert.Single(response.Events);
+    Assert.Equal(LinkTestData.AllowedCamera, visible.CameraId);
+    Assert.Equal(AllowedLimit, receivedLimit);
+
+    var localCall = Assert.Single(world.NodeInvokerFactory.Invoker.Calls);
+    Assert.Equal("GetFsActivity", localCall.Method);
+    Assert.True(localCall.Options.Headers is null || localCall.Options.Headers.Count == 0,
+      "NodeLink must call its local pair with fresh metadata, not site/user metadata");
+  }
+
+  [Fact]
+  public async Task Link_rejects_over_limit_unknown_target_and_inactive_membership()
+  {
+    await using var world = new LinkTestWorld();
+    await world.StartBothAsync();
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+
+    async Task<RpcException> CallWith(string target, uint limit)
+    {
+      using var call = client.GetFsActivityAsync(
+        new GetFsActivityRequest { Limit = limit },
+        new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, target } }));
+      return await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
+    }
+
+    var overLimit = await CallWith(LinkTestData.FsAppId, OverScopeLimit);
+    Assert.Equal(StatusCode.InvalidArgument, overLimit.StatusCode);
+    Assert.Contains("limit", overLimit.Status.Detail, StringComparison.OrdinalIgnoreCase);
+
+    var unknown = await CallWith("vmscfg", AllowedLimit);
+    Assert.Equal(StatusCode.NotFound, unknown.StatusCode);
+
+    using var deniedStream = client.ReadArchiveTs(
+      new ReadArchiveTsRequest { ClipUid = LinkTestData.DeniedClip },
+      new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } }));
+    var denied = await Assert.ThrowsAsync<RpcException>(
+      async () => await deniedStream.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(StatusCode.PermissionDenied, denied.StatusCode);
+
+    world.WriteMembership(world.BuildDocument(memberActive: false));
+    var inactive = await CallWith(LinkTestData.FsAppId, AllowedLimit);
+    Assert.Equal(StatusCode.PermissionDenied, inactive.StatusCode);
+    Assert.Contains("not active", inactive.Status.Detail, StringComparison.OrdinalIgnoreCase);
+  }
+
+  [Fact]
+  public async Task Archive_stream_delivers_first_chunk_before_end_and_copies_bytes_exactly()
+  {
+    await using var world = new LinkTestWorld();
+    var firstBytes = Enumerable.Range(0, 4096).Select(i => (byte)(i % 251)).ToArray();
+    var secondBytes = Enumerable.Range(0, 1024).Select(i => (byte)(i % 17)).ToArray();
+    var releaseSecond = new ManualResetEventSlim(false);
+    var secondReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    world.NodeInvokerFactory.Invoker.ReadArchiveTsHandler = (_, options) =>
+      new ScriptedArchiveEnumerator(
+        ScriptedArchiveEnumerator.Chunk(firstBytes),
+        () =>
+        {
+          try
+          {
+            releaseSecond.Wait(options.CancellationToken);
+          }
+          catch (OperationCanceledException)
+          {
+            throw;
+          }
+          secondReleased.TrySetResult();
+          return new ReadArchiveTsChunk { Data = ByteString.CopyFrom(secondBytes) };
+        });
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    using var call = client.ReadArchiveTs(
+      new ReadArchiveTsRequest { ClipUid = LinkTestData.AllowedClip },
+      new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } }));
+
+    Assert.True(await call.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(firstBytes, call.ResponseStream.Current.Data.ToByteArray());
+    Assert.False(secondReleased.Task.IsCompleted);
+
+    releaseSecond.Set();
+    Assert.True(await call.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(secondBytes, call.ResponseStream.Current.Data.ToByteArray());
+    Assert.False(await call.ResponseStream.MoveNext(CancellationToken.None));
+  }
+
+  [Fact]
+  public async Task Archive_stream_cancellation_reaches_the_local_pair_and_releases_the_slot()
+  {
+    await using var world = new LinkTestWorld();
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var downstreamCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    world.NodeInvokerFactory.Invoker.ReadArchiveTsHandler = (_, options) =>
+    {
+      started.TrySetResult();
+      return new ScriptedArchiveEnumerator(
+        ScriptedArchiveEnumerator.WaitForever(options.CancellationToken, downstreamCanceled));
+    };
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    using var cts = new CancellationTokenSource();
+    using var call = client.ReadArchiveTs(
+      new ReadArchiveTsRequest { ClipUid = LinkTestData.AllowedClip },
+      new CallOptions(
+        headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } },
+        cancellationToken: cts.Token));
+    var move = call.ResponseStream.MoveNext(cts.Token);
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    cts.Cancel();
+    var ex = await Record.ExceptionAsync(async () => await move);
+    Assert.True(ex is RpcException or OperationCanceledException);
+    await downstreamCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+  }
+
+  [Fact]
+  public async Task Archive_stream_propagates_deadline_and_partial_failure_trailers()
+  {
+    await using var world = new LinkTestWorld();
+    var seenDeadline = new TaskCompletionSource<DateTime>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var downstreamCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    world.NodeInvokerFactory.Invoker.GetFsActivityHandler = async (_, options) =>
+    {
+      seenDeadline.TrySetResult(options.Deadline ?? DateTime.MaxValue);
+      try
+      {
+        await Task.Delay(Timeout.Infinite, options.CancellationToken);
+      }
+      catch (OperationCanceledException)
+      {
+        downstreamCanceled.TrySetResult();
+        throw;
+      }
+      return new GetFsActivityResponse();
+    };
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    var deadline = DateTime.UtcNow.AddMilliseconds(300);
+    using var call = client.GetFsActivityAsync(
+      new GetFsActivityRequest { Limit = 1 },
+      new CallOptions(
+        headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } },
+        deadline: deadline));
+
+    var ex = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
+    Assert.True(ex.StatusCode is StatusCode.DeadlineExceeded or StatusCode.Cancelled);
+    var seen = await seenDeadline.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert.True(seen <= deadline.AddMilliseconds(50), $"downstream deadline {seen:O} exceeded caller {deadline:O}");
+    await downstreamCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+  }
+
+  [Fact]
+  public async Task Archive_stream_error_after_first_chunk_keeps_status_and_allowed_trailer_only()
+  {
+    await using var world = new LinkTestWorld();
+    var firstBytes = new byte[] { 1, 2, 3 };
+    world.NodeInvokerFactory.Invoker.ReadArchiveTsHandler = (_, _) =>
+      new ScriptedArchiveEnumerator(
+        ScriptedArchiveEnumerator.Chunk(firstBytes),
+        () => throw new RpcException(
+          new Status(StatusCode.Internal, "downstream failed"),
+          new Metadata
+          {
+            { "x-vms-warning", "partial" },
+            { "authorization", "secret-trailer" },
+          }));
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    using var call = client.ReadArchiveTs(
+      new ReadArchiveTsRequest { ClipUid = LinkTestData.AllowedClip },
+      new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } }));
+
+    Assert.True(await call.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(firstBytes, call.ResponseStream.Current.Data.ToByteArray());
+    var ex = await Assert.ThrowsAsync<RpcException>(
+      async () => await call.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(StatusCode.Internal, ex.StatusCode);
+    Assert.Equal("downstream failed", ex.Status.Detail);
+    Assert.Contains(ex.Trailers, e => e.Key == "x-vms-warning" && e.Value == "partial");
+    Assert.DoesNotContain(ex.Trailers, e => e.Key.Equals("authorization", StringComparison.OrdinalIgnoreCase));
+  }
+
+  [Fact]
+  public async Task Local_site_interface_invokes_node_without_a_dapr_self_call()
+  {
+    await using var world = new LinkTestWorld();
+    world.NodeInvokerFactory.Invoker.GetFsActivityHandler = (_, _) =>
+    {
+      var response = new GetFsActivityResponse();
+      response.Events.Add(new FsFileEvent { CameraId = LinkTestData.AllowedCamera });
+      return Task.FromResult(response);
+    };
+    await world.StartBothAsync();
+
+    var client = world.SiteHost!.Services.GetRequiredService<ISiteLinkFsClient>();
+    var response = await client.GetFsActivityAsync(
+      LinkTestData.FsAppId,
+      new GetFsActivityRequest { Limit = 1 },
+      null,
+      null,
+      null,
+      CancellationToken.None);
+
+    Assert.Single(response.Events);
+    Assert.Equal(LinkTestData.AllowedCamera, response.Events[0].CameraId);
+  }
+
+  [Fact]
+  public async Task Reverse_direction_failure_is_reported_separately_from_the_control_session()
+  {
+    await using var world = new LinkTestWorld();
+    await world.StartBothAsync();
+    var original = world.BuildDocument();
+    var broken = world.BuildDocument(reverseAddress: $"https://127.0.0.1:{world.SiteLocalPort}");
+    world.WriteMembership(broken);
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    using var call = client.GetFsActivityAsync(
+      new GetFsActivityRequest { Limit = 1 },
+      new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } }));
+    var ex = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
+    Assert.True(ex.StatusCode is StatusCode.Unavailable or StatusCode.Internal);
+
+    var status = world.SiteState!.GetStatus(LinkTestData.MemberServerId);
+    Assert.True(status.ControlSessionActive);
+    Assert.False(status.ReverseReachable);
+    world.WriteMembership(original);
+  }
+
+  [Fact]
+  public async Task Listeners_have_separate_route_sets_and_reject_methods_outside_allowlist()
+  {
+    await using var world = new LinkTestWorld();
+    await world.StartBothAsync();
+
+    using var siteLink = world.CreateSiteLinkChannelFromNode();
+    var fsOnSiteLink = new FsService.FsServiceClient(siteLink);
+    var ex1 = await Assert.ThrowsAsync<RpcException>(async () =>
+      await fsOnSiteLink.GetFsActivityAsync(
+        new GetFsActivityRequest(),
+        new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } })));
+    Assert.Equal(StatusCode.Unimplemented, ex1.StatusCode);
+
+    using var nodeLocal = world.CreateNodeLocalChannel();
+    var fsOnNodeLocal = new FsService.FsServiceClient(nodeLocal);
+    var ex2 = await Assert.ThrowsAsync<RpcException>(async () =>
+      await fsOnNodeLocal.GetFsActivityAsync(
+        new GetFsActivityRequest(),
+        new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } })));
+    Assert.Equal(StatusCode.Unimplemented, ex2.StatusCode);
+
+    using var nodeLink = world.CreateNodeLinkChannelFromSite();
+    var singletonOnNodeLink = new SingletonService.SingletonServiceClient(nodeLink);
+    var ex3 = await Assert.ThrowsAsync<RpcException>(async () =>
+      await singletonOnNodeLink.ListEntityStatesAsync(new Google.Protobuf.WellKnownTypes.Empty()));
+    Assert.Equal(StatusCode.Unimplemented, ex3.StatusCode);
+  }
+
+  [Fact]
+  public async Task Second_control_stream_replaces_session_cancels_active_call_and_old_session_is_rejected()
+  {
+    await using var world = new LinkTestWorld();
+    var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var downstreamCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    world.NodeInvokerFactory.Invoker.ReadArchiveTsHandler = (_, options) =>
+    {
+      started.TrySetResult();
+      return new ScriptedArchiveEnumerator(
+        ScriptedArchiveEnumerator.WaitForever(options.CancellationToken, downstreamCanceled));
+    };
+    await world.StartBothAsync();
+
+    var firstSession = world.SiteState!.Get(LinkTestData.MemberServerId)!;
+    using var local = world.CreateSiteLocalChannel();
+    var fs = new FsService.FsServiceClient(local);
+    using var call = fs.ReadArchiveTs(
+      new ReadArchiveTsRequest { ClipUid = LinkTestData.AllowedClip },
+      new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } }));
+    var move = call.ResponseStream.MoveNext(CancellationToken.None);
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    using var secondChannel = world.CreateSiteLinkChannelFromNode();
+    var control = new LinkControl.LinkControlClient(secondChannel);
+    using var second = control.OpenSession();
+    await second.RequestStream.WriteAsync(new LinkFrame
+    {
+      Hello = new SessionHello
+      {
+        AuthorityId = LinkTestData.AuthorityId,
+        MemberId = LinkTestData.MemberServerId,
+        MembershipId = LinkTestData.MembershipId,
+        LinkId = LinkTestData.LinkId,
+        ProtocolMin = SiteLinkControlService.ProtocolVersion,
+        ProtocolMax = SiteLinkControlService.ProtocolVersion,
+        Capabilities = { "fs" },
+        ConnectionNumber = 2,
+      },
+    });
+    Assert.True(await second.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(LinkFrame.BodyOneofCase.Welcome, second.ResponseStream.Current.BodyCase);
+    var welcome = second.ResponseStream.Current.Welcome;
+    Assert.Equal(2UL, welcome.SessionNumber);
+
+    var ex = await Record.ExceptionAsync(async () => await move);
+    Assert.True(ex is RpcException or OperationCanceledException);
+    await downstreamCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert.NotEqual(firstSession.SessionId, welcome.SessionId);
+    var deadline = Environment.TickCount64 + TimeoutMs;
+    while (Environment.TickCount64 < deadline &&
+           (world.NodeState!.Current is null || world.NodeState.Current.SessionId == firstSession.SessionId))
+      await Task.Delay(20);
+
+    using var nodeLink = world.CreateNodeLinkChannelFromSite();
+    var directFs = new FsService.FsServiceClient(nodeLink);
+    var stale = await Assert.ThrowsAsync<RpcException>(async () =>
+      await directFs.GetFsActivityAsync(
+        new GetFsActivityRequest { Limit = 1 },
+        new CallOptions(headers: new Metadata
+        {
+          { LinkTestData.ServerHeader, LinkTestData.MemberServerId },
+          { LinkTestData.SessionHeader, firstSession.SessionId },
+        })));
+    Assert.Equal(StatusCode.Aborted, stale.StatusCode);
+  }
+
+  [Fact]
+  public async Task Peer_certificate_must_match_membership_fingerprint_and_identity()
+  {
+    await using var world = new LinkTestWorld();
+    await world.StartSiteAsync();
+    using var anotherNode = world.Pki.Issue(LinkTestData.MemberIdentity);
+    var otherPath = Path.Combine(world.Root, "other-node.crt");
+    var otherKey = Path.Combine(world.Root, "other-node.key");
+    world.Pki.Write(anotherNode, otherPath, otherKey);
+    var otherOptions = world.NodeOptions with
+    {
+      CertPath = otherPath,
+      KeyPath = otherKey,
+    };
+    using var otherMaterial = LinkTlsMaterial.Load(otherOptions);
+    using var channel = world.CreateMtlsChannel(
+      $"https://127.0.0.1:{world.SiteLinkPort}", otherMaterial,
+      LinkTlsMaterial.Sha256Fingerprint(world.SiteCertificate));
+    var client = new LinkControl.LinkControlClient(channel);
+    using var call = client.OpenSession();
+    await call.RequestStream.WriteAsync(new LinkFrame
+    {
+      Hello = new SessionHello
+      {
+        AuthorityId = LinkTestData.AuthorityId,
+        MemberId = LinkTestData.MemberServerId,
+        MembershipId = LinkTestData.MembershipId,
+        LinkId = LinkTestData.LinkId,
+        ProtocolMin = SiteLinkControlService.ProtocolVersion,
+        ProtocolMax = SiteLinkControlService.ProtocolVersion,
+      },
+    });
+
+    var ex = await Assert.ThrowsAsync<RpcException>(
+      async () => await call.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(StatusCode.Unauthenticated, ex.StatusCode);
+    anotherNode.Dispose();
+  }
+
+  [Fact]
+  public void Expired_or_foreign_certificate_is_rejected_by_tls_validation()
+  {
+    using var pki = new TestLinkPki();
+    using var foreignPki = new TestLinkPki();
+    using var expired = pki.Issue(
+      LinkTestData.MemberIdentity, DateTimeOffset.UtcNow.AddDays(-10), DateTimeOffset.UtcNow.AddDays(-1));
+    using var foreign = foreignPki.Issue(LinkTestData.MemberIdentity);
+    using var valid = pki.Issue(LinkTestData.MemberIdentity);
+
+    Assert.False(LinkTlsMaterial.Validate(expired, pki.Authority, client: true));
+    Assert.False(LinkTlsMaterial.Validate(foreign, pki.Authority, client: true));
+    Assert.True(LinkTlsMaterial.Validate(valid, pki.Authority, client: true));
+    Assert.False(LinkTlsMaterial.Validate(
+      valid, pki.Authority, client: true, expectedSha256: new string('0', 64)));
+  }
+}

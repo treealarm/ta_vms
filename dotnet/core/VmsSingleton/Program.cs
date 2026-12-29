@@ -8,7 +8,9 @@ using Vms.Map;
 using VmsLog;
 using VmsSingleton;
 using VmsSingleton.EventRouting;
+using VmsSingleton.Link;
 using VmsSingleton.Services;
+using LinkOptions = VmsSingleton.Link.LinkOptions;
 
 // The one process in the system that must never be replicated — see CLAUDE.md. It holds work that
 // has to happen exactly once (periodic jobs over global state) and in-memory aggregation that a
@@ -21,88 +23,157 @@ builder.AddVmsLogging();
 builder.AddVmsDebugState();
 
 var grpcPort = RequirePort("SINGLETON_VMS_PORT");
+var role = (Environment.GetEnvironmentVariable("TAVMS_ROLE") ?? string.Empty).Trim().ToLowerInvariant();
+var isNode = role == LinkOptions.RoleNode;
+var linkOptions = LinkOptions.TryFromEnvironment(role, grpcPort);
+LinkTlsMaterial? linkMaterial = linkOptions is null ? null : LinkTlsMaterial.Load(linkOptions);
 
 builder.Services.AddGrpc();
-builder.Services.AddDaprPubSubClient();
 builder.Services.AddSingleton<EntityStateRegistry>();
-builder.Services.AddHostedService<EntityStateSubscriber>();
 builder.Services.AddHostedService<EntityStateSweepService>();
 builder.Services.AddSingleton<SingletonServiceImpl>();
 
-var cfgAppId = Require("DAPR_CFG_APP_ID");
-builder.Services.AddSingleton(_ =>
-  new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
+if (isNode)
+{
+  // A Node contour has no site-wide coordination: no map gateway, event router, schedules, backup
+  // or purge. It owns only its local service set and, when configured, NodeLink.
+  builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
+  if (linkOptions is not null && linkMaterial is not null)
+  {
+    builder.Services.AddSingleton(linkOptions);
+    builder.Services.AddSingleton(linkMaterial);
+    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(linkOptions.MembershipPath));
+    builder.Services.AddSingleton<NodeLinkState>();
+    builder.Services.AddSingleton<ILocalServiceResolver>(sp =>
+    {
+      var membership = sp.GetRequiredService<ILinkMembership>();
+      var document = membership.LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+      var self = document.FindByIdentity(linkOptions.Identity)
+        ?? throw new InvalidOperationException(
+          $"Link identity '{linkOptions.Identity}' is not present in membership fixture '{linkOptions.MembershipPath}'");
+      return MediaServerPairResolver.FromEnvironment(self.ServerId);
+    });
+    builder.Services.AddSingleton<NodeLinkService>();
+    builder.Services.AddSingleton<NodeLinkFsGateway>();
+    builder.Services.AddHostedService<NodeLinkSessionWorker>();
+  }
+}
+else
+{
+  builder.Services.AddDaprPubSubClient();
+  builder.Services.AddHostedService<EntityStateSubscriber>();
 
-// ── Event routing ───────────────────────────────────────────────────────────────────────────────
-// What reacts to a journal event, and the state of the reactions already under way. VmsSingleton is
-// where this lives because a run must happen in exactly one place (see CLAUDE.md); everything it
-// remembers between messages is in the shared state store, not in this process, so a restart
-// resumes rather than forgets.
-var mapAppId = Require("DAPR_MAP_APP_ID");
-var stateStoreName = Require("DAPR_STATE_STORE_NAME");
+  var cfgAppId = Require("DAPR_CFG_APP_ID");
+  builder.Services.AddSingleton(_ =>
+    new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 
-builder.Services.AddSingleton(_ =>
-  new MapService.MapServiceClient(DaprInvocation.CreateInvoker(mapAppId)));
+  // ── Event routing ─────────────────────────────────────────────────────────────────────────────
+  // What reacts to a journal event, and the state of the reactions already under way. VmsSingleton
+  // is where this lives because a run must happen in exactly one place (see CLAUDE.md); everything it
+  // remembers between messages is in the shared state store, not in this process, so a restart
+  // resumes rather than forgets.
+  var mapAppId = Require("DAPR_MAP_APP_ID");
+  var stateStoreName = Require("DAPR_STATE_STORE_NAME");
 
-builder.Services.AddSingleton<IMapGateway, MapGateway>();
-builder.Services.AddSingleton<MediaServerRegistry>();
-builder.Services.AddSingleton<INodeActions, NodeActions>();
-builder.Services.AddSingleton<IRunStore>(sp => new DaprEventRunStore(
-  sp.GetRequiredService<DaprClient>(), stateStoreName));
-builder.Services.AddSingleton<IRoutingDiagnostics, EntityStateRoutingDiagnostics>();
+  builder.Services.AddSingleton(_ =>
+    new MapService.MapServiceClient(DaprInvocation.CreateInvoker(mapAppId)));
 
-// Registered as itself as well as a hosted service: the router reads it, and the hosted half is
-// the subscriber that invalidates it. The version source is what keeps a lost message from hiding
-// a change until the TTL (see SubscriptionCache.EnsureFreshAsync).
-builder.Services.AddSingleton<ISubscriptionVersionSource>(sp => new DaprSubscriptionVersionSource(
-  sp.GetRequiredService<DaprClient>(), stateStoreName));
-builder.Services.AddSingleton(sp => new SubscriptionCache(
-  sp.GetRequiredService<CfgService.CfgServiceClient>(),
-  sp.GetRequiredService<DaprPublishSubscribeClient>(),
-  sp.GetRequiredService<ISubscriptionVersionSource>(),
-  sp.GetRequiredService<ILogger<SubscriptionCache>>()));
-// The router reads the same instance through the interface; registering only the concrete type
-// leaves EventRouter unconstructible and the service dead on its first start.
-builder.Services.AddSingleton<ISubscriptionSource>(sp => sp.GetRequiredService<SubscriptionCache>());
-builder.Services.AddHostedService(sp => sp.GetRequiredService<SubscriptionCache>());
+  builder.Services.AddSingleton<IMapGateway, MapGateway>();
+  builder.Services.AddSingleton<MediaServerRegistry>();
+  builder.Services.AddSingleton<INodeActions, NodeActions>();
+  builder.Services.AddSingleton<IRunStore>(sp => new DaprEventRunStore(
+    sp.GetRequiredService<DaprClient>(), stateStoreName));
+  builder.Services.AddSingleton<IRoutingDiagnostics, EntityStateRoutingDiagnostics>();
 
-builder.Services.AddSingleton<ActionExecutor>();
-builder.Services.AddSingleton<EventRouter>();
-builder.Services.AddHostedService<EventRouterSubscriber>();
+  // Registered as itself as well as a hosted service: the router reads it, and the hosted half is
+  // the subscriber that invalidates it. The version source is what keeps a lost message from hiding
+  // a change until the TTL (see SubscriptionCache.EnsureFreshAsync).
+  builder.Services.AddSingleton<ISubscriptionVersionSource>(sp => new DaprSubscriptionVersionSource(
+    sp.GetRequiredService<DaprClient>(), stateStoreName));
+  builder.Services.AddSingleton(sp => new SubscriptionCache(
+    sp.GetRequiredService<CfgService.CfgServiceClient>(),
+    sp.GetRequiredService<DaprPublishSubscribeClient>(),
+    sp.GetRequiredService<ISubscriptionVersionSource>(),
+    sp.GetRequiredService<ILogger<SubscriptionCache>>()));
+  // The router reads the same instance through the interface; registering only the concrete type
+  // leaves EventRouter unconstructible and the service dead on its first start.
+  builder.Services.AddSingleton<ISubscriptionSource>(sp => sp.GetRequiredService<SubscriptionCache>());
+  builder.Services.AddHostedService(sp => sp.GetRequiredService<SubscriptionCache>());
 
-// The schedule ticker: one window boundary must produce one announcement, which is exactly the
-// guarantee this service exists to give. Evaluation stays in VmsCfg — see RecordingScheduleService.
-builder.Services.AddSingleton<ScheduleChangeSignal>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleChangeSignal>());
-builder.Services.AddHostedService<RecordingScheduleService>();
-builder.Services.AddHostedService<AlarmOverrideExpiryService>();
+  builder.Services.AddSingleton<ActionExecutor>();
+  builder.Services.AddSingleton<EventRouter>();
+  builder.Services.AddHostedService<EventRouterSubscriber>();
 
-// Scheduled Site backup: VmsSingleton owns the durable period claim and status through VmsCfg;
-// the actual export is a local installer task with backup rights (no DSNs reach this service).
-builder.Services.AddSingleton<IBackupControl, CfgBackupControl>();
-builder.Services.AddSingleton<IBackupTaskRunner, ProcessBackupTaskRunner>();
-builder.Services.AddHostedService<SiteBackupScheduler>();
+  // The schedule ticker: one window boundary must produce one announcement, which is exactly the
+  // guarantee this service exists to give. Evaluation stays in VmsCfg — see RecordingScheduleService.
+  builder.Services.AddSingleton<ScheduleChangeSignal>();
+  builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleChangeSignal>());
+  builder.Services.AddHostedService<RecordingScheduleService>();
+  builder.Services.AddHostedService<AlarmOverrideExpiryService>();
 
-// Permanent device deletion: the durable queue is VmsCfg's deleting status; every history owner
-// cleans its own slice in small idempotent batches before VmsCfg removes the registry row.
-// VmsAnalytics runs per node: the history purge fans out across every instance registered in
-// VmsCfg's node registry (analytics_id).
-builder.Services.AddSingleton<IAnalyticsInstanceDirectory, CfgAnalyticsInstanceDirectory>();
+  // Scheduled Site backup: VmsSingleton owns the durable period claim and status through VmsCfg;
+  // the actual export is a local installer task with backup rights (no DSNs reach this service).
+  builder.Services.AddSingleton<IBackupControl, CfgBackupControl>();
+  builder.Services.AddSingleton<IBackupTaskRunner, ProcessBackupTaskRunner>();
+  builder.Services.AddHostedService<SiteBackupScheduler>();
 
-builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
-builder.Services.AddSingleton<IDeviceHistoryOwner, AnalyticsDeviceHistoryOwner>();
-builder.Services.AddSingleton<DeviceHistoryPurgeService>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHistoryPurgeService>());
-builder.Services.AddHostedService<DevicePurgeSubscriber>();
+  // Permanent device deletion: the durable queue is VmsCfg's deleting status; every history owner
+  // cleans its own slice in small idempotent batches before VmsCfg removes the registry row.
+  // VmsAnalytics runs per node: the history purge fans out across every instance registered in
+  // VmsCfg's node registry (analytics_id).
+  builder.Services.AddSingleton<IAnalyticsInstanceDirectory, CfgAnalyticsInstanceDirectory>();
+
+  builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
+  builder.Services.AddSingleton<IDeviceHistoryOwner, AnalyticsDeviceHistoryOwner>();
+  builder.Services.AddSingleton<DeviceHistoryPurgeService>();
+  builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHistoryPurgeService>());
+  builder.Services.AddHostedService<DevicePurgeSubscriber>();
+
+  if (linkOptions is not null && linkMaterial is not null)
+  {
+    builder.Services.AddSingleton(linkOptions);
+    builder.Services.AddSingleton(linkMaterial);
+    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(linkOptions.MembershipPath));
+    builder.Services.AddSingleton<SiteLinkState>();
+    builder.Services.AddSingleton<SiteLinkService>();
+    builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
+    builder.Services.AddSingleton<SiteLinkFsGateway>();
+    builder.Services.AddSingleton<SiteLinkControlService>();
+  }
+}
 
 builder.WebHost.ConfigureKestrel(options =>
 {
   options.ListenLocalhost(grpcPort, lo => lo.Protocols = HttpProtocols.Http2);
+  if (linkOptions is not null && linkMaterial is not null)
+    LinkWebHost.ConfigureLinkListener(options, linkOptions, linkMaterial);
 });
 
 var app = builder.Build();
-app.UseVmsDaprAppToken();
+if (linkOptions is not null)
+{
+  LinkWebHost.ValidateStartup(app.Services, linkOptions);
+  LinkWebHost.UseLinkRouting(app, linkOptions, isNode);
+}
+else
+{
+  app.UseVmsDaprAppToken();
+}
+
 app.MapGrpcService<SingletonServiceImpl>();
+if (linkOptions is not null)
+{
+  if (isNode)
+  {
+    app.MapGrpcService<NodeLinkFsGateway>();
+  }
+  else
+  {
+    app.MapGrpcService<SiteLinkFsGateway>();
+    app.MapGrpcService<SiteLinkControlService>();
+  }
+}
+
 app.Run();
 
 static string Require(string name) =>

@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package vms.link;
+
+import "google/protobuf/timestamp.proto";
+
+// The control plane between two adjacent Dapr contours: the lower level (Node) opens one outbound
+// duplex stream to its parent (Site) over mTLS. One active control session per link; a replacement
+// connection gets a strictly higher session number and invalidates the previous one. Data RPCs
+// are separate bounded calls on the same protected entry, bound to the active session.
+service LinkControl {
+  rpc OpenSession(stream LinkFrame) returns (stream LinkFrame);
+}
+
+message LinkFrame {
+  oneof body {
+    SessionHello hello = 1;
+    SessionWelcome welcome = 2;
+    Heartbeat heartbeat = 3;
+  }
+}
+
+message StreamCursor {
+  string stream_id = 1;
+  uint64 seq = 2;
+}
+
+message SessionHello {
+  string authority_id = 1;
+  string member_id = 2;
+  string membership_id = 3;
+  string link_id = 4;
+  uint32 protocol_min = 5;
+  uint32 protocol_max = 6;
+  repeated string capabilities = 7;
+  uint64 applied_generation = 8;
+  string applied_hash = 9;
+  uint32 connection_number = 10;
+  repeated StreamCursor cursors = 11;
+}
+
+message SessionWelcome {
+  string session_id = 1;
+  uint64 session_number = 2;
+  uint32 protocol_version = 3;
+  uint32 heartbeat_interval_ms = 4;
+  string authority_id = 5;
+  string member_id = 6;
+  string membership_id = 7;
+  string link_id = 8;
+}
+
+message Heartbeat {
+  uint64 sequence = 1;
+  google.protobuf.Timestamp sent_at_utc = 2;
+  google.protobuf.Timestamp received_at_utc = 3;
+}
