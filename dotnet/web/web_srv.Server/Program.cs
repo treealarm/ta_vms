@@ -53,6 +53,7 @@ builder.Services.AddSingleton(_ =>
   new Vms.Map.MapService.MapServiceClient(
     DaprInvocation.CreateInvoker(mapAppId)));
 
+builder.Services.AddSingleton<IServiceInvokerFactory>(_ => DaprServiceInvokerFactory.FromEnvironment());
 builder.Services.AddSingleton<ServerPairRegistry>();
 builder.Services.AddSingleton<CfgHealthProbe>();
 builder.Services.AddSingleton<IAdapterHealthClient, DaprAdapterHealthClient>();

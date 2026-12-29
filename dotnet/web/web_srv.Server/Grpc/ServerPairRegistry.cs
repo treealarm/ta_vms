@@ -1,6 +1,5 @@
 using VmsLog;
 using System.Collections.Concurrent;
-using Dapr.Client;
 using Grpc.Core;
 using Vms.Analytics;
 using Vms.Cfg;
@@ -30,7 +29,7 @@ public sealed record FsFanOutBatch<T>(
 public class ServerPairRegistry(
   CfgService.CfgServiceClient cfg,
   ILogger<ServerPairRegistry> logger,
-  Func<string, CallInvoker>? invokerFactory = null)
+  IServiceInvokerFactory invokers)
   : IAnalyticsDirectory
 {
   private static readonly TimeSpan FanOutTimeout = TimeSpan.FromSeconds(3);
@@ -48,9 +47,6 @@ public class ServerPairRegistry(
   // Instances that recently failed a fan-out call — skipped for UnreachableCooldown so a
   // configured-but-dead FS doesn't cost every request the full FanOutTimeout.
   private readonly ConcurrentDictionary<string, DateTime> _unreachableSince = new();
-  private readonly ConcurrentDictionary<string, CallInvoker> _invokers = new(StringComparer.Ordinal);
-  private readonly Func<string, CallInvoker> _invokerFactory =
-    invokerFactory ?? (static id => DaprInvocation.CreateInvoker(id));
 
   /// <summary>False until the server↔FS map has been read from VmsCfg at least once.</summary>
   public bool IsInitialized => _serverToFs is not null;
@@ -129,11 +125,10 @@ public class ServerPairRegistry(
     return fsId;
   }
 
-  // One invoker per app id, kept for the process lifetime. Each CreateInvocationInvoker builds a
-  // GrpcChannel, and nothing disposes the ones handed out per request — on the PTZ path that is a
-  // new connection to daprd for every joystick message. The clients wrapping an invoker are cheap.
-  private CallInvoker Invoker(string appId) =>
-    _invokers.GetOrAdd(appId, _invokerFactory);
+  // The invoker factory owns the one cached CallInvoker per app id for the process lifetime, so a
+  // per-request client never builds a fresh GrpcChannel (and connection to daprd) — on the PTZ
+  // path that used to be one per joystick message. The clients wrapping an invoker are cheap.
+  private CallInvoker Invoker(string appId) => invokers.Get(appId);
 
   /// The media server's control service, on the shared per-app-id invoker. Built per call — which
   /// is what every caller used to do — it makes a fresh GrpcChannel, and therefore a fresh

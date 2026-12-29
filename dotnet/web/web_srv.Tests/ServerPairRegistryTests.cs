@@ -2,6 +2,7 @@ using Grpc.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Cfg;
 using Vms.Fs;
+using VmsLog;
 
 namespace web_srv.Tests;
 
@@ -9,6 +10,21 @@ public sealed class ServerPairRegistryTests
 {
   private const string FsGood = "vmsfs-good";
   private const string FsDead = "vmsfs-dead";
+
+  private sealed class TestInvokerFactory(Func<string, CallInvoker>? create) : IServiceInvokerFactory
+  {
+    private readonly Dictionary<string, CallInvoker> _invokers = new(StringComparer.Ordinal);
+
+    public CallInvoker Get(string appId)
+    {
+      if (!_invokers.TryGetValue(appId, out var invoker))
+      {
+        invoker = create is null ? DaprInvocation.CreateInvoker(appId) : create(appId);
+        _invokers[appId] = invoker;
+      }
+      return invoker;
+    }
+  }
 
   private sealed class DelegateInvoker(
     Func<string, object?> unary) : CallInvoker
@@ -65,7 +81,7 @@ public sealed class ServerPairRegistryTests
         name == "ListMediaServers" ? list()
           : throw new RpcException(new Status(StatusCode.Unimplemented, name)))),
       NullLogger<ServerPairRegistry>.Instance,
-      fsInvokers);
+      new TestInvokerFactory(fsInvokers));
 
   private static ListMediaServersResponse OneServer() => new()
   {
