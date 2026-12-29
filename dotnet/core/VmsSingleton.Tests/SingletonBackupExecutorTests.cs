@@ -31,8 +31,9 @@ public sealed class SingletonBackupExecutorTests
       LastPath = targetPath;
       return Task.FromResult(Check);
     }
-    public Task<BackupTaskResult> RunAsync(string targetPath, string periodKey, TimeSpan timeout, CancellationToken ct) =>
-      throw new NotSupportedException();
+    public Task<BackupTaskResult> RunAsync(
+      string targetPath, string periodKey, string attemptId, ulong barrierVersion,
+      TimeSpan timeout, CancellationToken ct) => throw new NotSupportedException();
   }
 
   private sealed class StubControl : IBackupControl

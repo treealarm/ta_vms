@@ -140,6 +140,8 @@ public sealed class SiteBackupSchedulerTests
     public int VerifyCalls { get; private set; }
     public string? LastTarget { get; private set; }
     public string? LastPeriod { get; private set; }
+    public string? LastAttempt { get; private set; }
+    public ulong LastBarrierVersion { get; private set; }
     public TimeSpan? LastTimeout { get; private set; }
     public string? LastVerifiedPath { get; private set; }
 
@@ -153,11 +155,14 @@ public sealed class SiteBackupSchedulerTests
     }
 
     public Task<BackupTaskResult> RunAsync(
-      string targetPath, string periodKey, TimeSpan timeout, CancellationToken ct)
+      string targetPath, string periodKey, string attemptId, ulong barrierVersion,
+      TimeSpan timeout, CancellationToken ct)
     {
       Calls++;
       LastTarget = targetPath;
       LastPeriod = periodKey;
+      LastAttempt = attemptId;
+      LastBarrierVersion = barrierVersion;
       LastTimeout = timeout;
       if (RunImpl is not null) return RunImpl(timeout, ct);
       if (Throw is not null) throw Throw;
@@ -181,6 +186,8 @@ public sealed class SiteBackupSchedulerTests
     Assert.Equal(1, runner.Calls);
     Assert.Equal(Target, runner.LastTarget);
     Assert.Equal(Period, runner.LastPeriod);
+    Assert.Equal(control.ClaimAttempts[0], runner.LastAttempt);
+    Assert.Equal(1UL, runner.LastBarrierVersion);
     Assert.Equal(["report-executor", "report-executor", "claim:p7-100", "begin-maintenance", "end-maintenance", "complete:p7-100"],
       control.Calls);
     var done = Assert.Single(control.Completed);
@@ -432,5 +439,67 @@ public sealed class SiteBackupSchedulerTests
     var done = Assert.Single(control.Completed);
     Assert.True(done.Success);
     Assert.Equal(BundlePath, done.Bundle);
+  }
+
+  [Fact]
+  public async Task A_target_path_change_during_the_run_refuses_success()
+  {
+    var control = new FakeControl();
+    var runner = new FakeRunner
+    {
+      RunImpl = (_, _) =>
+      {
+        control.Settings.TargetPath = "/backup/other";
+        return Task.FromResult(new BackupTaskResult(true, BundlePath, ""));
+      },
+    };
+
+    await Scheduler(control, runner).TickAsync(CancellationToken.None);
+
+    var done = Assert.Single(control.Completed);
+    Assert.False(done.Success);
+    Assert.Contains("target changed", done.Error);
+    Assert.Equal("", control.ActiveToken);
+  }
+
+  [Fact]
+  public async Task Repeated_failures_of_a_period_back_off_before_the_next_pause()
+  {
+    var control = new FakeControl();
+    var runner = new FakeRunner { Result = new(false, "", "disk full") };
+    var now = new DateTime(2026, 12, 29, 10, 0, 0, DateTimeKind.Utc);
+    var scheduler = Scheduler(control, runner);
+    scheduler.UtcNow = () => now;
+    scheduler.FailureBackoffBase = TimeSpan.FromMinutes(10);
+    scheduler.FailureBackoffMax = TimeSpan.FromHours(1);
+
+    await scheduler.TickAsync(CancellationToken.None);
+    Assert.Equal(1, runner.Calls);
+    var claimsAfterFirst = control.ClaimAttempts.Count;
+    var completeAfterFirst = control.Completed.Count;
+    var verifyAfterFirst = runner.VerifyCalls;
+
+    now = now.AddMinutes(5);
+    await scheduler.TickAsync(CancellationToken.None);
+    Assert.Equal(1, runner.Calls);
+    Assert.Equal(claimsAfterFirst, control.ClaimAttempts.Count);
+    Assert.Equal(completeAfterFirst, control.Completed.Count);
+    Assert.Equal(verifyAfterFirst, runner.VerifyCalls);
+
+    now = now.AddMinutes(6);
+    await scheduler.TickAsync(CancellationToken.None);
+    Assert.Equal(2, runner.Calls);
+    Assert.False(control.Completed.Last().Success);
+
+    // The second consecutive failure doubles the delay to 20 minutes.
+    now = now.AddMinutes(15);
+    await scheduler.TickAsync(CancellationToken.None);
+    Assert.Equal(2, runner.Calls);
+
+    now = now.AddMinutes(6);
+    runner.Result = new(true, BundlePath, "");
+    await scheduler.TickAsync(CancellationToken.None);
+    Assert.Equal(3, runner.Calls);
+    Assert.True(control.Completed.Last().Success);
   }
 }

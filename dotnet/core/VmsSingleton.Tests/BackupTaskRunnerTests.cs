@@ -209,7 +209,8 @@ public sealed class BackupTaskRunnerTests
         [CommandVar] = failing, [RootVar] = "/install", [InstallVar] = InstallationId,
       }, async () =>
       {
-        var result = await runner.RunAsync(TargetPath, "p1", TimeSpan.FromSeconds(10), default);
+        var result = await runner.RunAsync(TargetPath, "p1", "55555555-5555-5555-5555-555555555555", 7,
+          TimeSpan.FromSeconds(10), default);
         Assert.False(result.Success);
         Assert.Equal("", result.BundlePath);
         Assert.Equal("backup target is read-only", result.Error);
@@ -218,6 +219,39 @@ public sealed class BackupTaskRunnerTests
     finally
     {
       Directory.Delete(Path.GetDirectoryName(failing)!, true);
+    }
+  }
+
+  [Fact]
+  public async Task Run_passes_attempt_and_barrier_version_to_the_local_task()
+  {
+    var scriptDir = Directory.CreateTempSubdirectory("tavms-backup-runner-").FullName;
+    var argsPath = Path.Combine(scriptDir, "args.txt");
+    var script = Path.Combine(scriptDir, "fake-ta-install");
+    File.WriteAllText(script,
+      "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsPath + "'\necho '{\"ok\":true,\"bundlePath\":\"/srv/treealarm/backups/b.tvmb\"}'\n");
+    File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    const string Attempt = "66666666-6666-6666-6666-666666666666";
+    try
+    {
+      var runner = new ProcessBackupTaskRunner(NullLogger<ProcessBackupTaskRunner>.Instance);
+      await WithEnvAsync(new()
+      {
+        [CommandVar] = script, [RootVar] = "/install", [InstallVar] = InstallationId,
+      }, async () =>
+      {
+        var result = await runner.RunAsync(TargetPath, "p1", Attempt, 9, TimeSpan.FromSeconds(10), default);
+        Assert.True(result.Success, result.Error);
+      });
+      var args = File.ReadAllLines(argsPath);
+      Assert.Equal([
+        "backup", "--root", "/install", "--installation", InstallationId, "--target", TargetPath,
+        "--period", "p1", "--attempt", Attempt, "--barrier-version", "9",
+      ], args);
+    }
+    finally
+    {
+      Directory.Delete(scriptDir, true);
     }
   }
 
