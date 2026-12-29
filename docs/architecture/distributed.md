@@ -354,13 +354,37 @@ the link CA, expiry, SHA-256 fingerprint and identity pinned in the membership r
 active membership and session — socket state alone is not proof.
 
 `proto/vms_link.proto` defines the Node-initiated duplex control session: hello/welcome negotiate
-protocol version `[1, 1]`, exchange authority/member/membership/link ids, capabilities, applied
-generation/hash and stream cursors, and carry heartbeats (15 s default, three missed heartbeats
-make the session stale; reconnect uses bounded exponential backoff with jitter). The Site assigns
-a strictly higher session number per membership; a replacement stream cancels in-flight calls and
-disposes the session's Node channels. There is no transport database: `VMS_LINK_MEMBERSHIP_FILE`
-is an explicit test fixture in 47c (in-memory session counters) and 47h replaces it with the
-VmsCfg membership API.
+protocol version `[1, 1]`, exchange authority/member/membership/link ids and capabilities, carry
+applied generation/hash and stream cursors without requiring the not-yet-introduced generation or
+cursor features, and carry heartbeats (15 s default, three missed heartbeats make the session stale;
+reconnect uses exponential backoff with jitter clamped inside the configured 1–60 s bounds). Required
+capabilities for the currently linked methods (`fs`) are advertised in hello and welcome; a missing
+capability is a separate `incompatible` state, not an inactive member or an offline session. The
+handshake timeout starts before hello is written and covers waiting for welcome; stale-heartbeat
+monitoring is independent of the write loop, so a blocked stream write cannot postpone closure. An
+inactive membership starts no exchange while local services keep running; an unreadable or
+inconsistent fixture is reported as configuration error.
+
+The Site assigns a strictly higher session number inside one membership epoch; the highest number
+survives disconnect/removal and retired epochs are refused, while different membership epochs are
+not compared by number. A late older handshake is rejected without touching the newer session, and
+only the winner cancels the predecessor and its resources. There is no transport database:
+`VMS_LINK_MEMBERSHIP_FILE` is an explicit test fixture in 47c (in-memory session counters and
+maximum numbers) and 47d moves the maximum and allocation transaction to the owner API and adds
+restart checks on both sides; 47h replaces the fixture with the VmsCfg membership API.
+
+Each session's admission is bounded at handshake time by the certificates of both sides and the
+trusted chain: the earliest `notAfter` is the UTC boundary and the remaining duration on the
+monotonic clock is an independent boundary, both read through `TimeProvider`, so stepping the wall
+clock back does not extend rights. Lifetime expiry, a backward clock step beyond tolerance, an
+inactive/removed membership, a changed trust binding (identity, membership/link id, pinned
+certificate or pinned address) or loss of UTC control closes the session, cancels its in-flight
+calls and disposes its channels; a new exchange requires a new handshake. Membership changes are
+announced once through a validated snapshot/revision from the membership fixture, not by reading
+the file per chunk. Diagnostic state for both directions is exposed through `SiteLinkState`
+(`LinkDirectionStatus`) and `NodeLinkState` (`NodeLinkStatus`) without secrets: control state and
+reason, session number/id, admission expiry, clock skew, capabilities, and reverse reachability
+bound to the current session id.
 
 Only explicitly allowlisted typed methods cross the link — currently
 `vms.fs.FsService/GetFsActivity`, `vms.fs.FsService/ReadArchiveTs` and the internal
@@ -380,12 +404,24 @@ indexed recording fetched through `GetRecordingByUid`) and independently on the 
 before the first byte); the owner is the recording's own `camera_id` from the FS index, never a
 current camera assignment, and an unprovable owner is refused, including on test fixtures. The
 check and the read share the same resolved member, session and invoker, so the object cannot change
-between them. Both sides propagate the remaining deadline and cancellation, bound call duration and
-archive transfer size, wait for each stream write, dispose readers/leases in `finally`, and copy
-only allowlisted trailers. A reverse direction failure is recorded separately from the active
-control session. Code inside the Site's `VmsSingleton` uses `ISiteLinkFsClient` directly instead of
-invoking its own Dapr app id; other node RPCs (event-router retention, ONVIF relay, analytics
-purge) stay on their existing Dapr path until the 47g client transfer adds their typed routes.
+between them. Each hop admits at most 8 concurrent data calls per member session (`LinkRoutes.MaxConcurrentCallsPerSession`)
+without consuming control-stream capacity; a call takes one budget that links the caller token,
+the session token and the remaining deadline before the target is resolved and applies it to
+resolution, waiting, stream reads and every `WriteAsync`, releasing its slot in `finally`.
+Cancellation, deadline expiry, session closure and limit exhaustion are distinct statuses (limit
+exhaustion is `ResourceExhausted`). Both sides propagate the remaining deadline and cancellation,
+bound call duration and archive transfer size, wait for each stream write, dispose readers/leases in
+`finally`, and copy only allowlisted trailers.
+
+After welcome the Site probes the reverse direction with the bounded typed `LinkControl/Probe` call
+on the member's pinned reverse address, without blocking the control duplex and retrying briefly
+while the Node installs the new session; the probe result is reset on replacement and recorded only
+for the current session. Transport failures mark the reverse direction unreachable, while
+application statuses such as `NotFound` and client cancellations do not: a reachable FS returning
+`NotFound` leaves the link reachable. Reverse reachability stays separate from the active control
+session. Code inside the Site's `VmsSingleton` uses `ISiteLinkFsClient` directly instead of invoking
+its own Dapr app id; other node RPCs (event-router retention, ONVIF relay, analytics purge) stay on
+their existing Dapr path until the 47g client transfer adds their typed routes.
 
 `VmsSingleton.Tests/LinkDaprLiveTests` runs the full chain through real `daprd` sidecars with the
 SQLite resolver and `dapr-stream` metadata on both hops: Site client → Site daprd → Site
@@ -395,3 +431,6 @@ cancellation from both sides, deadlines, midway disconnects, errors after a part
 allowlisted trailers, target substitution, stale sessions, a second control stream, and wire
 metadata (including that the plain SDK invoker adds no `dapr-stream`). The tests are skipped when
 no `daprd` binary is installed and were run against 1.18.3 and the Compose image's 1.18.12.
+`VmsSingleton.Tests/LinkSessionLifecycleTests` covers the session-ordering, admission lifetime,
+clock-rollback, revocation/binding-change, call-admission, capabilities, reverse-probe, silent-peer
+and bounded-handshake regressions in-process.
