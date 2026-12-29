@@ -360,8 +360,13 @@ A manifest `site` instance is the store's authority and runs only `web_srv.Serve
 `VmsCfg` with its registry, `VmsMap`, `VmsUtils`, `VmsSingleton`, `VmsPtzTrackingSingleton` and
 its own `VmsLogger`; a Site-only machine runs no `vms`, `VmsFs`, ONVIF, `roitrc`, analytics worker
 or node MediaMTX. Each `VmsLogger` reads only its own instance's log directory. Until 47f brings
-the archive analytics mode, no analytics service runs on Site; consumers see an empty analytics
-directory instead of looking for analytics on a "first node".
+the archive analytics mode, the analytics consumers are explicitly disabled for the `site` role
+instead of looking for analytics on a "first node" or following a test pair's `analytics_id`:
+`VmsMap` does not subscribe to `analytics-event`, `VmsPtzTrackingSingleton` discovers no
+instances and rejects target selection, `web_srv.Server` reports analytics APIs and live streams
+as unavailable with the reason (ordinary PTZ and node routing stay intact), and
+`VmsSingleton`'s device purge treats analytics history as unavailable unless no active or
+historical node ever named an analytics instance. `VmsAnalytics` itself does not run on Site.
 
 The Site identity is `site_id`, generated once by migration 0013 in `ta_cfg.deployment` and never
 derived from the map tree, `CORE_ADDRESS` or `TAVMS_DISTRIBUTED_DIR`. The `deployment` row keeps
@@ -370,19 +375,33 @@ app-token issuance are refused for the new `site`/`node` profiles (plan 47h repl
 
 A new Site owns its node registry in the database: `MEDIA_SERVER_PAIRS` may be explicitly empty
 (`""`), and when non-empty it is imported **once** as inactive rows (`active = false`, registered
-without admission) rather than re-seeded at every start. Only active rows (`ListMediaServers`,
-camera/device assignment checks, integration placements) serve routing; a camera cannot be saved
-against an unknown or inactive node. At startup an empty Site creates no fictitious node, storage
-or MediaMTX row, and the demo requiring `OWN_SERVER_ID` is disabled.
+without admission) rather than re-seeded at every start. The import commits its
+`deployment.pairs_imported` marker with the rows through EF Core in the migrator's locked
+transaction — also when the environment is empty — so an ordinary restart, a restore of a Site
+backup or a later change of `MEDIA_SERVER_PAIRS` never turns into an import. Only active rows
+(`ListMediaServers`, camera/device assignment checks, integration placements, the ONVIF builtin
+projection and its device backfill) serve routing; a builtin ONVIF row of a node that became
+inactive stops and loses its placement while keeping historical device assignments, and a camera
+cannot be saved against an unknown or inactive node. `ListNodes` carries each row's
+`analytics_id` (active or historical) so a purge can tell "never configured" from an unavailable
+owner. At startup an empty Site creates no fictitious node, storage or MediaMTX row, and the demo
+requiring `OWN_SERVER_ID` is disabled.
 
 `web_srv.Server` distinguishes a successful `ListMediaServers` with zero rows (a valid empty store:
 login, administration, map, empty lists and the connection hint stay available) from an
-unreachable VmsCfg (explicit 503 readiness, never an empty successful configuration). A fan-out
-returns failures and cooldown-skipped FS sources alongside results; retention events mark an
-incomplete page and carry the unavailable sources permitted for the caller plus the original retry
-boundary, so missing rows are not treated as covered by the cursor. Node heartbeat status defaults
-to `unknown` until 47g adds one; `DeploymentPanel` shows the store id, roles, node state/freshness,
-the empty-store hint and the Site backup settings, and hides legacy join controls for new profiles.
+unreachable VmsCfg (explicit 503 readiness, never an empty successful configuration). A registry
+refresh carries a bounded budget (gRPC deadline plus linked token); the background loop keeps
+retrying until the host stops, and a hung or failed refresh after a success reports the gateway
+not ready while keeping the last map for the error detail. A state store failure reports node
+status as `unknown`, never `offline`. A fan-out returns failures and cooldown-skipped FS sources
+alongside results; retention events mark an incomplete page and carry the unavailable sources
+permitted for the caller plus the original retry boundary, so missing rows are not treated as
+covered by the cursor. Node heartbeat status defaults to `unknown` until 47g adds one;
+`DeploymentPanel` keeps the deployment, node and backup reads separate — loading, failure, zero
+active nodes (while registered inactive rows stay listed) and active nodes are distinct, and
+freshness is shown as unknown rather than repeating the status; it shows the store id, roles, node
+state/freshness, the empty-store hint and the Site backup settings, and hides legacy join controls
+for new profiles.
 
 Product profiles (`TAVMS_ROLE` = `site`, `node`, `standalone`, `core`) require a non-empty
 `KEYCLOAK_URL` before `web_srv` registers authentication; the dev stack (role unset) keeps the

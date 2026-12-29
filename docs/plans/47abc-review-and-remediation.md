@@ -295,7 +295,7 @@ legacy до 47i; отсутствие записи без Site и долгове
 
 ## 5. Ревью 47b: Site, доступность и архив
 
-- [ ] **B1 · P1. Импорт без допуска создаёт рабочую проекцию ONVIF.**
+- [x] **B1 · P1. Импорт без допуска создаёт рабочую проекцию ONVIF.**
   [NodeRegistry.cs:194–230](../../dotnet/core/VmsCfg/Grpc/NodeRegistry.cs#L194) вставляет
   `active=false`, затем [Program.cs:73–81](../../dotnet/core/VmsCfg/Program.cs#L73) вызывает
   [SyncOnvifInstancesAsync](../../dotnet/core/VmsCfg/Grpc/IntegrationRegistry.cs#L763): строки
@@ -308,7 +308,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   маркер. Явно отделить намеренный однократный импорт от обычного рестарта/restore. Новые простые
   чтения и обновления маркера перевести на EF Core в транзакции импорта, не теряя блокировку мигратора.
 
-- [ ] **B2 · P1. Отсутствие архивной аналитики не оформлено как режим Site.**
+- [x] **B2 · P1. Отсутствие архивной аналитики не оформлено как режим Site.**
   [VmsMap/Program.cs:249](../../dotnet/core/VmsMap/Program.cs#L249),
   [VmsPtzTrackingSingleton/Program.cs:35–38](../../dotnet/video/VmsPtzTrackingSingleton/Program.cs#L35),
   [VmsSingleton/Program.cs:120–130](../../dotnet/core/VmsSingleton/Program.cs#L120),
@@ -321,7 +321,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   недоступен». Проверить Site с пустой, активной тестовой и исторической парой: нет случайного
   обращения к Node-аналитике, нет ложного успешного purge. Не реализовывать сам архив 47f.
 
-- [ ] **B3 · P1. Пустой список, неизвестность и ошибка смешаны в UI.**
+- [x] **B3 · P1. Пустой список, неизвестность и ошибка смешаны в UI.**
   [DeploymentPanel.tsx:285–306](../../dotnet/web/web_srv.client/src/components/DeploymentPanel.tsx#L285),
   [deploymentSlice.ts:98–129](../../dotnet/web/web_srv.client/src/store/deploymentSlice.ts#L98):
   `loadDeployment` и `loadNodes` независимы, `nodes=[]` до ответа или при ошибке даёт подсказку
@@ -923,3 +923,83 @@ web/vmscfg/vmsmap, тест собирает локальные образы и�
 - После: `TaVmsHost.Tests` 195/195 (0 пропущено, 6 новых); `installation-plan-test.sh`, `instances-render-test.sh`, `installation-windows-test.sh` — `all checks passed`; `installation-kubernetes-test.sh` — 7 проверок (Keycloak `quay.io/keycloak/keycloak:latest` и PostgreSQL `treealarm/postgres:latest` в изолированной сети, realm `tavms-ta1` импортирован, вход админом realm выдаёт токен, неверный пароль отклонён). Предупреждения сборки прежние (CS8604/CS8619/CA1416/xUnit2013), новых нет.
 
 Проблемы и границы: настоящего Kubernetes-кластера в окружении нет (`kubectl`/`kind`/`minikube` отсутствуют, kubeconfig пуст), поэтому старт в чистом namespace на реальном кластере не выполнялся; проверены рендер, полный граф ссылок и импорт realm/вход в изолированной Docker-сети с теми же Secret и env. Планирование pod, монтирование Secret через kubelet и NetworkPolicy живьём не проверены — пункт A11 оставлен открытым до прогона на кластере. Следующий незакрытый шаг серии — `autonomous-nodes/47abc-04-site-registry` (B1–B3).
+
+**2026-12-29 — этап 04-site-registry, B1–B3.** Ветка `autonomous-nodes/47abc-04-site-registry` в
+`ta_vms` от `master` (`9c0a24eb`); код и тесты — `357e05fd` (B1), `10b1a7c0` (B2), `f196a5a1`
+(B3), документация — следующим коммитом. Соседи (`../ta_install` и др.) не затронуты; 47d–47i и
+данные оператора не использовались.
+
+Сделано:
+
+- **B1.** Один критерий действующего назначения узла (`media_server_node.active`) применён к
+  проекции ONVIF и выбору исполнителя. `SyncOnvifInstancesAsync` создаёт builtin-строку, размещение
+  и backfill устройства только для активных узлов; builtin-строка узла, ставшего неактивным,
+  переводится в `stopped` и теряет размещение, но остаётся как историческая ссылка, пока на неё
+  ссылаются устройства (без устройств удаляется). `AssignUnassignedDevicesAsync` не отдаёт
+  нераспределённые устройства неактивному узлу (включая зарегистрированный под тем же app id) и не
+  считает такие строки единственным исполнителем; `ResolveRouteAsync` не выбирает неактивные
+  onvif-инстансы и помечает назначение на них недоступным, сохраняя явное историческое назначение.
+  `ImportConfiguredOnceAsync` переведён на EF Core для чтения/записи маркера `pairs_imported` в
+  одной транзакции импорта на соединении мигратора (сессионная блокировка сохраняется) и ставит
+  маркер даже при пустом `MEDIA_SERVER_PAIRS`; последующий рестарт, смена env или восстановление
+  Site с этим маркером импорт не повторяют. Тесты `SiteIdentityPostgresTests`: запуск после
+  миграции (seed → close enrollment → builtin manifest → sync → `ListNodes`/`ListMediaServers`/
+  интеграции/размещения) для пустого Site, одного неактивного узла, смешанного набора, смены
+  статуса и повтора; отдельно регистрация адаптера неактивного узла; пустой первый импорт и
+  смена env.
+- **B2.** Добавлен общий признак профиля `AnalyticsAvailability` (`VmsLog`): для роли `site` до
+  47f архивная аналитика явно недоступна. `VmsMap` не подписывается на `analytics-event` и не
+  обрабатывает такие сообщения; `VmsPtzTrackingSingleton` не опрашивает реестр и не создаёт
+  клиентов Node-аналитики (даже при активной тестовой паре с `analytics_id`), отклоняет выбор
+  цели tracking и не запускает reconciler, сохраняя обычный PTZ; `web_srv.Server` отдаёт пустой
+  analytics-каталог и `503` с причиной на analytics API и SSE-потоки, не ломая маршрутизацию FS/
+  ONVIF/узлов. В `DeploymentNode` proto добавлен `analytics_id` для всех строк (активных и
+  исторических); `AnalyticsDeviceHistoryOwner` различает три исхода: адресуемые инстансы,
+  «аналитики никогда не было» (`NeverExisted` → удаление завершается) и «владелец недоступен»
+  (историческая/неактивная пара или профиль Site → `true`, устройство остаётся в `deleting`, без
+  ложного успешного purge). Тесты: web `AnalyticsRouterTests`/`ServerPairRegistryTests`, `VmsMap`
+  disabled-subscriber, `VmsPtzTrackingSingleton` disabled profile, новые `AnalyticsDirectoryTests` и
+  `AnalyticsDeviceHistoryOwnerTests` (Site с пустой, активной тестовой и исторической парой;
+  legacy active/no analytics/historical).
+- **B3.** `CfgServiceImpl.ListMediaServers` читает heartbeat через `MediaServerStatusReader`: ошибка
+  state store даёт `unknown` (с предупреждением в лог), не `offline`. `ServerPairRegistry.InitAsync`
+  ограничен бюджетом `RefreshBudget` (gRPC deadline + связанный токен) и отдаёт явную ошибку
+  таймаута, сохраняя последнюю карту для деталей; `ServerPairInitializer` завершает цикл только по
+  остановке host, а таймаут/чужая отмена считает обычным повтором. Фронтенд: `deploymentSlice`
+  разделяет статусы `deployment`/`nodes`/`backup` (loading/ready/error) и не смешивает ошибки с
+  результатом действий; `deploymentView` различает загрузку, сбой, ноль активных и список
+  зарегистрированных (неактивные узлы остаются в списке с пометкой, подсказка пустого магазина
+  показывается при нуле активных после успешных ответов, в любом порядке прихода). `DeploymentPanel`
+  показывает загрузку/ошибку, не выводит статус как «свежесть» (до heartbeat-метки 47g свежесть
+  честно `unknown`), локализация добавлена во все пять языков. Тесты: `MediaServerStatusReaderTests`,
+  новые `ServerPairRegistryTests` (зависание/таймаут/восстановление), `ServerPairInitializerTests`
+  (таймаут, чужая OCE, повтор после успеха, остановка host), `DeploymentApiTests` на
+  `WebApplicationFactory` с подменённым Cfg (защищённый `/api/deployment/nodes`: 503 → 200 в любом
+  порядке с `/api/deployment`, зависание после успеха → снова 503 → восстановление, статус
+  `unknown`; пакет `Microsoft.AspNetCore.Mvc.Testing` 10.0.12 из локального кеша) и
+  `deploymentSlice.test.ts` (обратный порядок, ошибки, неактивная запись, восстановление).
+
+Прогоны (Linux, .NET SDK 10.0.116, `--no-restore`, скретч-БД `ta_cfg_test`/`ta_map_test`):
+
+- До изменений: `VmsMap.Tests` — не запускались (в БД не было `ta_map_test`, создана пустая
+  скретч-БД); `VmsCfg.Tests` 254/254, `web_srv.Tests` 159/159, `VmsSingleton.Tests` 126/126,
+  `VmsPtzTrackingSingleton.Tests` 131/131, `web_srv.client` vitest 425/425.
+- После: `VmsCfg.Tests` 259/259, `web_srv.Tests` 169/169, `VmsMap.Tests` 800/800,
+  `VmsSingleton.Tests` 133/133, `VmsPtzTrackingSingleton.Tests` 134/134, `web_srv.client`
+  `tsc -b` и vitest 433/433 (51 файл), `vite build` успешно, `dotnet build dotnet/ta_vms.sln` —
+  0 ошибок. Предупреждения прежние (NU1903, xUnit, CA1416/ASPDEPR); новых нет.
+- Браузер: ad-hoc Playwright (Vite dev на 5173, `/api/**` замокан в самом скрипте, скрипт не
+  коммитился) — 5 проверок: загрузка без ложной подсказки пустого магазина при задержке `nodes`;
+  задержка `deployment` с неактивным зарегистрированным узлом (подсказка и пометка «registered, not
+  active» после обоих ответов); ошибка `nodes` как ошибка, не пустой магазин; активный узел и
+  честная `unknown`-свежесть; доступность `/login`. Живой стенд с реальными Keycloak/Postgres и
+  реальным VmsCfg в этом этапе не поднимался.
+
+Проблемы и границы: красный прогон новых тестов до исправлений отдельно не снимался (тесты
+написаны вместе с исправлениями; до изменений снят зелёный базовый прогон). API-тест использует
+in-memory `WebApplicationFactory` и скриптовый Cfg-клиент, а не живой VmsCfg/Keycloak; браузерная
+проверка — ad-hoc с моком API, без живой аутентификации. В B2 `analytics_id` теперь перечислен в
+`ListNodes` (контракт proto расширен совместимо); сама архивная аналитика 47f не реализовывалась.
+В B3 свежесть узла остаётся `unknown` до 47g; `DeploymentPanel` не показывает время последнего
+heartbeat. P2 (явный skip Postgres-тестов без DSN) не входил. Следующий незакрытый шаг — ветка
+`autonomous-nodes/47abc-05-archive-results` (B4–B6).
