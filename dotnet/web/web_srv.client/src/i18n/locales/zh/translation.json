@@ -1790,6 +1790,9 @@
     "state": "状态",
     "freshness": "新鲜度",
     "freshnessUnknown": "未知（尚无心跳）",
+    "loading": "加载中…",
+    "loadError": "无法加载部署数据：{{error}}",
+    "inactive": "已注册，未激活",
     "active": "活动",
     "emptyStoreHint": "此门店尚无视频节点。可在此登录、管理用户和地图；节点通过经校验的分配协议加入门店。",
     "backup": {

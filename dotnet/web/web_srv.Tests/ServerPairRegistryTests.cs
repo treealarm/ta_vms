@@ -73,6 +73,37 @@ public sealed class ServerPairRegistryTests
       throw new NotSupportedException();
   }
 
+  private sealed class AsyncDelegateInvoker(Func<string, CallOptions, Task<object?>> unary) : CallInvoker
+  {
+    public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
+      Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
+    {
+      async Task<TResponse> Run() => (TResponse)(await unary(method.Name, options))!;
+      return new AsyncUnaryCall<TResponse>(
+        Run(),
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
+    }
+
+    public override TResponse BlockingUnaryCall<TRequest, TResponse>(
+      Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
+      throw new NotSupportedException();
+
+    public override AsyncServerStreamingCall<TResponse> AsyncServerStreamingCall<TRequest, TResponse>(
+      Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
+      throw new NotSupportedException();
+
+    public override AsyncClientStreamingCall<TRequest, TResponse> AsyncClientStreamingCall<TRequest, TResponse>(
+      Method<TRequest, TResponse> method, string? host, CallOptions options) =>
+      throw new NotSupportedException();
+
+    public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
+      Method<TRequest, TResponse> method, string? host, CallOptions options) =>
+      throw new NotSupportedException();
+  }
+
   private static ServerPairRegistry Registry(
     Func<ListMediaServersResponse> list,
     Func<string, CallInvoker>? fsInvokers = null) =>
@@ -82,6 +113,23 @@ public sealed class ServerPairRegistryTests
           : throw new RpcException(new Status(StatusCode.Unimplemented, name)))),
       NullLogger<ServerPairRegistry>.Instance,
       new TestInvokerFactory(fsInvokers));
+
+  private static ServerPairRegistry Registry(
+    Func<CallOptions, Task<object?>> list,
+    TimeSpan budget)
+  {
+    var registry = new ServerPairRegistry(
+      new CfgService.CfgServiceClient(new AsyncDelegateInvoker((name, options) =>
+        name == "ListMediaServers"
+          ? list(options)
+          : throw new RpcException(new Status(StatusCode.Unimplemented, name)))),
+      NullLogger<ServerPairRegistry>.Instance,
+      new TestInvokerFactory(null))
+    {
+      RefreshBudget = budget,
+    };
+    return registry;
+  }
 
   private static ListMediaServersResponse OneServer() => new()
   {
@@ -177,6 +225,67 @@ public sealed class ServerPairRegistryTests
     Assert.False(registry.IsReady);
     Assert.True(registry.IsInitialized);
     Assert.Contains("vmscfg down", registry.LastInitError);
+    Assert.Equal([FsGood], registry.AllFsIds);
+  }
+
+  [Fact]
+  public async Task A_hung_refresh_times_out_within_its_budget_and_keeps_the_last_map()
+  {
+    var mode = "ok";
+    var registry = Registry(async options =>
+    {
+      if (mode == "hang")
+      {
+        await Task.Delay(Timeout.Infinite, options.CancellationToken);
+        return OneServer();
+      }
+      return OneServer();
+    }, TimeSpan.FromMilliseconds(100));
+
+    await registry.InitAsync();
+    Assert.True(registry.IsReady);
+    Assert.Equal([FsGood], registry.AllFsIds);
+
+    mode = "hang";
+    var started = DateTime.UtcNow;
+    var error = await Assert.ThrowsAsync<RpcException>(() => registry.InitAsync());
+
+    Assert.Equal(StatusCode.DeadlineExceeded, error.StatusCode);
+    Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(2));
+    Assert.Contains("did not answer", registry.LastInitError);
+    Assert.False(registry.IsReady);
+    Assert.True(registry.IsInitialized);
+    // The last good map stays for reading; dependent requests are refused by IsReady.
+    Assert.Equal([FsGood], registry.AllFsIds);
+
+    mode = "ok";
+    await registry.InitAsync();
+    Assert.True(registry.IsReady);
+    Assert.Null(registry.LastInitError);
+  }
+
+  [Fact]
+  public async Task A_hung_first_refresh_leaves_the_registry_unready_until_it_recovers()
+  {
+    var hang = true;
+    var registry = Registry(async options =>
+    {
+      if (hang)
+      {
+        await Task.Delay(Timeout.Infinite, options.CancellationToken);
+        return OneServer();
+      }
+      return OneServer();
+    }, TimeSpan.FromMilliseconds(100));
+
+    await Assert.ThrowsAsync<RpcException>(() => registry.InitAsync());
+    Assert.False(registry.IsInitialized);
+    Assert.False(registry.IsReady);
+    Assert.Contains("did not answer", registry.LastInitError);
+
+    hang = false;
+    await registry.InitAsync();
+    Assert.True(registry.IsReady);
     Assert.Equal([FsGood], registry.AllFsIds);
   }
 

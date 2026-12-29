@@ -20,6 +20,7 @@ namespace web_srv.Tests;
 
 // Accounts of the current realm from the administrator's page: validation, role replacement that
 // keeps service roles, self and last-administrator protection, and honest Keycloak errors.
+[Collection("WebApiHost")]
 public class RealmUsersControllerTests : IDisposable
 {
   private const string Realm = "realm";

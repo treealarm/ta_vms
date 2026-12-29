@@ -1806,6 +1806,9 @@
     "state": "State",
     "freshness": "Freshness",
     "freshnessUnknown": "unknown (no heartbeat yet)",
+    "loading": "Loading…",
+    "loadError": "Could not load deployment data: {{error}}",
+    "inactive": "registered, not active",
     "active": "Active",
     "emptyStoreHint": "This store has no video nodes yet. Sign in, manage users and the map here; nodes join this store through the verified assignment protocol.",
     "backup": {

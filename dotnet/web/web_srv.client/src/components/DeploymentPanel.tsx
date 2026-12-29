@@ -6,7 +6,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../store'
 import {
-  downloadNodePackage, loadBackup, loadDeployment, loadNodes, removeNode, saveBackup, setEnrollmentOpen,
+  deploymentView, downloadNodePackage, loadBackup, loadDeployment, loadNodes, removeNode, saveBackup,
+  setEnrollmentOpen,
 } from '../store/deploymentSlice'
 import type { DeploymentNodeDto } from '../dto/dtos'
 import DemoControl from './DemoControl'
@@ -60,8 +61,10 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
           {row(t('deployment.serverId'), node.serverId)}
           {row(t('deployment.address'), node.address || '—')}
           {row(t('deployment.state'), node.status)}
-          {row(t('deployment.freshness'),
-            node.status === 'unknown' ? t('deployment.freshnessUnknown') : node.status)}
+          {/* Status is not freshness: a status of online/offline says nothing about when the
+              heartbeat was last seen. Until heartbeats carry a timestamp (plan 47g) freshness is
+              honestly unknown, never a copy of the status. */}
+          {row(t('deployment.freshness'), t('deployment.freshnessUnknown'))}
           {row(t('deployment.active'), node.active ? t('deployment.yes') : t('deployment.no'))}
           {row(t('deployment.mediaMtx'), node.mediaMtx ? t('deployment.yes') : t('deployment.no'))}
           {!node.configured && row(t('deployment.enrolledAt'), new Date(node.enrolledAt).toLocaleString())}
@@ -79,6 +82,8 @@ function BackupSettingsCard() {
   const dispatch = useAppDispatch()
   const { t } = useTranslation()
   const backup = useAppSelector((s) => s.deployment.backup)
+  const backupStatus = useAppSelector((s) => s.deployment.backupStatus)
+  const backupError = useAppSelector((s) => s.deployment.backupError)
   const isBusy = useAppSelector((s) => s.deployment.isBusy)
   const [enabled, setEnabled] = useState(false)
   const [periodDays, setPeriodDays] = useState('7')
@@ -107,6 +112,9 @@ function BackupSettingsCard() {
     <Box sx={{ px: 1, pt: 1, maxWidth: 520 }}>
       <Typography variant="subtitle2">{t('deployment.backup.title')}</Typography>
       <StatusAlert />
+      {backupStatus === 'error' && (
+        <Alert severity="error">{t('deployment.loadError', { error: backupError ?? 'Unknown error' })}</Alert>
+      )}
       <Stack spacing={1} sx={{ mt: 1 }}>
         <FormControlLabel
           control={<Switch checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />}
@@ -276,7 +284,9 @@ function CertificateAuthority({ fingerprint }: { fingerprint: string }) {
 export default function DeploymentPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyHandle> }) {
   const dispatch = useAppDispatch()
   const { t } = useTranslation()
-  const { deployment, nodes } = useAppSelector((s) => s.deployment)
+  const state = useAppSelector((s) => s.deployment)
+  const { deployment, nodes } = state
+  const view = deploymentView(state)
 
   // Nothing here is edited in place, so there is no form to apply before switching.
   const { isNew, selected, detailKey, select, selectNew, reset } =
@@ -296,14 +306,13 @@ export default function DeploymentPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyH
           selected={selected?.serverId === n.serverId}
           onClick={() => select(n.serverId)}
           primary={n.name}
-          secondary={`${n.address || n.serverId} · ${n.status}`}
+          secondary={`${n.address || n.serverId} · ${n.status}${n.active ? '' : ` · ${t('deployment.inactive')}`}`}
         />
       ))}
     </List>
   )
 
   const legacyJoin = deployment?.legacyJoin ?? false
-  const emptyStore = deployment != null && nodes.length === 0
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -346,16 +355,24 @@ export default function DeploymentPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyH
             <NodeDetail node={selected} onRemoved={reset} />
           ) : (
             <Stack spacing={1} sx={{ p: 2 }}>
-              {emptyStore && (
+              {view.loading && (
+                <Alert severity="info">{t('deployment.loading')}</Alert>
+              )}
+              {!view.loading && view.error && (
+                <Alert severity="error">{t('deployment.loadError', { error: view.error })}</Alert>
+              )}
+              {!view.loading && !view.error && view.emptyStore && (
                 <Alert severity="info">{t('deployment.emptyStoreHint')}</Alert>
               )}
-              <Typography color="text.secondary">
-                {deployment && !legacyJoin && deployment.distributed
-                  ? t('deployment.selectHint')
-                  : deployment && !deployment.distributed && !emptyStore
-                    ? t('deployment.notDistributed')
-                    : t('deployment.selectHint')}
-              </Typography>
+              {!view.loading && !view.error && (
+                <Typography color="text.secondary">
+                  {deployment && !legacyJoin && deployment.distributed
+                    ? t('deployment.selectHint')
+                    : deployment && !deployment.distributed && !view.emptyStore
+                      ? t('deployment.notDistributed')
+                      : t('deployment.selectHint')}
+                </Typography>
+              )}
             </Stack>
           )}
         </Box>

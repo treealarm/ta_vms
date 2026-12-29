@@ -38,6 +38,10 @@ public class ServerPairRegistry(
   private readonly AnalyticsAvailability _analytics =
     analyticsAvailability ?? AnalyticsAvailability.FromEnvironment();
 
+  // One refresh must not hang the background loop or leave readiness undecided: the call carries
+  // both a gRPC deadline and a linked token, so a silent or stalled VmsCfg ends the attempt.
+  public TimeSpan RefreshBudget { get; set; } = TimeSpan.FromSeconds(5);
+
   // volatile: ServerPairInitializer replaces these references every refresh while request threads
   // read them without any lock. All maps are built locally and published together only after a
   // successful ListMediaServers call; a failed refresh keeps the previous working registry.
@@ -72,9 +76,13 @@ public class ServerPairRegistry(
 
   public async Task InitAsync(CancellationToken ct = default)
   {
+    using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    budget.CancelAfter(RefreshBudget);
+    var options = new CallOptions(
+      deadline: DateTime.UtcNow.Add(RefreshBudget), cancellationToken: budget.Token);
     try
     {
-      var resp = await cfg.ListMediaServersAsync(new ListMediaServersRequest(), cancellationToken: ct);
+      var resp = await cfg.ListMediaServersAsync(new ListMediaServersRequest(), options).ResponseAsync;
       var serverToFs = resp.Servers
         .Where(s => !string.IsNullOrWhiteSpace(s.FsId))
         .ToDictionary(s => s.ServerId, s => s.FsId, StringComparer.OrdinalIgnoreCase);
@@ -94,6 +102,21 @@ public class ServerPairRegistry(
       _serverCount = resp.Servers.Count(s => !string.IsNullOrWhiteSpace(s.ServerId));
       _lastInitError = null;
     }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (OperationCanceledException)
+    {
+      _lastInitError = TimeoutMessage();
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, _lastInitError));
+    }
+    catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded
+                                  && !ct.IsCancellationRequested)
+    {
+      _lastInitError = TimeoutMessage();
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, _lastInitError));
+    }
     catch (Exception ex)
     {
       // Kept verbatim: this is the only place the reason (VmsCfg down, its database missing, …)
@@ -102,6 +125,9 @@ public class ServerPairRegistry(
       throw;
     }
   }
+
+  private string TimeoutMessage() =>
+    $"VmsCfg did not answer ListMediaServers within {RefreshBudget.TotalSeconds:0.##}s";
 
   public FsService.FsServiceClient GetFsClient(string? serverId) =>
     new(Invoker(GetFsId(serverId)));

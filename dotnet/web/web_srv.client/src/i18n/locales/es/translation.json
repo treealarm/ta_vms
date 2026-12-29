@@ -1822,6 +1822,9 @@
     "state": "Estado",
     "freshness": "Actualidad",
     "freshnessUnknown": "desconocida (aún sin latido)",
+    "loading": "Cargando…",
+    "loadError": "No se pudieron cargar los datos del despliegue: {{error}}",
+    "inactive": "registrado, no activo",
     "active": "Activo",
     "emptyStoreHint": "Esta tienda aún no tiene nodos de vídeo. Aquí puede iniciar sesión, administrar usuarios y el mapa; los nodos se unen a la tienda mediante el protocolo de asignación verificada.",
     "backup": {

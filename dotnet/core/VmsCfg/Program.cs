@@ -31,7 +31,10 @@ builder.Services.AddSingleton<StorageDb>();
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();
-builder.Services.AddSingleton(VmsCfgBusSettings.FromEnvironment());
+var busSettings = VmsCfgBusSettings.FromEnvironment();
+builder.Services.AddSingleton(busSettings);
+builder.Services.AddSingleton(sp => new MediaServerStatusReader(
+  sp.GetRequiredService<Dapr.Client.DaprClient>(), busSettings, sp.GetRequiredService<ILoggerFactory>().CreateLogger("MediaServerStatusReader")));
 builder.Services.AddSingleton<DeviceSettingsNotifier>();
 builder.Services.AddSingleton<DeviceConfigNotifier>();
 builder.Services.AddSingleton<IDeviceConfigNotifier>(sp => sp.GetRequiredService<DeviceConfigNotifier>());

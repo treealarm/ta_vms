@@ -1806,6 +1806,9 @@
     "state": "Zustand",
     "freshness": "Aktualität",
     "freshnessUnknown": "unbekannt (noch kein Heartbeat)",
+    "loading": "Wird geladen…",
+    "loadError": "Bereitstellungsdaten konnten nicht geladen werden: {{error}}",
+    "inactive": "registriert, nicht aktiv",
     "active": "Aktiv",
     "emptyStoreHint": "Dieser Shop hat noch keine Videoknoten. Anmeldung, Benutzerverwaltung und Karte sind hier verfügbar; Knoten treten dem Shop über das Protokoll der geprüften Zuweisung bei.",
     "backup": {

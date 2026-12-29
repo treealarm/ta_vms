@@ -456,6 +456,8 @@ public sealed class SiteIdentityPostgresTests
       var activeServer = Assert.Single(listedServers.Servers);
       Assert.Equal("test-node", activeServer.ServerId);
       Assert.Equal("analytics-test", activeServer.AnalyticsId);
+      // The state store is unreachable in this test: the node status is unknown, never offline.
+      Assert.Equal("unknown", activeServer.Status);
 
       var instance = Assert.Single(await OnvifInstancesAsync(db));
       Assert.Equal("onvif-test", instance.AppId);

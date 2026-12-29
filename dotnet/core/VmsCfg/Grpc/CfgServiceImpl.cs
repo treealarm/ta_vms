@@ -25,8 +25,11 @@ namespace VmsCfg
     IntegrationRegistry integrations,
     DeviceLifecycleService devices,
     ILogger<CfgServiceImpl> logger,
-    SiteBackupService? backup = null) : CfgService.CfgServiceBase
+    SiteBackupService? backup = null,
+    MediaServerStatusReader? statusReader = null) : CfgService.CfgServiceBase
   {
+    private readonly MediaServerStatusReader _statusReader =
+      statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -268,22 +271,9 @@ namespace VmsCfg
       foreach (var node in await nodes.ListActiveAsync(context.CancellationToken))
       {
         var serverId = node.ServerId;
-        // A missing key is the normal "no heartbeat within its TTL" answer. Anything else — the
-        // state store being down, or a heartbeat written in a shape this cannot read — is reported
-        // as offline too, but it is a fault and must not pass silently: swallowing it is exactly
-        // how every media server came to be displayed as offline for as long as it did.
-        string status;
-        try
-        {
-          // No heartbeat is "unknown", not "offline": until plan 47g adds one, claiming a node is
-          // offline would invent a fact nothing measured.
-          status = await daprClient.GetStateAsync<string>(busSettings.StateStoreName, $"ms-status-{serverId}", cancellationToken: context.CancellationToken) ?? "unknown";
-        }
-        catch (Exception ex)
-        {
-          logger.LogWarning(ex, "Reading the heartbeat of media server '{ServerId}' failed; reporting it offline", serverId);
-          status = "offline";
-        }
+        // A missing key or an unreadable state store answers "unknown", never "offline": the
+        // registry must not invent a heartbeat state it did not measure.
+        var status = await _statusReader.ReadAsync(serverId, context.CancellationToken);
         response.Servers.Add(new MediaServerNode
         {
           ServerId = serverId, FsId = node.FsId, OnvifId = node.OnvifId, LoggerId = node.LoggerId, RoiId = node.RoiId,

@@ -17,8 +17,8 @@ public sealed class ServerPairInitializer(
   ServerPairRegistry registry,
   ILogger<ServerPairInitializer> logger) : IHostedService, IDisposable
 {
-  private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
-  private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
+  public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(5);
+  public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(30);
 
   private readonly CancellationTokenSource _cts = new();
 
@@ -51,8 +51,10 @@ public sealed class ServerPairInitializer(
         }
         attempt = 0;
       }
-      catch (OperationCanceledException)
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
       {
+        // Stopping the host is the only reason to end the loop; a timeout or a cancelled
+        // dependency call inside InitAsync is a failed refresh and is retried like any other.
         return;
       }
       catch (Exception ex)
@@ -65,7 +67,8 @@ public sealed class ServerPairInitializer(
       }
 
       try { await Task.Delay(loaded && registry.LastInitError is null ? RefreshInterval : RetryDelay, ct); }
-      catch (OperationCanceledException) { return; }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+      catch (OperationCanceledException) { /* not the host stopping: continue the loop */ }
     }
   }
 
