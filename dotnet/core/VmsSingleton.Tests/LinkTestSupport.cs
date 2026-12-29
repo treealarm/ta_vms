@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Vms.Fs;
+using Vms.Link;
 using VmsSingleton.Link;
 using VmsLog;
 
@@ -128,6 +129,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public LinkOptions NodeOptions { get; }
   public LinkTlsMaterial SiteMaterial { get; }
   public LinkTlsMaterial NodeMaterial { get; }
+  public TimeProvider SiteTime { get; }
+  public TimeProvider NodeTime { get; }
   public LinkMembershipScope Scope { get; }
   public FakeFsInvokerFactory NodeInvokerFactory { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
@@ -135,7 +138,15 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
   public NodeLinkState? NodeState => NodeHost?.Services.GetService<NodeLinkState>();
 
-  public LinkTestWorld(LinkMembershipScope? scope = null)
+  private readonly TimeSpan _callTimeout;
+
+  public LinkTestWorld(
+    LinkMembershipScope? scope = null,
+    TimeProvider? siteTime = null,
+    TimeProvider? nodeTime = null,
+    DateTimeOffset? siteCertNotAfter = null,
+    DateTimeOffset? nodeCertNotAfter = null,
+    TimeSpan? callTimeout = null)
   {
     Scope = scope ?? new LinkMembershipScope
     {
@@ -143,10 +154,13 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       ClipUids = [LinkTestData.AllowedClip],
       MaxLimit = 200,
     };
+    SiteTime = siteTime ?? TimeProvider.System;
+    NodeTime = nodeTime ?? TimeProvider.System;
+    _callTimeout = callTimeout ?? TimeSpan.FromSeconds(5);
     Root = Path.Combine(Path.GetTempPath(), "ta-vms-link-test-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(Root);
-    SiteCertificate = Pki.Issue(LinkTestData.SiteIdentity);
-    NodeCertificate = Pki.Issue(LinkTestData.MemberIdentity);
+    SiteCertificate = Pki.Issue(LinkTestData.SiteIdentity, notAfter: siteCertNotAfter);
+    NodeCertificate = Pki.Issue(LinkTestData.MemberIdentity, notAfter: nodeCertNotAfter);
     SiteCertPath = Path.Combine(Root, "site.crt");
     SiteKeyPath = Path.Combine(Root, "site.key");
     NodeCertPath = Path.Combine(Root, "node.crt");
@@ -183,14 +197,15 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       HeartbeatInterval = TimeSpan.FromMilliseconds(100),
       ReconnectMin = TimeSpan.FromMilliseconds(20),
       ReconnectMax = TimeSpan.FromMilliseconds(100),
-      CallTimeout = TimeSpan.FromSeconds(5),
+      CallTimeout = _callTimeout,
     };
 
   public LinkMembershipDocument BuildDocument(
     bool memberActive = true, string? memberIdentity = null, string? memberCertSha = null,
     LinkMembershipScope? scope = null, string? reverseAddress = null,
     IReadOnlyDictionary<string, string>? services = null,
-    IReadOnlyList<LinkMember>? extraMembers = null) => new()
+    IReadOnlyList<LinkMember>? extraMembers = null,
+    string? membershipId = null, string? linkId = null) => new()
   {
     AuthorityId = LinkTestData.AuthorityId,
     Site = new LinkSitePeer
@@ -204,8 +219,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       new LinkMember
       {
         ServerId = LinkTestData.MemberServerId,
-        MembershipId = LinkTestData.MembershipId,
-        LinkId = LinkTestData.LinkId,
+        MembershipId = membershipId ?? LinkTestData.MembershipId,
+        LinkId = linkId ?? LinkTestData.LinkId,
         Identity = memberIdentity ?? LinkTestData.MemberIdentity,
         CertSha256 = memberCertSha ?? LinkTlsMaterial.Sha256Fingerprint(NodeCertificate),
         ReverseAddress = reverseAddress ?? $"https://127.0.0.1:{NodeLinkPort}",
@@ -228,17 +243,18 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     File.Move(temp, MembershipPath, overwrite: true);
   }
 
-  public async Task StartSiteAsync()
+  public async Task StartSiteAsync(ILinkMembership? membership = null)
   {
-    SiteHost = await LinkTestHost.StartSiteAsync(SiteOptions, SiteMaterial, MembershipPath);
+    SiteHost = await LinkTestHost.StartSiteAsync(
+      SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership);
   }
 
-  public async Task StartNodeAsync()
+  public async Task StartNodeAsync(ILinkMembership? membership = null)
   {
     NodeHost = await LinkTestHost.StartNodeAsync(
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
-      NodeInvokerFactory);
+      NodeInvokerFactory, NodeTime, membership);
   }
 
   public async Task StartBothAsync()
@@ -302,14 +318,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     try { Directory.Delete(Root, recursive: true); } catch (IOException) { }
   }
 
-  private static int FreePort()
-  {
-    var listener = new TcpListener(IPAddress.Loopback, 0);
-    listener.Start();
-    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-    listener.Stop();
-    return port;
-  }
+  private static int FreePort() => LiveLinkWorld.FreePort();
 }
 
 internal sealed class LinkTestHost : IAsyncDisposable
@@ -328,15 +337,18 @@ internal sealed class LinkTestHost : IAsyncDisposable
   }
 
   public static async Task<LinkTestHost> StartSiteAsync(
-    LinkOptions options, LinkTlsMaterial material, string membershipPath)
+    LinkOptions options, LinkTlsMaterial material, string membershipPath,
+    TimeProvider? time = null, ILinkMembership? membership = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
     builder.Services.AddGrpc();
+    builder.Services.AddSingleton<EntityStateRegistry>();
     builder.Services.AddSingleton<SingletonServiceImpl>();
     builder.Services.AddSingleton(options);
     builder.Services.AddSingleton(material);
-    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(membershipPath));
+    builder.Services.AddSingleton(time ?? TimeProvider.System);
+    builder.Services.AddSingleton<ILinkMembership>(_ => membership ?? new FileLinkMembership(membershipPath));
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
@@ -359,16 +371,21 @@ internal sealed class LinkTestHost : IAsyncDisposable
 
   public static async Task<LinkTestHost> StartNodeAsync(
     LinkOptions options, LinkTlsMaterial material, string membershipPath,
-    ILocalServiceResolver localServices, IServiceInvokerFactory invokers)
+    ILocalServiceResolver localServices, IServiceInvokerFactory invokers,
+    TimeProvider? time = null, ILinkMembership? membership = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
     builder.Services.AddGrpc();
+    builder.Services.AddSingleton<EntityStateRegistry>();
     builder.Services.AddSingleton<SingletonServiceImpl>();
     builder.Services.AddSingleton(options);
     builder.Services.AddSingleton(material);
-    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(membershipPath));
+    builder.Services.AddSingleton(time ?? TimeProvider.System);
+    builder.Services.AddSingleton<ILinkMembership>(_ => membership ?? new FileLinkMembership(membershipPath));
     builder.Services.AddSingleton<NodeLinkState>();
+    builder.Services.AddSingleton<NodeLinkAuthenticator>();
+    builder.Services.AddSingleton<NodeLinkControlService>();
     builder.Services.AddSingleton(localServices);
     builder.Services.AddSingleton(invokers);
     builder.Services.AddSingleton<NodeLinkService>();
@@ -384,6 +401,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     LinkWebHost.UseLinkRouting(app, options, isNode: true);
     app.MapGrpcService<SingletonServiceImpl>();
     app.MapGrpcService<NodeLinkFsGateway>();
+    app.MapGrpcService<NodeLinkControlService>();
     await app.StartAsync();
     return new LinkTestHost(app, options.LocalPort, options.LinkPort);
   }
@@ -600,4 +618,293 @@ internal sealed class ScriptedArchiveEnumerator : IAsyncEnumerator<ReadArchiveTs
       }
     };
   }
+}
+
+/// <summary>Real timers and monotonic time with a settable UTC offset, for clock-step tests.</summary>
+internal sealed class OffsetClock : TimeProvider
+{
+  private long _offsetTicks;
+
+  public TimeSpan Offset
+  {
+    get => TimeSpan.FromTicks(Volatile.Read(ref _offsetTicks));
+    set => Volatile.Write(ref _offsetTicks, value.Ticks);
+  }
+
+  public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Offset;
+}
+
+/// <summary>Wraps a membership fixture and holds the first allocated session number before it
+/// returns to the caller, so two handshakes can complete in reverse order.</summary>
+internal sealed class BarrierMembership(ILinkMembership inner) : ILinkMembership
+{
+  private int _calls;
+
+  public TaskCompletionSource FirstAllocated { get; } =
+    new(TaskCreationOptions.RunContinuationsAsynchronously);
+  public TaskCompletionSource ReleaseFirst { get; } =
+    new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+  public Task<LinkMembershipDocument> LoadAsync(CancellationToken ct) => inner.LoadAsync(ct);
+  public Task<LinkMembershipSnapshot> LoadSnapshotAsync(CancellationToken ct) => inner.LoadSnapshotAsync(ct);
+  public Task<LinkMembershipSnapshot> WaitForChangeAsync(string knownRevision, CancellationToken ct) =>
+    inner.WaitForChangeAsync(knownRevision, ct);
+
+  public async Task<ulong> NextSessionNumberAsync(string memberId, string membershipId, CancellationToken ct)
+  {
+    if (Interlocked.Increment(ref _calls) == 1)
+    {
+      var number = await inner.NextSessionNumberAsync(memberId, membershipId, ct);
+      FirstAllocated.TrySetResult();
+      await ReleaseFirst.Task.WaitAsync(ct);
+      return number;
+    }
+    return await inner.NextSessionNumberAsync(memberId, membershipId, ct);
+  }
+}
+
+internal sealed class RawControlClient : IAsyncDisposable
+{
+  private readonly GrpcChannel _channel;
+  private readonly bool _ownsChannel;
+  private readonly AsyncDuplexStreamingCall<LinkFrame, LinkFrame> _call;
+  private readonly CancellationTokenSource _cts = new();
+  private readonly SemaphoreSlim _writeGate = new(1, 1);
+  private readonly TaskCompletionSource<SessionWelcome> _welcome =
+    new(TaskCreationOptions.RunContinuationsAsynchronously);
+  private readonly TaskCompletionSource<Exception?> _closed =
+    new(TaskCreationOptions.RunContinuationsAsynchronously);
+  private readonly Task _runTask;
+  private readonly int _heartbeatMs;
+  private volatile bool _heartbeatsEnabled;
+  private ulong _sequence;
+  private int _disposed;
+
+  public Task<SessionWelcome> Welcome => _welcome.Task;
+  public Task<Exception?> Closed => _closed.Task;
+
+  public bool HeartbeatsEnabled
+  {
+    get => _heartbeatsEnabled;
+    set => _heartbeatsEnabled = value;
+  }
+
+  private RawControlClient(
+    GrpcChannel channel, bool ownsChannel, SessionHello hello, bool heartbeats, int heartbeatMs)
+  {
+    _channel = channel;
+    _ownsChannel = ownsChannel;
+    _heartbeatMs = heartbeatMs;
+    _heartbeatsEnabled = heartbeats;
+    _call = new LinkControl.LinkControlClient(channel).OpenSession();
+    _runTask = Task.Run(() => RunAsync(hello));
+  }
+
+  public static RawControlClient Start(
+    GrpcChannel channel, SessionHello hello, bool heartbeats = true, int heartbeatMs = 50) =>
+    new(channel, false, hello, heartbeats, heartbeatMs);
+
+  public static RawControlClient StartOwnChannel(
+    string address, LinkTlsMaterial clientMaterial, string expectedServerSha256,
+    SessionHello hello, bool heartbeats = true, int heartbeatMs = 50)
+  {
+    var http = LinkTlsMaterial.CreateHttpClient(
+      address, expectedServerSha256, clientMaterial.Certificate, clientMaterial.Authority);
+    var channel = GrpcChannel.ForAddress(address, new GrpcChannelOptions
+    {
+      HttpClient = http,
+      DisposeHttpClient = true,
+    });
+    return new RawControlClient(channel, ownsChannel: true, hello, heartbeats, heartbeatMs);
+  }
+
+  public async Task SendHeartbeatAsync(CancellationToken ct = default)
+  {
+    await _writeGate.WaitAsync(ct);
+    try
+    {
+      await _call.RequestStream.WriteAsync(new LinkFrame
+      {
+        Heartbeat = new Heartbeat
+        {
+          Sequence = ++_sequence,
+          SentAtUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(DateTime.UtcNow),
+        },
+      }, ct);
+    }
+    finally
+    {
+      _writeGate.Release();
+    }
+  }
+
+  private async Task RunAsync(SessionHello hello)
+  {
+    try
+    {
+      await _writeGate.WaitAsync(_cts.Token);
+      try
+      {
+        await _call.RequestStream.WriteAsync(new LinkFrame { Hello = hello }, _cts.Token);
+      }
+      finally
+      {
+        _writeGate.Release();
+      }
+      var heartbeatTask = HeartbeatLoopAsync();
+      try
+      {
+        while (await _call.ResponseStream.MoveNext(_cts.Token))
+        {
+          var frame = _call.ResponseStream.Current;
+          if (frame.BodyCase == LinkFrame.BodyOneofCase.Welcome && frame.Welcome is not null)
+            _welcome.TrySetResult(frame.Welcome);
+        }
+        var end = new RpcException(new Status(StatusCode.Unavailable, "control stream closed"));
+        _welcome.TrySetException(end);
+        _closed.TrySetResult(end);
+      }
+      catch (Exception ex)
+      {
+        _welcome.TrySetException(ex);
+        _closed.TrySetResult(ex);
+      }
+      finally
+      {
+        _cts.Cancel();
+        try { await heartbeatTask; } catch (Exception) { }
+      }
+    }
+    catch (Exception ex)
+    {
+      _welcome.TrySetException(ex);
+      _closed.TrySetResult(ex);
+    }
+  }
+
+  private async Task HeartbeatLoopAsync()
+  {
+    try
+    {
+      while (!_cts.IsCancellationRequested)
+      {
+        await Task.Delay(_heartbeatMs, _cts.Token);
+        if (!_heartbeatsEnabled)
+          continue;
+        await _writeGate.WaitAsync(_cts.Token);
+        try
+        {
+          await _call.RequestStream.WriteAsync(new LinkFrame
+          {
+            Heartbeat = new Heartbeat
+            {
+              Sequence = ++_sequence,
+              SentAtUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(DateTime.UtcNow),
+            },
+          }, _cts.Token);
+        }
+        finally
+        {
+          _writeGate.Release();
+        }
+      }
+    }
+    catch (Exception)
+    {
+    }
+  }
+
+  public async ValueTask DisposeAsync()
+  {
+    if (Interlocked.Exchange(ref _disposed, 1) != 0)
+      return;
+    _cts.Cancel();
+    try { _call.Dispose(); } catch (Exception) { }
+    try { await _runTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch (Exception) { }
+    if (_ownsChannel)
+      _channel.Dispose();
+    _cts.Dispose();
+    _writeGate.Dispose();
+  }
+}
+
+internal static class RawLinkHello
+{
+  public static SessionHello Create(bool fsCapability = true, string? membershipId = null, string? linkId = null)
+  {
+    var hello = new SessionHello
+    {
+      AuthorityId = LinkTestData.AuthorityId,
+      MemberId = LinkTestData.MemberServerId,
+      MembershipId = membershipId ?? LinkTestData.MembershipId,
+      LinkId = linkId ?? LinkTestData.LinkId,
+      ProtocolMin = SiteLinkControlService.ProtocolVersion,
+      ProtocolMax = SiteLinkControlService.ProtocolVersion,
+    };
+    if (fsCapability)
+      hello.Capabilities.Add(LinkRoutes.ServiceKindFs);
+    return hello;
+  }
+}
+
+/// <summary>Archive enumerator that waits until its cancellation token is cancelled; used to
+/// hold a link call slot open without blocking a thread pool thread.</summary>
+internal sealed class AsyncBlockingArchiveEnumerator(
+  CancellationToken token,
+  TaskCompletionSource? started = null,
+  TaskCompletionSource? canceled = null) : IAsyncEnumerator<ReadArchiveTsChunk>
+{
+  private readonly TaskCompletionSource _started = started ?? new(TaskCreationOptions.RunContinuationsAsynchronously);
+  private readonly TaskCompletionSource _canceled = canceled ?? new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+  public ReadArchiveTsChunk Current => new();
+  public Task Started => _started.Task;
+  public Task Canceled => _canceled.Task;
+
+  public async ValueTask<bool> MoveNextAsync()
+  {
+    _started.TrySetResult();
+    try
+    {
+      await Task.Delay(Timeout.Infinite, token);
+    }
+    catch (OperationCanceledException)
+    {
+      _canceled.TrySetResult();
+      throw;
+    }
+    return false;
+  }
+
+  public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>Generates a fixed number of deterministic chunks asynchronously.</summary>
+internal sealed class GeneratedArchiveEnumerator(
+  int chunkCount, int chunkSize, Action? onChunk = null) : IAsyncEnumerator<ReadArchiveTsChunk>
+{
+  private static readonly byte[] Pattern =
+    Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+  private int _index = -1;
+  private ReadArchiveTsChunk? _current;
+
+  public ReadArchiveTsChunk Current =>
+    _current ?? throw new InvalidOperationException("MoveNextAsync has not returned a chunk");
+
+  public async ValueTask<bool> MoveNextAsync()
+  {
+    await Task.Yield();
+    _index++;
+    if (_index >= chunkCount)
+      return false;
+    var bytes = new byte[chunkSize];
+    var seed = _index % Pattern.Length;
+    for (var i = 0; i < chunkSize; i++)
+      bytes[i] = Pattern[(i + seed) % Pattern.Length];
+    _current = new ReadArchiveTsChunk { Data = ByteString.CopyFrom(bytes) };
+    onChunk?.Invoke();
+    return true;
+  }
+
+  public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

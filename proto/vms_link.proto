@@ -10,6 +10,17 @@ import "google/protobuf/timestamp.proto";
 // are separate bounded calls on the same protected entry, bound to the active session.
 service LinkControl {
   rpc OpenSession(stream LinkFrame) returns (stream LinkFrame);
+  // Bounded typed reverse-direction readiness probe: the Site calls the Node's pinned link entry
+  // after a welcome, bound to the current session by x-vms-target-server-id / x-vms-link-session.
+  rpc Probe(LinkProbeRequest) returns (LinkProbeResponse);
+}
+
+message LinkProbeRequest {
+}
+
+message LinkProbeResponse {
+  string server_id = 1;
+  string session_id = 2;
 }
 
 message LinkFrame {
@@ -48,6 +59,7 @@ message SessionWelcome {
   string member_id = 6;
   string membership_id = 7;
   string link_id = 8;
+  repeated string capabilities = 9;
 }
 
 message Heartbeat {

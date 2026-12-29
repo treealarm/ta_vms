@@ -660,6 +660,8 @@ public sealed class LinkDaprLiveTests
     Assert.Contains("not active", inactive.Status.Detail, StringComparison.OrdinalIgnoreCase);
 
     world.WriteMembership(world.BuildDocument(memberActive: true));
+    // Revocation closed the open session; the exchange resumes only after a new handshake.
+    await world.WaitUntilChainCallSucceedsAsync();
     using var restored = client.GetFsActivityAsync(new GetFsActivityRequest { Limit = AllowedLimit });
     await restored.ResponseAsync.WaitAsync(WaitTimeout);
   }

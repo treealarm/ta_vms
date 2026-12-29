@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography.X509Certificates;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Vms.Fs;
+using Vms.Link;
 using VmsLog;
 
 namespace VmsSingleton.Link;
@@ -35,6 +35,7 @@ public sealed class SiteLinkService(
   LinkTlsMaterial material,
   ILinkMembership membership,
   SiteLinkState state,
+  TimeProvider time,
   ILogger<SiteLinkService> logger) : ISiteLinkFsClient
 {
   private sealed class ChannelLease(ConcurrentDictionary<string, Lazy<ChannelLease>> channels, string key, GrpcChannel channel)
@@ -75,7 +76,7 @@ public sealed class SiteLinkService(
     return (document, member);
   }
 
-  public LinkSession RequireSession(LinkMember member)
+  public LinkSession RequireSession(LinkMember member, LinkMembershipDocument? document = null)
   {
     var session = state.Get(member.ServerId);
     if (session is null)
@@ -83,6 +84,19 @@ public sealed class SiteLinkService(
     if (!string.Equals(session.MembershipId, member.MembershipId, StringComparison.Ordinal) ||
         !string.Equals(session.LinkId, member.LinkId, StringComparison.Ordinal))
       throw new RpcException(new Status(StatusCode.Aborted, "link session belongs to another membership"));
+    if (!session.IsOpen)
+      throw session.ClosedException();
+    session.EnsureAdmission(time);
+    if (document is not null)
+    {
+      var binding = LinkBindings.ForSiteMember(options, document, member);
+      if (!string.Equals(binding, session.Binding, StringComparison.Ordinal))
+      {
+        session.Close(LinkCloseReason.BindingChanged);
+        state.Remove(member.ServerId, session.SessionId, LinkCloseReason.BindingChanged);
+        throw session.ClosedException();
+      }
+    }
     return session;
   }
 
@@ -105,7 +119,7 @@ public sealed class SiteLinkService(
     return lazy.Value.Invoker;
   }
 
-  private CallOptions BuildCallOptions(
+  private static CallOptions BuildCallOptions(
     Metadata? callerHeaders, LinkMember member, LinkSession session, DateTime deadline, CancellationToken ct) =>
     new(
       headers: LinkInvocation.BuildCrossContourMetadata(callerHeaders, member.ServerId, session.SessionId),
@@ -134,27 +148,41 @@ public sealed class SiteLinkService(
     LinkRoute route, string targetAppId, GetFsActivityRequest request, DateTime? deadline,
     Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
   {
-    var (_, member) = await ResolveTargetAsync(route, targetAppId, ct);
+    var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options, time);
+    using var budget = LinkCallBudget.Create(callDeadline, time, ct);
+    LinkMembershipDocument document;
+    LinkMember member;
+    try
+    {
+      (document, member) = await ResolveTargetAsync(route, targetAppId, budget.Token);
+    }
+    catch (OperationCanceledException) when (budget.Expired)
+    {
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, "link call deadline exceeded"));
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw new RpcException(new Status(StatusCode.Cancelled, "call cancelled"));
+    }
     var filtered = LinkRoutes.FilterGetFsActivityRequest(request, member.Scope);
-    var session = RequireSession(member);
-    using var lease = session.RegisterCall(ct);
+    var session = RequireSession(member, document);
+    using var lease = session.RegisterCall(budget.Token);
     var client = new FsService.FsServiceClient(GetInvoker(member, session));
     try
     {
       using var call = client.GetFsActivityAsync(
         filtered,
-        BuildCallOptions(
-          callerHeaders, member, session, LinkCallHelper.ComputeDeadline(deadline, options), lease.Token));
+        BuildCallOptions(callerHeaders, member, session, callDeadline, lease.Token));
       var response = await call.ResponseAsync;
       var scoped = LinkRoutes.FilterGetFsActivityResponse(response, member.Scope, filtered.Limit);
-      state.RecordReverse(member.ServerId, true);
+      state.RecordReverse(member.ServerId, session, true, null, "ok");
       LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), responseTrailers);
       return scoped;
     }
     catch (Exception ex)
     {
-      var mapped = LinkCallHelper.MapFailure(ex, ct, lease.Token);
-      state.RecordReverse(member.ServerId, false, mapped.Status.Detail);
+      var mapped = LinkCallHelper.MapFailure(ex, ct, lease, budget);
+      RecordCallOutcome(member, session, ex, mapped, budget);
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "SiteLink call to node '{ServerId}' failed", member.ServerId);
       throw mapped;
@@ -188,11 +216,25 @@ public sealed class SiteLinkService(
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
     DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
   {
-    var (_, member) = await ResolveTargetAsync(route, targetAppId, ct);
+    var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options, time);
+    using var budget = LinkCallBudget.Create(callDeadline, time, ct);
+    LinkMembershipDocument document;
+    LinkMember member;
+    try
+    {
+      (document, member) = await ResolveTargetAsync(route, targetAppId, budget.Token);
+    }
+    catch (OperationCanceledException) when (budget.Expired)
+    {
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, "link call deadline exceeded"));
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw new RpcException(new Status(StatusCode.Cancelled, "call cancelled"));
+    }
     var filtered = LinkRoutes.FilterReadArchiveTsRequest(request, member.Scope);
-    var session = RequireSession(member);
-    using var lease = session.RegisterCall(ct);
-    var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options);
+    var session = RequireSession(member, document);
+    using var lease = session.RegisterCall(budget.Token);
     var client = new FsService.FsServiceClient(GetInvoker(member, session));
     var limitBytes = filtered.Length == 0
       ? LinkRoutes.MaxArchiveTransferBytes
@@ -219,15 +261,15 @@ public sealed class SiteLinkService(
         if (transferred > limitBytes)
           throw new RpcException(new Status(
             StatusCode.ResourceExhausted, "archive transfer exceeded the link limit"));
-        await responseStream.WriteAsync(chunk, ct);
+        await responseStream.WriteAsync(chunk, lease.Token);
       }
-      state.RecordReverse(member.ServerId, true);
+      state.RecordReverse(member.ServerId, session, true, null, "ok");
       LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), responseTrailers);
     }
     catch (Exception ex)
     {
-      var mapped = LinkCallHelper.MapFailure(ex, ct, lease.Token);
-      state.RecordReverse(member.ServerId, false, mapped.Status.Detail);
+      var mapped = LinkCallHelper.MapFailure(ex, ct, lease, budget);
+      RecordCallOutcome(member, session, ex, mapped, budget);
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "SiteLink stream to node '{ServerId}' failed", member.ServerId);
       throw mapped;
@@ -235,6 +277,114 @@ public sealed class SiteLinkService(
     finally
     {
       call?.Dispose();
+    }
+  }
+
+  /// <summary>
+  /// Bounded typed probe of the reverse direction after a welcome. It uses the same pinned
+  /// address and session binding as data calls, never blocks the control duplex, and its result is
+  /// recorded only while the session is still current.
+  /// </summary>
+  public async Task ProbeReverseAsync(LinkMember member, LinkSession session)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline((DateTime?)null, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, session.Token);
+    while (true)
+    {
+      if (!session.IsOpen || !state.IsCurrentSession(member.ServerId, session.SessionId))
+        return;
+      try
+      {
+        var client = new LinkControl.LinkControlClient(GetInvoker(member, session));
+        using var call = client.ProbeAsync(
+          new LinkProbeRequest(),
+          BuildCallOptions(null, member, session, deadline, budget.Token));
+        var response = await call.ResponseAsync;
+        if (!string.Equals(response.ServerId, member.ServerId, StringComparison.Ordinal) ||
+            !string.Equals(response.SessionId, session.SessionId, StringComparison.Ordinal))
+        {
+          state.RecordReverse(
+            member.ServerId, session, false,
+            "reverse probe response did not match the session", "InvalidResponse");
+          return;
+        }
+        state.RecordReverse(member.ServerId, session, true, null, "ok");
+        return;
+      }
+      catch (RpcException ex) when (IsSessionNotReadyOnNode(ex) && !budget.Expired)
+      {
+        // The Node installs the session when it has processed the welcome; the probe can arrive
+        // in the short window before that. Retry within the same bounded probe budget.
+        try
+        {
+          await Task.Delay(TimeSpan.FromMilliseconds(25), time, budget.Token);
+        }
+        catch (OperationCanceledException)
+        {
+          RecordProbeTimeoutIfCurrent(member, session, budget);
+          return;
+        }
+        continue;
+      }
+      catch (Exception ex)
+      {
+        if (!session.IsOpen || !state.IsCurrentSession(member.ServerId, session.SessionId))
+          return;
+        var outcome = LinkCallHelper.ClassifyOutcome(ex, budget.CallerToken, session, budget, probe: true);
+        switch (outcome)
+        {
+          case LinkCallOutcome.Cancelled:
+            return;
+          case LinkCallOutcome.ApplicationStatus when ex is RpcException rpcApplication:
+            state.RecordReverse(
+              member.ServerId, session, true, null, rpcApplication.StatusCode.ToString());
+            return;
+          case LinkCallOutcome.TransportFailure when ex is RpcException rpcTransport:
+            state.RecordReverse(
+              member.ServerId, session, false, rpcTransport.Status.Detail, rpcTransport.StatusCode.ToString());
+            return;
+          case LinkCallOutcome.TransportFailure when budget.Expired:
+            state.RecordReverse(member.ServerId, session, false, "reverse probe timed out", "DeadlineExceeded");
+            return;
+          default:
+            state.RecordReverse(member.ServerId, session, false, "reverse probe failed", "Unavailable");
+            if (ex is not RpcException and not OperationCanceledException)
+              logger.LogWarning(ex, "SiteLink reverse probe to node '{ServerId}' failed", member.ServerId);
+            return;
+        }
+      }
+    }
+  }
+
+  private void RecordProbeTimeoutIfCurrent(LinkMember member, LinkSession session, LinkCallBudget budget)
+  {
+    if (!session.IsOpen || !state.IsCurrentSession(member.ServerId, session.SessionId))
+      return;
+    if (budget.Expired)
+      state.RecordReverse(member.ServerId, session, false, "reverse probe timed out", "DeadlineExceeded");
+  }
+
+  private static bool IsSessionNotReadyOnNode(RpcException ex) =>
+    ex.StatusCode is StatusCode.Unavailable or StatusCode.Aborted &&
+    (ex.Status.Detail.Contains("node link control session is offline", StringComparison.OrdinalIgnoreCase) ||
+     ex.Status.Detail.Contains("stale link session", StringComparison.OrdinalIgnoreCase));
+
+  private void RecordCallOutcome(
+    LinkMember member, LinkSession session, Exception ex, RpcException mapped, LinkCallBudget budget)
+  {
+    if (!state.IsCurrentSession(member.ServerId, session.SessionId))
+      return;
+    var outcome = LinkCallHelper.ClassifyOutcome(ex, budget.CallerToken, session, budget);
+    switch (outcome)
+    {
+      case LinkCallOutcome.Cancelled:
+      case LinkCallOutcome.ApplicationStatus:
+        // An application status (for example NotFound from a reachable FS) proves the peer is
+        // there but is not a readiness change; the probe and successful calls own reachability.
+        return;
+      case LinkCallOutcome.TransportFailure:
+        state.RecordReverse(member.ServerId, session, false, mapped.Status.Detail, mapped.StatusCode.ToString());
+        return;
     }
   }
 

@@ -5,30 +5,47 @@ using Vms.Link;
 
 namespace VmsSingleton.Link;
 
+/// <summary>Captures the validated Site certificate bounds observed during the TLS handshake.</summary>
+internal sealed class PeerCertificateCapture
+{
+  private readonly object _gate = new();
+  private LinkCertificateBounds? _bounds;
+
+  public void Record(LinkCertificateBounds bounds)
+  {
+    lock (_gate) _bounds = bounds;
+  }
+
+  public LinkCertificateBounds? Bounds
+  {
+    get { lock (_gate) return _bounds; }
+  }
+}
+
 /// <summary>
 /// Node side outbound control session: opens one duplex stream to the Site link entry, follows
-/// heartbeats, reconnects with bounded jittered backoff and never lets an unavailable Site stop
-/// the local host or its timers.
+/// heartbeats, reconnects with bounded jittered backoff and never lets an unavailable Site or an
+/// inactive membership stop the local host or its timers.
 /// </summary>
 public sealed class NodeLinkSessionWorker(
   LinkOptions options,
   LinkTlsMaterial material,
   ILinkMembership membership,
   NodeLinkState state,
+  TimeProvider time,
   ILogger<NodeLinkSessionWorker> logger) : BackgroundService
 {
   private uint _connectionNumber;
 
   public override async Task StartAsync(CancellationToken cancellationToken)
   {
-    // Local configuration/membership absence is a mandatory startup error naming the problem.
-    var document = await membership.LoadAsync(cancellationToken);
-    var self = document.FindByIdentity(options.Identity)
+    // Only corrupted configuration is a startup error. Membership that is simply not active is a
+    // normal state: local services keep running and the exchange starts once it becomes active.
+    var snapshot = await membership.LoadSnapshotAsync(cancellationToken);
+    var self = snapshot.Document.FindByIdentity(options.Identity)
       ?? throw new InvalidOperationException(
         $"Link identity '{options.Identity}' is not present in membership fixture '{options.MembershipPath}'");
-    if (!self.Active)
-      throw new InvalidOperationException(
-        $"Link member '{self.ServerId}' is not active in membership fixture '{options.MembershipPath}'");
+    state.RecordMembership(self.ServerId, self.MembershipId, self.LinkId);
     await base.StartAsync(cancellationToken);
   }
 
@@ -37,114 +54,67 @@ public sealed class NodeLinkSessionWorker(
     var attempt = 0;
     while (!stoppingToken.IsCancellationRequested)
     {
+      LinkMembershipSnapshot snapshot;
       try
       {
-        var document = await membership.LoadAsync(stoppingToken);
-        var self = document.FindByIdentity(options.Identity)
-          ?? throw new InvalidOperationException("link identity is absent from the membership fixture");
-        if (!self.Active)
-          throw new InvalidOperationException("link membership is not active");
+        snapshot = await membership.LoadSnapshotAsync(stoppingToken);
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        break;
+      }
+      catch (Exception ex)
+      {
+        logger.LogError(
+          ex, "NodeLink membership fixture '{Path}' is invalid or unreadable", options.MembershipPath);
+        state.RecordError($"membership fixture is invalid: {ex.Message}");
+        if (!await DelayAsync(Backoff(attempt++, options.ReconnectMin, options.ReconnectMax), stoppingToken))
+          break;
+        continue;
+      }
 
-        var http = LinkTlsMaterial.CreateHttpClient(
-          document.Site.LinkAddress, document.Site.CertSha256, material.Certificate, material.Authority);
-        using var channel = GrpcChannel.ForAddress(document.Site.LinkAddress, new GrpcChannelOptions
-        {
-          HttpClient = http,
-          DisposeHttpClient = true,
-        });
-        var client = new LinkControl.LinkControlClient(channel);
-        using var call = client.OpenSession(cancellationToken: stoppingToken);
+      var document = snapshot.Document;
+      var self = document.FindByIdentity(options.Identity);
+      if (self is null)
+      {
+        const string message = "link identity is absent from the membership fixture";
+        logger.LogError("NodeLink configuration error: {Message}", message);
+        state.RecordError(message);
+        if (!await DelayAsync(Backoff(attempt++, options.ReconnectMin, options.ReconnectMax), stoppingToken))
+          break;
+        continue;
+      }
+      state.RecordMembership(self.ServerId, self.MembershipId, self.LinkId);
 
-        await call.RequestStream.WriteAsync(new LinkFrame
-        {
-          Hello = new SessionHello
-          {
-            AuthorityId = document.AuthorityId,
-            MemberId = self.ServerId,
-            MembershipId = self.MembershipId,
-            LinkId = self.LinkId,
-            ProtocolMin = SiteLinkControlService.ProtocolVersion,
-            ProtocolMax = SiteLinkControlService.ProtocolVersion,
-            Capabilities = { "fs" },
-            AppliedGeneration = 0,
-            AppliedHash = "",
-            ConnectionNumber = ++_connectionNumber,
-          },
-        }, stoppingToken);
-
-        using var welcomeCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        welcomeCts.CancelAfter(options.CallTimeout);
-        if (!await call.ResponseStream.MoveNext(welcomeCts.Token))
-          throw new RpcException(new Status(StatusCode.Unavailable, "site closed control stream before welcome"));
-        var first = call.ResponseStream.Current;
-        if (first.BodyCase != LinkFrame.BodyOneofCase.Welcome || first.Welcome is null)
-          throw new InvalidOperationException("site did not send a session welcome");
-        var welcome = first.Welcome;
-        if (welcome.ProtocolVersion != SiteLinkControlService.ProtocolVersion ||
-            !string.Equals(welcome.AuthorityId, document.AuthorityId, StringComparison.Ordinal) ||
-            !string.Equals(welcome.MemberId, self.ServerId, StringComparison.Ordinal) ||
-            !string.Equals(welcome.MembershipId, self.MembershipId, StringComparison.Ordinal) ||
-            !string.Equals(welcome.LinkId, self.LinkId, StringComparison.Ordinal) ||
-            string.IsNullOrWhiteSpace(welcome.SessionId) || welcome.SessionNumber == 0)
-          throw new InvalidOperationException("site sent an invalid session welcome");
-
-        var session = new LinkSession(
-          welcome.SessionId, welcome.SessionNumber, self.ServerId, self.MembershipId, self.LinkId);
-        state.Set(session);
+      if (!self.Active)
+      {
+        // No active membership: do not open the exchange and do not stop local services; wait for
+        // the membership snapshot to change instead of busy-reconnecting.
+        state.RecordInactive("link membership is not active");
         attempt = 0;
-        logger.LogInformation(
-          "NodeLink session {SessionNumber} established with Site {AuthorityId}",
-          welcome.SessionNumber, document.AuthorityId);
-
-        var heartbeatMs = welcome.HeartbeatIntervalMs > 0
-          ? (int)welcome.HeartbeatIntervalMs
-          : Math.Max(1, (int)options.HeartbeatInterval.TotalMilliseconds);
-        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, session.Token);
-        long lastReceivedTick = Environment.TickCount64;
-        ulong sequence = 0;
-
-        var readTask = Task.Run(async () =>
-        {
-          while (await call.ResponseStream.MoveNext(sessionCts.Token))
-          {
-            var frame = call.ResponseStream.Current;
-            if (frame.BodyCase != LinkFrame.BodyOneofCase.Heartbeat || frame.Heartbeat is null)
-              throw new InvalidOperationException("unexpected control frame after welcome");
-            Volatile.Write(ref lastReceivedTick, Environment.TickCount64);
-          }
-          throw new RpcException(new Status(StatusCode.Unavailable, "site control stream closed"));
-        });
-
-        var writeTask = Task.Run(async () =>
-        {
-          while (!sessionCts.IsCancellationRequested)
-          {
-            await Task.Delay(heartbeatMs, sessionCts.Token);
-            if (Environment.TickCount64 - Volatile.Read(ref lastReceivedTick) > 3L * heartbeatMs)
-              throw new RpcException(new Status(StatusCode.DeadlineExceeded, "site heartbeats are stale"));
-            await call.RequestStream.WriteAsync(new LinkFrame
-            {
-              Heartbeat = new Heartbeat
-              {
-                Sequence = ++sequence,
-                SentAtUtc = Timestamp.FromDateTime(DateTime.UtcNow),
-              },
-            }, sessionCts.Token);
-          }
-        });
-
         try
         {
-          var completed = await Task.WhenAny(readTask, writeTask);
-          await completed;
+          await membership.WaitForChangeAsync(snapshot.Revision, stoppingToken);
         }
-        finally
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-          sessionCts.Cancel();
-          try { await Task.WhenAll(readTask, writeTask); } catch (Exception) { }
-          state.Clear(session.SessionId);
-          session.Cancel();
+          break;
         }
+        catch (Exception ex)
+        {
+          logger.LogError(
+            ex, "NodeLink membership fixture '{Path}' is invalid or unreadable", options.MembershipPath);
+          state.RecordError($"membership fixture is invalid: {ex.Message}");
+          if (!await DelayAsync(Backoff(attempt++, options.ReconnectMin, options.ReconnectMax), stoppingToken))
+            break;
+        }
+        continue;
+      }
+
+      try
+      {
+        await RunOneSessionAsync(snapshot, self, () => attempt = 0, stoppingToken);
+        attempt = 0;
       }
       catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
       {
@@ -156,23 +126,347 @@ public sealed class NodeLinkSessionWorker(
         logger.LogWarning(ex,
           "NodeLink control session failed; reconnecting in {DelayMs} ms",
           (int)delay.TotalMilliseconds);
-        try
-        {
-          await Task.Delay(delay, stoppingToken);
-        }
-        catch (OperationCanceledException)
-        {
+        var status = state.GetStatus();
+        if (status.ControlState is not (LinkControlState.Incompatible or LinkControlState.Inactive) &&
+            state.Current is null or { IsClosed: true })
+          state.RecordError(ex.Message);
+        if (!await DelayAsync(delay, stoppingToken))
           break;
+      }
+    }
+  }
+
+  private async Task RunOneSessionAsync(
+    LinkMembershipSnapshot snapshot, LinkMember self, Action onEstablished, CancellationToken stoppingToken)
+  {
+    var document = snapshot.Document;
+    var capture = new PeerCertificateCapture();
+    var http = LinkTlsMaterial.CreateHttpClient(
+      document.Site.LinkAddress, document.Site.CertSha256, material.Certificate, material.Authority,
+      bounds => capture.Record(bounds));
+    using var channel = GrpcChannel.ForAddress(document.Site.LinkAddress, new GrpcChannelOptions
+    {
+      HttpClient = http,
+      DisposeHttpClient = true,
+    });
+    var client = new LinkControl.LinkControlClient(channel);
+    using var call = client.OpenSession(cancellationToken: stoppingToken);
+
+    SessionWelcome welcome;
+    // The handshake timeout starts before hello is written and covers waiting for the welcome.
+    using (var handshake = LinkCallBudget.Create(
+             time.GetUtcNow().UtcDateTime + options.CallTimeout, time, stoppingToken))
+    {
+      var handshakeToken = handshake.Token;
+      await call.RequestStream.WriteAsync(new LinkFrame
+      {
+        Hello = new SessionHello
+        {
+          AuthorityId = document.AuthorityId,
+          MemberId = self.ServerId,
+          MembershipId = self.MembershipId,
+          LinkId = self.LinkId,
+          ProtocolMin = SiteLinkControlService.ProtocolVersion,
+          ProtocolMax = SiteLinkControlService.ProtocolVersion,
+          Capabilities = { LinkRoutes.RequiredCapabilities },
+          AppliedGeneration = 0,
+          AppliedHash = "",
+          ConnectionNumber = ++_connectionNumber,
+        },
+      }, handshakeToken);
+
+      if (!await call.ResponseStream.MoveNext(handshakeToken))
+        throw new RpcException(new Status(StatusCode.Unavailable, "site closed control stream before welcome"));
+      var first = call.ResponseStream.Current;
+      if (first.BodyCase != LinkFrame.BodyOneofCase.Welcome || first.Welcome is null)
+        throw new InvalidOperationException("site did not send a session welcome");
+      welcome = first.Welcome;
+      if (!string.Equals(welcome.AuthorityId, document.AuthorityId, StringComparison.Ordinal) ||
+          !string.Equals(welcome.MemberId, self.ServerId, StringComparison.Ordinal) ||
+          !string.Equals(welcome.MembershipId, self.MembershipId, StringComparison.Ordinal) ||
+          !string.Equals(welcome.LinkId, self.LinkId, StringComparison.Ordinal) ||
+          string.IsNullOrWhiteSpace(welcome.SessionId) || welcome.SessionNumber == 0)
+        throw new InvalidOperationException("site sent an invalid session welcome");
+      if (welcome.ProtocolVersion != SiteLinkControlService.ProtocolVersion)
+      {
+        var reason = $"incompatible protocol version {welcome.ProtocolVersion}";
+        state.RecordIncompatible(reason);
+        throw new InvalidOperationException(reason);
+      }
+    }
+
+    var missingCapabilities = LinkRoutes.MissingCapabilities(welcome.Capabilities);
+    if (missingCapabilities.Count > 0)
+    {
+      var reason = $"incompatible link capabilities: missing {string.Join(", ", missingCapabilities)}";
+      state.RecordIncompatible(reason);
+      throw new InvalidOperationException(reason);
+    }
+    if (capture.Bounds is not { } peerBounds)
+      throw new InvalidOperationException("site certificate bounds were not observed during the TLS handshake");
+    var admission = LinkAdmission.Create(time, material.OwnBounds, peerBounds);
+    if (admission.Check() != LinkAdmissionState.Valid)
+      throw new InvalidOperationException("link admission window is not valid");
+
+    var binding = LinkBindings.ForNodeMember(options, document, self);
+    var session = new LinkSession(
+      welcome.SessionId,
+      welcome.SessionNumber,
+      self.ServerId,
+      self.MembershipId,
+      self.LinkId,
+      binding,
+      admission,
+      capabilities: welcome.Capabilities.ToArray());
+    if (!state.TrySet(session, out var rejection))
+    {
+      session.Close(LinkCloseReason.Closed);
+      throw new InvalidOperationException($"stale link session welcome ignored: {rejection}");
+    }
+    onEstablished();
+    logger.LogInformation(
+      "NodeLink session {SessionNumber} established with Site {AuthorityId}",
+      welcome.SessionNumber, document.AuthorityId);
+
+    var heartbeatMs = welcome.HeartbeatIntervalMs > 0
+      ? (int)welcome.HeartbeatIntervalMs
+      : Math.Max(1, (int)options.HeartbeatInterval.TotalMilliseconds);
+    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, session.Token);
+    long[] lastReceivedTick = [time.GetTimestamp()];
+    var revision = snapshot.Revision;
+    Task? readTask = null;
+    Task? writeTask = null;
+    Task<LinkCloseReason>? monitorTask = null;
+    var closeReason = LinkCloseReason.None;
+
+    try
+    {
+      readTask = Task.Run(async () =>
+      {
+        while (await call.ResponseStream.MoveNext(linkedCts.Token))
+        {
+          var frame = call.ResponseStream.Current;
+          if (frame.BodyCase != LinkFrame.BodyOneofCase.Heartbeat || frame.Heartbeat is null)
+            throw new InvalidOperationException("unexpected control frame after welcome");
+          Volatile.Write(ref lastReceivedTick[0], time.GetTimestamp());
+          RecordClockSkew(session, frame.Heartbeat);
+        }
+        throw new RpcException(new Status(StatusCode.Unavailable, "site control stream closed"));
+      });
+
+      writeTask = Task.Run(async () =>
+      {
+        ulong sequence = 0;
+        while (!linkedCts.IsCancellationRequested)
+        {
+          await Task.Delay(TimeSpan.FromMilliseconds(heartbeatMs), time, linkedCts.Token);
+          await call.RequestStream.WriteAsync(new LinkFrame
+          {
+            Heartbeat = new Heartbeat
+            {
+              Sequence = ++sequence,
+              SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
+            },
+          }, linkedCts.Token);
+        }
+      });
+
+      monitorTask = MonitorSessionAsync(
+        session, revision, heartbeatMs, () => Volatile.Read(ref lastReceivedTick[0]), linkedCts.Token);
+
+      var completed = await Task.WhenAny(readTask, writeTask, monitorTask);
+      if (completed == monitorTask)
+      {
+        closeReason = await monitorTask;
+        state.Clear(session.SessionId, closeReason);
+        session.Close(closeReason);
+        logger.LogWarning(
+          "NodeLink session {SessionNumber} closed: {Reason}", welcome.SessionNumber, closeReason);
+        throw LinkSession.ToRpcException(closeReason);
+      }
+      await completed;
+    }
+    catch (OperationCanceledException) when (session.Token.IsCancellationRequested)
+    {
+      throw session.ClosedException();
+    }
+    finally
+    {
+      linkedCts.Cancel();
+      if (closeReason == LinkCloseReason.None)
+      {
+        if (session.IsClosed)
+        {
+          closeReason = session.CloseReason;
+        }
+        else
+        {
+          // The peer may close the stream first on the same expired admission; keep the
+          // diagnostic reason accurate whichever side noticed it first.
+          var admissionState = session.Admission?.Check() ?? LinkAdmissionState.Valid;
+          closeReason = admissionState switch
+          {
+            LinkAdmissionState.Valid => LinkCloseReason.Closed,
+            LinkAdmissionState.ClockRollback => LinkCloseReason.ClockRollback,
+            _ => LinkCloseReason.Expired,
+          };
+          if (closeReason == LinkCloseReason.Closed)
+          {
+            try
+            {
+              var finalSnapshot = await membership.LoadSnapshotAsync(CancellationToken.None);
+              var membershipReason = ValidateMembershipChange(finalSnapshot.Document, session);
+              if (membershipReason != LinkCloseReason.None)
+                closeReason = membershipReason;
+            }
+            catch (Exception)
+            {
+              closeReason = LinkCloseReason.MembershipInvalid;
+            }
+          }
         }
       }
+      await AwaitTasks(readTask, writeTask, monitorTask);
+      state.Clear(session.SessionId, closeReason);
+      session.Close(closeReason);
+    }
+  }
+
+  private async Task<LinkCloseReason> MonitorSessionAsync(
+    LinkSession session,
+    string revision,
+    int heartbeatMs,
+    Func<long> readLastReceivedTick,
+    CancellationToken token)
+  {
+    Task<LinkMembershipSnapshot>? changeTask = null;
+    try
+    {
+      while (!token.IsCancellationRequested)
+      {
+        var admissionState = session.Admission!.Check();
+        if (admissionState != LinkAdmissionState.Valid)
+          return admissionState == LinkAdmissionState.ClockRollback
+            ? LinkCloseReason.ClockRollback
+            : LinkCloseReason.Expired;
+
+        var staleAfter = TimeSpan.FromMilliseconds(3L * heartbeatMs);
+        if (time.GetElapsedTime(readLastReceivedTick()) > staleAfter)
+          return LinkCloseReason.HeartbeatStale;
+
+        var delay = TimeSpan.FromMilliseconds(heartbeatMs);
+        var remaining = session.Admission.Remaining();
+        if (remaining < delay)
+          delay = remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1);
+
+        changeTask ??= membership.WaitForChangeAsync(revision, token);
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var delayTask = Task.Delay(delay, time, waitCts.Token);
+        var completed = await Task.WhenAny(delayTask, changeTask);
+        if (completed == changeTask)
+        {
+          LinkMembershipSnapshot snapshot;
+          try
+          {
+            snapshot = await changeTask;
+          }
+          catch (OperationCanceledException) when (token.IsCancellationRequested)
+          {
+            return LinkCloseReason.Closed;
+          }
+          catch (Exception ex)
+          {
+            logger.LogError(ex, "Link membership snapshot could not be read; closing session");
+            return LinkCloseReason.MembershipInvalid;
+          }
+          changeTask = null;
+          revision = snapshot.Revision;
+          var reason = ValidateMembershipChange(snapshot.Document, session);
+          if (reason != LinkCloseReason.None)
+            return reason;
+        }
+        else
+        {
+          waitCts.Cancel();
+          try { await delayTask; }
+          catch (OperationCanceledException) when (waitCts.IsCancellationRequested && !token.IsCancellationRequested)
+          {
+          }
+        }
+      }
+      return LinkCloseReason.Closed;
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested)
+    {
+      return LinkCloseReason.Closed;
+    }
+  }
+
+  private LinkCloseReason ValidateMembershipChange(LinkMembershipDocument document, LinkSession session)
+  {
+    var self = document.FindByIdentity(options.Identity);
+    if (self is null)
+      return LinkCloseReason.MembershipInvalid;
+    if (!self.Active)
+      return LinkCloseReason.Revoked;
+    var binding = LinkBindings.ForNodeMember(options, document, self);
+    return string.Equals(binding, session.Binding, StringComparison.Ordinal)
+      ? LinkCloseReason.None
+      : LinkCloseReason.BindingChanged;
+  }
+
+  private void RecordClockSkew(LinkSession session, Heartbeat heartbeat)
+  {
+    if (heartbeat.SentAtUtc is null)
+      return;
+    var skew = time.GetUtcNow() - heartbeat.SentAtUtc.ToDateTimeOffset();
+    state.RecordClockSkew(session, skew);
+  }
+
+  private async Task<bool> DelayAsync(TimeSpan delay, CancellationToken ct)
+  {
+    try
+    {
+      await Task.Delay(delay, time, ct);
+      return true;
+    }
+    catch (OperationCanceledException)
+    {
+      return false;
+    }
+  }
+
+  private static async Task AwaitTasks(
+    Task? readTask, Task? writeTask, Task<LinkCloseReason>? monitorTask)
+  {
+    var tasks = new List<Task>();
+    if (readTask is not null) tasks.Add(readTask);
+    if (writeTask is not null) tasks.Add(writeTask);
+    if (monitorTask is not null) tasks.Add(monitorTask);
+    if (tasks.Count == 0)
+      return;
+    try
+    {
+      await Task.WhenAll(tasks);
+    }
+    catch (Exception)
+    {
+      // The reason is carried by the completed task that exited Task.WhenAny.
     }
   }
 
   internal static TimeSpan Backoff(int attempt, TimeSpan min, TimeSpan max)
   {
+    if (max <= TimeSpan.Zero)
+      max = TimeSpan.FromSeconds(60);
+    if (min <= TimeSpan.Zero)
+      min = TimeSpan.FromSeconds(1);
+    if (min > max)
+      min = max;
     var exponent = Math.Min(Math.Max(attempt, 0), 20);
     var raw = Math.Min(max.TotalMilliseconds, min.TotalMilliseconds * Math.Pow(2, exponent));
     var jittered = raw * (0.5 + Random.Shared.NextDouble() * 0.5);
-    return TimeSpan.FromMilliseconds(Math.Max(1, jittered));
+    var bounded = Math.Clamp(jittered, min.TotalMilliseconds, max.TotalMilliseconds);
+    return TimeSpan.FromMilliseconds(Math.Max(1, bounded));
   }
 }

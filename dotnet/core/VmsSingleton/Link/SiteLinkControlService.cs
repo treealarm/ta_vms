@@ -8,14 +8,16 @@ namespace VmsSingleton.Link;
 /// <summary>
 /// Site side of the outbound control session. The Node opens a duplex OpenSession stream over
 /// mTLS; every connection is checked against the active membership and pinned certificate, gets a
-/// strictly higher session number and replaces the previous stream. A closed/replaced session
-/// cancels its in-flight bound calls immediately.
+/// strictly higher session number within its membership epoch and replaces the previous stream.
+/// A closed, revoked, expired or replaced session cancels its in-flight bound calls immediately.
 /// </summary>
 public sealed class SiteLinkControlService(
   LinkOptions options,
   LinkTlsMaterial material,
   ILinkMembership membership,
   SiteLinkState state,
+  SiteLinkService linkService,
+  TimeProvider time,
   ILogger<SiteLinkControlService> logger) : LinkControl.LinkControlBase
 {
   public const uint ProtocolVersion = 1;
@@ -25,31 +27,29 @@ public sealed class SiteLinkControlService(
     IServerStreamWriter<LinkFrame> responseStream,
     ServerCallContext context)
   {
-    var cert = await context.GetHttpContext().Connection.GetClientCertificateAsync(context.CancellationToken)
+    // The handshake timeout starts before reading hello and also bounds writing welcome.
+    using var handshake = LinkCallBudget.Create(
+      time.GetUtcNow().UtcDateTime + options.CallTimeout, time, context.CancellationToken);
+    var handshakeToken = handshake.Token;
+
+    var cert = await context.GetHttpContext().Connection.GetClientCertificateAsync(handshakeToken)
       ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "client certificate is required"));
 
-    SessionHello hello;
-    using (var headCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken))
-    {
-      headCts.CancelAfter(options.CallTimeout);
-      if (!await requestStream.MoveNext(headCts.Token))
-        throw new RpcException(new Status(StatusCode.InvalidArgument, "control stream closed before hello"));
-      var first = requestStream.Current;
-      if (first.BodyCase != LinkFrame.BodyOneofCase.Hello || first.Hello is null)
-        throw new RpcException(new Status(StatusCode.InvalidArgument, "first control frame must be a hello"));
-      hello = first.Hello;
-    }
+    if (!await requestStream.MoveNext(handshakeToken))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "control stream closed before hello"));
+    var first = requestStream.Current;
+    if (first.BodyCase != LinkFrame.BodyOneofCase.Hello || first.Hello is null)
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "first control frame must be a hello"));
+    var hello = first.Hello;
 
-    if (hello.ProtocolMin == 0 || hello.ProtocolMax == 0 ||
-        hello.ProtocolMin > ProtocolVersion || hello.ProtocolMax < ProtocolVersion)
-      throw new RpcException(new Status(StatusCode.FailedPrecondition, "incompatible protocol versions"));
     if (string.IsNullOrWhiteSpace(hello.AuthorityId) ||
         string.IsNullOrWhiteSpace(hello.MemberId) ||
         string.IsNullOrWhiteSpace(hello.MembershipId) ||
         string.IsNullOrWhiteSpace(hello.LinkId))
       throw new RpcException(new Status(StatusCode.InvalidArgument, "hello identifiers are incomplete"));
 
-    var document = await membership.LoadAsync(context.CancellationToken);
+    var snapshot = await membership.LoadSnapshotAsync(handshakeToken);
+    var document = snapshot.Document;
     if (!string.Equals(document.Site.Identity, options.Identity, StringComparison.Ordinal))
       throw new RpcException(new Status(
         StatusCode.FailedPrecondition, "Site identity does not match the membership fixture"));
@@ -65,25 +65,66 @@ public sealed class SiteLinkControlService(
     if (!member.Active)
       throw new RpcException(new Status(StatusCode.PermissionDenied, "member is not active"));
 
-    if (!LinkTlsMaterial.Validate(cert, material.Authority, client: true, member.CertSha256) ||
+    if (!LinkTlsMaterial.TryValidate(cert, material.Authority, client: true, member.CertSha256, out var peerBounds) ||
         !string.Equals(
           cert.GetNameInfo(X509NameType.SimpleName, false), member.Identity, StringComparison.Ordinal))
       throw new RpcException(new Status(StatusCode.Unauthenticated, "peer certificate does not match the member"));
 
-    var sessionNumber = await membership.NextSessionNumberAsync(member.ServerId, member.MembershipId, context.CancellationToken);
+    if (hello.ProtocolMin == 0 || hello.ProtocolMax == 0 ||
+        hello.ProtocolMin > ProtocolVersion || hello.ProtocolMax < ProtocolVersion)
+    {
+      var reason = $"incompatible protocol versions [{hello.ProtocolMin}, {hello.ProtocolMax}]";
+      state.RecordIncompatible(member.ServerId, reason);
+      throw new RpcException(new Status(StatusCode.FailedPrecondition, "incompatible protocol versions"));
+    }
+    var missingCapabilities = LinkRoutes.MissingCapabilities(hello.Capabilities);
+    if (missingCapabilities.Count > 0)
+    {
+      var reason = $"missing capabilities: {string.Join(", ", missingCapabilities)}";
+      state.RecordIncompatible(member.ServerId, reason);
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, $"incompatible link capabilities: {reason}"));
+    }
+
+    var admission = LinkAdmission.Create(time, material.OwnBounds, peerBounds);
+    if (admission.Check() != LinkAdmissionState.Valid)
+      throw new RpcException(new Status(StatusCode.Unauthenticated, "peer admission window is not valid"));
+    var binding = LinkBindings.ForSiteMember(options, document, member);
+
+    var sessionNumber = await membership.NextSessionNumberAsync(
+      member.ServerId, member.MembershipId, handshakeToken);
     var sessionId = Guid.NewGuid().ToString("N");
-    var session = new LinkSession(sessionId, sessionNumber, member.ServerId, member.MembershipId, member.LinkId);
-    var previous = state.Replace(session);
-    if (previous is not null)
+    var session = new LinkSession(
+      sessionId,
+      sessionNumber,
+      member.ServerId,
+      member.MembershipId,
+      member.LinkId,
+      binding,
+      admission,
+      capabilities: hello.Capabilities.ToArray());
+    var publication = state.TryPublish(session);
+    if (!publication.Accepted)
+    {
+      session.Close(LinkCloseReason.Closed);
+      logger.LogWarning(
+        "NodeLink session {SessionNumber} for '{ServerId}' rejected: {Reason}",
+        sessionNumber, member.ServerId, publication.RejectionReason);
+      throw new RpcException(new Status(StatusCode.Aborted, "stale link session was superseded"));
+    }
+    if (publication.Previous is { } previous)
       logger.LogWarning(
         "NodeLink session {PreviousSession} for '{ServerId}' replaced by {SessionNumber}",
         previous.SessionNumber, member.ServerId, sessionNumber);
 
+    var revision = snapshot.Revision;
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, session.Token);
     var heartbeatMs = Math.Max(1, (int)options.HeartbeatInterval.TotalMilliseconds);
-    long lastReceivedTick = Environment.TickCount64;
+    long[] lastReceivedTick = [time.GetTimestamp()];
     Task? readTask = null;
     Task? writeTask = null;
+    Task<LinkCloseReason>? monitorTask = null;
+    var closeReason = LinkCloseReason.None;
 
     try
     {
@@ -99,12 +140,18 @@ public sealed class SiteLinkControlService(
           MemberId = member.ServerId,
           MembershipId = member.MembershipId,
           LinkId = member.LinkId,
+          Capabilities = { LinkRoutes.RequiredCapabilities },
         },
-      }, linkedCts.Token);
+      }, handshakeToken);
+      handshake.Dispose();
 
       logger.LogInformation(
         "NodeLink session {SessionNumber} accepted for '{ServerId}' (membership {MembershipId})",
         sessionNumber, member.ServerId, member.MembershipId);
+
+      // Probe the reverse direction right after the welcome with a bounded typed operation; it
+      // never blocks the control duplex and its result is recorded only for this session.
+      _ = linkService.ProbeReverseAsync(member, session);
 
       readTask = Task.Run(async () =>
       {
@@ -113,7 +160,8 @@ public sealed class SiteLinkControlService(
           var frame = requestStream.Current;
           if (frame.BodyCase != LinkFrame.BodyOneofCase.Heartbeat || frame.Heartbeat is null)
             throw new RpcException(new Status(StatusCode.InvalidArgument, "unexpected control frame"));
-          Volatile.Write(ref lastReceivedTick, Environment.TickCount64);
+          Volatile.Write(ref lastReceivedTick[0], time.GetTimestamp());
+          RecordClockSkew(member.ServerId, session, frame.Heartbeat);
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "control stream closed"));
       });
@@ -123,26 +171,40 @@ public sealed class SiteLinkControlService(
         ulong sequence = 0;
         while (!linkedCts.IsCancellationRequested)
         {
-          await Task.Delay(heartbeatMs, linkedCts.Token);
-          if (Environment.TickCount64 - Volatile.Read(ref lastReceivedTick) > 3L * heartbeatMs)
-            throw new RpcException(new Status(StatusCode.DeadlineExceeded, "node heartbeats are stale"));
+          await Task.Delay(TimeSpan.FromMilliseconds(heartbeatMs), time, linkedCts.Token);
           await responseStream.WriteAsync(new LinkFrame
           {
             Heartbeat = new Heartbeat
             {
               Sequence = ++sequence,
-              SentAtUtc = Timestamp.FromDateTime(DateTime.UtcNow),
+              SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
             },
           }, linkedCts.Token);
         }
       });
 
-      var completed = await Task.WhenAny(readTask, writeTask);
+      monitorTask = MonitorSessionAsync(
+        session, revision, heartbeatMs, () => Volatile.Read(ref lastReceivedTick[0]), linkedCts.Token);
+
+      var completed = await Task.WhenAny(readTask, writeTask, monitorTask);
+      if (completed == monitorTask)
+      {
+        closeReason = await monitorTask;
+        session.Close(closeReason);
+        logger.LogWarning(
+          "NodeLink session {SessionNumber} for '{ServerId}' closed: {Reason}",
+          sessionNumber, member.ServerId, closeReason);
+        throw LinkSession.ToRpcException(closeReason);
+      }
       await completed;
     }
     catch (OperationCanceledException) when (session.Token.IsCancellationRequested)
     {
-      throw new RpcException(new Status(StatusCode.Aborted, "session replaced or closed"));
+      throw session.ClosedException();
+    }
+    catch (OperationCanceledException) when (handshake.Expired && !context.CancellationToken.IsCancellationRequested)
+    {
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, "link handshake timed out"));
     }
     catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
     {
@@ -151,19 +213,154 @@ public sealed class SiteLinkControlService(
     finally
     {
       linkedCts.Cancel();
-      if (readTask is not null || writeTask is not null)
+      if (closeReason == LinkCloseReason.None)
       {
-        try
+        if (session.IsClosed)
         {
-          await Task.WhenAll(readTask ?? Task.CompletedTask, writeTask ?? Task.CompletedTask);
+          closeReason = session.CloseReason;
         }
-        catch (Exception)
+        else
         {
-          // The reason is carried by the completed task that exited Task.WhenAny.
+          // The peer may close the stream first on the same expired admission; keep the
+          // diagnostic reason accurate whichever side noticed it first.
+          var admissionState = session.Admission?.Check() ?? LinkAdmissionState.Valid;
+          closeReason = admissionState switch
+          {
+            LinkAdmissionState.Valid => LinkCloseReason.Closed,
+            LinkAdmissionState.ClockRollback => LinkCloseReason.ClockRollback,
+            _ => LinkCloseReason.Expired,
+          };
+          if (closeReason == LinkCloseReason.Closed)
+          {
+            // The peer may close first right after the membership changed or was revoked;
+            // re-read the validated snapshot so the recorded reason is not a generic Closed.
+            try
+            {
+              var finalSnapshot = await membership.LoadSnapshotAsync(CancellationToken.None);
+              var membershipReason = ValidateMembershipChange(finalSnapshot.Document, session);
+              if (membershipReason != LinkCloseReason.None)
+                closeReason = membershipReason;
+            }
+            catch (Exception)
+            {
+              closeReason = LinkCloseReason.MembershipInvalid;
+            }
+          }
         }
       }
-      state.Remove(member.ServerId, sessionId);
-      session.Cancel();
+      await AwaitTasks(readTask, writeTask, monitorTask);
+      state.Remove(member.ServerId, sessionId, closeReason);
+      session.Close(closeReason);
+    }
+  }
+
+  private async Task<LinkCloseReason> MonitorSessionAsync(
+    LinkSession session,
+    string revision,
+    int heartbeatMs,
+    Func<long> readLastReceivedTick,
+    CancellationToken token)
+  {
+    Task<LinkMembershipSnapshot>? changeTask = null;
+    try
+    {
+      while (!token.IsCancellationRequested)
+      {
+        var admissionState = session.Admission!.Check();
+        if (admissionState != LinkAdmissionState.Valid)
+          return admissionState == LinkAdmissionState.ClockRollback
+            ? LinkCloseReason.ClockRollback
+            : LinkCloseReason.Expired;
+
+        var staleAfter = TimeSpan.FromMilliseconds(3L * heartbeatMs);
+        if (time.GetElapsedTime(readLastReceivedTick()) > staleAfter)
+          return LinkCloseReason.HeartbeatStale;
+
+        var delay = TimeSpan.FromMilliseconds(heartbeatMs);
+        var remaining = session.Admission.Remaining();
+        if (remaining < delay)
+          delay = remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(1);
+
+        changeTask ??= membership.WaitForChangeAsync(revision, token);
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var delayTask = Task.Delay(delay, time, waitCts.Token);
+        var completed = await Task.WhenAny(delayTask, changeTask);
+        if (completed == changeTask)
+        {
+          LinkMembershipSnapshot snapshot;
+          try
+          {
+            snapshot = await changeTask;
+          }
+          catch (OperationCanceledException) when (token.IsCancellationRequested)
+          {
+            return LinkCloseReason.Closed;
+          }
+          catch (Exception ex)
+          {
+            logger.LogError(ex, "Link membership snapshot could not be read; closing session");
+            return LinkCloseReason.MembershipInvalid;
+          }
+          changeTask = null;
+          revision = snapshot.Revision;
+          var reason = ValidateMembershipChange(snapshot.Document, session);
+          if (reason != LinkCloseReason.None)
+            return reason;
+        }
+        else
+        {
+          waitCts.Cancel();
+          try { await delayTask; }
+          catch (OperationCanceledException) when (waitCts.IsCancellationRequested && !token.IsCancellationRequested)
+          {
+          }
+        }
+      }
+      return LinkCloseReason.Closed;
+    }
+    catch (OperationCanceledException) when (token.IsCancellationRequested)
+    {
+      return LinkCloseReason.Closed;
+    }
+  }
+
+  private LinkCloseReason ValidateMembershipChange(LinkMembershipDocument document, LinkSession session)
+  {
+    if (!string.Equals(document.Site.Identity, options.Identity, StringComparison.Ordinal))
+      return LinkCloseReason.MembershipInvalid;
+    var member = document.FindByServerId(session.ServerId);
+    if (member is null || !member.Active)
+      return LinkCloseReason.Revoked;
+    var binding = LinkBindings.ForSiteMember(options, document, member);
+    if (!string.Equals(binding, session.Binding, StringComparison.Ordinal))
+      return LinkCloseReason.BindingChanged;
+    return LinkCloseReason.None;
+  }
+
+  private void RecordClockSkew(string serverId, LinkSession session, Heartbeat heartbeat)
+  {
+    if (heartbeat.SentAtUtc is null)
+      return;
+    var skew = time.GetUtcNow() - heartbeat.SentAtUtc.ToDateTimeOffset();
+    state.RecordClockSkew(serverId, session, skew);
+  }
+
+  private static async Task AwaitTasks(
+    Task? readTask, Task? writeTask, Task<LinkCloseReason>? monitorTask)
+  {
+    var tasks = new List<Task>();
+    if (readTask is not null) tasks.Add(readTask);
+    if (writeTask is not null) tasks.Add(writeTask);
+    if (monitorTask is not null) tasks.Add(monitorTask);
+    if (tasks.Count == 0)
+      return;
+    try
+    {
+      await Task.WhenAll(tasks);
+    }
+    catch (Exception)
+    {
+      // The reason is carried by the completed task that exited Task.WhenAny.
     }
   }
 }

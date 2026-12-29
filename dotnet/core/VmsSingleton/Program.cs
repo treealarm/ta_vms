@@ -29,6 +29,7 @@ var linkOptions = LinkOptions.TryFromEnvironment(role, grpcPort);
 LinkTlsMaterial? linkMaterial = linkOptions is null ? null : LinkTlsMaterial.Load(linkOptions);
 
 builder.Services.AddGrpc();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<EntityStateRegistry>();
 builder.Services.AddHostedService<EntityStateSweepService>();
 builder.Services.AddSingleton<SingletonServiceImpl>();
@@ -44,6 +45,8 @@ if (isNode)
     builder.Services.AddSingleton(linkMaterial);
     builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(linkOptions.MembershipPath));
     builder.Services.AddSingleton<NodeLinkState>();
+    builder.Services.AddSingleton<NodeLinkAuthenticator>();
+    builder.Services.AddSingleton<NodeLinkControlService>();
     builder.Services.AddSingleton<ILocalServiceResolver>(sp =>
     {
       var membership = sp.GetRequiredService<ILinkMembership>();
@@ -166,6 +169,7 @@ if (linkOptions is not null)
   if (isNode)
   {
     app.MapGrpcService<NodeLinkFsGateway>();
+    app.MapGrpcService<NodeLinkControlService>();
   }
   else
   {
