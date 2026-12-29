@@ -200,8 +200,8 @@ and it never starts a process. Deployment applies the definitions on the machine
   environment; the SDK never does). An integration without an entry cannot be applied anywhere.
 - **One `bacnet` instance per machine.** The adapter holds one local BACnet/IP context and a fixed
   UDP port; `apply` refuses a second running definition on one deployment node and names both app
-  ids, before changing any process. The rule is the deployment's, not the registry's: the model
-  accepts any number of instances, on different machines in particular.
+  ids, before changing any process. The host registry also reserves that fixed UDP port per owner
+  (`reserve-instance-ports --udp-ports`), so two deployments on one host cannot both claim it.
 - **Every check runs before any process changes**: the adapter registry, the bacnet rule, and in a
   deployment over several machines the Sentry tokens. VmsCfg signs a token for an instance's app id
   on request (`IssueAppToken`, asked through the local web by deployment) — no node package was
@@ -210,6 +210,11 @@ and it never starts a process. Deployment applies the definitions on the machine
 - **In dev**, `scripts/dev-up.sh --instances` (`scripts/dev-instances.py`) applies the same
   definitions by starting `dotnet <Adapter>.dll` and a `daprd` beside it, through the same port
   allocation; it exists for the "create an instance, apply, it works" check without Docker.
+  `TAVMS_DEV_SLOT` separates parallel dev slots of one checkout: the slot name is validated, it
+  owns its pid directory, its `ports.json` and its registry owner, and every pid file is checked
+  for the slot and checkout before a process is signalled. `dev-instances.py` uses the shared
+  host registry or an explicit isolated one (`TAVMS_REGISTRY_DIR`, or `TAVMS_DEV_ISOLATED=1`);
+  it never falls back silently. Without a slot the previous F5 paths stay unchanged.
 
 ## Infrastructure of its own
 
@@ -251,9 +256,24 @@ CLI so no second port/name allocator exists.
   enables MediaMTX.
 - `apply` reserves under the lock, materializes secrets (owner-only files, generated once and
   kept on repeat), per-service env files, Dapr components and the sqlite resolver, and commits
-  the active manifest atomically through a journal. `recover` finishes a marked operation or
-  drops only its own unfinished reservations and staging. PostgreSQL roles are least-privilege
-  and RabbitMQ users are confined to their contour vhost.
+  the active manifest atomically through a journal. The journal records the canonical absolute
+  root and each operation holds an inter-process operation lock to completion; a second apply
+  to the same root waits on a root lock so an auto-named repeat reuses the first installation.
+  `recover` touches only operations bound to its own root and only when the operation lock is
+  free (a crashed apply), re-verifies the root, owner and `Preparing` state under the registry
+  lock before deleting or committing, finishes an operation whose marker carries its id, and
+  leaves live applies, committed slots and their secrets alone; an `Aborted` operation is never
+  treated as `Preparing`. PostgreSQL roles are least-privilege and RabbitMQ users are confined
+  to their contour vhost.
+- A saved manifest goes through the same declaration validation as a supplied one on every CLI
+  entry (`validate`, `plan`, `apply`, `render`): `core` is refused until 47j, and reservations
+  may not be shared by two instances of one installation — slot, port, database, database role,
+  path, vhost and name conflicts name the owning instance. Only installation-scoped
+  infrastructure resources and the preserved pre-47a legacy tree may be shared. Saved ports are
+  checked against the new host's OS port policy and, with `--check-host-ports`, its live bind:
+  a busy saved port refuses with its holder unless the listener is provably this installation's
+  own process (`TAVMS_INSTALLATION_ID` and `TAVMS_INSTANCE_KEY` in its environment, or its
+  working directory under the instance root); names are never recalculated on conflict.
 - Dapr API and app tokens are generated per sidecar/app. `DAPR_API_TOKEN` protects the sidecar
   API; `APP_API_TOKEN` makes the sidecar send `dapr-api-token` to the app and the .NET/C++
   services validate it when the variable is set. Unset, the checks are no-ops so the existing
@@ -264,7 +284,11 @@ CLI so no second port/name allocator exists.
   streaming calls and leaves unary calls and caller metadata untouched; `CreateInvocationInvoker`
   itself adds only `dapr-app-id` and the API token.
 - `ta-install render <manifest> --platform compose|systemd|kubernetes|windows` turns the same plan
-  into platform artifacts without a cluster or a running installation. Compose gets one project,
+  into platform artifacts without a cluster or a running installation. Without a registered
+  installation it is a clean dry run (plans against a snapshot, writes no files or registry);
+  `--apply` writes only for an unambiguously identified active manifest under the registry lock
+  or creates the installation through the same `apply` first, and verifies every target path is
+  reserved to that installation before replacing files. Compose gets one project,
   one isolated netns shared by every container of the slot, bind-mounted directories and
   per-service env per slot plus a separate installation project for PostgreSQL/RabbitMQ; systemd
   gets per-slot units under distinct system users, a slot `db-prepare` oneshot running
@@ -274,6 +298,10 @@ CLI so no second port/name allocator exists.
   CRs, validated structurally without an API server; Windows gets `instance.json` facts and
   per-installation PostgreSQL/RabbitMQ settings (Erlang node name, distribution/EPMD ports,
   cookie). Placement is planned only for a contour that hosts ONVIF actors: a node, never a Site.
+- Integration instance port blocks reserve both TCP and UDP OS exclusions; a fixed BACnet/IP
+  local UDP port (`0xBAC1`, 47809) is reserved per app in the same host registry via
+  `reserve-instance-ports --udp-ports <app>:<port>`, so two deployments on one host cannot both
+  claim the UDP bind.
 - The Windows slot path (`TaVmsHost --root --installation --slot` and the installer's
   `Slot`/`InstallationId`/`Root` properties) stages a version directory per slot, gives each slot
   its own SCM service, named pipe, firewall group, per-slot registry key and WFP loopback
