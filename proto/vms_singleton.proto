@@ -9,6 +9,11 @@ import "google/protobuf/timestamp.proto";
 // deployment contract — this is the process nobody may replicate. See CLAUDE.md.
 service SingletonService {
   rpc ListEntityStates(google.protobuf.Empty) returns (ListEntityStatesResponse);
+  // The backup executor's real availability on this host, and a verification of a candidate
+  // target storage performed by the local installer task with its own rights. Never verifies
+  // from the caller's process identity.
+  rpc GetBackupExecutorStatus(google.protobuf.Empty) returns (BackupExecutorStatus);
+  rpc VerifyBackupTarget(VerifyBackupTargetRequest) returns (BackupExecutorStatus);
 }
 
 message EntityState {
@@ -22,4 +27,20 @@ message EntityState {
 
 message ListEntityStatesResponse {
   repeated EntityState entities = 1;
+}
+
+message BackupExecutorStatus {
+  // unsupported, not_configured, ready or error.
+  string state = 1;
+  string detail = 2;
+  // Path the check below was for; empty when no target was checked.
+  string target_path = 3;
+  // not_configured, verified or error.
+  string target_state = 4;
+  string target_detail = 5;
+  google.protobuf.Timestamp checked_at = 6;
+}
+
+message VerifyBackupTargetRequest {
+  string target_path = 1;
 }
