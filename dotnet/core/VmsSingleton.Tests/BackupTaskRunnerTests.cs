@@ -27,6 +27,66 @@ public sealed class BackupTaskRunnerTests
     }
   }
 
+  private const string RecoveryKeyFileName = "backup-recovery.key";
+  private const string RecoveryKeyVariable = "TAVMS_BACKUP_RECOVERY_KEY_FILE";
+  private const string PrivateTmpVariable = "TAVMS_BACKUP_PRIVATE_TMP";
+  private const string InstallationId = "pc-1";
+  private const string Slot = "ta1";
+
+  private static string? FindTaInstallDll()
+  {
+    var fromEnv = Environment.GetEnvironmentVariable("TAVMS_TA_INSTALL_DLL");
+    if (!string.IsNullOrWhiteSpace(fromEnv) && File.Exists(fromEnv)) return fromEnv;
+    for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+    {
+      var sibling = Path.Combine(dir.FullName, "ta_install");
+      if (!Directory.Exists(sibling)) continue;
+      foreach (var configuration in new[] { "Debug", "Release" })
+      {
+        var candidate = Path.Combine(sibling, "tools", "TaVms.Install", "bin", configuration,
+          "net10.0", "ta-install.dll");
+        if (File.Exists(candidate)) return candidate;
+      }
+    }
+    return null;
+  }
+
+  private static string CreateMinimalSiteRoot()
+  {
+    var root = Directory.CreateTempSubdirectory("tavms-real-cli-").FullName;
+    var installationDir = Path.Combine(root, "installations", InstallationId);
+    Directory.CreateDirectory(installationDir);
+    File.WriteAllText(Path.Combine(installationDir, "manifest.json"), $$"""
+      {
+        "formatVersion": 1,
+        "installationId": "{{InstallationId}}",
+        "resources": { "ports": { "postgres": 55432 } },
+        "instances": [
+          {
+            "role": "site",
+            "slot": "{{Slot}}",
+            "resources": {
+              "databases": { "cfg": "ta_cfg_ta1" },
+              "databaseRoles": { "cfg": "tavms_ta1_cfg" },
+              "secretRefs": {
+                "BACKUP_RECOVERY_KEY": "instances/{{Slot}}/secrets/{{RecoveryKeyFileName}}",
+                "POSTGRES_CFG_PASSWORD": "instances/{{Slot}}/secrets/db-cfg.password"
+              }
+            }
+          }
+        ]
+      }
+      """);
+    var secrets = Path.Combine(root, "instances", Slot, "secrets");
+    Directory.CreateDirectory(secrets);
+    File.WriteAllText(Path.Combine(secrets, RecoveryKeyFileName),
+      Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)) + "\n");
+    File.WriteAllText(Path.Combine(secrets, "db-cfg.password"),
+      Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant() + "\n");
+    Directory.CreateDirectory(Path.Combine(root, "backups"));
+    return root;
+  }
+
   private static string WriteScript(string body)
   {
     var dir = Directory.CreateTempSubdirectory("tavms-backup-runner-").FullName;
@@ -133,4 +193,68 @@ public sealed class BackupTaskRunnerTests
       Directory.Delete(Path.GetDirectoryName(failScript)!, true);
     }
   }
+
+  [Fact]
+  public async Task Run_reports_a_failed_tasks_json_reason_instead_of_the_raw_output()
+  {
+    var failing = WriteScript("""
+      echo '{"ok":false,"bundlePath":"","error":"backup target is read-only"}'
+      exit 1
+      """);
+    try
+    {
+      var runner = new ProcessBackupTaskRunner(NullLogger<ProcessBackupTaskRunner>.Instance);
+      await WithEnvAsync(new()
+      {
+        [CommandVar] = failing, [RootVar] = "/install", [InstallVar] = InstallationId,
+      }, async () =>
+      {
+        var result = await runner.RunAsync(TargetPath, "p1", TimeSpan.FromSeconds(10), default);
+        Assert.False(result.Success);
+        Assert.Equal("", result.BundlePath);
+        Assert.Equal("backup target is read-only", result.Error);
+      });
+    }
+    finally
+    {
+      Directory.Delete(Path.GetDirectoryName(failing)!, true);
+    }
+  }
+
+  [Fact]
+  public async Task Real_cli_task_runner_verifies_a_target_and_reports_a_missing_key_without_an_env_delegate()
+  {
+    var dll = FindTaInstallDll();
+    if (dll is null) return; // the sibling ta_install checkout is not present in this test run
+    var root = CreateMinimalSiteRoot();
+    var target = Path.Combine(root, "backups");
+    try
+    {
+      var runner = new ProcessBackupTaskRunner(NullLogger<ProcessBackupTaskRunner>.Instance);
+      await WithEnvAsync(new()
+      {
+        [CommandVar] = dll,
+        [RootVar] = root,
+        [InstallVar] = InstallationId,
+        [RecoveryKeyVariable] = null,
+        [PrivateTmpVariable] = null,
+      }, async () =>
+      {
+        Assert.Equal(BackupExecutorStates.Ready, runner.Describe().State);
+        var ok = await runner.VerifyTargetAsync(target, default);
+        Assert.True(ok.Ok, ok.Error);
+
+        File.Delete(Path.Combine(root, "instances", Slot, "secrets", RecoveryKeyFileName));
+        var missing = await runner.VerifyTargetAsync(target, default);
+        Assert.False(missing.Ok);
+        Assert.Contains("recovery key", missing.Error);
+        Assert.DoesNotContain("Object reference", missing.Error);
+      });
+    }
+    finally
+    {
+      Directory.Delete(root, true);
+    }
+  }
+
 }

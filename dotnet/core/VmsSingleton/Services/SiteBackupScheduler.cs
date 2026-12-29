@@ -119,6 +119,11 @@ public sealed class ProcessBackupTaskRunner(ILogger<ProcessBackupTaskRunner> log
       return new BackupTaskResult(false, "", "backup task cancelled");
     if (outcome.ExitCode != 0)
     {
+      // A task that reports its refusal as the one JSON result line still carries the clear
+      // reason; only a process that died without JSON falls back to its raw stderr/stdout.
+      if (TryParseResult(outcome.Stdout, out _, out var reportedError, out _) &&
+          !string.IsNullOrWhiteSpace(reportedError))
+        return new BackupTaskResult(false, "", reportedError);
       var detail = string.IsNullOrWhiteSpace(outcome.Stderr) ? outcome.Stdout : outcome.Stderr;
       return new BackupTaskResult(false, "", $"backup task exited with {outcome.ExitCode}: {Shorten(detail.Trim(), 500)}");
     }
