@@ -1,20 +1,43 @@
-using System.Collections.Concurrent;
 using Grpc.Core;
 
 namespace VmsSingleton.Link;
 
+public enum LinkCloseReason
+{
+  None,
+  Closed,
+  Replaced,
+  Revoked,
+  BindingChanged,
+  Expired,
+  HeartbeatStale,
+  ClockRollback,
+  MembershipInvalid,
+  Incompatible,
+}
+
+public enum LinkControlState
+{
+  Offline,
+  Active,
+  Incompatible,
+  Inactive,
+  Error,
+}
+
 /// <summary>One call's cancellation lease; disposed in the caller's finally block.</summary>
 public sealed class LinkCallLease : IDisposable
 {
-  private readonly LinkSession _session;
   private readonly CancellationTokenSource _source;
   private bool _disposed;
 
   internal LinkCallLease(LinkSession session, CancellationTokenSource source)
   {
-    _session = session;
+    Session = session;
     _source = source;
   }
+
+  public LinkSession Session { get; }
 
   public CancellationToken Token => _source.Token;
 
@@ -23,15 +46,16 @@ public sealed class LinkCallLease : IDisposable
     if (_disposed)
       return;
     _disposed = true;
-    _session.ReleaseCall(_source);
+    Session.ReleaseCall(_source);
     _source.Dispose();
   }
 }
 
 /// <summary>
-/// One admitted link session. Cancelling it (replacement connection, detach or heartbeat loss)
-/// cancels every in-flight call and disposes the session's outbound channels. Session state is in
-/// memory only: there is no transport database; the membership owner is the source of truth.
+/// One admitted link session. Cancelling it (replacement connection, revoke, binding change,
+/// lifetime expiry or heartbeat loss) cancels every in-flight call and disposes the session's
+/// outbound channels. Session state is in memory only: there is no transport database; the
+/// membership owner is the source of truth.
 /// </summary>
 public sealed class LinkSession : IDisposable
 {
@@ -40,23 +64,58 @@ public sealed class LinkSession : IDisposable
   private readonly HashSet<CancellationTokenSource> _calls = new();
   private readonly List<IDisposable> _resources = [];
   private bool _cancelled;
+  private LinkCloseReason _closeReason = LinkCloseReason.None;
+  private int _activeCalls;
 
   public string SessionId { get; }
   public ulong SessionNumber { get; }
   public string ServerId { get; }
   public string MembershipId { get; }
   public string LinkId { get; }
+  public string Binding { get; }
+  public LinkAdmission? Admission { get; }
+  public int MaxConcurrentCalls { get; }
+  public IReadOnlyList<string> Capabilities { get; }
 
-  public LinkSession(string sessionId, ulong sessionNumber, string serverId, string membershipId, string linkId)
+  public LinkSession(
+    string sessionId,
+    ulong sessionNumber,
+    string serverId,
+    string membershipId,
+    string linkId,
+    string binding = "",
+    LinkAdmission? admission = null,
+    int maxConcurrentCalls = LinkRoutes.MaxConcurrentCallsPerSession,
+    IReadOnlyList<string>? capabilities = null)
   {
     if (string.IsNullOrWhiteSpace(sessionId))
       throw new ArgumentException("session id must not be empty", nameof(sessionId));
+    if (maxConcurrentCalls <= 0)
+      throw new ArgumentOutOfRangeException(nameof(maxConcurrentCalls));
     SessionId = sessionId;
     SessionNumber = sessionNumber;
     ServerId = serverId;
     MembershipId = membershipId;
     LinkId = linkId;
+    Binding = binding;
+    Admission = admission;
+    MaxConcurrentCalls = maxConcurrentCalls;
+    Capabilities = capabilities?.ToArray() ?? [];
   }
+
+  public bool IsOpen
+  {
+    get { lock (_gate) return !_cancelled; }
+  }
+
+  public bool IsClosed => !IsOpen;
+
+  public LinkCloseReason CloseReason
+  {
+    get { lock (_gate) return _closeReason; }
+  }
+
+  public int ActiveCallCount => Volatile.Read(ref _activeCalls);
 
   public CancellationToken Token
   {
@@ -71,12 +130,29 @@ public sealed class LinkSession : IDisposable
     }
   }
 
+  /// <summary>Closes the session when its time-bounded admission has expired or lost UTC control.</summary>
+  public void EnsureAdmission(TimeProvider time)
+  {
+    if (Admission is null)
+      return;
+    var state = Admission.Check();
+    if (state == LinkAdmissionState.Valid)
+      return;
+    Close(state == LinkAdmissionState.ClockRollback
+      ? LinkCloseReason.ClockRollback
+      : LinkCloseReason.Expired);
+    throw ClosedException();
+  }
+
   public LinkCallLease RegisterCall(CancellationToken callerToken)
   {
     lock (_gate)
     {
       if (_cancelled)
-        throw new RpcException(new Status(StatusCode.Cancelled, "link session is closed"));
+        throw ClosedExceptionCore();
+      if (_activeCalls >= MaxConcurrentCalls)
+        throw new RpcException(new Status(StatusCode.ResourceExhausted, "link call limit reached"));
+      _activeCalls++;
       var linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken, _sessionCts.Token);
       _calls.Add(linked);
       return new LinkCallLease(this, linked);
@@ -86,7 +162,10 @@ public sealed class LinkSession : IDisposable
   internal void ReleaseCall(CancellationTokenSource source)
   {
     lock (_gate)
-      _calls.Remove(source);
+    {
+      if (_calls.Remove(source))
+        _activeCalls = Math.Max(0, _activeCalls - 1);
+    }
   }
 
   public void TrackResource(IDisposable resource)
@@ -102,7 +181,7 @@ public sealed class LinkSession : IDisposable
     resource.Dispose();
   }
 
-  public void Cancel()
+  public void Close(LinkCloseReason reason)
   {
     List<CancellationTokenSource> calls;
     List<IDisposable> resources;
@@ -111,6 +190,7 @@ public sealed class LinkSession : IDisposable
       if (_cancelled)
         return;
       _cancelled = true;
+      _closeReason = reason == LinkCloseReason.None ? LinkCloseReason.Closed : reason;
       calls = _calls.ToList();
       resources = _resources.ToList();
       _resources.Clear();
@@ -129,7 +209,39 @@ public sealed class LinkSession : IDisposable
     }
   }
 
-  public void Dispose() => Cancel();
+  public void Cancel() => Close(LinkCloseReason.Closed);
+
+  public void Dispose() => Close(LinkCloseReason.Closed);
+
+  public RpcException ClosedException()
+  {
+    lock (_gate)
+      return ClosedExceptionCore();
+  }
+
+  private RpcException ClosedExceptionCore() =>
+    ToRpcException(_closeReason == LinkCloseReason.None ? LinkCloseReason.Closed : _closeReason);
+
+  public static RpcException ToRpcException(LinkCloseReason reason) =>
+    reason switch
+    {
+      LinkCloseReason.Revoked =>
+        new RpcException(new Status(StatusCode.PermissionDenied, "link session admission revoked")),
+      LinkCloseReason.BindingChanged =>
+        new RpcException(new Status(StatusCode.Aborted, "link session binding changed")),
+      LinkCloseReason.Expired =>
+        new RpcException(new Status(StatusCode.Unauthenticated, "link session admission expired")),
+      LinkCloseReason.ClockRollback =>
+        new RpcException(new Status(StatusCode.Unauthenticated, "link session time control lost")),
+      LinkCloseReason.HeartbeatStale =>
+        new RpcException(new Status(StatusCode.Aborted, "link session heartbeat stale")),
+      LinkCloseReason.MembershipInvalid =>
+        new RpcException(new Status(StatusCode.PermissionDenied, "link membership could not be verified")),
+      LinkCloseReason.Incompatible =>
+        new RpcException(new Status(StatusCode.FailedPrecondition, "link protocol or capabilities are incompatible")),
+      _ =>
+        new RpcException(new Status(StatusCode.Aborted, "session replaced or closed")),
+    };
 }
 
 public sealed record LinkDirectionStatus(
@@ -139,93 +251,312 @@ public sealed record LinkDirectionStatus(
   ulong SessionNumber,
   bool? ReverseReachable,
   string? ReverseError,
-  DateTime? LastReverseAttemptUtc);
+  DateTime? LastReverseAttemptUtc,
+  LinkControlState ControlState = LinkControlState.Offline,
+  string? ControlError = null,
+  string? MembershipId = null,
+  string? LinkId = null,
+  DateTime? AdmissionExpiresUtc = null,
+  TimeSpan? ClockSkew = null,
+  bool ClockSkewExceeded = false,
+  string? ReverseSessionId = null,
+  string? ReverseStatus = null,
+  IReadOnlyList<string>? Capabilities = null);
+
+public sealed record SiteSessionAdmission(bool Accepted, LinkSession? Previous, string? RejectionReason);
 
 /// <summary>Site side membership of live control sessions and reverse-direction reachability,
-/// kept separate so a one-way break does not look like a lost owner.</summary>
+/// kept separate so a one-way break does not look like a lost owner. Session numbers are compared
+/// only inside one membership epoch and the highest number survives session removal.</summary>
 public sealed class SiteLinkState
 {
-  private sealed record ReverseEntry(bool Reachable, string? Error, DateTime AtUtc);
+  private sealed class ReverseEntry(bool reachable, string? error, string? status, string sessionId)
+  {
+    public bool Reachable { get; } = reachable;
+    public string? Error { get; } = error;
+    public string? Status { get; } = status;
+    public string SessionId { get; } = sessionId;
+    public DateTime AtUtc { get; } = DateTime.UtcNow;
+  }
 
-  private readonly ConcurrentDictionary<string, LinkSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
-  private readonly ConcurrentDictionary<string, ReverseEntry> _reverse = new(StringComparer.OrdinalIgnoreCase);
+  private sealed class ServerEntry
+  {
+    public LinkSession? Current;
+    public string? EpochMembershipId;
+    public ulong MaxSessionNumber;
+    public HashSet<string> RetiredMemberships { get; } = new(StringComparer.Ordinal);
+    public string? IncompatibleReason;
+    public string? ControlError;
+    public ReverseEntry? Reverse;
+    public TimeSpan? ClockSkew;
+    public bool ClockSkewExceeded;
+  }
 
-  public LinkSession? Replace(LinkSession session)
+  private readonly object _gate = new();
+  private readonly Dictionary<string, ServerEntry> _servers = new(StringComparer.OrdinalIgnoreCase);
+
+  private ServerEntry GetOrAdd(string serverId)
+  {
+    if (!_servers.TryGetValue(serverId, out var entry))
+    {
+      entry = new ServerEntry();
+      _servers[serverId] = entry;
+    }
+    return entry;
+  }
+
+  public SiteSessionAdmission TryPublish(LinkSession session)
   {
     LinkSession? previous = null;
-    _sessions.AddOrUpdate(
-      session.ServerId,
-      session,
-      (_, existing) =>
+    lock (_gate)
+    {
+      var entry = GetOrAdd(session.ServerId);
+      var sameEpoch = string.Equals(entry.EpochMembershipId, session.MembershipId, StringComparison.Ordinal);
+      if (sameEpoch)
       {
-        previous = existing;
-        return session;
-      });
-    previous?.Cancel();
-    return previous;
+        if (session.SessionNumber <= entry.MaxSessionNumber)
+          return new SiteSessionAdmission(
+            false, null,
+            $"session {session.SessionNumber} is not newer than {entry.MaxSessionNumber}");
+      }
+      else if (entry.RetiredMemberships.Contains(session.MembershipId))
+      {
+        return new SiteSessionAdmission(false, null, "membership epoch is retired");
+      }
+
+      previous = entry.Current;
+      if (!sameEpoch && entry.EpochMembershipId is not null)
+        entry.RetiredMemberships.Add(entry.EpochMembershipId);
+      entry.Current = session;
+      entry.EpochMembershipId = session.MembershipId;
+      entry.MaxSessionNumber = session.SessionNumber;
+      entry.IncompatibleReason = null;
+      entry.ControlError = null;
+      entry.Reverse = null;
+      entry.ClockSkew = null;
+      entry.ClockSkewExceeded = false;
+    }
+    previous?.Close(LinkCloseReason.Replaced);
+    return new SiteSessionAdmission(true, previous, null);
   }
 
-  public LinkSession? Get(string serverId) =>
-    _sessions.TryGetValue(serverId, out var session) ? session : null;
-
-  public void Remove(string serverId, string sessionId)
+  public LinkSession? Get(string serverId)
   {
-    if (_sessions.TryGetValue(serverId, out var existing) &&
-        string.Equals(existing.SessionId, sessionId, StringComparison.Ordinal) &&
-        _sessions.TryRemove(new KeyValuePair<string, LinkSession>(serverId, existing)))
-      existing.Cancel();
+    lock (_gate)
+      return _servers.TryGetValue(serverId, out var entry) ? entry.Current : null;
   }
 
-  public void RecordReverse(string serverId, bool reachable, string? error = null)
+  public bool IsCurrentSession(string serverId, string sessionId)
   {
-    _reverse[serverId] = new ReverseEntry(reachable, error, DateTime.UtcNow);
+    lock (_gate)
+      return _servers.TryGetValue(serverId, out var entry) &&
+             entry.Current is { } current &&
+             string.Equals(current.SessionId, sessionId, StringComparison.Ordinal);
+  }
+
+  public void Remove(string serverId, string sessionId, LinkCloseReason reason = LinkCloseReason.Closed)
+  {
+    LinkSession? removed = null;
+    lock (_gate)
+    {
+      if (_servers.TryGetValue(serverId, out var entry) &&
+          entry.Current is not null &&
+          string.Equals(entry.Current.SessionId, sessionId, StringComparison.Ordinal))
+      {
+        removed = entry.Current;
+        entry.Current = null;
+        if (entry.EpochMembershipId is null)
+          entry.EpochMembershipId = removed.MembershipId;
+      }
+    }
+    if (removed is not null && !removed.IsClosed)
+      removed.Close(reason);
+  }
+
+  public void RecordReverse(
+    string serverId, LinkSession session, bool reachable, string? error = null, string? status = null)
+  {
+    lock (_gate)
+    {
+      if (!_servers.TryGetValue(serverId, out var entry) ||
+          entry.Current is null ||
+          !string.Equals(entry.Current.SessionId, session.SessionId, StringComparison.Ordinal))
+        return;
+      entry.Reverse = new ReverseEntry(reachable, error, status, session.SessionId);
+    }
+  }
+
+  public void RecordClockSkew(string serverId, LinkSession session, TimeSpan skew)
+  {
+    lock (_gate)
+    {
+      if (!_servers.TryGetValue(serverId, out var entry) ||
+          entry.Current is null ||
+          !string.Equals(entry.Current.SessionId, session.SessionId, StringComparison.Ordinal))
+        return;
+      entry.ClockSkew = skew;
+      entry.ClockSkewExceeded = skew.Duration() > LinkRoutes.MaxClockSkew;
+    }
+  }
+
+  public void RecordIncompatible(string serverId, string reason)
+  {
+    lock (_gate)
+    {
+      var entry = GetOrAdd(serverId);
+      if (entry.Current is { IsOpen: true })
+        return;
+      entry.IncompatibleReason = reason;
+      entry.ControlError = reason;
+    }
+  }
+
+  public void RecordHandshakeError(string serverId, string reason)
+  {
+    lock (_gate)
+    {
+      var entry = GetOrAdd(serverId);
+      entry.ControlError = reason;
+    }
   }
 
   public LinkDirectionStatus GetStatus(string serverId)
   {
-    var session = Get(serverId);
-    _reverse.TryGetValue(serverId, out var reverse);
-    return new LinkDirectionStatus(
-      serverId,
-      session is not null,
-      session?.SessionId,
-      session?.SessionNumber ?? 0,
-      reverse?.Reachable,
-      reverse?.Error,
-      reverse?.AtUtc);
+    lock (_gate)
+    {
+      _servers.TryGetValue(serverId, out var entry);
+      var session = entry?.Current;
+      var active = session is { IsOpen: true };
+      var reverse = entry?.Reverse;
+      var state = active
+        ? LinkControlState.Active
+        : entry?.IncompatibleReason is not null
+          ? LinkControlState.Incompatible
+          : LinkControlState.Offline;
+      return new LinkDirectionStatus(
+        serverId,
+        active,
+        active ? session!.SessionId : null,
+        active ? session!.SessionNumber : 0,
+        reverse?.Reachable,
+        reverse?.Error,
+        reverse?.AtUtc,
+        state,
+        active ? null : entry?.ControlError ?? entry?.IncompatibleReason,
+        active ? session!.MembershipId : null,
+        active ? session!.LinkId : null,
+        active ? session!.Admission?.ExpiresUtc.UtcDateTime : null,
+        active ? entry?.ClockSkew : null,
+        active && (entry?.ClockSkewExceeded ?? false),
+        reverse?.SessionId,
+        reverse?.Status,
+        active ? session!.Capabilities : null);
+    }
   }
 
-  public IReadOnlyList<LinkDirectionStatus> Snapshot() =>
-    _sessions.Keys.Concat(_reverse.Keys)
-      .Distinct(StringComparer.OrdinalIgnoreCase)
-      .OrderBy(id => id, StringComparer.Ordinal)
-      .Select(GetStatus)
-      .ToList();
+  public IReadOnlyList<LinkDirectionStatus> Snapshot()
+  {
+    List<string> keys;
+    lock (_gate) keys = _servers.Keys.OrderBy(id => id, StringComparer.Ordinal).ToList();
+    return keys.Select(GetStatus).ToList();
+  }
 }
 
-/// <summary>Node side current Session accepted by its parent; a replacement cancels the old one.</summary>
+public sealed record NodeLinkStatus(
+  string? ServerId,
+  string? MembershipId,
+  string? LinkId,
+  bool SessionActive,
+  string? SessionId,
+  ulong SessionNumber,
+  LinkControlState ControlState,
+  string? ControlError,
+  DateTime? AdmissionExpiresUtc,
+  TimeSpan? ClockSkew,
+  bool ClockSkewExceeded,
+  IReadOnlyList<string>? Capabilities);
+
+/// <summary>Node side current Session accepted by its parent; a replacement cancels the old one
+/// and a stale welcome (lower or equal number in the same membership epoch) is rejected without
+/// touching the current session. The highest accepted number survives Clear.</summary>
 public sealed class NodeLinkState
 {
   private readonly object _gate = new();
   private LinkSession? _current;
+  private string? _epochMembershipId;
+  private ulong _maxSessionNumber;
+  private readonly HashSet<string> _retiredMemberships = new(StringComparer.Ordinal);
+  private LinkControlState _controlState = LinkControlState.Offline;
+  private string? _controlError;
+  private string? _serverId;
+  private string? _membershipId;
+  private string? _linkId;
+  private TimeSpan? _clockSkew;
+  private bool _clockSkewExceeded;
 
   public LinkSession? Current
   {
     get { lock (_gate) return _current; }
   }
 
-  public void Set(LinkSession session)
+  public void RecordMembership(string serverId, string membershipId, string linkId)
+  {
+    lock (_gate)
+    {
+      _serverId = serverId;
+      _membershipId = membershipId;
+      _linkId = linkId;
+    }
+  }
+
+  public bool TrySet(LinkSession session, out string? rejectionReason)
   {
     LinkSession? previous;
     lock (_gate)
     {
+      if (session.SessionNumber == 0)
+      {
+        rejectionReason = "session number must not be zero";
+        return false;
+      }
+      var sameEpoch = string.Equals(_epochMembershipId, session.MembershipId, StringComparison.Ordinal);
+      if (sameEpoch)
+      {
+        if (session.SessionNumber <= _maxSessionNumber)
+        {
+          rejectionReason = $"session {session.SessionNumber} is not newer than {_maxSessionNumber}";
+          return false;
+        }
+      }
+      else if (_retiredMemberships.Contains(session.MembershipId))
+      {
+        rejectionReason = "membership epoch is retired";
+        return false;
+      }
+
       previous = _current;
+      if (!sameEpoch && _epochMembershipId is not null)
+        _retiredMemberships.Add(_epochMembershipId);
       _current = session;
+      _epochMembershipId = session.MembershipId;
+      _maxSessionNumber = session.SessionNumber;
+      _controlState = LinkControlState.Active;
+      _controlError = null;
+      _clockSkew = null;
+      _clockSkewExceeded = false;
     }
-    previous?.Cancel();
+    previous?.Close(LinkCloseReason.Replaced);
+    rejectionReason = null;
+    return true;
   }
 
-  public void Clear(string sessionId)
+  public void Set(LinkSession session)
+  {
+    if (!TrySet(session, out var reason))
+      throw new InvalidOperationException($"stale link session welcome: {reason}");
+  }
+
+  public void Clear(string sessionId, LinkCloseReason reason = LinkCloseReason.Closed)
   {
     LinkSession? removed = null;
     lock (_gate)
@@ -234,9 +565,50 @@ public sealed class NodeLinkState
       {
         removed = _current;
         _current = null;
+        if (_controlState == LinkControlState.Active)
+          _controlState = LinkControlState.Offline;
       }
     }
-    removed?.Cancel();
+    if (removed is not null && !removed.IsClosed)
+      removed.Close(reason);
+  }
+
+  public void RecordInactive(string message)
+  {
+    lock (_gate)
+    {
+      _controlState = LinkControlState.Inactive;
+      _controlError = message;
+    }
+  }
+
+  public void RecordIncompatible(string message)
+  {
+    lock (_gate)
+    {
+      _controlState = LinkControlState.Incompatible;
+      _controlError = message;
+    }
+  }
+
+  public void RecordError(string message)
+  {
+    lock (_gate)
+    {
+      _controlState = LinkControlState.Error;
+      _controlError = message;
+    }
+  }
+
+  public void RecordClockSkew(LinkSession session, TimeSpan skew)
+  {
+    lock (_gate)
+    {
+      if (_current is null || !string.Equals(_current.SessionId, session.SessionId, StringComparison.Ordinal))
+        return;
+      _clockSkew = skew;
+      _clockSkewExceeded = skew.Duration() > LinkRoutes.MaxClockSkew;
+    }
   }
 
   public LinkSession RequireCurrent(string sessionId)
@@ -247,6 +619,29 @@ public sealed class NodeLinkState
       throw new RpcException(new Status(StatusCode.Unavailable, "node link control session is offline"));
     if (!string.Equals(current.SessionId, sessionId, StringComparison.Ordinal))
       throw new RpcException(new Status(StatusCode.Aborted, "stale link session"));
+    if (!current.IsOpen)
+      throw current.ClosedException();
     return current;
+  }
+
+  public NodeLinkStatus GetStatus()
+  {
+    lock (_gate)
+    {
+      var active = _current is { IsOpen: true };
+      return new NodeLinkStatus(
+        _serverId,
+        active ? _current!.MembershipId : _membershipId,
+        active ? _current!.LinkId : _linkId,
+        active,
+        active ? _current!.SessionId : null,
+        active ? _current!.SessionNumber : 0,
+        active ? LinkControlState.Active : _controlState,
+        active ? null : _controlError,
+        active ? _current!.Admission?.ExpiresUtc.UtcDateTime : null,
+        active ? _clockSkew : null,
+        active && _clockSkewExceeded,
+        active ? _current!.Capabilities : null);
+    }
   }
 }

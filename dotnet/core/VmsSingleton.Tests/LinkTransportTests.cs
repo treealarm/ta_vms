@@ -306,10 +306,11 @@ public sealed class LinkTransportTests
   public async Task Reverse_direction_failure_is_reported_separately_from_the_control_session()
   {
     await using var world = new LinkTestWorld();
+    // The reverse entry is broken from the start, so the trust binding is stable and the control
+    // session stays alive while the bounded reverse probe fails.
+    world.WriteMembership(
+      world.BuildDocument(reverseAddress: $"https://127.0.0.1:{world.SiteLocalPort}"));
     await world.StartBothAsync();
-    var original = world.BuildDocument();
-    var broken = world.BuildDocument(reverseAddress: $"https://127.0.0.1:{world.SiteLocalPort}");
-    world.WriteMembership(broken);
 
     using var channel = world.CreateSiteLocalChannel();
     var client = new FsService.FsServiceClient(channel);
@@ -317,12 +318,11 @@ public sealed class LinkTransportTests
       new GetFsActivityRequest { Limit = 1 },
       new CallOptions(headers: new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } }));
     var ex = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
-    Assert.True(ex.StatusCode is StatusCode.Unavailable or StatusCode.Internal);
+    Assert.True(ex.StatusCode is StatusCode.Unavailable or StatusCode.Internal or StatusCode.DeadlineExceeded);
 
     var status = world.SiteState!.GetStatus(LinkTestData.MemberServerId);
     Assert.True(status.ControlSessionActive);
     Assert.False(status.ReverseReachable);
-    world.WriteMembership(original);
   }
 
   [Fact]

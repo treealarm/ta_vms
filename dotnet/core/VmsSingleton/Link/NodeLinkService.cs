@@ -1,4 +1,3 @@
-using System.Security.Cryptography.X509Certificates;
 using Grpc.Core;
 using Vms.Fs;
 using VmsLog;
@@ -12,46 +11,21 @@ namespace VmsSingleton.Link;
 /// </summary>
 public sealed class NodeLinkService(
   LinkOptions options,
-  LinkTlsMaterial material,
-  ILinkMembership membership,
-  NodeLinkState state,
   ILocalServiceResolver localServices,
   IServiceInvokerFactory invokers,
+  NodeLinkAuthenticator authenticator,
+  TimeProvider time,
   ILogger<NodeLinkService> logger)
 {
   private sealed record AdmittedCall(LinkMember Member, LinkSession Session, string LocalAppId);
 
-  private async Task<AdmittedCall> AdmitAsync(ServerCallContext context, string methodPath)
+  private async Task<AdmittedCall> AdmitAsync(
+    ServerCallContext context, string methodPath, CancellationToken token)
   {
     var route = LinkRoutes.RequireRoute(methodPath);
-    var cert = await context.GetHttpContext().Connection.GetClientCertificateAsync(context.CancellationToken)
-      ?? throw new RpcException(new Status(StatusCode.Unauthenticated, "client certificate is required"));
-
-    var document = await membership.LoadAsync(context.CancellationToken);
-    var self = document.FindByIdentity(options.Identity)
-      ?? throw new RpcException(new Status(
-        StatusCode.FailedPrecondition, "this node identity is not present in the membership fixture"));
-    if (!self.Active)
-      throw new RpcException(new Status(StatusCode.PermissionDenied, "link membership is not active"));
-
-    if (!LinkTlsMaterial.Validate(cert, material.Authority, client: true, document.Site.CertSha256) ||
-        !string.Equals(
-          cert.GetNameInfo(X509NameType.SimpleName, false),
-          document.Site.Identity,
-          StringComparison.Ordinal))
-      throw new RpcException(new Status(StatusCode.Unauthenticated, "peer certificate is not the membership Site"));
-
-    var sessionId = LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.SessionHeader)
-      ?? throw new RpcException(new Status(StatusCode.Aborted, "link session metadata is required"));
-    var session = state.RequireCurrent(sessionId);
-    if (!string.Equals(session.MembershipId, self.MembershipId, StringComparison.Ordinal) ||
-        !string.Equals(session.LinkId, self.LinkId, StringComparison.Ordinal) ||
-        !string.Equals(session.ServerId, self.ServerId, StringComparison.Ordinal))
-      throw new RpcException(new Status(StatusCode.Aborted, "link session membership does not match"));
-
-    var serverId = LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader);
-    if (!string.Equals(serverId, self.ServerId, StringComparison.Ordinal))
-      throw new RpcException(new Status(StatusCode.PermissionDenied, "target server does not match this node"));
+    var authenticated = await authenticator.AuthenticateAsync(context, token);
+    var self = authenticated.Self;
+    var session = authenticated.Session;
 
     if (!self.Services.TryGetValue(route.ServiceKind, out var configured) ||
         string.IsNullOrWhiteSpace(configured))
@@ -83,15 +57,15 @@ public sealed class NodeLinkService(
   public async Task<GetFsActivityResponse> GetFsActivityAsync(
     GetFsActivityRequest request, ServerCallContext context)
   {
-    var admitted = await AdmitAsync(context, LinkRoutes.GetFsActivity);
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await AdmitAsync(context, LinkRoutes.GetFsActivity, budget.Token);
     var filtered = LinkRoutes.FilterGetFsActivityRequest(request, admitted.Member.Scope);
-    using var lease = admitted.Session.RegisterCall(context.CancellationToken);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
     var client = new FsService.FsServiceClient(invokers.Get(admitted.LocalAppId));
     try
     {
-      using var call = client.GetFsActivityAsync(
-        filtered,
-        BuildCallOptions(LinkCallHelper.ComputeDeadline(context, options), lease.Token));
+      using var call = client.GetFsActivityAsync(filtered, BuildCallOptions(deadline, lease.Token));
       var response = await call.ResponseAsync;
       var scoped = LinkRoutes.FilterGetFsActivityResponse(response, admitted.Member.Scope, filtered.Limit);
       LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), context.ResponseTrailers);
@@ -101,22 +75,22 @@ public sealed class NodeLinkService(
     {
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "NodeLink local call for '{ServerId}' failed", admitted.Member.ServerId);
-      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease.Token);
+      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease, budget);
     }
   }
 
   public async Task<GetRecordingByUidResponse> GetRecordingByUidAsync(
     GetRecordingByUidRequest request, ServerCallContext context)
   {
-    var admitted = await AdmitAsync(context, LinkRoutes.GetRecordingByUid);
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await AdmitAsync(context, LinkRoutes.GetRecordingByUid, budget.Token);
     var filtered = LinkRoutes.FilterGetRecordingByUidRequest(request, admitted.Member.Scope);
-    using var lease = admitted.Session.RegisterCall(context.CancellationToken);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
     var client = new FsService.FsServiceClient(invokers.Get(admitted.LocalAppId));
     try
     {
-      using var call = client.GetRecordingByUidAsync(
-        filtered,
-        BuildCallOptions(LinkCallHelper.ComputeDeadline(context, options), lease.Token));
+      using var call = client.GetRecordingByUidAsync(filtered, BuildCallOptions(deadline, lease.Token));
       var response = await call.ResponseAsync;
       LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), context.ResponseTrailers);
       return LinkRoutes.FilterGetRecordingByUidResponse(response, filtered.ClipUids, admitted.Member.Scope);
@@ -125,7 +99,7 @@ public sealed class NodeLinkService(
     {
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "NodeLink local lookup for '{ServerId}' failed", admitted.Member.ServerId);
-      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease.Token);
+      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease, budget);
     }
   }
 
@@ -134,10 +108,11 @@ public sealed class NodeLinkService(
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
     ServerCallContext context)
   {
-    var admitted = await AdmitAsync(context, LinkRoutes.ReadArchiveTs);
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await AdmitAsync(context, LinkRoutes.ReadArchiveTs, budget.Token);
     var filtered = LinkRoutes.FilterReadArchiveTsRequest(request, admitted.Member.Scope);
-    using var lease = admitted.Session.RegisterCall(context.CancellationToken);
-    var callDeadline = LinkCallHelper.ComputeDeadline(context, options);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
     var client = new FsService.FsServiceClient(invokers.Get(admitted.LocalAppId));
     var limitBytes = filtered.Length == 0
       ? LinkRoutes.MaxArchiveTransferBytes
@@ -150,11 +125,11 @@ public sealed class NodeLinkService(
       // byte; a forged request cannot name a camera that is not in the indexed recording.
       using var lookupCall = client.GetRecordingByUidAsync(
         new GetRecordingByUidRequest { ClipUids = { filtered.ClipUid } },
-        BuildCallOptions(callDeadline, lease.Token));
+        BuildCallOptions(deadline, lease.Token));
       var lookup = await lookupCall.ResponseAsync;
       LinkRoutes.RequireAllowedRecording(lookup.Recordings, filtered.ClipUid, admitted.Member.Scope);
 
-      call = client.ReadArchiveTs(filtered, BuildCallOptions(callDeadline, lease.Token));
+      call = client.ReadArchiveTs(filtered, BuildCallOptions(deadline, lease.Token));
       while (await call.ResponseStream.MoveNext(lease.Token))
       {
         var chunk = call.ResponseStream.Current;
@@ -162,7 +137,7 @@ public sealed class NodeLinkService(
         if (transferred > limitBytes)
           throw new RpcException(new Status(
             StatusCode.ResourceExhausted, "archive transfer exceeded the link limit"));
-        await responseStream.WriteAsync(chunk, context.CancellationToken);
+        await responseStream.WriteAsync(chunk, lease.Token);
       }
       LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), context.ResponseTrailers);
     }
@@ -170,7 +145,7 @@ public sealed class NodeLinkService(
     {
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "NodeLink local stream for '{ServerId}' failed", admitted.Member.ServerId);
-      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease.Token);
+      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease, budget);
     }
     finally
     {

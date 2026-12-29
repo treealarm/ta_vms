@@ -20,12 +20,39 @@ public static class LinkRoutes
   // FS index before any byte is read; it is not exposed on the Site's local Dapr listener.
   public const string GetRecordingByUid = "/vms.fs.FsService/GetRecordingByUid";
   public const string OpenSession = "/vms.link.LinkControl/OpenSession";
+  // Bounded typed reverse-direction readiness probe on the Node's pinned link entry.
+  public const string Probe = "/vms.link.LinkControl/Probe";
 
   public const string ServiceKindFs = "fs";
 
   // Bounds applied on both ends of every call independent of the caller's request.
   public const uint MaxGetFsActivityLimit = 1_000;
   public const ulong MaxArchiveTransferBytes = 64UL * 1024 * 1024;
+  // Bounded admission of data calls per member on each hop; the control stream is not a data call.
+  public const int MaxConcurrentCallsPerSession = 8;
+  // Contract 47: clock disagreement beyond five seconds is reported in diagnostics.
+  public static readonly TimeSpan MaxClockSkew = TimeSpan.FromSeconds(5);
+  // A wall-clock step backwards beyond this tolerance means UTC time control was lost.
+  public static readonly TimeSpan ClockBackwardTolerance = TimeSpan.FromSeconds(5);
+
+  // Capabilities required by the methods explicitly allowed across the link today. Generation and
+  // cursor features are not introduced yet and are not required here.
+  public static readonly IReadOnlyList<string> RequiredCapabilities = [ServiceKindFs];
+
+  public static IReadOnlyList<string> MissingCapabilities(IEnumerable<string>? declared)
+  {
+    var present = new HashSet<string>(declared ?? [], StringComparer.Ordinal);
+    return RequiredCapabilities.Where(capability => !present.Contains(capability)).ToList();
+  }
+
+  public static void RequireCapabilities(IEnumerable<string>? declared)
+  {
+    var missing = MissingCapabilities(declared);
+    if (missing.Count > 0)
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        $"incompatible link capabilities: missing {string.Join(", ", missing)}"));
+  }
 
   private static readonly IReadOnlyDictionary<string, LinkRoute> Allowed =
     new Dictionary<string, LinkRoute>(StringComparer.Ordinal)
@@ -240,8 +267,19 @@ public sealed class LinkTlsMaterial : IDisposable
     System.Security.Cryptography.X509Certificates.X509Certificate2? certificate,
     System.Security.Cryptography.X509Certificates.X509Certificate2 authority,
     bool client,
-    string? expectedSha256 = null)
+    string? expectedSha256 = null) =>
+    TryValidate(certificate, authority, client, expectedSha256, out _);
+
+  /// <summary>Validates a peer certificate and returns the combined validity window of the
+  /// validated chain (leaf and trusted chain certificates).</summary>
+  public static bool TryValidate(
+    System.Security.Cryptography.X509Certificates.X509Certificate2? certificate,
+    System.Security.Cryptography.X509Certificates.X509Certificate2 authority,
+    bool client,
+    string? expectedSha256,
+    out LinkCertificateBounds bounds)
   {
+    bounds = default;
     if (certificate is null)
       return false;
     var now = DateTime.UtcNow;
@@ -257,8 +295,23 @@ public sealed class LinkTlsMaterial : IDisposable
     chain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck;
     chain.ChainPolicy.VerificationFlags = System.Security.Cryptography.X509Certificates.X509VerificationFlags.NoFlag;
     chain.ChainPolicy.ApplicationPolicy.Add(new System.Security.Cryptography.Oid(client ? ClientAuthOid : ServerAuthOid));
-    return chain.Build(certificate);
+    if (!chain.Build(certificate))
+      return false;
+    bounds = LinkCertificateBounds.FromCertificate(certificate);
+    foreach (var element in chain.ChainElements)
+    {
+      var chainCertificate = element.Certificate;
+      if (chainCertificate is not null)
+        bounds = LinkCertificateBounds.Combine(bounds, LinkCertificateBounds.FromCertificate(chainCertificate));
+    }
+    return true;
   }
+
+  /// <summary>Validity window of this side's own certificate and the trust anchor.</summary>
+  public LinkCertificateBounds OwnBounds =>
+    LinkCertificateBounds.Combine(
+      LinkCertificateBounds.FromCertificate(Certificate),
+      LinkCertificateBounds.FromCertificate(Authority));
 
   public bool ValidateClientCertificate(
     System.Security.Cryptography.X509Certificates.X509Certificate2? certificate,
@@ -270,7 +323,8 @@ public sealed class LinkTlsMaterial : IDisposable
     string address,
     string expectedServerSha256,
     System.Security.Cryptography.X509Certificates.X509Certificate2 clientCertificate,
-    System.Security.Cryptography.X509Certificates.X509Certificate2 authority)
+    System.Security.Cryptography.X509Certificates.X509Certificate2 authority,
+    Action<LinkCertificateBounds>? onServerValidated = null)
   {
     if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
         !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
@@ -279,9 +333,13 @@ public sealed class LinkTlsMaterial : IDisposable
     var handler = new HttpClientHandler();
     handler.ClientCertificates.Add(clientCertificate);
     handler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
-      certificate is not null && Validate(
-        certificate as System.Security.Cryptography.X509Certificates.X509Certificate2,
-        authority, client: false, expectedServerSha256);
+    {
+      if (certificate is not System.Security.Cryptography.X509Certificates.X509Certificate2 x509 ||
+          !TryValidate(x509, authority, client: false, expectedServerSha256, out var bounds))
+        return false;
+      onServerValidated?.Invoke(bounds);
+      return true;
+    };
     var http = new HttpClient(handler, disposeHandler: true);
     return http;
   }

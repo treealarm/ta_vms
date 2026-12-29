@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace VmsSingleton.Link;
@@ -96,6 +98,11 @@ public sealed record LinkMembershipDocument
     Members.FirstOrDefault(m => string.Equals(m.Identity, identity, StringComparison.Ordinal));
 }
 
+/// <summary>One validated membership snapshot plus a revision token that changes whenever the
+/// fixture content changes; session monitors wait on this single notification instead of reading
+/// the file per chunk.</summary>
+public sealed record LinkMembershipSnapshot(LinkMembershipDocument Document, string Revision);
+
 /// <summary>
 /// Membership and session state belong to VmsCfg's API in the final layout. Plan 47h adds the
 /// real join; in 47c this fixture reads a JSON file explicitly named by VMS_LINK_MEMBERSHIP_FILE
@@ -106,9 +113,34 @@ public interface ILinkMembership
 {
   Task<LinkMembershipDocument> LoadAsync(CancellationToken ct);
   Task<ulong> NextSessionNumberAsync(string memberId, string membershipId, CancellationToken ct);
+
+  async Task<LinkMembershipSnapshot> LoadSnapshotAsync(CancellationToken ct)
+  {
+    var document = await LoadAsync(ct);
+    return new LinkMembershipSnapshot(document, LinkMembershipRevision.FromDocument(document));
+  }
+
+  async Task<LinkMembershipSnapshot> WaitForChangeAsync(string knownRevision, CancellationToken ct)
+  {
+    while (true)
+    {
+      ct.ThrowIfCancellationRequested();
+      await Task.Delay(50, ct);
+      var snapshot = await LoadSnapshotAsync(ct);
+      if (!string.Equals(snapshot.Revision, knownRevision, StringComparison.Ordinal))
+        return snapshot;
+    }
+  }
 }
 
-public sealed class FileLinkMembership(string path) : ILinkMembership
+public static class LinkMembershipRevision
+{
+  public static string FromDocument(LinkMembershipDocument document) =>
+    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+      JsonSerializer.Serialize(document, FileLinkMembership.JsonOptions))));
+}
+
+public sealed class FileLinkMembership : ILinkMembership, IDisposable
 {
   public static readonly JsonSerializerOptions JsonOptions = new()
   {
@@ -117,51 +149,70 @@ public sealed class FileLinkMembership(string path) : ILinkMembership
     WriteIndented = true,
   };
 
+  private readonly string _path;
+  private readonly TimeSpan _pollInterval;
   private readonly object _gate = new();
   private readonly Dictionary<string, ulong> _sessionNumbers = new(StringComparer.Ordinal);
+  private readonly CancellationTokenSource _disposeCts = new();
+  private readonly Task _watcher;
+  private LinkMembershipSnapshot? _lastSnapshot;
+  private Exception? _lastError;
+  private TaskCompletionSource _change = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-  public async Task<LinkMembershipDocument> LoadAsync(CancellationToken ct)
+  public FileLinkMembership(string path, TimeSpan? pollInterval = null)
+  {
+    _path = path;
+    _pollInterval = pollInterval ?? TimeSpan.FromMilliseconds(50);
+    _watcher = Task.Run(WatchLoopAsync);
+  }
+
+  public async Task<LinkMembershipDocument> LoadAsync(CancellationToken ct) =>
+    (await LoadSnapshotAsync(ct)).Document;
+
+  public async Task<LinkMembershipSnapshot> LoadSnapshotAsync(CancellationToken ct)
   {
     string json;
     try
     {
-      json = await File.ReadAllTextAsync(path, ct);
+      json = await File.ReadAllTextAsync(_path, ct);
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-      throw new InvalidOperationException(
-        $"Cannot read link membership fixture '{path}': {ex.Message}", ex);
+      var error = new InvalidOperationException(
+        $"Cannot read link membership fixture '{_path}': {ex.Message}", ex);
+      PublishError(error);
+      throw error;
     }
-    LinkMembershipDocument? document;
+    LinkMembershipSnapshot snapshot;
     try
     {
-      document = JsonSerializer.Deserialize<LinkMembershipDocument>(json, JsonOptions);
+      snapshot = Parse(json);
     }
-    catch (JsonException ex)
+    catch (InvalidOperationException ex)
     {
-      throw new InvalidOperationException(
-        $"Invalid link membership fixture '{path}': {ex.Message}", ex);
+      PublishError(ex);
+      throw;
     }
-    if (document is null)
-      throw new InvalidOperationException($"Invalid link membership fixture '{path}': empty document");
-    if (string.IsNullOrWhiteSpace(document.AuthorityId) ||
-        string.IsNullOrWhiteSpace(document.Site.Identity) ||
-        string.IsNullOrWhiteSpace(document.Site.CertSha256) ||
-        string.IsNullOrWhiteSpace(document.Site.LinkAddress))
-      throw new InvalidOperationException(
-        $"Invalid link membership fixture '{path}': authorityId and site identity/certSha256/linkAddress are required");
-    foreach (var member in document.Members)
+    Publish(snapshot);
+    return snapshot;
+  }
+
+  public async Task<LinkMembershipSnapshot> WaitForChangeAsync(string knownRevision, CancellationToken ct)
+  {
+    while (true)
     {
-      if (string.IsNullOrWhiteSpace(member.ServerId) ||
-          string.IsNullOrWhiteSpace(member.MembershipId) ||
-          string.IsNullOrWhiteSpace(member.LinkId) ||
-          string.IsNullOrWhiteSpace(member.Identity) ||
-          string.IsNullOrWhiteSpace(member.CertSha256) ||
-          string.IsNullOrWhiteSpace(member.ReverseAddress))
-        throw new InvalidOperationException(
-          $"Invalid link membership fixture '{path}': member '{member.ServerId}' is missing identity, membership, link or address fields");
+      Task waitTask;
+      lock (_gate)
+      {
+        if (_lastError is not null)
+          throw new InvalidOperationException(_lastError.Message, _lastError);
+        if (_lastSnapshot is not null &&
+            !string.Equals(_lastSnapshot.Revision, knownRevision, StringComparison.Ordinal))
+          return _lastSnapshot;
+        waitTask = _change.Task;
+      }
+      await waitTask.WaitAsync(ct);
     }
-    return document;
   }
 
   public Task<ulong> NextSessionNumberAsync(string memberId, string membershipId, CancellationToken ct)
@@ -175,5 +226,109 @@ public sealed class FileLinkMembership(string path) : ILinkMembership
       _sessionNumbers[key] = next;
       return Task.FromResult(next);
     }
+  }
+
+  private LinkMembershipSnapshot Parse(string json)
+  {
+    LinkMembershipDocument? document;
+    try
+    {
+      document = JsonSerializer.Deserialize<LinkMembershipDocument>(json, JsonOptions);
+    }
+    catch (JsonException ex)
+    {
+      throw new InvalidOperationException(
+        $"Invalid link membership fixture '{_path}': {ex.Message}", ex);
+    }
+    if (document is null)
+      throw new InvalidOperationException($"Invalid link membership fixture '{_path}': empty document");
+    if (string.IsNullOrWhiteSpace(document.AuthorityId) ||
+        string.IsNullOrWhiteSpace(document.Site.Identity) ||
+        string.IsNullOrWhiteSpace(document.Site.CertSha256) ||
+        string.IsNullOrWhiteSpace(document.Site.LinkAddress))
+      throw new InvalidOperationException(
+        $"Invalid link membership fixture '{_path}': authorityId and site identity/certSha256/linkAddress are required");
+    foreach (var member in document.Members)
+    {
+      if (string.IsNullOrWhiteSpace(member.ServerId) ||
+          string.IsNullOrWhiteSpace(member.MembershipId) ||
+          string.IsNullOrWhiteSpace(member.LinkId) ||
+          string.IsNullOrWhiteSpace(member.Identity) ||
+          string.IsNullOrWhiteSpace(member.CertSha256) ||
+          string.IsNullOrWhiteSpace(member.ReverseAddress))
+        throw new InvalidOperationException(
+          $"Invalid link membership fixture '{_path}': member '{member.ServerId}' is missing identity, membership, link or address fields");
+    }
+    var revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
+    return new LinkMembershipSnapshot(document, revision);
+  }
+
+  private void Publish(LinkMembershipSnapshot snapshot)
+  {
+    TaskCompletionSource? signal = null;
+    lock (_gate)
+    {
+      var changed = _lastSnapshot is null ||
+        !string.Equals(_lastSnapshot.Revision, snapshot.Revision, StringComparison.Ordinal) ||
+        _lastError is not null;
+      _lastSnapshot = snapshot;
+      _lastError = null;
+      if (changed)
+      {
+        signal = _change;
+        _change = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      }
+    }
+    signal?.TrySetResult();
+  }
+
+  private void PublishError(Exception error)
+  {
+    TaskCompletionSource? signal = null;
+    lock (_gate)
+    {
+      var changed = _lastError is null || !string.Equals(_lastError.Message, error.Message, StringComparison.Ordinal);
+      _lastError = error;
+      if (changed)
+      {
+        signal = _change;
+        _change = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      }
+    }
+    signal?.TrySetResult();
+  }
+
+  private async Task WatchLoopAsync()
+  {
+    var token = _disposeCts.Token;
+    while (!token.IsCancellationRequested)
+    {
+      try
+      {
+        await Task.Delay(_pollInterval, token);
+        var json = await File.ReadAllTextAsync(_path, token);
+        Publish(Parse(json));
+      }
+      catch (OperationCanceledException) when (token.IsCancellationRequested)
+      {
+        break;
+      }
+      catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+      {
+        PublishError(new InvalidOperationException(
+          $"Cannot read link membership fixture '{_path}': {ex.Message}", ex));
+      }
+      catch (Exception ex)
+      {
+        PublishError(ex);
+      }
+    }
+  }
+
+  public void Dispose()
+  {
+    _disposeCts.Cancel();
+    try { _watcher.Wait(TimeSpan.FromMilliseconds(200)); } catch (Exception) { }
+    _disposeCts.Dispose();
   }
 }

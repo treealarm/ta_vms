@@ -38,9 +38,8 @@ public static class LinkWebHost
     var self = document.FindByIdentity(options.Identity)
       ?? throw new InvalidOperationException(
         $"Link identity '{options.Identity}' is not present in membership fixture '{options.MembershipPath}'");
-    if (!self.Active)
-      throw new InvalidOperationException(
-        $"Link member '{self.ServerId}' is not active in membership fixture '{options.MembershipPath}'");
+    // Membership that is not active is a normal state: the exchange simply does not open while
+    // local services keep running. Missing or inconsistent configuration still fails startup.
     var resolver = services.GetRequiredService<ILocalServiceResolver>();
     if (!self.Services.TryGetValue(LinkRoutes.ServiceKindFs, out var configured) ||
         string.IsNullOrWhiteSpace(configured))
@@ -104,6 +103,8 @@ public static class LinkWebHost
   private static bool IsAllowedLinkPath(PathString path, bool isNode)
   {
     var value = path.Value ?? string.Empty;
-    return isNode ? LinkRoutes.IsAllowed(value) : value == LinkRoutes.OpenSession;
+    return isNode
+      ? LinkRoutes.IsAllowed(value) || value == LinkRoutes.Probe
+      : value == LinkRoutes.OpenSession;
   }
 }
