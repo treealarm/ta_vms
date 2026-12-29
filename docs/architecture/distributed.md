@@ -142,18 +142,24 @@ the same reason the package names each of the core's services by its own address
 core's.
 
 **An app listens on the loopback only** (`ListenLocalhost`, `127.0.0.1` in `vms`): its own sidecar
-is its one client, and it always runs beside it — the same host on Windows, the app's network
-namespace in compose (`network_mode: service:<app>`). The one exception is `web_srv`, the browser's
-way in. The sidecar's own API is its app's alone in the same way (`-dapr-listen-addresses
-127.0.0.1` in both compose files and from TaVmsHost; daprd listens on every address otherwise, and
-that API invokes any service and reads and writes the state store without asking who calls). What
-crosses machines is the sidecar's internal gRPC port, never an app port or the API, so do not open
-either to the network to make a call between machines work.
+is its one client, and it always runs beside it — the same host on Windows, and in a manifest
+Compose contour one isolated netns shared by every app, sidecar, placement, Keycloak and MediaMTX
+of the slot (`network_mode: service:netns-<slot>`, held by a stable small container). The legacy
+dev/distributed compose files still run each sidecar in its app's namespace
+(`network_mode: service:<app>`). The one exception is `web_srv`, the browser's way in. The
+sidecar's own API is its app's alone in the same way (`-dapr-listen-addresses 127.0.0.1` in both
+compose files and from TaVmsHost; daprd listens on every address otherwise, and that API invokes
+any service and reads and writes the state store without asking who calls); the internal gRPC
+listener is also loopback-only in a manifest Compose contour. What crosses machines is the
+sidecar's internal gRPC port, never an app port or the API, so do not open either to the network
+to make a call between machines work.
 
 **App-facing sidecar ports are one fixed table, below both dynamic ranges.** `-dapr-grpc-port` is
 19031–19046, one number per app, and the same numbers appear in `dotnet/dapr.yaml`,
-`windows/config/services.json` and `docker-compose.distributed.yml`. A single-machine compose runs
-each sidecar in its app's netns, so all of them share 19001 (internal gRPC 19002 in the same way).
+`windows/config/services.json` and `docker-compose.distributed.yml`. The legacy single-machine
+compose runs each sidecar in its app's netns, so all of them share 19001 (internal gRPC 19002 in
+the same way); a manifest-rendered contour gives every sidecar its own planned ports inside the
+contour's one shared netns.
 These are below the default Linux ephemeral port range (32768–60999) and the default Windows
 dynamic TCP port range (49152–65535), so an ordinarily allocated outgoing socket of the app, which
 shares the netns or the localhost, does not pick one of them as its local source port. A binding
@@ -252,15 +258,22 @@ CLI so no second port/name allocator exists.
   API; `APP_API_TOKEN` makes the sidecar send `dapr-api-token` to the app and the .NET/C++
   services validate it when the variable is set. Unset, the checks are no-ops so the existing
   dev/standalone run keeps working.
+- Streaming gRPC calls through a Dapr sidecar need `dapr-stream: true` metadata together with
+  `dapr-app-id` (Dapr 1.18 requirement). .NET services create invokers only through
+  `VmsLog.DaprInvocation.CreateInvoker`, whose wrapper adds exactly one `dapr-stream: true` to
+  streaming calls and leaves unary calls and caller metadata untouched; `CreateInvocationInvoker`
+  itself adds only `dapr-app-id` and the API token.
 - `ta-install render <manifest> --platform compose|systemd|kubernetes|windows` turns the same plan
   into platform artifacts without a cluster or a running installation. Compose gets one project,
-  network, bind-mounted directories and per-service env per slot plus a separate installation
-  project for PostgreSQL/RabbitMQ; systemd gets per-slot units under distinct system users and an
-  nftables rule that restricts the slot's loopback ports to its UID; Kubernetes gets a namespace
+  one isolated netns shared by every container of the slot, bind-mounted directories and
+  per-service env per slot plus a separate installation project for PostgreSQL/RabbitMQ; systemd
+  gets per-slot units under distinct system users, a slot `db-prepare` oneshot running
+  `scripts/prepare-databases.sh` with the manifest's complete per-database blocks before apps, and
+  an nftables rule that restricts the slot's loopback ports to its UID; Kubernetes gets a namespace
   per slot with default-deny NetworkPolicy, per-service Secrets, PVCs, Services and Dapr component
   CRs, validated structurally without an API server; Windows gets `instance.json` facts and
   per-installation PostgreSQL/RabbitMQ settings (Erlang node name, distribution/EPMD ports,
-  cookie).
+  cookie). Placement is planned only for a contour that hosts ONVIF actors: a node, never a Site.
 - The Windows slot path (`TaVmsHost --root --installation --slot` and the installer's
   `Slot`/`InstallationId`/`Root` properties) stages a version directory per slot, gives each slot
   its own SCM service, named pipe, firewall group, per-slot registry key and WFP loopback
