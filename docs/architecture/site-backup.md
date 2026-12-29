@@ -38,6 +38,24 @@
   target matching the exact current path; the web's save triggers a fresh verification through
   VmsSingleton before saving, and `DeploymentPanel` shows the executor and target as their own
   states in a dedicated backup panel whose save/error round-trip keeps the typed input.
+- **Who executes the task.** On native systemd a Site slot's scheduler does not run the task in
+  VmsSingleton's own sandbox: `TAVMS_BACKUP_COMMAND` is the wrapper
+  `/etc/treealarm/ta-install-backup-<slot>` (`ta-install dispatch`), which only writes a request
+  (`req-<id>.json`) into the group-writable spool `instances/<slot>/backup` and waits for
+  `result-<id>.json`. A `tavms-<slot>-backup.path` watcher starts the
+  `tavms-<slot>-backup.service` oneshot under a dedicated OS user `tavms-<slot>-backup`; it runs
+  `ta-install task-runner --root ... --installation ... --spool ...` and processes pending
+  requests. That user owns `instances/<slot>/secrets` read-only (no service reads the secrets
+  directory directly), reads `config`, Dapr components, the installation manifest and
+  infrastructure config through group/ACL rights, and writes only the configured target; the
+  slot user and therefore VmsSingleton never read the manifest or the secret files, only the
+  spool. The task unit has its own sandbox (`ProtectSystem=full`, `PrivateTmp=true`,
+  `NoNewPrivileges=true`) and marks its private `/tmp` with `TAVMS_BACKUP_PRIVATE_TMP=1`; the
+  task refuses a target under `/tmp`, `/var/tmp`, `/dev/shm` or `/run` as non-persistent.
+  Compose and Windows do not provision this local task yet (47i packaging); there the executor
+  reports `unsupported`. The direct CLI commands keep the same single-JSON-line contract
+  (`{"ok":...,"bundlePath":...,"error":...}`) and return exit code 0/1, with a clear error for a
+  missing or unreadable recovery key.
 - **The recovery key** is a 32-byte secret (`BACKUP_RECOVERY_KEY`,
   `instances/<slot>/secrets/backup-recovery.key`) generated with the other Site secrets, kept
   outside the bundle and separate from every service secret. Losing it loses the bundle; it is
@@ -74,7 +92,11 @@ AES-256-GCM chunks
   - `db/<key>.sql` — `pg_dump --format=plain --no-owner --no-privileges` for every Site database
     (`cfg`, `map`, `analytics`, `state`, `keycloak`); the Keycloak database dump is the realm
     recovery source (users, credentials, roles, clients and realm key components), not the
-    rendered `realm.json`;
+    rendered `realm.json`; realm keys are read from Keycloak's real `component` +
+    `component_config` schema (Keycloak 26.8.1), requiring non-empty `privateKey`/`certificate`
+    for RSA/ECDSA providers and `secret` for HMAC/AES providers; a missing realm table or the
+    expected realm row is an error, never a valid zero summary (values are only counted, never
+    emitted);
   - `settings/...` — installation manifest, per-service env files, Dapr components/components
     config and infrastructure configuration;
   - `secrets/...` — deployed private secrets (DB passwords, Dapr tokens, WHEP key, Keycloak
@@ -174,16 +196,28 @@ only writers that actually mutate a backed-up database pass the barrier.
   drain, nested admitted writes, warm negative state across polls, state-store read failure,
   stale signal, new-replica wait/violation, lease expiry, EF interceptors; PostgreSQL participant
   table), `VmsSingleton.Tests` (scheduler verify/claim/pause/monitor/abort/cleanup/retry paths and
-  local task runner), `backup`/`verify-target` CLI checks in `TaVmsHost.Tests`
-  (`BackupBundleTests`, and `SiteBackupTaskTests` against PostgreSQL when
-  `TAVMS_BACKUP_TEST_ADMIN_DSN` is set: round-trip, wrong key/tamper/truncation, restore into a
-  clean Site, realm-from-DB checks, mismatch rejection, journal, target verification).
-- The systemd renderer passes `TAVMS_INSTALL_ROOT` and
-  `TAVMS_BACKUP_COMMAND=<install-prefix>/ta-install` to the Site's VmsSingleton unit. Wiring the
-  same local task for Compose/Windows and packaging `ta-install` at that path remain to be done
-  when the delivery cutover (47i) picks the platform layout; on those layouts the executor reads
-  as `unsupported` and the schedule cannot be enabled. The CLI path is already tested.
+  local task runner, including the real `ta-install` CLI through `ProcessBackupTaskRunner` when
+  the sibling checkout is built), `TaVmsHost.Tests` (`BackupBundleTests`; `SiteBackupTaskTests`
+  against PostgreSQL when `TAVMS_BACKUP_TEST_ADMIN_DSN` is set: round-trip, wrong key/tamper/
+  truncation, restore into a clean Site, realm-from-DB checks on the real schema, missing-realm
+  refusal, mismatch rejection, journal, target verification, private-tmp target refusal, and the
+  real CLI process contract; `BackupTaskSpoolTests`: dispatcher/request/result protocol and
+  refusal paths; renderer tests and `scripts/tests/installation-systemd-test.sh` for the
+  dedicated task user/units/permissions). `scripts/tests/installation-keycloak-backup-test.sh`
+  runs a real Keycloak 26.8.1 container against PostgreSQL: imports the rendered realm, creates a
+  user and role, backs up, restores into a clean Site on a second PostgreSQL, verifies the
+  restored key material/credentials hashes and a password login (including the same signing
+  `kid`).
+- The systemd renderer provisions the dedicated backup task described above; waiting for a real
+  root run of `install.sh`, `systemctl` and a restart under the separate backup/slot UIDs remains
+  unverified (no root in the development environment). Wiring the same local task for
+  Compose/Windows and packaging `ta-install` at
+  `<install-prefix>/ta-install` remain to be done when the delivery cutover (47i) picks the
+  platform layout; on those layouts the executor reads as `unsupported` and the schedule cannot
+  be enabled. The CLI path and the spool protocol are tested.
 - The barrier is implemented and tested against a real PostgreSQL with two service instances
   sharing the database; a two-process/live Compose run, a real Keycloak realm change during an
   export, and a throughput/pause-duration benchmark were not performed. Keycloak remains an
-  uncontrolled writer until the export task's snapshot/realm verification (07a/R5–R6) proves it.
+  uncontrolled writer: R5 now proves the real realm schema/key/credential recovery and login on
+  a quiesced export, while a consistent snapshot under concurrent realm changes is R6 (stage
+  07b), so R1 stays open until then.

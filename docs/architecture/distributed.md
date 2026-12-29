@@ -345,7 +345,12 @@ CLI so no second port/name allocator exists.
 - Native systemd install scripts grant each slot and infrastructure user execute-only traversal
   on the closed ancestor chain (a named execute-only POSIX ACL entry, `setfacl`, with an
   execute-only fallback where ACL tooling is absent) without opening or listing the installation
-  root; the slot user owns only its own tree. PostgreSQL and RabbitMQ units run installed copies
+  root; the slot user owns only its own tree. A Site slot's scheduled backup runs in a dedicated
+  `tavms-<slot>-backup` user/oneshot unit triggered by a spool path unit: VmsSingleton only
+  dispatches a request through the group-writable spool, the task user owns the secrets
+  directory read-only and reads the manifest/config via minimal ACL/group rights, and its unit
+  rejects private `/tmp`-like targets so only a persistent destination is accepted (see
+  [site-backup.md](site-backup.md)). PostgreSQL and RabbitMQ units run installed copies
   under `/etc/treealarm/` (`postgres-init-<id>.sh`, `rabbitmq-init-<id>.sh`), and the broker
   bootstrap builds its runtime config from the secret-free rendered `rabbitmq.conf` plus the
   prepared owner-only `rabbitmq-admin.env` (`default_user`/`default_pass`/`default_permissions`

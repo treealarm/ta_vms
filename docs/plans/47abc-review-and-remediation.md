@@ -442,7 +442,7 @@ legacy до 47i; отсутствие записи без Site и долгове
      права singleton на секреты. Не считать приватный `/tmp` постоянным хранилищем. Проверить под
      настоящими UID после перезапуска, затем подключить аналогичный путь Compose и Windows на стенде.
 
-- [ ] **R5 · P0. Тестовая схема Keycloak не совпадает с настоящей.** `SiteBackupTask.cs:600–604`
+- [x] **R5 · P0. Тестовая схема Keycloak не совпадает с настоящей.** `SiteBackupTask.cs:600–604`
   запрашивает `component.config`, созданную тестом `SiteBackupTaskTests.cs:208–215`. В миграциях
   локального образа Keycloak 26.8.1 данные находятся в `component_config(component_id,name,value)`.
   Читать наличие требуемых непустых настроек по связям компонентов, не выводя значения. Отсутствие
@@ -1190,3 +1190,76 @@ Compose/Keycloak/Dapr; реальный `VmsMap`-процесс с барьер�
 Планировщик/CLI `verify-target` на Compose/Windows остаётся `unsupported` до упаковки задачи
 (07/47i). Следующий незакрытый шаг — `autonomous-nodes/47abc-07a-backup-executor` (R4–R5, затем
 публикация и восстановление 07b/07c) либо отдельное закрытие R1 по результату 07a.
+
+**2026-12-29 — этап 07a-backup-executor, R4–R5 (R4 частично, R5 закрыт).** Ветки
+`autonomous-nodes/47abc-07a-backup-executor`: `ta_vms` от `master` (`25c4e793`), код и тесты —
+`9e716760`, документация архитектуры и планов — следующим коммитом; `../ta_install` от `main`
+(`48bcffc`), коммиты `7747a8e` (R4–R5 CLI/Keycloak), `374cd73` (R4 локальная задача systemd),
+`21b0184` (CI) вместе с README. 47d–47i и данные оператора не
+использовались; живые systemd-прогоны под root, Compose/Windows-задача и снимок realm при
+параллельных изменениях (R6) не выполнялись.
+
+Сделано:
+
+- **R4.1 — реальный CLI и его контракт.** `SiteBackupTask.Backup`/`VerifyTarget` передают в
+  поиск ключа восстановления разрешённый делегат окружения (`env`), а не исходный nullable
+  `environment`; вместо `NullReferenceException` при отсутствующем ключе команды возвращают
+  одну JSON-строку `{"ok":false,"error":"...recovery key..."}` и код 1. `ProcessBackupTaskRunner`
+  при ненулевом коде выхода разбирает JSON-результат и показывает его причину, а не сырой
+  stdout/stderr. Реальный `ProcessBackupTaskRunner` → собранный `ta-install.dll` проверен тестом
+  (`verify-target`, отсутствующий ключ), а реальный CLI `backup` — тестом на PostgreSQL с
+  чтением комплекта обратно и неизменностью прежнего файла.
+- **R4.2 — локальная задача с отдельными правами (systemd).** Рендерер создаёт отдельного
+  системного пользователя/группу `tavms-<slot>-backup`, oneshot `tavms-<slot>-backup.service`
+  (`User/Group=<slot>-backup`, `ProtectSystem=full`, `PrivateTmp=true`,
+  `TAVMS_BACKUP_PRIVATE_TMP=1`, `ta-install task-runner --root ... --installation ... --spool ...`)
+  и `tavms-<slot>-backup.path`, следящий за `instances/<slot>/backup/req-*.json`. VmsSingleton
+  получает только обёртку `/etc/treealarm/ta-install-backup-<slot>` (`ta-install dispatch`),
+  `SupplementaryGroups=<slot>-backup` и доступ к общей каталогу-спулу (2770) в
+  `ReadWritePaths`; сам он манифест и секреты не читает. `instances/<slot>/secrets` принадлежит
+  task-пользователю только на чтение (сервисы туда не читают), `config` и Dapr `components`
+  доступны группе на чтение, к манифесту установки и `infrastructure/config` выдаётся
+  минимальный execute-only проход и чтение группы (0640), без открытия дерева root пользователю
+  слота. Цели под `/tmp`, `/var/tmp`, `/dev/shm`, `/run` отклоняются как непостоянные.
+  `ta-install dispatch`/`task-runner` обмениваются файлами `req-<id>.json`/`result-<id>.json` с
+  проверкой команды, корня и установки; неизвестные команды/опции и чужие запросы отклоняются.
+  Тесты: `BackupTaskSpoolTests` (4), `PlatformRenderTests.Systemd_backup_task_...`,
+  `installation-systemd-test.sh` (юниты, путь, права, `systemd-analyze verify`, `sh -n`).
+- **R5 — настоящая схема Keycloak.** `ReadRealmSummary` читает ключи realm из реальных таблиц
+  Keycloak 26.8.1 `component` + `component_config` (parent_id/realm_id, непустые обязательные
+  `privateKey`/`certificate` для RSA/ECDSA и `secret` для HMAC/AES), считая только наличие, без
+  вывода значений; отсутствие таблицы `realm` или ожидаемого realm — ошибка, а не нулевая
+  сводка. `SiteBackupTaskTests` переведён на реальную схему (PostgreSQL), добавлен случай
+  отсутствующего realm; новый `scripts/tests/installation-keycloak-backup-test.sh` на реальном
+  Keycloak 26.8.1 (`quay.io/keycloak/keycloak:latest`, зафиксирована версия 26.8.1): импорт
+  realm, создание пользователя и роли, бэкап, восстановление в чистый Site на втором PostgreSQL,
+  сверка хешей ключевого материала и credentials, вход пользователя и совпадение `kid` ключа
+  подписи.
+- **Пайплайн.** Прогон `treealarm/ta_install` #52576106230 покраснел в `upgrade` и
+  `core-upgrade`: шаг `Upgrade`/`Upgrade the core` падал на коде выхода `3010`
+  (установлено, требуется перезагрузка; `/norestart` её подавляет, службам она не нужна).
+  Проверки кодов выхода setup/upgrade/uninstall теперь принимают `0` и `3010`, не ослабляя
+  последующие проверки состояния.
+
+Тесты и прогоны (Linux, .NET SDK 10.0.116, `--no-restore`):
+
+- `../ta_install`: `dotnet build tools/TaVms.Install/TaVms.Install.csproj` — 0 ошибок (прежнее
+  предупреждение CS8619); `TaVmsHost.Tests` 202/202 без стенда и 202/202 с
+  `TAVMS_BACKUP_TEST_ADMIN_DSN` на временном PostgreSQL (включая `SiteBackupTaskTests` 3/3,
+  `BackupTaskSpoolTests` 4/4, `PlatformRenderTests`); `installation-systemd-test.sh` — все
+  проверки, включая `systemd-analyze verify`; `installation-keycloak-backup-test.sh` — все
+  проверки на Keycloak 26.8.1; `installation-plan-test.sh`, `instances-render-test.sh`,
+  `installation-windows-test.sh` — `all checks passed`.
+- `ta_vms`: `dotnet build dotnet/ta_vms.sln` — 0 ошибок (прежние 18 предупреждений);
+  `VmsSingleton.Tests` 146/147 — единственный провал
+  `LinkSessionLifecycleTests.Binding_change_closes_old_session_and_new_handshake_rebinds`
+  воспроизводится и на `master` без изменений этой ветки (не относится к 07a);
+  `BackupTaskRunnerTests` 4/4.
+
+Проблемы и границы: R4 оставлен открытым — живой `install.sh`/`systemctl` под настоящими
+UID после перезапуска и аналогичный путь задачи для Compose/Windows на стенде не выполнялись
+(в окружении нет root; упаковка `ta-install` и Compose/Windows остаются на 07/47i, там
+исполнитель `unsupported`). R1 остаётся открытым: R5 доказывает реальную схему, ключи,
+credentials и вход на остановленном Keycloak, но согласованный снимок realm при параллельных
+изменениях и отказ успеха без него — это R6 этапа 07b. Следующий незакрытый шаг —
+`autonomous-nodes/47abc-07b-backup-publication` (R6–R7, R11).
