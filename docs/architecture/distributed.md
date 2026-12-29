@@ -363,17 +363,29 @@ is an explicit test fixture in 47c (in-memory session counters) and 47h replaces
 VmsCfg membership API.
 
 Only explicitly allowlisted typed methods cross the link — currently
-`vms.fs.FsService/GetFsActivity` and `vms.fs.FsService/ReadArchiveTs`. The Site rebuilds
-cross-contour metadata from an allowlist and never forwards `dapr-app-id`, `dapr-stream`, API
-tokens or user credentials; the Node resolves the local app id only from its own
-`MEDIA_SERVER_PAIRS` entry and calls its local Dapr sidecar with fresh metadata. Both sides apply
-the membership scope to requests and responses (camera ids, clip ids, limits), propagate the
-remaining deadline and cancellation, bound call duration and archive transfer size, wait for each
-stream write, dispose readers/leases in `finally`, and copy only allowlisted trailers. A reverse
-direction failure is recorded separately from the active control session. Code inside the Site's
-`VmsSingleton` uses `ISiteLinkFsClient` directly instead of invoking its own Dapr app id; other
-node RPCs (event-router retention, ONVIF relay, analytics purge) stay on their existing Dapr path
-until the 47g client transfer adds their typed routes.
+`vms.fs.FsService/GetFsActivity`, `vms.fs.FsService/ReadArchiveTs` and the internal
+`vms.fs.FsService/GetRecordingByUid` lookup used by `ReadArchiveTs` (never exposed on the Site's
+local Dapr listener). The Site rebuilds cross-contour metadata from an allowlist and never
+forwards `dapr-app-id`, `dapr-stream`, API tokens or user credentials; the Node resolves the local
+app id only from its own `MEDIA_SERVER_PAIRS` entry and calls its local Dapr sidecar with fresh
+metadata. Target app ids are resolved strictly by the pair `(service kind of the LinkRoute, target
+app id)` with exactly one active membership match: a target under another kind, a missing
+declaration, an ambiguous pair or a local pair that disagrees with the membership is refused before
+any local FS handler runs; the Node also requires its membership entry to declare the route kind.
+Both sides apply the membership scope to requests and responses (camera ids, clip ids, limits) with
+the axes intersected — an FsFileEvent must satisfy both the camera and the clip restriction, its
+response size is checked against the effective request limit, and GUID identifiers are compared in
+one canonical form. `ReadArchiveTs` proves the record's owner on the Site (target, clip uid and the
+indexed recording fetched through `GetRecordingByUid`) and independently on the Node (local FS index
+before the first byte); the owner is the recording's own `camera_id` from the FS index, never a
+current camera assignment, and an unprovable owner is refused, including on test fixtures. The
+check and the read share the same resolved member, session and invoker, so the object cannot change
+between them. Both sides propagate the remaining deadline and cancellation, bound call duration and
+archive transfer size, wait for each stream write, dispose readers/leases in `finally`, and copy
+only allowlisted trailers. A reverse direction failure is recorded separately from the active
+control session. Code inside the Site's `VmsSingleton` uses `ISiteLinkFsClient` directly instead of
+invoking its own Dapr app id; other node RPCs (event-router retention, ONVIF relay, analytics
+purge) stay on their existing Dapr path until the 47g client transfer adds their typed routes.
 
 `VmsSingleton.Tests/LinkDaprLiveTests` runs the full chain through real `daprd` sidecars with the
 SQLite resolver and `dapr-stream` metadata on both hops: Site client → Site daprd → Site

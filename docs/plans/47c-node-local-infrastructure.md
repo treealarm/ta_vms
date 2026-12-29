@@ -351,5 +351,28 @@
   остаются на 47d/47h (счётчики сессий `FileLinkMembership` в памяти).
 - Остальные typed-маршруты и перевод внутренних клиентов singleton'а (`NodeActions.RetainEvent`,
   ONVIF relay, `AnalyticsDeviceHistoryOwner` purge) не добавлялись: по контракту 47 «доставка и
-  перевод клиентов — 47g», в 47c в allowlist остаются `GetFsActivity`/`ReadArchiveTs`; локальный
+  перевод клиентов — 47g», в 47c в allowlist остаётся `GetFsActivity`/`ReadArchiveTs` (плюс
+  внутренний lookup `GetRecordingByUid` для `ReadArchiveTs`, см. ниже); локальный
   интерфейс `ISiteLinkFsClient` для вызовов внутри singleton'а уже есть.
+
+### Исправления 47abc-01, C1–C2 (2026-12-29)
+
+Ветка `autonomous-nodes/47abc-01-link-scope`, `ta_vms` `5bd647d1`.
+
+- **Scope пересечён по осям.** `FsFileEvent` фильтруется по камере **и** клипу на обеих границах;
+  сырой ответ `GetFsActivity` больше фактического лимита запроса отклоняется (`ResourceExhausted`);
+  GUID сравниваются в канонической форме.
+- **Владелец записи доказывается до первого байта.** В allowlist связи добавлен типизированный
+  `GetRecordingByUid` (только для внутреннего вызова из `ReadArchiveTs`, на локальном
+  Dapr-listener Site не открыт). Site проверяет цель, UID и `Recording.camera_id` через lookup на
+  Node; Node независимо проверяет локальный индекс FS до чтения. Отсутствие записи/владельца —
+  отказ; проверка и чтение идут по одному member/session/invoker; исторический владелец берётся
+  из индекса записи, не из текущих назначений.
+- **Цель привязана к виду службы.** Разрешение — ровно один активный маршрут по паре
+  `(service kind из LinkRoute, target app id)`; отсутствие, неоднозначность, чужой вид и
+  несовпадение с локальной парой отклоняются до вызова FS. Node требует запись вида в членстве и
+  сверяет её со своим `MEDIA_SERVER_PAIRS` (старт и каждый запрос). `ISiteLinkFsClient` проходит
+  тот же путь.
+- Проверено: `VmsSingleton.Tests` 106/106, `Link` 49/49 (34 in-process + 15 живых через `daprd`
+  1.18.3 и 1.18.12, 0 пропущено); полный `dotnet build dotnet/ta_vms.sln` — 0 ошибок. Детали и
+  матрица тестов — в [47abc](47abc-review-and-remediation.md#8-прогресс-и-проблемы).
