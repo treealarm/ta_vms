@@ -114,3 +114,84 @@
   функций. Контроль состава: для co-hosted Site + двух Node не более одного локального кластера
   PostgreSQL и брокера на установку, ноль Consul/Sentry, отдельные resolver и только необходимые
   placement. Не включать workers и ROI при отсутствии назначения и соответствующего профиля. Это ещё не запись.
+
+## Прогресс реализации (2026-12-29)
+
+Ветка `autonomous-nodes/47c-node-local-infrastructure` в `ta_vms` (от `master`) и `ta_install`
+(от `main`). Пункты раздела 2 (SiteLink/NodeLink, отдельный mTLS-вход, исходящая сессия,
+типизированный прокси до Node) и сквозная фикстура раздела 3 ещё не сделаны; выполнено ниже.
+
+Сделано и проверено:
+
+- **CI `ta_install`** — сначала починена краснота на Windows-раннере: рендеримые YAML/JSON
+  переводятся в LF на любой ОС, golden-фикстуры сравниваются после нормализации переводов строк,
+  пути в слотах строятся с разделителем платформы; статический тест утечки секретов пропускает
+  материализованный `keycloak-realm.json` (он секретный по замыслу 47b). `TaVmsHost.Tests`
+  149/149 на Linux; Windows-раннер на ветке ещё не перезапускался.
+- **Один изолированный netns на контур в Compose** — `ComposeRenderer` рендерит стабильный
+  сервис `netns-<slot>` (`alpine:latest`, `networks: [contour, infra]`), а все приложения,
+  sidecar'ы, placement, Keycloak и MediaMTX контура работают через
+  `network_mode: "service:netns-<slot>"`. Только владелец netns публикует наружу порты web,
+  Keycloak и MediaMTX на `127.0.0.1`; внутренние порты не публикуются. Dapr internal gRPC и
+  placement слушают только `127.0.0.1`. SQLite-resolver смонтирован только в sidecar'ы своего
+  слота (`instances/<slot>/dapr:/dapr-state:rw`), `config.yaml` и `nameresolution.db` общие для
+  sidecar'ов контура и не разделяются между слотами. Внутри контура убраны ссылки на
+  `keycloak-<slot>`/`placement-<slot>`/`mediamtx-<slot>` как DNS-имена, Keycloak слушает
+  плановый порт в netns; `KEYCLOAK_URL=http://127.0.0.1:<port>`. Проверено: `TaVmsHost.Tests`
+  149/149 (включая структурный тест netns и удалённого placement у Site), живой
+  `installation-compose-test.sh` — два контура, Keycloak, MediaMTX, изоляция второго UID,
+  освобождение слота без остановки инфраструктуры, удаление контейнера-владельца netns и
+  пересоздание группы (`up -d --force-recreate`) без потери данных. Для живого прогона локальный
+  `treealarm/postgres:latest` не содержал pgvector, поэтому тест запускался с временным тегом на
+  локальный `ta_vms-postgres:latest`, после прогона тег восстановлен.
+- **Placement только для ONVIF-акторов** — `vmssingleton` и `vmsptztrackingsingleton` больше не
+  запрашивают placement в `ServiceCatalog` и `windows/config/services.json`; Site-контур
+  placement не получает, Node — получает из-за `vmsonvif`/`vmsonvif-actors`. Golden-фикстуры
+  планов и рендеров обновлены. Живой `installation-actor-callback-test.sh` (реальные `daprd` и
+  placement, без внешнего scheduler) прошёл; реальный процесс `VmsOnvifActors` не поднимался.
+- **Подготовка БД на нативном Linux** — `SystemdRenderer` рендерит per-slot oneshot
+  `tavms-<slot>-db-prepare.service`, запускающий тот же `scripts/prepare-databases.sh` с env-файлом
+  `instances/<slot>/config/db-prepare.env` из полного набора `POSTGRES_<NAME>_*` манифеста
+  (свой role/password на каждую БД, без общего fallback); приложения и Keycloak требуют эту
+  unit. В `prepare-databases.sh` добавлены `TAVMS_DATABASE_STRICT=1` (полный блок обязателен) и
+  `TAVMS_DATABASE_SKIP_COMPONENT_CHECK=1` (компоненты слота имеют свои credentials). Проверено:
+  `installation-systemd-test.sh` (golden, `systemd-analyze verify`, `nft -c`, второй UID),
+  `bash -n`. Живой запуск systemd под root не выполнялся (как и в 47a).
+- **`dapr-stream: true` на потоковых Dapr-хопах (раздел 3, частично)** — добавлен
+  `VmsLog.DaprInvocation.CreateInvoker`/`DaprStreamCallInvoker`: оборачивает
+  `DaprClient.CreateInvocationInvoker` и добавляет ровно один `dapr-stream: true` к client-,
+  server- и двунаправленным потоковым вызовам, сохраняя прочие metadata и не добавляя
+  `dapr-app-id` (его добавляет SDK-интерцептор). Все production-точки создания invoker'ов
+  переведены на него. Проверено: `DaprInvocationTests` (метаданные и отсутствие дублей),
+  `web_srv.Tests` 152/152, `VmsSingleton.Tests` 57/57, сборка `dotnet/ta_vms.sln` 0 ошибок.
+  Зафиксированные версии: Windows `windows/versions.json` (daprd/placement/sentry) и .NET Dapr
+  SDK — 1.18.7; Compose использует `daprio/daprd:latest`, который на этой машине даёт версию
+  1.18.12 (digest `sha256:af48a870dbcdf59948b9583cd0c2d8da3461dd63317eb82a7f1b7fd8e9235d5f`);
+  локальный `~/.dapr/bin/daprd` — 1.18.3; это разные сборки, не считать их эквивалентными.
+- **Документация** — `docs/architecture/distributed.md` (в ta_vms) и
+  `tools/TaVms.Install/README.md` (в ta_install) описывают netns контура, db-prepare и
+  требование `dapr-stream`.
+
+Проблемы и невыполненное:
+
+- Раздел 2 целиком: модули `SiteLink`/`NodeLink` в `VmsSingleton`, разведение DI до чтения env
+  (Node без `MapGateway`/роутера/purge), отдельный от локального Dapr loopback HTTP/2-listener с
+  mTLS за L4-пробросом, исходящий duplex-канал/сессия, обратный вход в LAN и адрес в членстве,
+  типизированные handlers с разрешёнными metadata и проверками (область/назначение/фильтр
+  запроса и ответа/сессия/deadline/лимит), detach, `Node`-профиль `vmssingleton` в каталоге
+  услуг и плане. Сейчас `VmsSingleton` по-прежнему один Site/standalone-набор DI.
+- Раздел 3: live-проверка metadata на проводе через реальный `daprd` и фикстура
+  `GetFsActivity`/`ReadArchiveTs` через всю цепочку (первый chunk до конца RPC, медленный
+  читатель, отмена с обеих сторон, deadline, обрыв, ошибка после порции, подмена цели, старая
+  сессия, второй поток) не выполнялись; проверки перезапуска Linux/Windows без Site, истёкшего
+  сертификата, одинаковых пар, трасса старта и сравнение ресурсов со старым standalone — не
+  выполнялись.
+- Раздел 1: legacy-путь (`node.env`, `distributed.sh`, `node-db-init`, ограничение
+  `POSTGRES_FS_*` в `Infrastructure.DatabaseNames/ResolveServer`) сознательно не менялся до 47i;
+  manifest-слоты уже используют список БД из плана. Явные лимиты PostgreSQL/RabbitMQ не
+  добавлялись. Живые проверки SQLite-блокировок, старой записи после kill, перезапуска с новым
+  PID в Compose-контуре не оформлялись отдельным тестом (проверены структура resolver-тома,
+  общий netns и пересоздание группы после потери владельца). Автономный режим Kubernetes не
+  реализован; MediaMTX при недоступном внешнем сервере вживую не проверялся; готовность/повтор
+  ошибок обязательной настройки в порядке запуска частично уже есть в Supervisor/provisioner, но
+  отдельной проверки «готовности операцией» и «канала в unprovisioned» нет.
