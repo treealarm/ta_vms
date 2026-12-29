@@ -401,14 +401,19 @@ covered by the cursor. Node heartbeat status defaults to `unknown` until 47g add
 active nodes (while registered inactive rows stay listed) and active nodes are distinct, and
 freshness is shown as unknown rather than repeating the status; it shows the store id, roles, node
 state/freshness, the empty-store hint and the Site backup settings, and hides legacy join controls
-for new profiles.
+for new profiles. The backup settings live in their own panel with the save action and refusal
+beside the form; the panel distinguishes executor states (`unsupported`, `not_configured`,
+`ready`, `error`) and target states (`not_configured`, `unverified`, `verified`, `error`) with
+their last-check times, and the schedule can only be enabled after the local task has verified
+the target with its own rights (no VmsCfg-side filesystem probe).
 
 Product profiles (`TAVMS_ROLE` = `site`, `node`, `standalone`, `core`) require a non-empty
 `KEYCLOAK_URL` before `web_srv` registers authentication; the dev stack (role unset) keeps the
 auth-disabled mode. A Site's Keycloak imports its own per-slot realm with a generated application
 realm administrator password (`KEYCLOAK_REALM_ADMIN_PASSWORD`, separate from the Keycloak master
 bootstrap secret), and a restart does not re-import or re-seed an existing realm. The Site
-backup bundle, maintenance pause and isolated restore are described in
+backup bundle, two-phase maintenance barrier (versioned signal, attempt id and owner
+confirmations), executor/target verification and isolated restore are described in
 [site-backup.md](site-backup.md).
 
 ## SiteLink/NodeLink transport between contours (plan 47c, in progress)

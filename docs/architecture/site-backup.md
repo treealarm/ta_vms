@@ -5,25 +5,39 @@
 
 ## Who does what
 
-- **VmsCfg** owns the durable state: `backup_settings` (enabled, period in days, verified storage
-  path), `backup_runs` (one row per period: `running`, `succeeded`, `failed`, bundle path, error)
-  and `maintenance_state` (bounded pause token, reason, start and expiry). Its gRPC API exposes
-  `GetBackupSettings`, `UpdateBackupSettings`, `GetBackupStatus`, `BeginBackupPeriod`,
-  `CompleteBackupPeriod`, `BeginMaintenance`, `EndMaintenance` and `GetMaintenance`; the web
-  proxies the first three as `GET/PUT /api/deployment/backup` for administrators.
-- **VmsSingleton** (`SiteBackupScheduler`) checks the schedule, claims the current UTC-aligned
-  period in VmsCfg (`BeginBackupPeriod`; a succeeded or fresh-running period is never claimed
-  again, a failed or stale-running one may be retried in place), starts the maintenance pause,
-  runs the local backup task, lifts the pause in every outcome and records the result
-  (`CompleteBackupPeriod`). The task runner is configured with `TAVMS_BACKUP_COMMAND`,
-  `TAVMS_INSTALL_ROOT` and `TAVMS_INSTALLATION_ID`; it starts the command with
-  `backup --root <root> --installation <id> --target <path> --period <key>` and accepts a single
-  JSON line `{"ok":true,"bundlePath":"..."}` or `{"ok":false,"error":"..."}`.
-- **The local installer task** (`ta-install backup` / `ta-install restore` in `../ta_install`) is
-  the only party that reads the installation manifest, the secret store and the PostgreSQL owner
-  credentials. Web and VmsSingleton never receive database DSNs. The task reads the source DB
-  passwords from the manifest's secret references (one per owner database) and exports each owner
-  database with `pg_dump` (logical dump, never a copy of the running PostgreSQL directory).
+- **VmsCfg** owns the durable state: `backup_settings` (enabled, period in days, target path,
+  executor state and target verification reported by the task), `backup_runs` (one row per period:
+  `running`, `succeeded`, `failed`, `attempt_id`, `barrier_confirmed`, bundle path, error) and
+  `maintenance_state` (monotonic barrier `version`, pause `token`, `attempt_id`, phase
+  `preparing`/`active`/`released`, reason, start/expiry/confirmation timestamps). Its gRPC API
+  exposes `GetBackupSettings`, `UpdateBackupSettings`, `GetBackupStatus`, `BeginBackupPeriod`,
+  `CompleteBackupPeriod`, `BeginMaintenance`, `EndMaintenance`, `GetMaintenance` and
+  `ReportBackupExecutor`; the web proxies the first three as `GET/PUT /api/deployment/backup` for
+  administrators. VmsCfg never probes the target path from its own process identity.
+- **VmsSingleton** (`SiteBackupScheduler`) reports the executor's real state, verifies the target
+  through the local task before each run, claims the current UTC-aligned period under a
+  client-generated `attempt_id` (`BeginBackupPeriod`; a succeeded or fresh-running period is never
+  claimed again, a retry of the same attempt after a lost response finds its claim, a failed or
+  stale-running one may be retried as a new attempt), starts the confirmed maintenance barrier,
+  runs the local backup task within the pause deadline, polls the barrier during the run and
+  aborts the task if its confirmation is lost, lifts the pause with an independent bounded cleanup
+  token and records the result linked to the attempt (`CompleteBackupPeriod`). The task runner is
+  configured with `TAVMS_BACKUP_COMMAND`, `TAVMS_INSTALL_ROOT` and `TAVMS_INSTALLATION_ID`; it
+  starts the command with `backup --root <root> --installation <id> --target <path> --period
+  <key>` or `verify-target --root <root> --installation <id> --target <path>` and accepts a
+  single JSON line `{"ok":true,"bundlePath":"..."}` / `{"ok":true}` or
+  `{"ok":false,"error":"..."}`.
+- **The local installer task** (`ta-install backup` / `ta-install restore` /
+  `ta-install verify-target` in `../ta_install`) is the only party that reads the installation
+  manifest, the secret store and the PostgreSQL owner credentials. Web and VmsSingleton never
+  receive database DSNs. `verify-target` runs with the task's own rights and path view; the
+  scheduler reports `unsupported` when no task is provisioned on this installation layout,
+  `not_configured` when part of the task configuration is missing, `ready` when the command is
+  usable and `error` otherwise, and records the last target check with its time and detail. A
+  schedule cannot be enabled (`UpdateBackupSettings`) without a ready executor and a verified
+  target matching the exact current path; the web's save triggers a fresh verification through
+  VmsSingleton before saving, and `DeploymentPanel` shows the executor and target as their own
+  states in a dedicated backup panel whose save/error round-trip keeps the typed input.
 - **The recovery key** is a 32-byte secret (`BACKUP_RECOVERY_KEY`,
   `instances/<slot>/secrets/backup-recovery.key`) generated with the other Site secrets, kept
   outside the bundle and separate from every service secret. Losing it loses the bundle; it is
@@ -71,19 +85,64 @@ AES-256-GCM chunks
 
 ## Maintenance pause and consistency
 
-- `BeginMaintenance` is bounded (clamped to 5..900 seconds, default 300) and records a one-time
-  token. VmsCfg serialises writes through its gate, waits for in-flight writes in its own process
-  and rejects new mutating RPCs with `FAILED_PRECONDITION` while the pause is active; reads stay
-  available. It publishes `maintenance-mode = "<token>:<expiresAtUnixMs>"` to the shared state
-  store; VmsMap caches that key and refuses its mutating unary/client-streaming RPCs while it is
-  unexpired. `EndMaintenance(token)` clears the row and the key; an unreleased pause expires on its
-  own, and a publisher failure rolls the pause back immediately.
-- The scheduler waits a short drain grace (default 500 ms, `TAVMS_MAINTENANCE_DRAIN_MS`) after the
-  pause becomes visible, then runs the task for at most the pause deadline minus a margin. Any
-  task failure, timeout or exception lifts the pause and records the period as failed; the previous
-  successful bundle stays last success and is never overwritten or deleted.
-- Only VmsCfg and VmsMap writes are paused; Node recording and local processors are not stopped.
-  Unconfirmed facts remain at their source (the outbound journal of 47g carries them later).
+The barrier is a bounded two-phase pause with a versioned signal and owner confirmations; it does
+not rely on RPC names, a single pub/sub delivery or a fixed drain delay.
+
+### Writers of each backed-up part
+
+| Part | Owner | Writers | Stable point |
+|---|---|---|---|
+| `ta_cfg` | VmsCfg (replicable) | mutating gRPC RPCs including streaming uploads; startup writes of a new replica; schema migrations; the demo installer background task | every writer runs under a database session advisory lock shared across replicas and checks the maintenance row (no negative cache); the preparation phase takes the same lock exclusive to wait for all in-flight writes; startup migrations and startup writes wait while a pause is active |
+| `ta_map` | VmsMap (replicable) | mutating gRPC RPCs and client-streaming uploads; background subscribers, sweeps, outbox and demo seeder; EF `SaveChanges` (including its implicit commit), explicit transactions and standalone DML (`ExecuteUpdate`/`ExecuteDelete`/raw SQL); the raw event-journal/outbox writer; migrations of a new replica | every write enters the in-process admission gate; replicas register in `ta_map.maintenance_participant`, close admission, drain in-flight writes, mark the drained barrier version and publish one confirmation with a short lease; a new replica checks the barrier before migrating (waits if active) and records a violation if a barrier began during its migration |
+| `ta_keycloak` | Keycloak | realm administration and login session writes | **uncontrolled writer**: not paused by this barrier. Consistency is a property of the export task's own snapshot/realm verification (R5/R6 in `47abc`, stage 07a); until that exists a success must not be claimed for an export whose realm changed |
+| settings, secrets, files | installer task / host | written outside the services (manifest, secrets, exports) | read by the local installer task with its own rights; Node recording and local processors are never stopped by the Site backup pause |
+
+Normal state: independent writes do not wait on each other (the shared advisory lock allows
+concurrent holders; the VmsMap gate has no mutex on the happy path), reads stay available, and
+only writers that actually mutate a backed-up database pass the barrier.
+
+### Protocol
+
+1. `BeginBackupPeriod(period_key, attempt_id)` claims the period with a conditional upsert and
+   stores the attempt id; repeating the same running attempt id is idempotent.
+2. `BeginMaintenance(timeout, reason, attempt_id)` requires that running attempt. Under a
+   coordinator advisory lock (serialising all transitions across VmsCfg replicas, so a late
+   `Clear`/`Set` of an old version can never be published after a newer pause), VmsCfg increments
+   the monotonic `version`, writes the row as `preparing` and publishes
+   `maintenance-mode = {version, attemptId, token, phase, expiresAtUtc}`. It then takes the write
+   fence exclusive database lock (waiting until every in-flight VmsCfg write on every replica has
+   finished) and waits within the bounded preparation deadline (`10 s`) for VmsMap's confirmation
+   key `maintenance-ack:map = {version, attemptId, phase: "drained"|"aborted", participants,
+   expiresAtUtc, reason}` with a fresh lease (`5 s`, refreshed while active) matching this version
+   and attempt.
+3. VmsMap closes admission for every live replica on seeing a `preparing`/`active` signal, waits
+   until its in-flight writes reach zero, records the drained version, and publishes `drained`
+   only when all live participants (registered in `ta_map` with a heartbeat lease, dropped after
+   its expiry) drained that version; any participant that migrated while the barrier began makes
+   the confirmation `aborted`. A state-store read failure never clears a known pause; an expired
+   signal opens admission on its own deadline even without a successful read. A newly started
+   replica checks the barrier before migrating and serving; the state store being unreadable fails
+   its startup closed.
+4. Only after a fresh confirmation does VmsCfg mark the row `active`, set
+   `backup_runs.barrier_confirmed`, republish the signal as `active` and return the pause; export
+   may start only then. Any timeout, abort or publish failure rolls the row back conditionally on
+   token/version, clears the signal and leaves no pause.
+5. While active, VmsCfg's monitor checks the confirmation lease; a missing, expired or aborted
+   confirmation marks `confirmation_lost_at` and clears `barrier_confirmed` on the attempt. The
+   scheduler polls the barrier during the task, cancels the task when the confirmation is lost,
+   and verifies again before accepting a success. `CompleteBackupPeriod` records a success only
+   for the matching running attempt with `barrier_confirmed = true`; repeating the same result is
+   idempotent, while a late completion of a superseded attempt changes nothing. The period's one
+   row (`backup_runs.period_key`) remains the uniqueness boundary; a retry is a new attempt.
+6. `EndMaintenance(token, version)` clears the row only with the matching token and version under
+   the coordinator lock and publishes the clear; a stale end of an older attempt is refused and
+   cannot touch a newer pause or its signal. An expired row is cleared conditionally on token,
+   version and deadline. The scheduler lifts the pause with an independent bounded cleanup token
+   even during shutdown; a failure to lift the pause after a confirmed slice does not discard a
+   valid export, while a lost confirmation during export always fails the attempt. The token is
+   never written to logs.
+7. Only VmsCfg and VmsMap writes are paused; Node recording and local processors are not stopped.
+   Unconfirmed facts remain at their source (the outbound journal of 47g carries them later).
 
 ## Restore (isolated, no old credentials activated)
 
@@ -106,15 +165,25 @@ AES-256-GCM chunks
 - On success the result names the restored `site_id` and the journal path. A failed attempt is
   never reported as verified.
 
-## Status and limitations (2026-12-28)
+## Status and limitations (2026-12-29)
 
-- Automated checks: `VmsCfg.Tests` (PostgreSQL: settings verification, period dedup/retry/last
-  success, maintenance gate/expiry/rollback, Site identity/empty seed/import-once/active
-  selection), `VmsSingleton.Tests` (scheduler claim/pause/export/release/failure paths),
-  `TaVmsHost.Tests` (`BackupBundleTests`, and `SiteBackupTaskTests` against PostgreSQL when
+- Automated checks: `VmsCfg.Tests` (PostgreSQL: executor/target report and verified-path rules,
+  attempt-scoped period claim/complete/idempotency, barrier preparation/drain/fence/confirmation,
+  rollback, stale end/clear, expiry, lost-confirmation monitor, Site identity/empty
+  seed/import-once/active selection), `VmsMap.Tests` (barrier gate with two replicas, long write
+  drain, nested admitted writes, warm negative state across polls, state-store read failure,
+  stale signal, new-replica wait/violation, lease expiry, EF interceptors; PostgreSQL participant
+  table), `VmsSingleton.Tests` (scheduler verify/claim/pause/monitor/abort/cleanup/retry paths and
+  local task runner), `backup`/`verify-target` CLI checks in `TaVmsHost.Tests`
+  (`BackupBundleTests`, and `SiteBackupTaskTests` against PostgreSQL when
   `TAVMS_BACKUP_TEST_ADMIN_DSN` is set: round-trip, wrong key/tamper/truncation, restore into a
-  clean Site, realm-from-DB checks, mismatch rejection, journal).
+  clean Site, realm-from-DB checks, mismatch rejection, journal, target verification).
 - The systemd renderer passes `TAVMS_INSTALL_ROOT` and
   `TAVMS_BACKUP_COMMAND=<install-prefix>/ta-install` to the Site's VmsSingleton unit. Wiring the
   same local task for Compose/Windows and packaging `ta-install` at that path remain to be done
-  when the delivery cutover (47i) picks the platform layout; the CLI path is already tested.
+  when the delivery cutover (47i) picks the platform layout; on those layouts the executor reads
+  as `unsupported` and the schedule cannot be enabled. The CLI path is already tested.
+- The barrier is implemented and tested against a real PostgreSQL with two service instances
+  sharing the database; a two-process/live Compose run, a real Keycloak realm change during an
+  export, and a throughput/pause-duration benchmark were not performed. Keycloak remains an
+  uncontrolled writer until the export task's snapshot/realm verification (07a/R5–R6) proves it.
