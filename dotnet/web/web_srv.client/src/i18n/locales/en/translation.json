@@ -831,10 +831,10 @@
     "filePath": "File path",
     "download": "Download",
     "noPreview": "Select a retained clip to preview",
-  "incomplete": "Some archive sources did not answer; the list is partial",
-  "unavailableSources": "Unavailable sources: {{sources}}",
-  "stale": "Showing previously loaded events",
-  "loadError": "Could not load file activity: {{error}}"
+    "incomplete": "Some archive sources did not answer; the list is partial",
+    "unavailableSources": "Unavailable sources: {{sources}}",
+    "stale": "Showing previously loaded events",
+    "loadError": "Could not load file activity: {{error}}"
   },
   "entityState": {
     "tabLabel": "Entity State",
@@ -1029,9 +1029,9 @@
     "eventEnd": "End",
     "eventOngoing": "ongoing",
     "eventObject": "Object",
-  "eventsIncomplete": "Event markers may be incomplete — some archive sources did not answer",
-  "eventsUnavailable": "Event markers could not be loaded from the archive",
-  "eventsStale": "Showing earlier events until a retry succeeds"
+    "eventsIncomplete": "Event markers may be incomplete — some archive sources did not answer",
+    "eventsUnavailable": "Event markers could not be loaded from the archive",
+    "eventsStale": "Showing earlier events until a retry succeeds"
   },
   "edge": {
     "listTitle": "Cameras",
@@ -1824,7 +1824,7 @@
       "periodDays": "Period (days)",
       "periodDaysHelper": "One copy per period; a retry after a failure does not duplicate a successful period.",
       "targetPath": "Storage path",
-      "targetPathHelper": "An existing writable directory on the Site host (verified on save).",
+      "targetPathHelper": "Absolute directory on the Site host; verified by the backup task before the schedule can be enabled.",
       "save": "Save backup settings",
       "verified": "Storage verified",
       "notVerified": "Storage not verified",
@@ -1833,7 +1833,23 @@
       "never": "never",
       "lastAttempt": "Last attempt",
       "noAttempt": "no attempt yet",
-      "error": "Error"
+      "error": "Error",
+      "executor": "Backup executor",
+      "executorStates": {
+        "unknown": "unknown",
+        "unsupported": "not supported on this installation",
+        "not_configured": "not configured",
+        "ready": "ready",
+        "error": "error"
+      },
+      "targetStates": {
+        "not_configured": "not configured",
+        "unverified": "not verified",
+        "verified": "verified",
+        "error": "error"
+      },
+      "lastChecked": "Last checked",
+      "executorHelper": "The local installer backup task must be ready and the target verified by it before the schedule can be enabled."
     }
   },
   "integrations": {

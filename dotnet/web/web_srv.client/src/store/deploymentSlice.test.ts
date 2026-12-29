@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BackupStateDto, DeploymentDto, DeploymentNodeDto } from '../dto/dtos'
 import reducer, {
-  deploymentView, loadBackup, loadDeployment, loadNodes, saveBackup,
+  backupView, deploymentView, loadBackup, loadDeployment, loadNodes, saveBackup,
 } from './deploymentSlice'
 
 const REQUEST = 'request'
@@ -40,6 +40,13 @@ const backup = (): BackupStateDto => ({
   targetPath: '',
   targetVerified: false,
   targetVerifiedAt: null,
+  ready: false,
+  executorState: 'unknown',
+  executorDetail: '',
+  executorCheckedAt: null,
+  targetState: 'not_configured',
+  targetDetail: '',
+  targetCheckedAt: null,
   currentPeriodKey: '',
   lastSuccessPeriodKey: null,
   lastSuccessAt: null,
@@ -48,6 +55,7 @@ const backup = (): BackupStateDto => ({
   lastAttemptState: null,
   lastAttemptStartedAt: null,
   lastAttemptError: null,
+  lastAttemptBarrierConfirmed: false,
 })
 
 const nodesLoaded = (nodes: DeploymentNodeDto[], state = reducer(undefined, loadDeployment.pending(REQUEST, undefined))) =>
@@ -160,5 +168,37 @@ describe('the deployment panel state', () => {
       new Error('storage is not writable'), REQUEST, { enabled: false, periodDays: 7, targetPath: '' }))
     expect(refused.status).toContain('storage is not writable')
     expect(refused.isBusy).toBe(false)
+    expect(refused.backupSaveError).toContain('storage is not writable')
+    // The last known settings survive a refused save untouched, so the form keeps its input.
+    expect(refused.backup).toEqual(backup())
+    expect(refused.backupStatus).toBe('ready')
+
+    const saved = reducer(refused, saveBackup.fulfilled(
+      { ...backup(), enabled: true, targetPath: '/backups', ready: true },
+      REQUEST, { enabled: true, periodDays: 7, targetPath: '/backups' }))
+    expect(saved.backupSaveError).toBeNull()
+    expect(saved.backup?.enabled).toBe(true)
+  })
+
+  it('distinguishes executor and target states and only enables when both are ready', () => {
+    const ready = {
+      ...backup(), executorState: 'ready', executorDetail: '', executorCheckedAt: ENROLLED_AT,
+      targetState: 'verified', targetDetail: '', targetCheckedAt: ENROLLED_AT,
+      targetPath: '/backups', targetVerified: true, targetVerifiedAt: ENROLLED_AT, ready: true,
+    }
+    expect(backupView(ready)).toEqual({
+      executorKey: 'ready', targetKey: 'verified', ready: true, canEnable: true,
+    })
+    expect(backupView({ ...ready, executorState: 'unsupported', ready: false })).toMatchObject({
+      executorKey: 'unsupported', targetKey: 'verified', ready: false, canEnable: false,
+    })
+    expect(backupView({ ...ready, executorState: 'not_configured', ready: false }).executorKey)
+      .toBe('not_configured')
+    expect(backupView({ ...ready, targetState: 'error', targetVerified: false, ready: false }))
+      .toMatchObject({ executorKey: 'ready', targetKey: 'error', ready: false })
+    expect(backupView({ ...ready, targetState: 'error', targetVerified: false, ready: false }).canEnable)
+      .toBe(false)
+    // An unknown future value is never shown as ready.
+    expect(backupView({ ...ready, executorState: 'future' }).ready).toBe(false)
   })
 })

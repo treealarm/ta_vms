@@ -839,10 +839,10 @@
     "filePath": "Ruta del archivo",
     "download": "Descargar",
     "noPreview": "Seleccione un clip retenido para previsualizar",
-  "incomplete": "Algunas fuentes de archivo no respondieron; la lista está incompleta",
-  "unavailableSources": "Fuentes no disponibles: {{sources}}",
-  "stale": "Se muestran eventos cargados anteriormente",
-  "loadError": "No se pudo cargar la actividad de archivos: {{error}}"
+    "incomplete": "Algunas fuentes de archivo no respondieron; la lista está incompleta",
+    "unavailableSources": "Fuentes no disponibles: {{sources}}",
+    "stale": "Se muestran eventos cargados anteriormente",
+    "loadError": "No se pudo cargar la actividad de archivos: {{error}}"
   },
   "entityState": {
     "tabLabel": "Estado de entidades",
@@ -1039,9 +1039,9 @@
     "eventEnd": "Fin",
     "eventOngoing": "en curso",
     "eventObject": "Objeto",
-  "eventsIncomplete": "Las marcas de eventos pueden estar incompletas — algunas fuentes de archivo no respondieron",
-  "eventsUnavailable": "No se pudieron cargar las marcas de eventos del archivo",
-  "eventsStale": "Se muestran eventos anteriores hasta que un reintento tenga éxito"
+    "eventsIncomplete": "Las marcas de eventos pueden estar incompletas — algunas fuentes de archivo no respondieron",
+    "eventsUnavailable": "No se pudieron cargar las marcas de eventos del archivo",
+    "eventsStale": "Se muestran eventos anteriores hasta que un reintento tenga éxito"
   },
   "edge": {
     "listTitle": "Cámaras",
@@ -1840,7 +1840,7 @@
       "periodDays": "Período (días)",
       "periodDaysHelper": "Una copia por período; reintentar tras un fallo no duplica un período exitoso.",
       "targetPath": "Ruta de almacenamiento",
-      "targetPathHelper": "Directorio escribible existente en el host del Site (se verifica al guardar).",
+      "targetPathHelper": "Directorio absoluto en el host del Site; la tarea de copia lo verifica antes de activar el horario.",
       "save": "Guardar configuración",
       "verified": "Almacenamiento verificado",
       "notVerified": "Almacenamiento sin verificar",
@@ -1849,7 +1849,23 @@
       "never": "nunca",
       "lastAttempt": "Último intento",
       "noAttempt": "sin intentos",
-      "error": "Error"
+      "error": "Error",
+      "executor": "Ejecutor de copias",
+      "executorStates": {
+        "unknown": "desconocido",
+        "unsupported": "no compatible con esta instalación",
+        "not_configured": "no configurado",
+        "ready": "listo",
+        "error": "error"
+      },
+      "targetStates": {
+        "not_configured": "no configurado",
+        "unverified": "sin verificar",
+        "verified": "verificado",
+        "error": "error"
+      },
+      "lastChecked": "Última comprobación",
+      "executorHelper": "La tarea local del instalador debe estar lista y el destino verificado por ella antes de activar el horario."
     }
   },
   "integrations": {

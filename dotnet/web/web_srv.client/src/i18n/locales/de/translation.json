@@ -831,10 +831,10 @@
     "filePath": "Dateipfad",
     "download": "Herunterladen",
     "noPreview": "Wählen Sie einen aufbewahrten Clip für die Vorschau",
-  "incomplete": "Einige Archivquellen haben nicht geantwortet; die Liste ist unvollständig",
-  "unavailableSources": "Nicht verfügbare Quellen: {{sources}}",
-  "stale": "Es werden zuvor geladene Ereignisse angezeigt",
-  "loadError": "Dateiaktivität konnte nicht geladen werden: {{error}}"
+    "incomplete": "Einige Archivquellen haben nicht geantwortet; die Liste ist unvollständig",
+    "unavailableSources": "Nicht verfügbare Quellen: {{sources}}",
+    "stale": "Es werden zuvor geladene Ereignisse angezeigt",
+    "loadError": "Dateiaktivität konnte nicht geladen werden: {{error}}"
   },
   "entityState": {
     "tabLabel": "Entitätsstatus",
@@ -1029,9 +1029,9 @@
     "eventEnd": "Ende",
     "eventOngoing": "andauernd",
     "eventObject": "Objekt",
-  "eventsIncomplete": "Ereignismarkierungen können unvollständig sein — einige Archivquellen haben nicht geantwortet",
-  "eventsUnavailable": "Ereignismarkierungen konnten nicht aus dem Archiv geladen werden",
-  "eventsStale": "Es werden frühere Ereignisse angezeigt, bis ein erneuter Versuch gelingt"
+    "eventsIncomplete": "Ereignismarkierungen können unvollständig sein — einige Archivquellen haben nicht geantwortet",
+    "eventsUnavailable": "Ereignismarkierungen konnten nicht aus dem Archiv geladen werden",
+    "eventsStale": "Es werden frühere Ereignisse angezeigt, bis ein erneuter Versuch gelingt"
   },
   "edge": {
     "listTitle": "Kameras",
@@ -1824,7 +1824,7 @@
       "periodDays": "Zeitraum (Tage)",
       "periodDaysHelper": "Eine Kopie pro Zeitraum; ein Wiederholungsversuch nach einem Fehler dupliziert keinen erfolgreichen Zeitraum.",
       "targetPath": "Speicherpfad",
-      "targetPathHelper": "Vorhandenes beschreibbares Verzeichnis auf dem Site-Rechner (wird beim Speichern geprüft).",
+      "targetPathHelper": "Absolutes Verzeichnis auf dem Site-Rechner; wird von der Sicherungsaufgabe geprüft, bevor der Zeitplan aktiviert werden kann.",
       "save": "Sicherungseinstellungen speichern",
       "verified": "Speicher geprüft",
       "notVerified": "Speicher nicht geprüft",
@@ -1833,7 +1833,23 @@
       "never": "nie",
       "lastAttempt": "Letzter Versuch",
       "noAttempt": "noch kein Versuch",
-      "error": "Fehler"
+      "error": "Fehler",
+      "executor": "Sicherungsausführer",
+      "executorStates": {
+        "unknown": "unbekannt",
+        "unsupported": "von dieser Installation nicht unterstützt",
+        "not_configured": "nicht konfiguriert",
+        "ready": "bereit",
+        "error": "Fehler"
+      },
+      "targetStates": {
+        "not_configured": "nicht konfiguriert",
+        "unverified": "nicht geprüft",
+        "verified": "geprüft",
+        "error": "Fehler"
+      },
+      "lastChecked": "Zuletzt geprüft",
+      "executorHelper": "Die lokale Installationsaufgabe muss bereit sein und das Ziel geprüft haben, bevor der Zeitplan aktiviert werden kann."
     }
   },
   "integrations": {

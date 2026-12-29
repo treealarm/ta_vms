@@ -316,6 +316,13 @@ export type BackupStateDto = {
   targetPath: string
   targetVerified: boolean
   targetVerifiedAt: string | null
+  ready: boolean
+  executorState: string
+  executorDetail: string
+  executorCheckedAt: string | null
+  targetState: string
+  targetDetail: string
+  targetCheckedAt: string | null
   currentPeriodKey: string
   lastSuccessPeriodKey: string | null
   lastSuccessAt: string | null
@@ -324,6 +331,7 @@ export type BackupStateDto = {
   lastAttemptState: string | null
   lastAttemptStartedAt: string | null
   lastAttemptError: string | null
+  lastAttemptBarrierConfirmed: boolean
 }
 
 export type MediaServerNodeDto = {

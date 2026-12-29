@@ -14,6 +14,7 @@ export type DeploymentState = {
   backup: BackupStateDto | null
   backupStatus: LoadStatus
   backupError: string | null
+  backupSaveError: string | null
   isBusy: boolean
   status: string
 }
@@ -28,6 +29,7 @@ const initialState: DeploymentState = {
   backup: null,
   backupStatus: 'idle',
   backupError: null,
+  backupSaveError: null,
   isBusy: false,
   status: 'Ready',
 }
@@ -157,11 +159,19 @@ const deploymentSlice = createSlice({
         state.backupStatus = 'error'
         state.backupError = errorMessage(action.error)
       })
+      .addCase(saveBackup.pending, (state) => {
+        state.backupSaveError = null
+      })
       .addCase(saveBackup.fulfilled, (state, action) => {
         state.backup = action.payload
         state.backupStatus = 'ready'
         state.backupError = null
+        state.backupSaveError = null
         state.status = 'Ready'
+      })
+      .addCase(saveBackup.rejected, (state, action) => {
+        // A refused save keeps the form's input and the last known settings untouched.
+        state.backupSaveError = errorMessage(action.error)
       })
       .addCase(downloadNodePackage.fulfilled, (state, action) => {
         state.status = `OK: node-${action.payload}.tar.gz`
@@ -212,6 +222,33 @@ export const deploymentView = (state: DeploymentState): DeploymentView => {
   const ready = state.deploymentStatus === 'ready' && state.nodesStatus === 'ready' && state.deployment !== null
   const emptyStore = ready && error === null && activeNodes.length === 0
   return { loading, error, activeNodes, inactiveRegistered, emptyStore }
+}
+
+// Known protocol vocabularies; an unknown value from a newer server is shown as unknown rather
+// than silently treated as ready or verified.
+const EXECUTOR_STATES = ['unknown', 'unsupported', 'not_configured', 'ready', 'error']
+const TARGET_STATES = ['not_configured', 'unverified', 'verified', 'error']
+
+export const backupExecutorKey = (state: string): string =>
+  EXECUTOR_STATES.includes(state) ? state : 'unknown'
+
+export const backupTargetKey = (state: string): string =>
+  TARGET_STATES.includes(state) ? state : 'unverified'
+
+export type BackupView = {
+  executorKey: string
+  targetKey: string
+  ready: boolean
+  canEnable: boolean
+}
+
+// The schedule may only be enabled when the executor is ready and this exact target path is
+// verified by it; everything else is shown as its own state, never collapsed into ready.
+export const backupView = (backup: BackupStateDto): BackupView => {
+  const executorKey = backupExecutorKey(backup.executorState)
+  const targetKey = backupTargetKey(backup.targetState)
+  const ready = backup.ready && executorKey === 'ready' && targetKey === 'verified' && backup.targetVerified
+  return { executorKey, targetKey, ready, canEnable: ready }
 }
 
 export default deploymentSlice.reducer
