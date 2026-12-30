@@ -42,6 +42,8 @@ jobs:
       VMS_CFG_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_cfg_test;Username=postgres;Password=postgres"
       VMS_FS_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_fs_test;Username=postgres;Password=postgres"
       VMS_ANALYTICS_TEST_DSN: "Host=127.0.0.1;Port=5432;Database=ta_analytics_test;Username=postgres;Password=postgres"
+      # This is the mandatory stand job: a PostgreSQL test that cannot connect must fail, never skip.
+      VMS_TEST_REQUIRE_DATABASES: "1"
     steps:
       - uses: actions/checkout@v5
 
@@ -73,7 +75,25 @@ jobs:
         run: dotnet test dotnet/core/VmsMap.Tests/VmsMap.Tests.csproj --nologo
 
       - name: Test VmsCfg
-        run: dotnet test dotnet/core/VmsCfg.Tests/VmsCfg.Tests.csproj --nologo
+        run: |
+          dotnet test dotnet/core/VmsCfg.Tests/VmsCfg.Tests.csproj --nologo \
+            --logger "trx;LogFileName=vmscfg.trx" \
+            --results-directory "$RUNNER_TEMP/vmscfg-results"
+
+      - name: Verify VmsCfg executed every test without skips
+        run: |
+          python3 - "$RUNNER_TEMP/vmscfg-results/vmscfg.trx" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          ns = {'t': root.tag.split('}')[0].strip('{')} if '}' in root.tag else {}
+          results = root.findall('.//t:UnitTestResult', ns) if ns else root.findall('.//UnitTestResult')
+          skipped = [r.attrib.get('testName', '') for r in results if r.attrib.get('outcome') == 'NotExecuted']
+          if not results:
+              raise SystemExit('no test results in TRX')
+          if skipped:
+              raise SystemExit('tests were skipped in the mandatory PostgreSQL stand:\n' + '\n'.join(skipped))
+          print(f'{len(results)} VmsCfg tests executed, none skipped')
+          PY
 
       - name: Test VmsFs
         run: dotnet test dotnet/video/VmsFs.Tests/VmsFs.Tests.csproj --nologo

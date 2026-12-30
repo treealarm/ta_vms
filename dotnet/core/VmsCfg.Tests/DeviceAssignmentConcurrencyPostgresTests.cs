@@ -77,10 +77,9 @@ public class DeviceAssignmentConcurrencyPostgresTests
     }
     """;
 
-  private static async Task<Fixture?> OpenAsync()
+  private static async Task<Fixture> OpenAsync()
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
-      return null;
+    PostgresFactAttribute.RequireDsn();
 
     await using (var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build())
     {
@@ -137,13 +136,10 @@ public class DeviceAssignmentConcurrencyPostgresTests
     return fixture.Devices.CreateAsync(request, default);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AConcurrentCreateAndFirstRegistrationLeaveOneAssignment()
   {
-    var f = await OpenAsync();
-    if (f is null)
-      return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
 
     // The manifest exists, but no instance does: the state right before an adapter's first start.
     await RegisterAsync(fixture, InstanceA);
@@ -162,13 +158,10 @@ public class DeviceAssignmentConcurrencyPostgresTests
     Assert.Equal(InstanceA, await AssignedAsync(fixture, created.Device.Summary.Id));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AnExplicitAssignmentSurvivesAConcurrentRegistration()
   {
-    var f = await OpenAsync();
-    if (f is null)
-      return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
 
     await RegisterAsync(fixture, InstanceA);
     await RegisterAsync(fixture, InstanceB);
@@ -192,12 +185,10 @@ public class DeviceAssignmentConcurrencyPostgresTests
   // same rows. Without the shared assignment lock the deletion's device check runs before the
   // create commits, and the instance_app_id foreign key then silently clears the assignment of
   // the device the user created for that instance.
-  [Fact]
+  [PostgresFact]
   public async Task ADeletionCannotClearTheAssignmentOfADeviceBeingCreated()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
 
     // The manifest, then a stopped definition no process is heartbeating: deletion would be
     // allowed if no device existed.
