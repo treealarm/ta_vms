@@ -22,6 +22,12 @@ builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
 builder.Services.AddDbContextFactory<VmsCfgDbContext>(options =>
   options.UseNpgsql(postgresConnStr));
 var deploymentProfile = DeploymentProfile.FromEnvironment();
+var nodeDataDirectory = deploymentProfile.NodeProfile
+  ? Environment.GetEnvironmentVariable("TAVMS_DATA_DIR")
+  : null;
+if (deploymentProfile.NodeProfile && string.IsNullOrWhiteSpace(nodeDataDirectory))
+  throw new InvalidOperationException(
+    "Required environment variable 'TAVMS_DATA_DIR' is not set: a Node's local VmsCfg writes the protected process assignment export beneath it");
 builder.Services.AddSingleton(deploymentProfile);
 builder.Services.AddSingleton<DbMigrator>();
 builder.Services.AddSingleton<ScheduleDb>();
@@ -60,6 +66,10 @@ if (deploymentProfile.NodeProfile)
   builder.Services.AddSingleton<INodeConfigBusPublisher, DaprNodeConfigBusPublisher>();
   builder.Services.AddSingleton<NodeConfigInvalidationDispatcher>();
   builder.Services.AddHostedService<NodeConfigInvalidationWorker>();
+  builder.Services.AddSingleton(sp => new NodeConfigProcessExporter(
+    sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
+    NodeConfigProcessExporter.PathForDataDirectory(nodeDataDirectory!),
+    sp.GetRequiredService<ILogger<NodeConfigProcessExporter>>()));
 }
 builder.Services.AddSingleton(sp => new NodeConfigApplyService(
   sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
@@ -67,7 +77,8 @@ builder.Services.AddSingleton(sp => new NodeConfigApplyService(
   sp.GetRequiredService<ILogger<NodeConfigApplyService>>(),
   deploymentProfile,
   scheduleCache: sp.GetService<ScheduleCache>(),
-  invalidationDispatcher: sp.GetService<NodeConfigInvalidationDispatcher>()));
+  invalidationDispatcher: sp.GetService<NodeConfigInvalidationDispatcher>(),
+  processExporter: sp.GetService<NodeConfigProcessExporter>()));
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();

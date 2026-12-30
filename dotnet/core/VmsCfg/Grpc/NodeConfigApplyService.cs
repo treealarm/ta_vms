@@ -47,7 +47,8 @@ public sealed class NodeConfigApplyService(
   Func<string?>? privateKeyProvider = null,
   INodeStorageAccessProbe? storageProbe = null,
   ScheduleCache? scheduleCache = null,
-  NodeConfigInvalidationDispatcher? invalidationDispatcher = null)
+  NodeConfigInvalidationDispatcher? invalidationDispatcher = null,
+  NodeConfigProcessExporter? processExporter = null)
 {
   public const int SchemaVersion = 1;
   public const string PrivateKeyFileEnv = "VMS_NODE_CONFIG_PRIVATE_KEY_FILE";
@@ -68,6 +69,7 @@ public sealed class NodeConfigApplyService(
   private readonly INodeStorageAccessProbe _storageProbe = storageProbe ?? new LocalNodeStorageAccessProbe();
   private readonly ScheduleCache? _scheduleCache = scheduleCache;
   private readonly NodeConfigInvalidationDispatcher? _invalidationDispatcher = invalidationDispatcher;
+  private readonly NodeConfigProcessExporter? _processExporter = processExporter;
 
   public async Task<NodeConfigApplyReport> ApplyAsync(
     NodeConfigArtifactDownload artifact, CancellationToken ct)
@@ -140,8 +142,12 @@ public sealed class NodeConfigApplyService(
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
     var state = await db.NodeConfigStates.SingleOrDefaultAsync(s => s.Id == 1, ct);
     if (state is null)
-      return new NodeConfigApplyState(
+    {
+      var unprovisioned = new NodeConfigApplyState(
         NodeConfigApplyStatuses.Unprovisioned, "no configuration copy has been applied", null, null, null, null);
+      await SyncProcessExportAsync(ct);
+      return unprovisioned;
+    }
 
     if (state.ActiveGeneration is { } generation)
     {
@@ -173,7 +179,9 @@ public sealed class NodeConfigApplyService(
       await db.SaveChangesAsync(ct);
     }
 
-    return ToState(state);
+    var inspected = ToState(state);
+    await SyncProcessExportAsync(ct);
+    return inspected;
   }
 
   public async Task<NodeConfigApplyState> GetStateAsync(CancellationToken ct)
@@ -333,6 +341,23 @@ public sealed class NodeConfigApplyService(
           ex, "Delivering node configuration invalidation jobs failed; they stay pending for retry");
       }
     }
+    await SyncProcessExportAsync(timeout.Token);
+  }
+
+  private async Task SyncProcessExportAsync(CancellationToken ct)
+  {
+    if (_processExporter is null) return;
+    try
+    {
+      await _processExporter.SyncAsync(ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+    }
+    catch (Exception ex)
+    {
+      _logger.LogWarning(ex, "Refreshing the local node process assignment export failed");
+    }
   }
 
   private NodeConfigLocalIdentity ResolveLocalIdentity()
@@ -410,6 +435,7 @@ public sealed class NodeConfigApplyService(
         ex, "Could not record rejected node configuration artifact for '{ServerId}' generation {Generation}",
         descriptor.ServerId, descriptor.Generation);
     }
+    await SyncProcessExportAsync(CancellationToken.None);
   }
 
   private static bool CopyMatches(

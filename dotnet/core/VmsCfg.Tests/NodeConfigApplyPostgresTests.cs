@@ -280,6 +280,126 @@ public sealed class NodeConfigApplyPostgresTests
   }
 
   [PostgresFact]
+  public async Task Verified_process_assignment_is_exported_protected_and_removed_when_corrupt()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    // A second administrator-defined instance (stopped) and a builtin projection placed on the
+    // same node: only the defined definitions belong to the installer's process assignment.
+    await site.ExecAsync("""
+      INSERT INTO integration_instance (
+        integration_id, app_id, display_name, config, desired_state, managed_by)
+      VALUES ('adapter_a', 'adapter-a-2', 'Adapter A stopped', '{"endpoint":"secret-b"}'::jsonb,
+              'stopped', 'defined');
+      """);
+    await site.ExecAsync(
+      "INSERT INTO integration_instance_placement (app_id, deployment_node) VALUES ('adapter-a-2', $1);",
+      NodeId);
+    await site.ExecAsync("""
+      INSERT INTO integration_instance (
+        integration_id, app_id, display_name, desired_state, managed_by)
+      VALUES ('onvif', 'onvif-node', 'Builtin projection', 'running', 'builtin');
+      """);
+    await site.ExecAsync(
+      "INSERT INTO integration_instance_placement (app_id, deployment_node) VALUES ('onvif-node', $1);",
+      NodeId);
+
+    var exportPath = NodeConfigProcessExporter.PathForDataDirectory(root.Path);
+    var exporter = new NodeConfigProcessExporter(
+      node.Factory, exportPath, NullLogger<NodeConfigProcessExporter>.Instance);
+    Directory.CreateDirectory(Path.GetDirectoryName(exportPath)!);
+    await File.WriteAllTextAsync(exportPath, "stale");
+    var service = nodeFixture.ApplyService(exporter);
+
+    // An unprovisioned Node has no verified assignment: an old export is removed, not kept.
+    var unprovisioned = await service.InspectAsync(CancellationToken.None);
+    Assert.Equal(NodeConfigApplyStatuses.Unprovisioned, unprovisioned.Status);
+    Assert.False(File.Exists(exportPath));
+
+    var first = await fixture.PrepareAsync();
+    var report = await service.ApplyAsync(first, CancellationToken.None);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, report.Outcome);
+    Assert.True(File.Exists(exportPath));
+
+    if (!OperatingSystem.IsWindows())
+    {
+      Assert.Equal(
+        UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(exportPath));
+      Assert.Equal(
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+        File.GetUnixFileMode(Path.GetDirectoryName(exportPath)!));
+    }
+
+    using (var document = JsonDocument.Parse(await File.ReadAllBytesAsync(exportPath)))
+    {
+      var rootElement = document.RootElement;
+      Assert.Equal(
+        ["formatVersion", "generation", "instances", "serverId", "sha256"],
+        rootElement.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+      Assert.Equal(NodeConfigProcessExporter.FormatVersion, rootElement.GetProperty("formatVersion").GetInt32());
+      Assert.Equal(NodeId, rootElement.GetProperty("serverId").GetString());
+      Assert.Equal(first.Descriptor.Generation, rootElement.GetProperty("generation").GetInt64());
+      Assert.Equal(first.Descriptor.Sha256, rootElement.GetProperty("sha256").GetString());
+      var instances = rootElement.GetProperty("instances").EnumerateArray().ToList();
+      Assert.Equal(2, instances.Count);
+      var definitions = instances.Select(i => new
+      {
+        IntegrationId = i.GetProperty("integrationId").GetString(),
+        AppId = i.GetProperty("appId").GetString(),
+        DesiredState = i.GetProperty("desiredState").GetString(),
+        Keys = i.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray(),
+      }).ToList();
+      Assert.Equal(["adapter-a-1", "adapter-a-2"], definitions.Select(d => d.AppId));
+      var runningDefinition = Assert.Single(definitions, d => d.AppId == AdapterAppId);
+      Assert.Equal(AdapterIntegration, runningDefinition.IntegrationId);
+      Assert.Equal("running", runningDefinition.DesiredState);
+      var stoppedDefinition = Assert.Single(definitions, d => d.AppId == "adapter-a-2");
+      Assert.Equal("stopped", stoppedDefinition.DesiredState);
+      Assert.All(definitions, d =>
+        Assert.Equal(["appId", "desiredState", "integrationId"], d.Keys));
+    }
+    var rawExport = await File.ReadAllTextAsync(exportPath);
+    Assert.DoesNotContain("adapter-secret", rawExport, StringComparison.Ordinal);
+    Assert.DoesNotContain("local-a", rawExport, StringComparison.Ordinal);
+    Assert.DoesNotContain("image", rawExport, StringComparison.OrdinalIgnoreCase);
+    Assert.DoesNotContain("command", rawExport, StringComparison.OrdinalIgnoreCase);
+
+    // A rejected next artifact keeps the last verified assignment and its export intact.
+    var rejected = WithCiphertext(first, bytes => bytes[0] ^= 0xFF);
+    await Assert.ThrowsAsync<NodeConfigApplyRejectedException>(
+      () => service.ApplyAsync(rejected, CancellationToken.None));
+    using (var document = JsonDocument.Parse(await File.ReadAllBytesAsync(exportPath)))
+      Assert.Equal(first.Descriptor.Sha256, document.RootElement.GetProperty("sha256").GetString());
+
+    // When the active copy disappears, inspection marks the node corrupt and removes the export.
+    await node.ExecAsync(
+      "DELETE FROM node_config_copy WHERE server_id = $1 AND generation = $2;",
+      NodeId, first.Descriptor.Generation);
+    var corrupt = await service.InspectAsync(CancellationToken.None);
+    Assert.Equal(NodeConfigApplyStatuses.Corrupt, corrupt.Status);
+    Assert.False(File.Exists(exportPath));
+
+    // A later verified generation restores the export from the new active copy.
+    await site.ExecAsync(
+      "INSERT INTO node_config_generation (server_id) VALUES ($1);", NodeId);
+    var second = await fixture.PrepareAsync();
+    Assert.True(second.Descriptor.Generation > first.Descriptor.Generation);
+    var secondReport = await service.ApplyAsync(second, CancellationToken.None);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, secondReport.Outcome);
+    using (var document = JsonDocument.Parse(await File.ReadAllBytesAsync(exportPath)))
+    {
+      Assert.Equal(second.Descriptor.Generation, document.RootElement.GetProperty("generation").GetInt64());
+      Assert.Equal(second.Descriptor.Sha256, document.RootElement.GetProperty("sha256").GetString());
+    }
+  }
+
+  [PostgresFact]
   public async Task Node_local_vmscfg_serves_the_applied_read_contract_without_fact_writes_changing_it()
   {
     PostgresFactAttribute.RequireDsn();
@@ -1399,8 +1519,9 @@ public sealed class NodeConfigApplyPostgresTests
     }
 
     public Task<NodeConfigApplyReport> ApplyAsync(
-      NodeConfigArtifactDownload artifact, NodeConfigInvalidationDispatcher? dispatcher = null) =>
-      Service(dispatcher).ApplyAsync(artifact, CancellationToken.None);
+      NodeConfigArtifactDownload artifact, NodeConfigInvalidationDispatcher? dispatcher = null,
+      NodeConfigProcessExporter? exporter = null) =>
+      Service(dispatcher, exporter).ApplyAsync(artifact, CancellationToken.None);
 
     public NodeConfigInvalidationDispatcher Dispatcher(INodeConfigBusPublisher publisher) =>
       new(Db.Factory, Db.Source, publisher, NullLogger<NodeConfigInvalidationDispatcher>.Instance);
@@ -1408,22 +1529,26 @@ public sealed class NodeConfigApplyPostgresTests
     public NodeConfigGenerationStorage GenerationStorage() =>
       new(Db.Factory, DeploymentProfile.FromRole("node", null));
 
-    public Task<NodeConfigApplyState> InspectAsync() =>
-      Service().InspectAsync(CancellationToken.None);
+    public Task<NodeConfigApplyState> InspectAsync(NodeConfigProcessExporter? exporter = null) =>
+      Service(processExporter: exporter).InspectAsync(CancellationToken.None);
 
     public Task<NodeConfigApplyState> GetStateAsync() =>
       Service().GetStateAsync(CancellationToken.None);
 
-    public NodeConfigApplyService ApplyService() => Service();
+    public NodeConfigApplyService ApplyService(NodeConfigProcessExporter? exporter = null) =>
+      Service(processExporter: exporter);
 
     public IntegrationRegistry LocalRegistry() => new(
       Db.Source, Db.Factory, NullLogger<IntegrationRegistry>.Instance,
       DeploymentProfile.FromRole("node", null));
 
-    private NodeConfigApplyService Service(NodeConfigInvalidationDispatcher? dispatcher = null) => new(
+    private NodeConfigApplyService Service(
+      NodeConfigInvalidationDispatcher? dispatcher = null,
+      NodeConfigProcessExporter? processExporter = null) => new(
       Db.Factory, Db.Source, NullLogger<NodeConfigApplyService>.Instance,
       DeploymentProfile.FromRole("node", null), Identity, () => PrivateKey,
-      invalidationDispatcher: dispatcher);
+      invalidationDispatcher: dispatcher,
+      processExporter: processExporter);
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
   }

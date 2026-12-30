@@ -183,15 +183,33 @@ deployment node (`vms` for a standalone installation or a core, `vms-<name>` for
 writes the definition to VmsCfg and nothing else happens: `web_srv` is replicable and unprivileged,
 and it never starts a process. Deployment applies the definitions on the machine they name.
 
+- **A Node reads a protected local export of its verified assignment** written by its local
+  `VmsCfg` at `<TAVMS_DATA_DIR>/node-config/process-assignment.json` (directory `0700`, file
+  `0600` on Unix, written atomically). It carries only `formatVersion`, `serverId`, the applied
+  `generation` and `sha256`, and the `integrationId`/`appId`/`desiredState` of
+  `managed_by = defined` instances placed on the node. An unprovisioned or corrupt Node has no
+  export (inspection removes it), so the installer refuses rather than applying an older or empty
+  slice. The installer validates the file strictly (regular owner-only file, the exact schema
+  without extra fields, this node's `serverId`, valid ids) and maps the integration id to
+  image/exe/protocol/port variable **only** through its local adapter registry — no path, command
+  or image is ever taken from the snapshot. The web never starts or confirms a process; only the
+  installer's `instances apply` changes processes. A legacy Node without a rendered profile and
+  without an export still reads the definitions through its local web until plan 47i.
 - **Linux**: `../ta_install/scripts/instances.sh apply`, or `scripts/distributed.sh instances apply`
-  on a core or node. It reads `managed_by = defined` definitions placed on this node from the local
-  web (an administrator's token, `TAVMS_INSTANCES_USER`/`TAVMS_INSTANCES_PASSWORD` or asked for),
-  renders `data/instances/docker-compose.instances.yml`, and runs it merged with the installation's
-  own compose file in the same project, with `--remove-orphans` so a stopped or re-placed definition
+  on a core or node. On a Node it reads the verified export (no web, administrator token or
+  Keycloak; `--assignment-file` names it explicitly, otherwise `TAVMS_DATA_DIR` or `data/` is
+  used). On standalone/core, or a legacy node without an export, it reads `managed_by = defined`
+  definitions placed on this node from the local web (an administrator's token,
+  `TAVMS_INSTANCES_USER`/`TAVMS_INSTANCES_PASSWORD` or asked for). It renders
+  `data/instances/docker-compose.instances.yml`, and runs it merged with the installation's own
+  compose file in the same project, with `--remove-orphans` so a stopped or re-placed definition
   goes away. One adapter service and one daprd per running instance.
-- **Windows**: `TaVmsHost instances apply`. It writes `data/instances/services.instances.json`
-  (app id, exe, ports, env), which `TaVmsHost run` merges with `config/services.json` at every
-  start, plus the sidecar configurations and tokens; in v1 it then restarts the service.
+- **Windows**: `TaVmsHost instances apply`. A Node reads the same protected export
+  (`data\node-config\process-assignment.json` or `--assignment-file`) without asking the web or
+  Keycloak; a legacy Node without an export and core/standalone keep the local-web path. It writes
+  `data/instances/services.instances.json` (app id, exe, ports, env), which `TaVmsHost run` merges
+  with `config/services.json` at every start, plus the sidecar configurations and tokens; in v1 it
+  then restarts the service.
 - **Ports** are deterministic and persisted (`data/instances/ports.json`): a block of five from 5200
   up per app id, below the Linux ephemeral and Windows dynamic ranges. A later apply keeps an
   instance's block; a removed one leaves its block reserved.
@@ -202,10 +220,12 @@ and it never starts a process. Deployment applies the definitions on the machine
   UDP port; `apply` refuses a second running definition on one deployment node and names both app
   ids, before changing any process. The host registry also reserves that fixed UDP port per owner
   (`reserve-instance-ports --udp-ports`), so two deployments on one host cannot both claim it.
-- **Every check runs before any process changes**: the adapter registry, the bacnet rule, and in a
-  deployment over several machines the Sentry tokens. VmsCfg signs a token for an instance's app id
-  on request (`IssueAppToken`, asked through the local web by deployment) — no node package was
-  made for an app id that did not exist when the machine joined.
+- **Every check runs before any process changes**: the adapter registry, the bacnet rule, the
+  protected export of a Node, and in a deployment over several machines the Sentry tokens. In the
+  legacy local-web path VmsCfg signs a token for an instance's app id on request (`IssueAppToken`,
+  asked through the local web by deployment) — no node package was made for an app id that did not
+  exist when the machine joined. A Node importing its verified assignment never calls the web; a
+  missing pre-provisioned sidecar token is refused instead.
 - **No live reload.** A configuration change takes effect at the next `apply`; the UI says so.
 - **In dev**, `scripts/dev-up.sh --instances` (`scripts/dev-instances.py`) applies the same
   definitions by starting `dotnet <Adapter>.dll` and a `daprd` beside it, through the same port
