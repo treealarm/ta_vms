@@ -11,7 +11,7 @@
 
 ## 1. Владение и экспорт на Site
 
-- [ ] Начать с `CameraStorage.BumpConfigRevisionsAsync`, `CameraConfigService.AfterCommitAsync`,
+- [x] Начать с `CameraStorage.BumpConfigRevisionsAsync`, `CameraConfigService.AfterCommitAsync`,
   `StorageDb`, `StorageServiceImpl`, `DeviceConfigNotifier` и `CameraConfigEventsPostgresTests`.
   Не вызывать notifier вместо транзакционной отметки. Назначение тома сейчас возможно после
   commit камеры. До готовности обязательных ссылок оставить `pending`, завершить назначение
@@ -198,6 +198,27 @@
   держать отдельно от него. Различать запрет старта при незавершённой загрузке (`restore.pending`)
   и допуск **к записи** после проверки копии: снятие маркера само по себе не подтверждает
   актуальность назначений и изоляцию прежнего исполнителя.
+
+## Прогресс и результаты
+
+**2026-12-30, ветка `autonomous-nodes/47d-node-config-working-copy`.**
+§1, пункт 1 (транзакционная отметка и назначение тома): назначение тома по умолчанию для новой
+камеры выполняется в её же транзакции, если совместимый том готов; иначе в транзакции остаётся
+durable-запрос `camera_storage_assignment_pending` (миграция `0016`), а повторяемая операция
+`StorageDb.CompletePendingStorageAssignmentsAsync` доводит назначение и поднимает
+`device.config_revision` одной транзакцией и удаляет запрос; её запускают создание камеры,
+`StorageServiceImpl.AddStorage` и старт `VmsCfg`. Назначение и снятие запроса — транзакционная
+отметка; `DeviceConfigNotifier` только адресно уведомляет после commit, потерянный сигнал
+ловится ревизией. `SetCameraStorages` поднимает ревизию и снимает pending в той же транзакции и
+объявляет `device-config-changed`. MediaMTX не требуется для назначения тома. Проверено:
+`VmsCfg.Tests` 267/267 на чистой PostgreSQL-БД (`ta_cfg_test_47d`), включая новые тесты
+`FirstCameraCreationAssignsStorageAtomicallyWhenAVolumeIsReady` и
+`CameraWithoutReadyVolumeStaysPendingAndLostSignalConvergesAfterRestart` (первая камера без
+тома, перезапуск посреди назначения, потерянный сигнал, идемпотентный повтор) в
+`CameraConfigEventsPostgresTests`; `StorageOwnershipPostgresTests` без изменений зелёные.
+Прежний прогон полного набора на загрязнённой `ta_cfg_test` падает на
+`DeviceRegistryPostgresTests.TrashingACameraKeepsItsConfigurationAndAnnouncesTheNode` из-за
+накопленных строк (первая страница `ListDevices`), к этому изменению не относится.
 
 ## Приёмка
 

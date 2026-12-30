@@ -1,4 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
+using NpgsqlTypes;
 using Vms.Cfg;
 
 namespace VmsCfg;
@@ -156,7 +159,33 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
       Priority = a.Priority,
     }));
     await db.SaveChangesAsync(ct);
+    // The assignment is part of the camera's declarative configuration: its new revision and the
+    // removal of a pending default request commit with the rows they describe.
+    await CameraStorage.BumpConfigRevisionsAsync(db, [cameraId], ct);
+    if (assignments.Count > 0)
+      await ClearDefaultStoragePendingAsync(Connection(db), Transaction(db), cameraId, ct);
     await tx.CommitAsync(ct);
+  }
+
+  /// <summary>
+  /// Records, inside the camera's own transaction, that a created camera still needs its default
+  /// storage. A camera that already has an assignment or has gone gets no request.
+  /// </summary>
+  public async Task MarkDefaultStoragePendingAsync(
+    string cameraId,
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand("""
+      INSERT INTO camera_storage_assignment_pending (camera_id)
+      SELECT $1::uuid
+      WHERE EXISTS (SELECT 1 FROM camera_setup WHERE camera_id = $1::uuid)
+        AND NOT EXISTS (SELECT 1 FROM camera_storage WHERE camera_id = $1::uuid)
+      ON CONFLICT (camera_id) DO NOTHING;
+      """, connection, transaction);
+    command.Parameters.AddWithValue(cameraId);
+    await command.ExecuteNonQueryAsync(ct);
   }
 
   /// <summary>
@@ -175,8 +204,29 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
   {
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
-
     await StorageLocks.AcquireCameraAsync(db, cameraId, ct);
+    var chosen = await AssignDefaultStorageLockedAsync(db, cameraId, bumpRevision: true, ct);
+    await tx.CommitAsync(ct);
+    return chosen;
+  }
+
+  /// <summary>
+  /// The in-transaction form for a newly created camera. The creation already gives the camera its
+  /// first configuration revision, so an assignment committed with it carries no extra bump; when
+  /// no compatible volume is ready yet the caller records a durable pending request instead.
+  /// </summary>
+  internal async Task<string?> AssignDefaultStorageInCreateAsync(
+    VmsCfgDbContext db, string cameraId, CancellationToken ct)
+  {
+    await StorageLocks.AcquireCameraAsync(db, cameraId, ct);
+    return await AssignDefaultStorageLockedAsync(db, cameraId, bumpRevision: false, ct);
+  }
+
+  private async Task<string?> AssignDefaultStorageLockedAsync(
+    VmsCfgDbContext db, string cameraId, bool bumpRevision, CancellationToken ct)
+  {
+    var connection = Connection(db);
+    var transaction = Transaction(db);
 
     var serverId = await db.CameraSetups.AsNoTracking()
       .Where(c => c.CameraId == cameraId)
@@ -186,7 +236,10 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
       return null;
 
     if (await db.CameraStorages.AsNoTracking().AnyAsync(cs => cs.CameraId == cameraId, ct))
+    {
+      await ClearDefaultStoragePendingAsync(connection, transaction, cameraId, ct);
       return null;
+    }
 
     // Lock every candidate storage in the shared order before choosing, matching SetCameraStorages
     // and CameraStorage.SetupCameraAsync so the ownership check below cannot race another writer.
@@ -240,9 +293,125 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
       Priority = 0,
     });
     await db.SaveChangesAsync(ct);
-    await tx.CommitAsync(ct);
+    if (bumpRevision)
+      await CameraStorage.BumpConfigRevisionsAsync(db, [cameraId], ct);
+    await ClearDefaultStoragePendingAsync(connection, transaction, cameraId, ct);
     return chosen;
   }
+
+  /// <summary>
+  /// Finishes the default storage assignment requested by created cameras: each pending camera
+  /// with a compatible volume gets its assignment, its configuration revision and the removal of
+  /// its request in one transaction. A camera with no compatible volume yet stays pending, so a
+  /// restart or a later volume re-runs this safely. Returns the cameras whose assignment appeared.
+  /// </summary>
+  public async Task<IReadOnlyList<string>> CompletePendingStorageAssignmentsAsync(
+    IReadOnlyList<string>? cameraIds, CancellationToken ct)
+  {
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    await StorageLocks.AcquireCatalogAsync(db, ct);
+
+    var connection = Connection(db);
+    var transaction = Transaction(db);
+    var pending = await ListPendingStorageAssignmentsAsync(
+      connection, transaction, cameraIds, ct);
+    if (pending.Count == 0)
+      return [];
+
+    var completed = new List<string>();
+    foreach (var cameraId in pending)
+    {
+      await StorageLocks.AcquireCameraAsync(db, cameraId, ct);
+      // Another writer may have completed this camera while we waited for its lock.
+      if (!await HasPendingStorageAssignmentAsync(connection, transaction, cameraId, ct))
+        continue;
+
+      var chosen = await AssignDefaultStorageLockedAsync(db, cameraId, bumpRevision: true, ct);
+      if (chosen is not null)
+        completed.Add(cameraId);
+    }
+
+    await tx.CommitAsync(ct);
+    return completed;
+  }
+
+  private static async Task<List<string>> ListPendingStorageAssignmentsAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    IReadOnlyList<string>? cameraIds,
+    CancellationToken ct)
+  {
+    Guid[]? filter = cameraIds is null
+      ? null
+      : cameraIds
+        .Select(id => Guid.TryParse(id, out var guid) ? guid : (Guid?)null)
+        .Where(id => id.HasValue)
+        .Select(id => id!.Value)
+        .Distinct()
+        .ToArray();
+    if (filter is { Length: 0 })
+      return [];
+
+    var sql = filter is null
+      ? """
+        SELECT camera_id::text
+        FROM camera_storage_assignment_pending
+        ORDER BY camera_id::text;
+        """
+      : """
+        SELECT camera_id::text
+        FROM camera_storage_assignment_pending
+        WHERE camera_id = ANY($1::uuid[])
+        ORDER BY camera_id::text;
+        """;
+    await using var command = new NpgsqlCommand(sql, connection, transaction);
+    if (filter is not null)
+      command.Parameters.Add(new NpgsqlParameter
+      {
+        Value = filter,
+        NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+      });
+
+    var result = new List<string>();
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    while (await reader.ReadAsync(ct))
+      result.Add(reader.GetString(0));
+    return result;
+  }
+
+  private static async Task<bool> HasPendingStorageAssignmentAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    string cameraId,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand(
+      "SELECT EXISTS (SELECT 1 FROM camera_storage_assignment_pending WHERE camera_id = $1::uuid);",
+      connection, transaction);
+    command.Parameters.AddWithValue(cameraId);
+    return (bool)(await command.ExecuteScalarAsync(ct) ?? false);
+  }
+
+  private static async Task ClearDefaultStoragePendingAsync(
+    NpgsqlConnection connection,
+    NpgsqlTransaction transaction,
+    string cameraId,
+    CancellationToken ct)
+  {
+    await using var command = new NpgsqlCommand(
+      "DELETE FROM camera_storage_assignment_pending WHERE camera_id = $1::uuid;",
+      connection, transaction);
+    command.Parameters.AddWithValue(cameraId);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  private static NpgsqlConnection Connection(VmsCfgDbContext db) =>
+    (NpgsqlConnection)db.Database.GetDbConnection();
+
+  private static NpgsqlTransaction Transaction(VmsCfgDbContext db) =>
+    (NpgsqlTransaction)(db.Database.CurrentTransaction?.GetDbTransaction()
+      ?? throw new InvalidOperationException("StorageDb requires an active transaction"));
 
   public async Task<List<CameraStorageAssignment>> GetCameraStoragesAsync(
     string cameraId,

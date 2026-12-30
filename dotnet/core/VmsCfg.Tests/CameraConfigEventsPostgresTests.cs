@@ -36,6 +36,8 @@ public class CameraConfigEventsPostgresTests
     public required NpgsqlDataSource Source { get; init; }
     public required IDbContextFactory<VmsCfgDbContext> DbFactory { get; init; }
     public required CfgServiceImpl Cfg { get; init; }
+    public required CameraConfigService CameraConfig { get; init; }
+    public required Vms.Cfg.StorageService.StorageServiceBase StorageService { get; init; }
     public required RecordingDeviceConfigNotifier DeviceNotifier { get; init; }
     public required RecordingRuntimeConfigNotifier RuntimeNotifier { get; init; }
     public required CameraStorage Storage { get; init; }
@@ -139,19 +141,20 @@ public class CameraConfigEventsPostgresTests
       Task.CompletedTask;
   }
 
-  private static async Task<Fixture?> OpenAsync()
+  private static async Task<Fixture?> OpenAsync(string? dsn = null)
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
+    var connectionString = dsn ?? Dsn;
+    if (string.IsNullOrWhiteSpace(connectionString))
       return null;
 
-    await using (var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build())
+    await using (var migrationSource = new NpgsqlDataSourceBuilder(connectionString).Build())
     {
       await new VmsDbMigrator(
         migrationSource, "VmsCfgTest", AppContext.BaseDirectory,
         "hashtext('ta_vms_schema_migrations')").MigrateAsync();
     }
 
-    var source = new NpgsqlDataSourceBuilder(Dsn).Build();
+    var source = new NpgsqlDataSourceBuilder(connectionString).Build();
     var options = new DbContextOptionsBuilder<VmsCfgDbContext>().UseNpgsql(source).Options;
     var factory = new PooledDbContextFactory<VmsCfgDbContext>(options);
 
@@ -185,6 +188,10 @@ public class CameraConfigEventsPostgresTests
       new NoPurgeNotifier(),
       NullLogger<DeviceLifecycleService>.Instance);
     var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PUBSUB_NAME")))
+      Environment.SetEnvironmentVariable("PUBSUB_NAME", PubSubName);
+    var storageService = new StorageServiceImpl(
+      storageDb, cameraConfig, dapr, NullLogger<StorageServiceImpl>.Instance);
     var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
 
     var cfg = new CfgServiceImpl(
@@ -211,6 +218,8 @@ public class CameraConfigEventsPostgresTests
       Source = source,
       DbFactory = factory,
       Cfg = cfg,
+      CameraConfig = cameraConfig,
+      StorageService = storageService,
       DeviceNotifier = deviceNotifier,
       RuntimeNotifier = runtimeNotifier,
       Storage = storage,
@@ -1183,6 +1192,170 @@ public class CameraConfigEventsPostgresTests
     var finalSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     Assert.Empty(finalSweep.Pending);
   }
+
+  [Fact]
+  public async Task FirstCameraCreationAssignsStorageAtomicallyWhenAVolumeIsReady()
+  {
+    var scratchDsn = await CreateScratchDsnAsync();
+    if (scratchDsn is null)
+      return;
+    try
+    {
+      var opened = await OpenAsync(scratchDsn);
+      await using var fixture = opened!;
+
+      var added = await fixture.StorageService.AddStorage(
+        new Storage { RootPath = "/data/media_storage" }, TestServerCallContext.Default);
+      Assert.True(added.Success);
+      fixture.ClearEvents();
+
+      var cameraId = NewCameraId();
+      var result = await fixture.CameraConfig.ConfigureCameraAsync(
+        new CameraSetup { CameraId = cameraId, ServerId = ServerA, Name = "camera-1" },
+        CancellationToken.None);
+      Assert.True(result.Success);
+
+      Assert.False(await HasPendingStorageAssignmentAsync(fixture, cameraId));
+      var storageId = await CameraStorageIdAsync(fixture, cameraId);
+      Assert.NotNull(storageId);
+
+      // The assignment committed with the creation, so the camera keeps its first revision and is
+      // announced once for its node. No MediaMTX server exists: the recording volume alone is the
+      // required link.
+      Assert.Equal(1, await RevisionAsync(fixture, cameraId));
+      AssertSingleCameraEvent(fixture, cameraId, ServerA);
+      await using var mtx = fixture.Source.CreateCommand("SELECT count(*) FROM media_mtx_server;");
+      Assert.Equal(0L, await mtx.ExecuteScalarAsync());
+    }
+    finally
+    {
+      await DropScratchDatabaseAsync(scratchDsn);
+    }
+  }
+
+  [Fact]
+  public async Task CameraWithoutReadyVolumeStaysPendingAndLostSignalConvergesAfterRestart()
+  {
+    var scratchDsn = await CreateScratchDsnAsync();
+    if (scratchDsn is null)
+      return;
+    try
+    {
+      var cameraId = NewCameraId();
+      var camera = new CameraSetup { CameraId = cameraId, ServerId = ServerA, Name = "camera-1" };
+
+      // First camera on a node with no volume: the camera and its durable default-storage request
+      // commit together.
+      {
+        var opened = await OpenAsync(scratchDsn);
+        await using var fixture = opened!;
+        var result = await fixture.CameraConfig.ConfigureCameraAsync(camera, CancellationToken.None);
+        Assert.True(result.Success);
+        Assert.Null(await CameraStorageIdAsync(fixture, cameraId));
+        Assert.True(await HasPendingStorageAssignmentAsync(fixture, cameraId));
+        Assert.Equal(1, await RevisionAsync(fixture, cameraId));
+        AssertSingleCameraEvent(fixture, cameraId, ServerA);
+      }
+
+      // Restart in the middle of the assignment: a fresh process still sees the durable request;
+      // with no compatible volume it stays pending and no revision moves.
+      {
+        var opened = await OpenAsync(scratchDsn);
+        await using var restarted = opened!;
+        restarted.ClearEvents();
+        var completed = await restarted.CameraConfig.CompletePendingStorageAssignmentsAsync(
+          null, CancellationToken.None);
+        Assert.Empty(completed);
+        Assert.True(await HasPendingStorageAssignmentAsync(restarted, cameraId));
+        Assert.Equal(1, await RevisionAsync(restarted, cameraId));
+        Assert.Empty(restarted.DeviceNotifier.Published);
+      }
+
+      // The volume arrives while the signal path is broken: the assignment and the revision bump
+      // still commit, and a consumer recovers the change from the new revision. Repeating the
+      // completion does not assign or bump a second time.
+      {
+        var opened = await OpenAsync(scratchDsn);
+        await using var fixture = opened!;
+        fixture.DeviceNotifier.FailPublish = true;
+        fixture.DeviceNotifier.FailVersion = true;
+        fixture.ClearEvents();
+
+        var added = await fixture.StorageService.AddStorage(
+          new Storage { RootPath = "/data/media_storage" }, TestServerCallContext.Default);
+        Assert.True(added.Success);
+
+        Assert.NotNull(await CameraStorageIdAsync(fixture, cameraId));
+        Assert.False(await HasPendingStorageAssignmentAsync(fixture, cameraId));
+        Assert.Equal(2, await RevisionAsync(fixture, cameraId));
+        Assert.Empty(fixture.DeviceNotifier.Published);
+        Assert.True(fixture.DeviceNotifier.PublishAttempts > 0);
+        Assert.True(fixture.DeviceNotifier.VersionAttempts > 0);
+
+        fixture.ClearEvents();
+        var repeated = await fixture.CameraConfig.CompletePendingStorageAssignmentsAsync(
+          null, CancellationToken.None);
+        Assert.Empty(repeated);
+        Assert.Equal(2, await RevisionAsync(fixture, cameraId));
+        Assert.Empty(fixture.DeviceNotifier.Published);
+      }
+    }
+    finally
+    {
+      await DropScratchDatabaseAsync(scratchDsn);
+    }
+  }
+
+  private static async Task<bool> HasPendingStorageAssignmentAsync(Fixture fixture, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT EXISTS (SELECT 1 FROM camera_storage_assignment_pending WHERE camera_id = $1::uuid);");
+    command.Parameters.AddWithValue(cameraId);
+    return (bool)(await command.ExecuteScalarAsync() ?? false);
+  }
+
+  private static async Task<string?> CameraStorageIdAsync(Fixture fixture, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid ORDER BY priority LIMIT 1;");
+    command.Parameters.AddWithValue(cameraId);
+    var value = await command.ExecuteScalarAsync();
+    return value is null or DBNull ? null : (string)value;
+  }
+
+  private static async Task<string?> CreateScratchDsnAsync()
+  {
+    if (string.IsNullOrWhiteSpace(Dsn))
+      return null;
+
+    var builder = new NpgsqlConnectionStringBuilder(Dsn);
+    var database = "ta_cfg_47d_" + Guid.NewGuid().ToString("N");
+    await using (var connection = new NpgsqlConnection(WithDatabase(builder, "postgres")))
+    {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand($"CREATE DATABASE \"{database}\";", connection);
+      await command.ExecuteNonQueryAsync();
+    }
+    return WithDatabase(builder, database);
+  }
+
+  private static async Task DropScratchDatabaseAsync(string dsn)
+  {
+    var builder = new NpgsqlConnectionStringBuilder(dsn);
+    var database = builder.Database;
+    await using var connection = new NpgsqlConnection(WithDatabase(builder, "postgres"));
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand(
+      $"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);", connection);
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static string WithDatabase(NpgsqlConnectionStringBuilder builder, string database) =>
+    new NpgsqlConnectionStringBuilder(builder.ConnectionString)
+    {
+      Database = database,
+      Pooling = false,
+    }.ConnectionString;
 
   [Fact]
   public async Task ConcurrentFirstMediaMtxAssignmentsChooseOneServerAndAnnounceOnce()

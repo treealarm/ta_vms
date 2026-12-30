@@ -32,7 +32,7 @@ public class CameraStorage(
   // Moves the declarative version of the listed cameras inside the caller's transaction. A write
   // whose result is part of CameraSetup or MediaMTX routing and its revision bump must commit
   // together; otherwise a crash or a failed bump leaves the periodic resync blind to the change.
-  private static async Task BumpConfigRevisionsAsync(
+  internal static async Task BumpConfigRevisionsAsync(
     NpgsqlConnection connection,
     NpgsqlTransaction? transaction,
     IReadOnlyList<string> cameraIds,
@@ -55,7 +55,7 @@ public class CameraStorage(
     await command.ExecuteNonQueryAsync(ct);
   }
 
-  private static Task BumpConfigRevisionsAsync(
+  internal static Task BumpConfigRevisionsAsync(
     VmsCfgDbContext db, IReadOnlyList<string> cameraIds, CancellationToken ct)
   {
     var connection = (NpgsqlConnection)db.Database.GetDbConnection();

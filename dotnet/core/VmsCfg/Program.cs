@@ -99,6 +99,10 @@ await SiteBackupService.RunStartupWritesAsync(startupBackup, async () =>
   // Loaded before the first request: GetDevice resolves schedule_active from this cache, and an
   // empty cache would report "not recording" for a camera whose window is currently open.
   await app.Services.GetRequiredService<ScheduleCache>().ReloadAsync(CancellationToken.None);
+  // A camera created without a compatible volume left a durable request; finish it after a
+  // restart instead of waiting for the next camera or storage write.
+  await app.Services.GetRequiredService<CameraConfigService>()
+    .CompletePendingStorageAssignmentsAsync(null, CancellationToken.None);
 }, startupLogger, CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();
 app.MapGrpcService<StorageServiceImpl>();

@@ -4,7 +4,11 @@ using Vms.Cfg;
 
 namespace VmsCfg;
 
-public class StorageServiceImpl(StorageDb db, DaprClient daprClient, ILogger<StorageServiceImpl> logger) : StorageService.StorageServiceBase
+public class StorageServiceImpl(
+  StorageDb db,
+  CameraConfigService cameraConfig,
+  DaprClient daprClient,
+  ILogger<StorageServiceImpl> logger) : StorageService.StorageServiceBase
 {
   private const string CameraStorageChangedTopic = "camera-storage-changed";
   // A change to a storage itself: its path, its reservation, whether it takes writes at all, or
@@ -48,6 +52,8 @@ public class StorageServiceImpl(StorageDb db, DaprClient daprClient, ILogger<Sto
     logger.LogInformation(
       "Storage '{StorageId}' added (root={RootPath}, disabled={Disabled})",
       request.StorageId, request.RootPath, request.Disabled);
+    // A volume that just arrived (or became enabled) may be the one pending cameras waited for.
+    await cameraConfig.CompletePendingStorageAssignmentsAsync(null, context.CancellationToken);
     PublishStorageConfigChanged(request.StorageId);
     return new OperationStatus { Success = true };
   }
@@ -86,6 +92,9 @@ public class StorageServiceImpl(StorageDb db, DaprClient daprClient, ILogger<Sto
       return new OperationStatus { Success = false, Message = ex.Message };
     }
     logger.LogInformation("Camera '{CameraId}' storage assignments updated ({Count} entries)", request.CameraId, request.Assignments.Count);
+    // The revision bump committed with the rows; the declarative announcement addresses the
+    // camera's node, while camera-storage-changed stays for the consumers already subscribed.
+    await cameraConfig.AnnounceCameraConfigAsync(request.CameraId, context.CancellationToken);
     PublishStorageChanged(request.CameraId);
     return new OperationStatus { Success = true };
   }
