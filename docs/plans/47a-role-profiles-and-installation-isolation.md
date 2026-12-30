@@ -235,7 +235,7 @@
 
 Ветки `autonomous-nodes/47abc-03a-slot-ownership` в `ta_vms` (`62d82300`) и `../ta_install`
 (`27a0e6b`); подробности и прогоны — в
-[47abc 03a](47abc-review-and-remediation.md#итоги-03a), пункты A1 и A3–A5.
+[47abc 03a](archive/47abc-review-and-remediation.md#итоги-03a), пункты A1 и A3–A5.
 
 - **A1.** `TAVMS_DEV_SLOT` проверяется, входит в ключ владения портами, путь `ports.json`, PID-
   каталог и проверку принадлежности процессов (`dev_stack.py` включая `dapr run`, `dev-instances.py`
@@ -249,12 +249,12 @@
   резервируется в реестре, блоки интеграций учитывают UDP-исключения.
 - **Осталось из A5 п.2:** проверка свободного места, исполняемых файлов и оборудования в
   предварительную проверку — в манифесте нет модели требований; оставлено для 03b и живой
-  приёмки. Docker/Windows живые стенды не прогонялись; детали — в [47abc 03a](47abc-review-and-remediation.md#итоги-03a).
+  приёмки. Docker/Windows живые стенды не прогонялись; детали — в [47abc 03a](archive/47abc-review-and-remediation.md#итоги-03a).
 
 **Прогресс 47abc 03b (2026-12-29).** Ветки `autonomous-nodes/47abc-03b-linux-runtime`:
 `../ta_install` (`ca332f2`), `../video_a` (`7434441`), `ta_vms` (`ae740f8f`);
 подробности и прогоны — в
-[47abc 03b](47abc-review-and-remediation.md#итоги-03b), пункты A2, A6, A7.
+[47abc 03b](archive/47abc-review-and-remediation.md#итоги-03b), пункты A2, A6, A7.
 
 - **A2.** Необязательные `roitrc`/`analytics-worker` включаются задачами узла `tasks`
   (`analytics`, `roi`) — фикстура до 47f; пустой узел не получает процессы, sidecar, юниты,
@@ -280,12 +280,12 @@
 место, бинарники (`PATH`/пути и весь systemd-префикс установки либо `docker` для compose),
 оборудование (`dri`/`vaapi`/`qsv`, `nvidia`/`nvenc`, `gpu`, `media-foundation`, пути устройств).
 Проверки объявленных требований работают в `plan`/`apply`/`render` до побочных действий;
-подробности и прогоны — в [47abc 03b](47abc-review-and-remediation.md#итоги-03b).
+подробности и прогоны — в [47abc 03b](archive/47abc-review-and-remediation.md#итоги-03b).
 
 
 **Прогресс 47abc 03c (2026-12-29).** Ветки `autonomous-nodes/47abc-03c-windows-slots`:
 `../ta_install` (`767b079`), `ta_vms` (документация — этим коммитом); подробности и прогоны —
-в [47abc 03c](47abc-review-and-remediation.md#итоги-03c), пункты A8–A10.
+в [47abc 03c](archive/47abc-review-and-remediation.md#итоги-03c), пункты A8–A10.
 
 - **A8.** Первая установка Windows: резолв активного манифеста и путей до `render`, чтение
   `instance.json`/`infrastructure.json` после; `robocopy` отдельными аргументами с проверкой
@@ -306,7 +306,7 @@
 
 **Прогресс 47abc 03d (2026-12-29).** Ветки `autonomous-nodes/47abc-03d-kubernetes`:
 `../ta_install` (`fd9fb8b`), `ta_vms` (документация — этим коммитом); подробности и прогоны — в
-[47abc 03d](47abc-review-and-remediation.md#итоги-03d), пункт A11.
+[47abc 03d](archive/47abc-review-and-remediation.md#итоги-03d), пункт A11.
 
 - **A11.** Deployment Keycloak монтирует realm из Secret `keycloak-realm` (`secret.secretName`,
   ключ `realm.json`) вместо ConfigMap; рендер проверяет весь граф ресурсов Kubernetes — тип,
@@ -319,7 +319,7 @@
 
 **Прогресс 47abc 08 (2026-12-30).** Ветка `autonomous-nodes/47abc-08-acceptance` (`ta_vms`
 `b608dc79`, `../ta_install` `3800425`, `5dd1246`, `6d40b4c`, `e8ca341`); подробности и прогоны —
-в [итогах 08](47abc-review-and-remediation.md#итоги-08).
+в [итогах 08](archive/47abc-review-and-remediation.md#итоги-08).
 
 - **A7 закрыт живым systemd:** чистая установка Site на Ubuntu 24.04 VM под QEMU/KVM, реальные
   system-пользователи, PostgreSQL/RabbitMQ под своими юнитами, provisioning, перезапуск,
@@ -336,7 +336,7 @@
 `autonomous-nodes/47abc-08-acceptance-followup` (`../ta_install` `f95e95a`, `2af0878`, `a8a9395`,
 `794a69d`, `3a68a5e`, `c17a97f`, `7f60163`, `b6c9a2d`; `ta_vms` — коммитом документации);
 подробности и живые прогоны — в
-[итогах 08-followup](47abc-review-and-remediation.md#итоги-08-followup).
+[итогах 08-followup](archive/47abc-review-and-remediation.md#итоги-08-followup).
 
 - **Лимиты и порты инфраструктуры.** PostgreSQL `max_connections=200`, роли с
   `CONNECTION LIMIT 40` и без повышения прав; RabbitMQ user-limits 40/100,
@@ -369,5 +369,5 @@
   прогоном на systemd-VM — 41 проверка пройдена (порты, пользователи, unit-владельцы, БД/роли/
   лимиты, RabbitMQ vhost/права/лимиты, resolver/placement, владельцы каталогов, перекрёстные
   отказы доступа, изоляция Dapr state/token/топика); см.
-  [Linux-добор](47abc-review-and-remediation.md#итоги-08-followup--linux-добор). Ветки не слияны и
-  не запушены; архивирование — после отдельной команды оператора.
+  [Linux-добор](archive/47abc-review-and-remediation.md#итоги-08-followup--linux-добор). Ветки влиты и
+  запушены 2026-12-30 (`ta_vms` `35af210f`, `../ta_install` `433e265`); 47abc в архиве.

@@ -375,7 +375,7 @@
   тот же путь.
 - Проверено: `VmsSingleton.Tests` 106/106, `Link` 49/49 (34 in-process + 15 живых через `daprd`
   1.18.3 и 1.18.12, 0 пропущено); полный `dotnet build dotnet/ta_vms.sln` — 0 ошибок. Детали и
-  матрица тестов — в [47abc 01](47abc-review-and-remediation.md#итоги-01).
+  матрица тестов — в [47abc 01](archive/47abc-review-and-remediation.md#итоги-01).
 
 ### Исправления 47abc-02, C3–C6 (2026-12-29)
 
@@ -397,7 +397,7 @@
   в offline); таймаут handshake с начала hello; контроль трёх пропусков отдельно от цикла записи;
   jitter в 1–60 с; неактивное членство не запускает обмен и не останавливает локальные службы;
   диагностика обоих направлений без секретов. Подробности и тесты — в
-  [47abc 02](47abc-review-and-remediation.md#итоги-02).
+  [47abc 02](archive/47abc-review-and-remediation.md#итоги-02).
 - Проверено: `VmsSingleton.Tests` 126/126; `Link` 69/69 (54 in-process + 15 живых через `daprd`
   1.18.3 и 1.18.12); полный `dotnet build dotnet/ta_vms.sln` — 0 ошибок. Открытым остаётся
   перенос максимума/транзакции выдачи в API владельца и проверка рестарта в 47d, а также
@@ -405,7 +405,7 @@
 
 **Прогресс 47abc 08 (2026-12-30).** Ветка `autonomous-nodes/47abc-08-acceptance` (`ta_vms`
 `b608dc79`, `../ta_install` `f0aa4c4`, `6d40b4c`); подробности — в
-[итогах 08](47abc-review-and-remediation.md#итоги-08).
+[итогах 08](archive/47abc-review-and-remediation.md#итоги-08).
 
 - Локальный Site-контур без MediaMTX и без Site поднят на настоящем systemd (все сервисы,
   Dapr sidecars, PostgreSQL/RabbitMQ, nftables) и в minikube; холодный старт из пустой БД
@@ -420,7 +420,7 @@
 **Прогресс 47abc 08-followup (2026-12-30).** Ветка
 `autonomous-nodes/47abc-08-acceptance-followup` (`../ta_install` `f95e95a`, `2af0878`, `a8a9395`,
 `3a68a5e`, `704445b`, `1899c61`, `b6c9a2d`; `ta_vms` — коммитом документации); подробности — в
-[итогах 08-followup](47abc-review-and-remediation.md#итоги-08-followup).
+[итогах 08-followup](archive/47abc-review-and-remediation.md#итоги-08-followup).
 
 - **Локальная инфраструктура.** Явные лимиты PostgreSQL 200/роль 40 и RabbitMQ 40/100 +
   watermark/disk лимиты; distribution-listener закреплён в плановом порту (живой systemd:
@@ -444,7 +444,8 @@
   дерева `node.env`/`site.env` с томом `ta_fs` сверена dry-run импортом (файлы и том не
   изменены, блоки БД сохранены), исправлены импорт именованного Node и допуск сохранённых
   legacy-портов в dry-run плане. Подробности — в
-  [Linux-доборе](47abc-review-and-remediation.md#итоги-08-followup--linux-добор).
+  [Linux-доборе](archive/47abc-review-and-remediation.md#итоги-08-followup--linux-добор). Ветки влиты и
+  запушены 2026-12-30, 47abc в архиве.
 - **Отложено оператором (2026-12-30):** Windows cold start/процессы и Windows-runtime для связи
   вживую — не проверены и не засчитаны.
 - **Остаётся:** автономный Kubernetes-режим не реализован (подтверждён только управляемый

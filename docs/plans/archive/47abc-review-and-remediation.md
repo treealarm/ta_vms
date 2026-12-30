@@ -1,10 +1,17 @@
 # 47abc — ревью реализации, аудит приёмки и исправления перед 47d
 
+**Закрыт 2026-12-30.** Ветки `autonomous-nodes/47abc-08-acceptance-followup` влиты и запушены:
+`ta_vms` — merge `35af210f` в `master`, `../ta_install` — merge `433e265` в `main`.
+Обязательные Linux/Compose-сценарии §7 приняты; Windows-сценарии отложены решением оператора
+(2026-12-30) и остаются непроверенными, автономный Kubernetes-режим не реализован, строгое
+сравнение метрик legacy не получено, повторный старт Node с тем же `site_id` относится к 47h.
+Неотмеченные пункты §7 — эти отложенные/непроверенные части; они не засчитаны как прохождение.
+
 ## Текущий шаг
 
-**08-followup выполнен, включая Linux-добор; ветка ждёт команды на слияние.** Ветка
-`autonomous-nodes/47abc-08-acceptance-followup` от `master` в `ta_vms` и одноимённая от `main` в
-`../ta_install`. Закрыты оставшиеся живые
+**08-followup выполнен, включая Linux-добор; ветка влита и запушена.** Ветка
+`autonomous-nodes/47abc-08-acceptance-followup` от `master` в `ta_vms` (merge `35af210f`) и
+одноимённая от `main` в `../ta_install` (merge `433e265`). Закрыты оставшиеся живые
 сценарии §7 на Linux/Compose: рабочий комплект 47b с камерой, записью, поиском, правами двух
 пользователей и остановкой FS; GUI-цикл расписания/копии/ошибки/восстановления на systemd-VM;
 холодный старт после перезагрузки; независимость Node от недоступного MediaMTX; оба RPC связи
@@ -30,10 +37,10 @@ Kubernetes-режим (не реализован) и строго равные �
 
 ## Исходное ревью
 
-**Открыт 2026-12-29.** Проверены [контракт 47](47-autonomous-nodes.md),
-[47a](47a-role-profiles-and-installation-isolation.md), [47b](47b-site-standalone-store.md),
-[47c](47c-node-local-infrastructure.md), граница с [47d](47d-node-config-working-copy.md) и
-[матрица отказов 47i](47i-automated-disconnect-test.md#контрольные-сценарии-серии).
+**Открыт 2026-12-29.** Проверены [контракт 47](../47-autonomous-nodes.md),
+[47a](../47a-role-profiles-and-installation-isolation.md), [47b](../47b-site-standalone-store.md),
+[47c](../47c-node-local-infrastructure.md), граница с [47d](../47d-node-config-working-copy.md) и
+[матрица отказов 47i](../47i-automated-disconnect-test.md#контрольные-сценарии-серии).
 
 **Вывод: код есть, ни один из трёх этапов не принят целиком.** Не начинать перенос данных и
 записи 47d, пока не выполнены критерии ниже. В частности, успешный транспорт на фикстуре не
@@ -120,15 +127,15 @@ legacy до 47i; отсутствие записи без Site и долгове
 
 ## 3. Ревью 47c: маршруты и время жизни связи
 
-Пути этого раздела — [VmsSingleton/Link](../../dotnet/core/VmsSingleton/Link/), если не указано иное.
+Пути этого раздела — [VmsSingleton/Link](../../../dotnet/core/VmsSingleton/Link/), если не указано иное.
 Контракт: 47:125–157, 165–172; 47c:57–109; сценарии 1 и 4 из 47i.
 
 ### 01-link-scope
 
 - [x] **C1 · P0. Камера и клип проверяются по отдельности.** `LinkMembership.cs:14–18`,
   `LinkRoutes.cs:63–95`: пустой список — отсутствие ограничения по этой оси. `ReadArchiveTs`
-  проверяет только UID, `GetFsActivity` — только камеру. В [proto](../../proto/vms_fs.proto#L353)
-  у потока только UID/offset/length и байты. [VmsFs](../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs#L341)
+  проверяет только UID, `GetFsActivity` — только камеру. В [proto](../../../proto/vms_fs.proto#L353)
+  у потока только UID/offset/length и байты. [VmsFs](../../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs#L341)
   находит запись по UID, но ничего не знает о членстве. Поэтому ограничение одной камерой не
   ограничивает читаемые записи, а список разрешённых клипов не ограничивает события.
   1. Зафиксировать пересечение всех заданных ограничений. На Site проверять цель, UID и доказанную
@@ -217,8 +224,8 @@ legacy до 47i; отсутствие записи без Site и долгове
 ### 03a-slot-ownership
 
 - [x] **A1 · P1. Разделены PID-каталоги, но не все операции по слоту.**
-  [dev_stack.py:58](../../scripts/dev_stack.py#L58), `:1143,1230–1336`: `stop-strays` определяет
-  процессы по checkout и портам, не по `TAVMS_DEV_SLOT`. [dev-instances.py:45–48](../../scripts/dev-instances.py#L45),
+  [dev_stack.py:58](../../../scripts/dev_stack.py#L58), `:1143,1230–1336`: `stop-strays` определяет
+  процессы по checkout и портам, не по `TAVMS_DEV_SLOT`. [dev-instances.py:45–48](../../../scripts/dev-instances.py#L45),
   `:241–277`: `ports.json` и владелец `dev` общие, при отсутствии прав выбирается реестр checkout.
   Два слота одной копии с одинаковым app id получают одну бронь; очистка одного может остановить
   процесс другого. Валидировать слот, включить его в ключ владения, путь файла портов и проверку
@@ -270,7 +277,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   безусловно, хотя 47c:114–116 требует не запускать их без назначения. Для worker задаётся
   `ANALYTICS_WORKER_PORT`, но `../video_a/main.cpp:426–431,454–456` читает `ANALYTICS_GRPC_PORT`,
   требует настройки модели и устройства и слушает `0.0.0.0`. Базовый `DAPR_ANALYTICS_WORKER_APP_IDS`
-  не учитывает суффикс именованного Node; его читает [VmsAnalytics](../../dotnet/video/VmsAnalytics/Program.cs#L54).
+  не учитывает суффикс именованного Node; его читает [VmsAnalytics](../../../dotnet/video/VmsAnalytics/Program.cs#L54).
   Не считать проверку `video_srv` и `roitrc` проверкой worker.
   1. Отделить доступность бинарника от запуска. Для пустого профиля убрать процессы, их sidecar и
      цели из env/пары. При включении выводить реальные app id и порты из одного плана; проверить
@@ -285,7 +292,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   `ServiceMaterializer.cs:138–145,227–233`, `scripts/tests/installation-compose-test.sh:50–53,81–85,120,158`.
   После рендера с `--base-env` повторный `apply --provision` без него перезаписывает per-service
   env без части значений, например `DAPR_LOGGER_APP_ID`, обязательного для
-  [web](../../dotnet/web/web_srv.Server/Program.cs#L37). Запуск Keycloak и MediaMTX это не выявляет.
+  [web](../../../dotnet/web/web_srv.Server/Program.cs#L37). Запуск Keycloak и MediaMTX это не выявляет.
   Отделить provisioning от перезаписи или использовать сохранённые эффективные настройки,
   валидировать контракт каждого процесса до переключения. Повторить последовательность из smoke,
   сравнить наборы ключей и реально поднять как минимум web, VmsCfg, VmsMap и их sidecar.
@@ -344,9 +351,9 @@ legacy до 47i; отсутствие записи без Site и долгове
 ### 04-site-registry
 
 - [x] **B1 · P1. Импорт без допуска создаёт рабочую проекцию ONVIF.**
-  [NodeRegistry.cs:194–230](../../dotnet/core/VmsCfg/Grpc/NodeRegistry.cs#L194) вставляет
-  `active=false`, затем [Program.cs:73–81](../../dotnet/core/VmsCfg/Program.cs#L73) вызывает
-  [SyncOnvifInstancesAsync](../../dotnet/core/VmsCfg/Grpc/IntegrationRegistry.cs#L763): строки
+  [NodeRegistry.cs:194–230](../../../dotnet/core/VmsCfg/Grpc/NodeRegistry.cs#L194) вставляет
+  `active=false`, затем [Program.cs:73–81](../../../dotnet/core/VmsCfg/Program.cs#L73) вызывает
+  [SyncOnvifInstancesAsync](../../../dotnet/core/VmsCfg/Grpc/IntegrationRegistry.cs#L763): строки
   775–827 создают `builtin/running`, размещение и backfill для **всех** узлов. Также проверить
   назначение при регистрации `:1116–1130`. Применить один критерий действующего назначения к
   созданию, обновлению и выбору исполнителя. Не стирать исторические ссылки и записи, принадлежащие
@@ -357,10 +364,10 @@ legacy до 47i; отсутствие записи без Site и долгове
   чтения и обновления маркера перевести на EF Core в транзакции импорта, не теряя блокировку мигратора.
 
 - [x] **B2 · P1. Отсутствие архивной аналитики не оформлено как режим Site.**
-  [VmsMap/Program.cs:249](../../dotnet/core/VmsMap/Program.cs#L249),
-  [VmsPtzTrackingSingleton/Program.cs:35–38](../../dotnet/video/VmsPtzTrackingSingleton/Program.cs#L35),
-  [VmsSingleton/Program.cs:120–130](../../dotnet/core/VmsSingleton/Program.cs#L120),
-  [ServerPairRegistry.cs:84–90](../../dotnet/web/web_srv.Server/Grpc/ServerPairRegistry.cs#L84).
+  [VmsMap/Program.cs:249](../../../dotnet/core/VmsMap/Program.cs#L249),
+  [VmsPtzTrackingSingleton/Program.cs:35–38](../../../dotnet/video/VmsPtzTrackingSingleton/Program.cs#L35),
+  [VmsSingleton/Program.cs:120–130](../../../dotnet/core/VmsSingleton/Program.cs#L120),
+  [ServerPairRegistry.cs:84–90](../../../dotnet/web/web_srv.Server/Grpc/ServerPairRegistry.cs#L84).
   Зависимые потребители зарегистрированы, а список пуст только пока активных пар с `analytics_id`
   нет. При тестовой паре возвращается старый адресный путь. Отдельно `AnalyticsDeviceHistoryOwner.cs:99`
   считает пустой список отсутствием остатка истории. До 47f явно отключить зависимые обработчики
@@ -370,8 +377,8 @@ legacy до 47i; отсутствие записи без Site и долгове
   обращения к Node-аналитике, нет ложного успешного purge. Не реализовывать сам архив 47f.
 
 - [x] **B3 · P1. Пустой список, неизвестность и ошибка смешаны в UI.**
-  [DeploymentPanel.tsx:285–306](../../dotnet/web/web_srv.client/src/components/DeploymentPanel.tsx#L285),
-  [deploymentSlice.ts:98–129](../../dotnet/web/web_srv.client/src/store/deploymentSlice.ts#L98):
+  [DeploymentPanel.tsx:285–306](../../../dotnet/web/web_srv.client/src/components/DeploymentPanel.tsx#L285),
+  [deploymentSlice.ts:98–129](../../../dotnet/web/web_srv.client/src/store/deploymentSlice.ts#L98):
   `loadDeployment` и `loadNodes` независимы, `nodes=[]` до ответа или при ошибке даёт подсказку
   пустого магазина; запись без допуска, наоборот, скрывает отсутствие активных узлов. В
   `CfgServiceImpl.cs:275–286` ошибка state store превращается в `offline`; `DeploymentPanel.tsx:62–65`
@@ -385,10 +392,10 @@ legacy до 47i; отсутствие записи без Site и долгове
 ### 05-archive-results
 
 - [x] **B4 · P1. Отсутствующее событие даёт 503 вместо 404.**
-  [FsServiceImpl.cs:389–398](../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs#L389) штатно отвечает
-  `NotFound`; [ServerPairRegistry.cs:281–300](../../dotnet/web/web_srv.Server/Grpc/ServerPairRegistry.cs#L281)
+  [FsServiceImpl.cs:389–398](../../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs#L389) штатно отвечает
+  `NotFound`; [ServerPairRegistry.cs:281–300](../../../dotnet/web/web_srv.Server/Grpc/ServerPairRegistry.cs#L281)
   исключает его из cooldown, но всё равно добавляет в `Failures`. В
-  [FSController.cs:518–530](../../dotnet/web/web_srv.Server/Controllers/FSController.cs#L518) и
+  [FSController.cs:518–530](../../../dotnet/web/web_srv.Server/Controllers/FSController.cs#L518) и
   `:623–635` это делает `Complete=false`. Ввести типизированные исходы: найдено, штатно нет у
   источника, недоступен/пропущен, ошибка запроса, отмена клиента. Общую логику двух endpoint
   вынести в один метод. Тесты через контроллер: все ответили «нет» → 404; один нашёл разрешённое
@@ -406,9 +413,9 @@ legacy до 47i; отсутствие записи без Site и долгове
   перенос камеры, отказ при дополнении. Проверить тело и код ответа, не только список строк.
 
 - [x] **B6 · P1. Браузер теряет границу повтора.** `FSController.cs:363–366,487–503` отдаёт
-  `incomplete` и исходную пару курсора, а [wallEventsSlice.ts:45–68,95–114](../../dotnet/web/web_srv.client/src/store/wallEventsSlice.ts#L45)
+  `incomplete` и исходную пару курсора, а [wallEventsSlice.ts:45–68,95–114](../../../dotnet/web/web_srv.client/src/store/wallEventsSlice.ts#L45)
   собирает только группы и записывает `Ready` даже для пустой неполной страницы.
-  [FsActivityPanel.tsx:121–129](../../dotnet/web/web_srv.client/src/components/FsActivityPanel.tsx#L121)
+  [FsActivityPanel.tsx:121–129](../../../dotnet/web/web_srv.client/src/components/FsActivityPanel.tsx#L121)
   также берёт только события. Остановить продвижение на первом пробеле, сохранить обе части
   границы и параметры окна, отличить неполное от пустого, оставить ранее подтверждённые записи
   с пометкой актуальности. Дать повтор рядом со шкалой; при восстановлении перечитать от исходной
@@ -417,10 +424,10 @@ legacy до 47i; отсутствие записи без Site и долгове
 
 ## 6. Ревью 47b: резервная копия и восстановление
 
-Обязательство — [47b §3](47b-site-standalone-store.md#3-копия-и-пробное-восстановление), не просто наличие файла.
-Сверить и исправить [описание протокола](../architecture/site-backup.md). Пути R1–R3:
-[VmsCfg/Grpc](../../dotnet/core/VmsCfg/Grpc/), [планировщик](../../dotnet/core/VmsSingleton/Services/SiteBackupScheduler.cs)
-и [VmsMap](../../dotnet/core/VmsMap/).
+Обязательство — [47b §3](../47b-site-standalone-store.md#3-копия-и-пробное-восстановление), не просто наличие файла.
+Сверить и исправить [описание протокола](../../architecture/site-backup.md). Пути R1–R3:
+[VmsCfg/Grpc](../../../dotnet/core/VmsCfg/Grpc/), [планировщик](../../../dotnet/core/VmsSingleton/Services/SiteBackupScheduler.cs)
+и [VmsMap](../../../dotnet/core/VmsMap/).
 
 Пути R4–R11 относительно `../ta_install/tools/TaVms.Install/`, если не указано иное. Разделить
 07 на **07a-backup-executor** (R4–R5), **07b-backup-publication** (R6–R7, R11) и
@@ -538,7 +545,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   `SiteBackupTask.cs:264–273`, `InfrastructureProvisioner.cs:61–80`. PostGIS уже создал
   `spatial_ref_sys`; проверка считает объекты `public` без исключения расширений. Использовать
   проверку принадлежности расширению через `pg_depend` по образцу
-  [VmsDbMigrator.cs:182–200](../../dotnet/core/VmsDb/VmsDbMigrator.cs#L182), не список исключённых
+  [VmsDbMigrator.cs:182–200](../../../dotnet/core/VmsDb/VmsDbMigrator.cs#L182), не список исключённых
   имён. Подготовить обе стороны штатным provisioner с PostGIS, проверить импорт от непривилегированного
   владельца с готовыми расширениями. Контроль: одна пользовательская таблица всё ещё блокирует restore.
 
