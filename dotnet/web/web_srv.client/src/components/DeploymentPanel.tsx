@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle,
-  FormControlLabel, List, Stack, Switch, TextField, Typography,
+  FormControlLabel, List, MenuItem, Stack, Switch, TextField, Typography,
 } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../store'
 import {
   backupExecutorKey, backupTargetKey, deploymentView, downloadNodePackage, loadBackup, loadDeployment,
-  loadNodes, removeNode, saveBackup, setEnrollmentOpen,
+  loadNodes, removeNode, saveBackup, setEnrollmentOpen, setNodeMediaMtxServer,
 } from '../store/deploymentSlice'
+import { loadMediaMtxServers } from '../store/mediaMtxSlice'
 import type { DeploymentNodeDto } from '../dto/dtos'
 import DemoControl from './DemoControl'
 import DetailToolbar from './settings/DetailToolbar'
@@ -27,6 +28,32 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
   const dispatch = useAppDispatch()
   const { t } = useTranslation()
   const isBusy = useAppSelector((s) => s.deployment.isBusy)
+  const mtxServers = useAppSelector((s) => s.mediaMtx.servers)
+  const initialDefault = node.mediaMtxServerId ?? ''
+  const [defaultMediaMtxId, setDefaultMediaMtxId] = useState(initialDefault)
+  const [savedDefaultMtxId, setSavedDefaultMtxId] = useState(initialDefault)
+
+  useEffect(() => {
+    const next = node.mediaMtxServerId ?? ''
+    setDefaultMediaMtxId(next)
+    setSavedDefaultMtxId(next)
+  }, [node.serverId, node.mediaMtxServerId])
+
+  const allowedMtx = mtxServers.filter((s) =>
+    !s.serverId || s.serverId === node.serverId
+    || s.id === savedDefaultMtxId || s.id === defaultMediaMtxId)
+  const selectedMtx = mtxServers.find((s) => s.id === defaultMediaMtxId)
+  const dirty = defaultMediaMtxId !== savedDefaultMtxId
+
+  const handleSaveDefault = async () => {
+    const result = await dispatch(setNodeMediaMtxServer({
+      serverId: node.serverId,
+      mediaMtxServerId: defaultMediaMtxId,
+    }))
+    if (setNodeMediaMtxServer.rejected.match(result)) return
+    setSavedDefaultMtxId(defaultMediaMtxId)
+    await dispatch(loadNodes())
+  }
 
   const handleRemove = async () => {
     const result = await dispatch(removeNode(node.serverId))
@@ -48,9 +75,10 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
       <DetailToolbar
         title={node.name}
         subtitle={node.serverId}
-        dirty={false}
+        dirty={dirty}
         busy={isBusy}
-        hideApply
+        onApply={() => void handleSaveDefault()}
+        onCancel={() => setDefaultMediaMtxId(savedDefaultMtxId)}
         onDelete={node.configured ? undefined : () => void handleRemove()}
         deleteLabel={t('deployment.removeNode')}
         extra={<Chip size="small" label={node.status} color={node.status === 'online' ? 'success' : 'default'} />}
@@ -67,6 +95,26 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
           {row(t('deployment.freshness'), t('deployment.freshnessUnknown'))}
           {row(t('deployment.active'), node.active ? t('deployment.yes') : t('deployment.no'))}
           {row(t('deployment.mediaMtx'), node.mediaMtx ? t('deployment.yes') : t('deployment.no'))}
+          <TextField
+            select
+            label={t('deployment.nodeDefaultMediaMtx')}
+            value={defaultMediaMtxId}
+            onChange={(e) => setDefaultMediaMtxId(e.target.value)}
+            size="small"
+            helperText={selectedMtx
+              ? t('deployment.nodeDefaultMediaMtxResult', { name: selectedMtx.name, host: selectedMtx.host })
+              : t('deployment.nodeDefaultMediaMtxNoneHelper')}
+          >
+            <MenuItem value="">{t('deployment.nodeDefaultMediaMtxNone')}</MenuItem>
+            {allowedMtx.map((s) => (
+              <MenuItem key={s.id} value={s.id}>
+                {s.name} ({s.host}){s.serverId ? ` · ${s.serverId}` : ` · ${t('deployment.nodeDefaultMediaMtxShared')}`}
+              </MenuItem>
+            ))}
+          </TextField>
+          <Typography variant="caption" color="text.secondary">
+            {t('deployment.nodeDefaultMediaMtxNetwork')}
+          </Typography>
           {!node.configured && row(t('deployment.enrolledAt'), new Date(node.enrolledAt).toLocaleString())}
           {node.configured && <Alert severity="info">{t('deployment.configuredHelper')}</Alert>}
           {!node.configured && (
@@ -359,6 +407,7 @@ export default function DeploymentPanel({ ref }: { ref?: React.Ref<ApplyIfDirtyH
     void dispatch(loadDeployment())
     void dispatch(loadNodes())
     void dispatch(loadBackup())
+    void dispatch(loadMediaMtxServers())
   }, [dispatch])
 
   const legacyJoin = deployment?.legacyJoin ?? false

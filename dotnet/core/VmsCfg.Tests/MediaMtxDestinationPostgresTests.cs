@@ -183,6 +183,107 @@ public sealed class MediaMtxDestinationPostgresTests
     Assert.Null(await fixture.ServerNodeAsync(shared));
   }
 
+  [Fact]
+  public async Task Camera_read_and_resolution_expose_explicit_and_effective_without_inference()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    var nodeA = Unique("node-a");
+    await fixture.AddNodeAsync(nodeA);
+    var ownA = await fixture.AddServerAsync(nodeA, "stun:own-a:3478");
+    var shared = await fixture.AddServerAsync(null, "stun:shared:3478");
+    var camera = Guid.NewGuid().ToString();
+
+    await fixture.Camera.SetupCameraAsync(new CameraSetup
+    {
+      CameraId = camera, ServerId = nodeA, Name = "camera-1",
+    }, CancellationToken.None);
+    var (_, initial) = await fixture.Camera.GetCameraConfigAsync(camera, CancellationToken.None);
+    Assert.NotNull(initial);
+    Assert.False(initial!.HasMediaMtxServerId);
+    Assert.False(initial.HasEffectiveMediaMtxServerId);
+    Assert.Null(await fixture.Camera.ResolveMediaMtxServerAsync(camera, CancellationToken.None));
+
+    // The node default is an explicit node choice; a catalog server restricted to the node is not
+    // inferred as one, and resolution never writes over the camera's NULL override.
+    await fixture.Nodes.SetMediaMtxServerAsync(nodeA, ownA, CancellationToken.None);
+    var (_, inherited) = await fixture.Camera.GetCameraConfigAsync(camera, CancellationToken.None);
+    Assert.False(inherited!.HasMediaMtxServerId);
+    Assert.True(inherited.HasEffectiveMediaMtxServerId);
+    Assert.Equal(ownA, inherited.EffectiveMediaMtxServerId);
+    Assert.Equal("stun:own-a:3478", inherited.EffectiveWebrtcStunUrl);
+    var resolved = await fixture.Camera.ResolveMediaMtxServerAsync(camera, CancellationToken.None);
+    Assert.Equal(ownA, resolved?.Id);
+    Assert.Null(await fixture.ExplicitMediaMtxAsync(camera));
+
+    await fixture.Camera.SetupCameraAsync(new CameraSetup
+    {
+      CameraId = camera, ServerId = nodeA, MediaMtxServerId = shared, Name = "camera-1",
+    }, CancellationToken.None);
+    var (_, overridden) = await fixture.Camera.GetCameraConfigAsync(camera, CancellationToken.None);
+    Assert.True(overridden!.HasMediaMtxServerId);
+    Assert.Equal(shared, overridden.MediaMtxServerId);
+    Assert.Equal(shared, overridden.EffectiveMediaMtxServerId);
+    Assert.Equal("stun:shared:3478", overridden.EffectiveWebrtcStunUrl);
+    Assert.Equal(shared, (await fixture.Camera.ResolveMediaMtxServerAsync(camera, CancellationToken.None))?.Id);
+
+    await fixture.Camera.SetupCameraAsync(new CameraSetup
+    {
+      CameraId = camera, ServerId = nodeA, MediaMtxServerId = string.Empty, Name = "camera-1",
+    }, CancellationToken.None);
+    var (_, returned) = await fixture.Camera.GetCameraConfigAsync(camera, CancellationToken.None);
+    Assert.False(returned!.HasMediaMtxServerId);
+    Assert.Equal(ownA, returned.EffectiveMediaMtxServerId);
+    Assert.Equal(ownA, (await fixture.Camera.ResolveMediaMtxServerAsync(camera, CancellationToken.None))?.Id);
+
+    await fixture.Nodes.SetMediaMtxServerAsync(nodeA, string.Empty, CancellationToken.None);
+    var (_, none) = await fixture.Camera.GetCameraConfigAsync(camera, CancellationToken.None);
+    Assert.False(none!.HasEffectiveMediaMtxServerId);
+    Assert.Null(await fixture.Camera.ResolveMediaMtxServerAsync(camera, CancellationToken.None));
+  }
+
+  [Fact]
+  public async Task Removing_a_referenced_mediatx_is_refused_and_the_database_fk_is_restrict()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    var node = Unique("node-remove");
+    await fixture.AddNodeAsync(node);
+    var server = await fixture.AddServerAsync(null);
+    var camera = Guid.NewGuid().ToString();
+    await fixture.Camera.SetupCameraAsync(new CameraSetup
+    {
+      CameraId = camera, ServerId = node, MediaMtxServerId = server, Name = "camera-1",
+    }, CancellationToken.None);
+    await fixture.Nodes.SetMediaMtxServerAsync(node, server, CancellationToken.None);
+
+    var cameraRef = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      fixture.Camera.RemoveMediaMtxServerAsync(server, CancellationToken.None));
+    Assert.Contains(camera, cameraRef.Message);
+    Assert.Equal(server, await fixture.ExplicitMediaMtxAsync(camera));
+
+    await fixture.Camera.SetupCameraAsync(new CameraSetup
+    {
+      CameraId = camera, ServerId = node, MediaMtxServerId = string.Empty, Name = "camera-1",
+    }, CancellationToken.None);
+    var nodeRef = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      fixture.Camera.RemoveMediaMtxServerAsync(server, CancellationToken.None));
+    Assert.Contains(node, nodeRef.Message);
+
+    // The database foreign key is RESTRICT too: an implicit ON DELETE SET NULL can never clear a
+    // remaining reference.
+    await using (var direct = fixture.Source.CreateCommand(
+      "DELETE FROM media_mtx_server WHERE id = $1::uuid;"))
+    {
+      direct.Parameters.AddWithValue(server);
+      var fk = await Assert.ThrowsAsync<PostgresException>(() => direct.ExecuteNonQueryAsync());
+      Assert.Equal(PostgresErrorCodes.RestrictViolation, fk.SqlState);
+    }
+
+    await fixture.Nodes.SetMediaMtxServerAsync(node, string.Empty, CancellationToken.None);
+    Assert.True(await fixture.Camera.RemoveMediaMtxServerAsync(server, CancellationToken.None));
+  }
+
   private static MediaMtxServer Server(string id, string name, string host, string serverId) => new()
   {
     Id = id, Name = name, Host = host, RtspPort = 8554, WebrtcPort = 8889, ApiPort = 9997,
@@ -204,6 +305,7 @@ public sealed class MediaMtxDestinationPostgresTests
     }
 
     public IDbContextFactory<VmsCfgDbContext> Factory { get; }
+    public NpgsqlDataSource Source => _source;
     public CameraStorage Camera { get; }
     public NodeRegistry Nodes { get; }
 
@@ -230,16 +332,17 @@ public sealed class MediaMtxDestinationPostgresTests
       await command.ExecuteNonQueryAsync();
     }
 
-    public async Task<string> AddServerAsync(string? serverNodeId)
+    public async Task<string> AddServerAsync(string? serverNodeId, string stunUrl = "")
     {
       var id = Guid.NewGuid().ToString();
       await using var command = _source.CreateCommand("""
-        INSERT INTO media_mtx_server (id, name, host, server_id)
-        VALUES ($1::uuid, $2, 'media.example', $3);
+        INSERT INTO media_mtx_server (id, name, host, stun_url, server_id)
+        VALUES ($1::uuid, $2, 'media.example', $4, $3);
         """);
       command.Parameters.AddWithValue(id);
       command.Parameters.AddWithValue("mtx-" + id[..8]);
       command.Parameters.AddWithValue((object?)serverNodeId ?? DBNull.Value);
+      command.Parameters.AddWithValue(stunUrl);
       await command.ExecuteNonQueryAsync();
       return id;
     }

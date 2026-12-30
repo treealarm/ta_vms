@@ -129,6 +129,27 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     roiMaxCoverage: pctOf(existing?.roiMaxCoverage, 1),
   })
 
+  const selectedNode = servers.find((s) => s.serverId === serverId)
+  const nodeDefaultMediaMtxId = selectedNode?.mediaMtxServerId ?? ''
+  const allowedMtxServers = mtxServers.filter((s) =>
+    !s.serverId || s.serverId === serverId || s.id === mediaMtxServerId)
+  const explicitMtxServer = mtxServers.find((s) => s.id === mediaMtxServerId)
+  const nodeDefaultMtxServer = allowedMtxServers.find((s) => s.id === nodeDefaultMediaMtxId)
+  const savedEffectiveMtxServer = !isNew && serverId === existing?.serverId
+    ? mtxServers.find((s) => s.id === existing?.effectiveMediaMtxServerId)
+    : undefined
+  const effectiveMtxServer = mediaMtxServerId
+    ? explicitMtxServer
+    : (nodeDefaultMtxServer ?? savedEffectiveMtxServer)
+  const mediaMtxResultText = mediaMtxServerId
+    ? (explicitMtxServer
+        ? t('cameras.mediaMtxResultOverride', { name: explicitMtxServer.name, host: explicitMtxServer.host })
+        : t('cameras.mediaMtxResultUnknown'))
+    : (effectiveMtxServer
+        ? t('cameras.mediaMtxResultInherited', { node: serverId, name: effectiveMtxServer.name, host: effectiveMtxServer.host })
+        : t('cameras.mediaMtxResultNone', { node: serverId }))
+  const mediaMtxHint = `${mediaMtxResultText} ${t('cameras.mediaMtxNetworkNote')}`
+
   const dirty = !isNew && (
     name !== snap.name
     || serverId !== snap.serverId
@@ -338,7 +359,15 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
               select
               label={t('cameras.server')}
               value={serverId}
-              onChange={(e) => setServerId(e.target.value)}
+              onChange={(e) => {
+                const nextNode = e.target.value
+                setServerId(nextNode)
+                // An explicit server restricted to the previous node must not silently travel to
+                // the new node; clear it to inheritance and let the operator choose again.
+                const chosen = mtxServers.find((s) => s.id === mediaMtxServerId)
+                if (chosen && chosen.serverId && chosen.serverId !== nextNode)
+                  setMediaMtxServerId('')
+              }}
               size="small"
               required
               error={isNew && Boolean(name.trim()) && !serverId}
@@ -351,26 +380,25 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
               ))}
             </TextField>
 
-            <FieldHint hint={t('cameras.mediaMtxHelper')}>
-              <TextField
-                select
-                fullWidth
-                label={t('cameras.mediaMtxServer')}
-                value={mediaMtxServerId}
-                onChange={(e) => setMediaMtxServerId(e.target.value)}
-                size="small"
-              >
-                <MenuItem value="">{t('cameras.autoAssign')}</MenuItem>
-                {/* Its node's own and the shared ones: another node's would carry the video across
-                    the link between them. The one already assigned stays listed, so that an
-                    assignment made before is still shown. */}
-                {mtxServers
-                  .filter((s) => !s.serverId || s.serverId === serverId || s.id === mediaMtxServerId)
-                  .map((s) => (
-                    <MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>
-                  ))}
-              </TextField>
-            </FieldHint>
+            <TextField
+              select
+              fullWidth
+              label={t('cameras.mediaMtxServer')}
+              value={mediaMtxServerId}
+              onChange={(e) => setMediaMtxServerId(e.target.value)}
+              size="small"
+              helperText={mediaMtxHint}
+            >
+              <MenuItem value="">{t('cameras.mediaMtxInherit')}</MenuItem>
+              {/* Its node's own and shared servers; another node's would carry the video across
+                  the link between them. The one already assigned stays listed so an operator can
+                  see and clear it. */}
+              {allowedMtxServers.map((s) => (
+                <MenuItem key={s.id} value={s.id}>
+                  {s.name} ({s.host}){s.serverId ? '' : ` · ${t('cameras.mediaMtxShared')}`}
+                </MenuItem>
+              ))}
+            </TextField>
 
             <Stack direction="row" spacing={1}>
               <TextField label={t('cameras.ip')} value={ip} onChange={(e) => setIp(e.target.value)} size="small" sx={{ flex: 1 }} />

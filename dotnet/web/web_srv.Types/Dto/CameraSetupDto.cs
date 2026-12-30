@@ -184,8 +184,11 @@ public record CameraSetupDto
   /// <summary>Specific stream_names currently retained (an alarm scoped to those streams).</summary>
   public IReadOnlyList<string>? RetainedStreams { get; init; }
   public IReadOnlyList<CameraStreamDto> Streams { get; init; } = [];
-  /// <summary>Assigned MediaMTX server ID (uuid).</summary>
+  /// <summary>Explicit per-camera MediaMTX override (uuid), or null to inherit the node default.</summary>
   public string? MediaMtxServerId { get; init; }
+  /// <summary>Read-only effective MediaMTX destination: explicit override, otherwise the node
+  /// default, otherwise null (no live destination). Never written back over the explicit value.</summary>
+  public string? EffectiveMediaMtxServerId { get; init; }
   /// <summary>Read-only mirror of the assigned media router's STUN URL, used by the browser to
   /// build its WHEP ICE config. null = no router assigned; empty = no STUN (LAN only).</summary>
   public string? EffectiveWebrtcStunUrl { get; init; }

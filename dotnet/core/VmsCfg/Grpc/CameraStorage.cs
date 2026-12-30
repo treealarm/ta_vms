@@ -178,7 +178,7 @@ public class CameraStorage(
       // move is checked here too, before the row is rewritten.
       string? mediaMtxNodeId;
       await using (var existsCmd = new NpgsqlCommand(
-        "SELECT server_id FROM media_mtx_server WHERE id = $1::uuid;", connection, tx))
+        "SELECT server_id FROM media_mtx_server WHERE id = $1::uuid FOR KEY SHARE;", connection, tx))
       {
         existsCmd.Parameters.Add(new NpgsqlParameter
         {
@@ -332,7 +332,7 @@ public class CameraStorage(
 
     await using (var cmd = new NpgsqlCommand("""
       SELECT camera_setup.camera_id::text, camera_setup.server_id, cred_user, cred_pass, onvif_ip, onvif_port,
-             onvif_xaddr, media_mtx_server_id,
+             onvif_xaddr, camera_setup.media_mtx_server_id,
              EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id AND s.subscribed = true) AS onvif_events_enabled,
              EXISTS(SELECT 1 FROM onvif_alarm_filter f WHERE f.camera_id = camera_setup.camera_id) AS has_onvif_filters,
              EXISTS(SELECT 1 FROM onvif_event_subscription s WHERE s.camera_id = camera_setup.camera_id) AS onvif_managed,
@@ -348,10 +348,13 @@ public class CameraStorage(
              camera_setup.onvif_metadata_disabled,
              camera_setup.has_telemetry,
              camera_setup.geo_from_device,
-             camera_setup.store_tracks
+             camera_setup.store_tracks,
+             mtx.id::text AS effective_media_mtx_server_id
       FROM camera_setup
       LEFT JOIN onvif_event_subscription oes ON oes.camera_id = camera_setup.camera_id
-      LEFT JOIN media_mtx_server mtx ON mtx.id = camera_setup.media_mtx_server_id
+      LEFT JOIN media_server_node n ON n.server_id = camera_setup.server_id
+      LEFT JOIN media_mtx_server mtx ON mtx.id = COALESCE(camera_setup.media_mtx_server_id, n.media_mtx_server_id)
+        AND (mtx.server_id IS NULL OR mtx.server_id = camera_setup.server_id)
       WHERE camera_setup.camera_id = $1::uuid;
       """, connection))
     {
@@ -969,6 +972,8 @@ public class CameraStorage(
     setup.HasTelemetry = !reader.IsDBNull(21) && reader.GetBoolean(21);
     setup.GeoFromDevice = !reader.IsDBNull(22) && reader.GetBoolean(22);
     setup.StoreTracks = reader.GetBoolean(23);
+    if (!reader.IsDBNull(24))
+      setup.EffectiveMediaMtxServerId = reader.GetString(24);
 
     return setup;
   }
@@ -990,7 +995,7 @@ public class CameraStorage(
     return result;
   }
 
-  public async Task UpsertMediaMtxServerAsync(MediaMtxServer server, CancellationToken ct)
+  public async Task<IReadOnlyList<string>> UpsertMediaMtxServerAsync(MediaMtxServer server, CancellationToken ct)
   {
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var tx = await connection.BeginTransactionAsync(ct);
@@ -1012,7 +1017,7 @@ public class CameraStorage(
     if (Guid.TryParse(server.Id, out var existingId))
     {
       await using (var oldScope = new NpgsqlCommand(
-        "SELECT server_id FROM media_mtx_server WHERE id = $1::uuid;", connection, tx))
+        "SELECT server_id FROM media_mtx_server WHERE id = $1::uuid FOR UPDATE;", connection, tx))
       {
         oldScope.Parameters.Add(new NpgsqlParameter { Value = existingId, NpgsqlDbType = NpgsqlDbType.Uuid });
         var previous = await oldScope.ExecuteScalarAsync(ct) as string;
@@ -1095,22 +1100,35 @@ public class CameraStorage(
       id = (Guid)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    // The row's push target, transcode flag and STUN URL are embedded in every assigned camera's
-    // configuration; moving their revisions lets the periodic resync see an edit whose event was
-    // missed.
+    // The row's push target, transcode flag and STUN URL are embedded in every effective
+    // consumer's configuration: explicit camera overrides and cameras inheriting a node default
+    // that names this server. Moving their revisions lets the periodic resync see an edit whose
+    // event was missed; the returned ids drive the addressed announcement after commit.
+    var affected = new List<string>();
     await using (var bump = new NpgsqlCommand("""
       UPDATE device d
       SET config_revision = config_revision + 1
       FROM camera_setup cs
-      WHERE cs.media_mtx_server_id = $1::uuid AND d.id = cs.camera_id;
+      WHERE d.id = cs.camera_id
+        AND d.kind = 'camera'
+        AND (cs.media_mtx_server_id = $1::uuid
+             OR (cs.media_mtx_server_id IS NULL
+                 AND cs.server_id IN (
+                   SELECT n.server_id FROM media_server_node n
+                   WHERE n.media_mtx_server_id = $1::uuid)))
+      RETURNING d.id::text;
       """, connection, tx))
     {
       bump.Parameters.AddWithValue(id);
-      await bump.ExecuteNonQueryAsync(ct);
+      await using var reader = await bump.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        affected.Add(reader.GetString(0));
     }
 
     await tx.CommitAsync(ct);
     server.Id = id.ToString();
+    affected.Sort(StringComparer.Ordinal);
+    return affected;
   }
 
   public async Task<bool> RemoveMediaMtxServerAsync(string id, CancellationToken ct)
@@ -1118,9 +1136,9 @@ public class CameraStorage(
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var tx = await connection.BeginTransactionAsync(ct);
 
-    // Lock the row first: a concurrent GetOrAssign takes a key-share lock on it when it writes
-    // camera_setup.media_mtx_server_id, so it must either commit before this transaction collects
-    // the affected cameras or fail after the delete — never slip between the bump and the delete.
+    // Lock the row first: a concurrent camera assignment/update takes a key-share lock on it
+    // while validating the reference, so it either commits before this check or sees the row
+    // gone; the FK is RESTRICT as the database-level backstop.
     bool exists;
     await using (var lockCmd = new NpgsqlCommand("""
       SELECT 1 FROM media_mtx_server WHERE id = $1::uuid FOR UPDATE;
@@ -1135,17 +1153,35 @@ public class CameraStorage(
       return false;
     }
 
-    // ON DELETE SET NULL clears the cameras' assignment, so the affected set has to be read (and
-    // their revisions moved) before the delete.
-    await using (var bump = new NpgsqlCommand("""
-      UPDATE device d
-      SET config_revision = config_revision + 1
-      FROM camera_setup cs
-      WHERE cs.media_mtx_server_id = $1::uuid AND d.id = cs.camera_id;
+    await using (var cameraRef = new NpgsqlCommand("""
+      SELECT camera_id::text, server_id
+      FROM camera_setup
+      WHERE media_mtx_server_id = $1::uuid
+      ORDER BY camera_id
+      LIMIT 1;
       """, connection, tx))
     {
-      bump.Parameters.AddWithValue(id);
-      await bump.ExecuteNonQueryAsync(ct);
+      cameraRef.Parameters.AddWithValue(id);
+      await using var reader = await cameraRef.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+        throw new InvalidOperationException(
+          $"MediaMTX server is assigned to camera '{reader.GetString(0)}' on node " +
+          $"'{reader.GetString(1)}'; clear or replace that override before removing it");
+    }
+
+    await using (var nodeRef = new NpgsqlCommand("""
+      SELECT server_id
+      FROM media_server_node
+      WHERE media_mtx_server_id = $1::uuid
+      ORDER BY server_id
+      LIMIT 1;
+      """, connection, tx))
+    {
+      nodeRef.Parameters.AddWithValue(id);
+      if (await nodeRef.ExecuteScalarAsync(ct) is string node)
+        throw new InvalidOperationException(
+          $"MediaMTX server is the default destination of node '{node}'; replace that " +
+          "node default before removing it");
     }
 
     bool removed;
@@ -1161,117 +1197,29 @@ public class CameraStorage(
   }
 
   /// <summary>
-  /// The MediaMTX a camera publishes to, assigning one on first use.
-  ///
-  /// A camera is only ever given a server that belongs to its own node or is shared (server_id
-  /// NULL): video_srv pushes the stream to whatever is assigned here, so picking across nodes
-  /// would carry video over the link between them. An assignment already made is left alone — a
-  /// camera that later moves nodes is re-pointed by an administrator, not silently on a read — but
-  /// the mismatch is logged so it does not stay invisible.
-  /// <c>Assigned</c> is true when this call wrote the assignment, which the caller must announce:
-  /// video_srv builds the camera's push target from it and learns of it only through an event.
+  /// The effective MediaMTX destination for a camera, read-only: explicit camera override,
+  /// otherwise its node default, otherwise none. The server must be allowed for the camera's node
+  /// (own or shared); an unavailable or disallowed choice is never replaced by another server, and
+  /// the inherited result is never written back over NULL.
   /// </summary>
-  public async Task<(MediaMtxServer? Server, bool Assigned)> GetOrAssignMediaMtxServerAsync(string cameraId, CancellationToken ct)
+  public async Task<MediaMtxServer?> ResolveMediaMtxServerAsync(string cameraId, CancellationToken ct)
   {
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
-    await using var tx = await connection.BeginTransactionAsync(ct);
-
-    string? cameraServerId = null;
-    Guid? assignedServerId = null;
-    MediaMtxServer? existing = null;
-
-    // Lock the camera row before checking its assignment: two concurrent first calls for the same
-    // camera must not both decide it is unassigned and overwrite each other's choice. Read the
-    // server row in a separate statement after the lock: with a LEFT JOIN in this statement, a
-    // waiter that blocked on the lock can see the updated camera_setup key but a null joined row
-    // from its pre-wait snapshot.
-    await using (var cmd = new NpgsqlCommand("""
-      SELECT server_id, media_mtx_server_id
-      FROM camera_setup
-      WHERE camera_id = $1::uuid
-      FOR UPDATE;
-      """, connection, tx))
-    {
-      cmd.Parameters.AddWithValue(cameraId);
-      await using var reader = await cmd.ExecuteReaderAsync(ct);
-      if (!await reader.ReadAsync(ct))
-        return (null, false);
-
-      cameraServerId = reader.IsDBNull(0) ? null : reader.GetString(0);
-      if (!reader.IsDBNull(1))
-        assignedServerId = reader.GetGuid(1);
-    }
-
-    if (assignedServerId is not null)
-    {
-      await using var serverCmd = new NpgsqlCommand("""
-        SELECT id, name, host, webrtc_host, rtsp_port, webrtc_port, api_port, stun_url, server_id,
-               publish_user, publish_pass, read_user, read_pass, transcode_hevc
-        FROM media_mtx_server
-        WHERE id = $1::uuid;
-        """, connection, tx);
-      serverCmd.Parameters.AddWithValue(assignedServerId.Value);
-      await using var reader = await serverCmd.ExecuteReaderAsync(ct);
-      if (await reader.ReadAsync(ct))
-        existing = ReadMediaMtxServer(reader, offset: 0);
-    }
-
-    if (existing is not null)
-    {
-      if (!string.IsNullOrEmpty(existing.ServerId)
-        && !string.Equals(existing.ServerId, cameraServerId, StringComparison.OrdinalIgnoreCase))
-      {
-        logger.LogWarning(
-          "Camera '{CameraId}' on node '{CameraNode}' publishes to MediaMTX '{Name}' of node "
-          + "'{MtxNode}' — its stream crosses the link between them; reassign it",
-          cameraId, cameraServerId, existing.Name, existing.ServerId);
-      }
-      await tx.CommitAsync(ct);
-      return (existing, false);
-    }
-
-    // Pick among the servers that can serve this node: its own first, so that its video stays on
-    // the node, else a shared one.
-    MediaMtxServer? picked = null;
-
-    await using (var pickCmd = new NpgsqlCommand("""
-      SELECT id, name, host, webrtc_host, rtsp_port, webrtc_port, api_port, stun_url, server_id,
-             publish_user, publish_pass, read_user, read_pass, transcode_hevc
-      FROM media_mtx_server
-      WHERE server_id IS NULL OR server_id = $1
-      ORDER BY server_id IS NULL, random() LIMIT 1;
-      """, connection, tx))
-    {
-      pickCmd.Parameters.AddWithValue((object?)cameraServerId ?? DBNull.Value);
-      await using var reader = await pickCmd.ExecuteReaderAsync(ct);
-      if (await reader.ReadAsync(ct))
-        picked = ReadMediaMtxServer(reader);
-    }
-
-    if (picked is null)
-    {
-      // Deliberately not falling back to another node's server: that would look like it worked
-      // while quietly sending the camera's video across the link.
-      logger.LogWarning(
-        "No MediaMTX server available for camera '{CameraId}' on node '{CameraNode}' — configure one "
-        + "for that node, or leave a server's node empty to share it",
-        cameraId, cameraServerId);
-      await tx.CommitAsync(ct);
-      return (null, false);
-    }
-
-    await using (var assignCmd = new NpgsqlCommand("""
-      UPDATE camera_setup SET media_mtx_server_id = $2::uuid WHERE camera_id = $1::uuid;
-      """, connection, tx))
-    {
-      assignCmd.Parameters.AddWithValue(cameraId);
-      assignCmd.Parameters.AddWithValue(picked.Id);
-      await assignCmd.ExecuteNonQueryAsync(ct);
-    }
-
-    await BumpConfigRevisionsAsync(connection, tx, [cameraId], ct);
-    await tx.CommitAsync(ct);
-    return (picked, true);
+    await using var command = new NpgsqlCommand("""
+      SELECT m.id, m.name, m.host, m.webrtc_host, m.rtsp_port, m.webrtc_port, m.api_port, m.stun_url,
+             m.server_id, m.publish_user, m.publish_pass, m.read_user, m.read_pass, m.transcode_hevc
+      FROM camera_setup cs
+      JOIN media_server_node n ON n.server_id = cs.server_id
+      JOIN media_mtx_server m ON m.id = COALESCE(cs.media_mtx_server_id, n.media_mtx_server_id)
+        AND (m.server_id IS NULL OR m.server_id = cs.server_id)
+      WHERE cs.camera_id = $1::uuid;
+      """, connection);
+    command.Parameters.AddWithValue(cameraId);
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    if (await reader.ReadAsync(ct))
+      return ReadMediaMtxServer(reader);
+    logger.LogDebug("No effective MediaMTX destination for camera '{CameraId}'", cameraId);
+    return null;
   }
 
   /// offset lets the same mapper read the server columns when they sit behind other columns in a

@@ -1,3 +1,4 @@
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -101,8 +102,7 @@ public sealed class CameraConfigService(
       await db.SaveChangesAsync(ct);
 
       // The FK from camera_setup to device needs the registry row before the raw upsert.
-      await storage.SetupCameraAsync(
-        normalized, Connection(db), Transaction(db), ct);
+      await SetupCameraAsync(storage, normalized, Connection(db), Transaction(db), ct);
 
       // The default storage commits together with the camera when a volume is ready; otherwise
       // the durable request stays and the repeatable completion finishes it later. MediaMTX is
@@ -133,13 +133,29 @@ public sealed class CameraConfigService(
 
     if (configChanged)
     {
-      await storage.SetupCameraAsync(
-        normalized, Connection(db), Transaction(db), ct);
+      await SetupCameraAsync(storage, normalized, Connection(db), Transaction(db), ct);
     }
 
     return new CameraWriteResult(
       existing, oldServer, normalized.ServerId ?? string.Empty,
       Created: false, Deleted: false, Camera: normalized);
+  }
+
+  // Storage and destination invariants (storage owner, explicit MediaMTX allowed on the camera's
+  // node) are checked by CameraStorage inside the caller's transaction; surface their refusal as a
+  // stated FailedPrecondition to gRPC callers instead of an unknown server error.
+  private static async Task SetupCameraAsync(
+    CameraStorage storage, CameraSetup camera, NpgsqlConnection connection, NpgsqlTransaction tx,
+    CancellationToken ct)
+  {
+    try
+    {
+      await storage.SetupCameraAsync(camera, connection, tx, ct);
+    }
+    catch (InvalidOperationException ex)
+    {
+      throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+    }
   }
 
   internal async Task<CameraWriteResult> SetEnabledAsync(

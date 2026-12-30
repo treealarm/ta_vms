@@ -12,7 +12,7 @@ internal static class WhepResultMapper
       case WhepProxyOutcome.InvalidPath:
         return controller.BadRequest("path must not be empty");
       case WhepProxyOutcome.CameraNotFound:
-        return controller.NotFound("No MediaMTX server assigned to this camera");
+        return controller.NotFound("No MediaMTX destination configured for this camera");
       case WhepProxyOutcome.MediaMtxUnavailable:
         return controller.StatusCode(StatusCodes.Status502BadGateway, "MediaMTX is unavailable");
       case WhepProxyOutcome.MediaMtxStreamNotReady:
@@ -36,7 +36,7 @@ internal static class WhepResultMapper
     WhepProxyOutcome.InvalidToken => controller.BadRequest("invalid session token"),
     // The camera the token names has lost its MediaMTX assignment since the session started, so
     // there is nowhere to send the teardown — the session is MediaMTX's to time out now.
-    WhepProxyOutcome.CameraNotFound => controller.NotFound("No MediaMTX server assigned to this camera"),
+    WhepProxyOutcome.CameraNotFound => controller.NotFound("No MediaMTX destination configured for this camera"),
     WhepProxyOutcome.MediaMtxUnavailable => controller.StatusCode(StatusCodes.Status502BadGateway, "MediaMTX is unavailable"),
     WhepProxyOutcome.MediaMtxStreamNotReady => controller.StatusCode(StatusCodes.Status504GatewayTimeout, "MediaMTX did not answer"),
     _ => controller.StatusCode(result.StatusCode),

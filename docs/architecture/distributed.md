@@ -751,8 +751,23 @@ restriction (NULL = shared in the Site), not a default selector. Writes and came
 the selected server against the camera's node and the server's allowed-node scope; changing that
 scope while references remain is refused until the administrator replaces them. The legacy seed
 and first enrollment propose the locally created server as the node default once; old camera
-assignments are preserved by migration, and MediaMTX changes bump both explicit users and nodes
-whose cameras inherit the changed default.
+assignments are preserved by migration.
+
+Resolution is read-only: `GetCameraMediaMtxServer` (used by `VmsUtils`'s cache, `web_srv` and
+`CameraManager`) never writes an inherited result over NULL, and `CameraSetup`/`CameraSetupDto`
+carry explicit `media_mtx_server_id` and effective `effective_media_mtx_server_id` separately (the
+effective media router's STUN URL follows the effective choice). Changing the node default moves
+the config revisions of inheriting cameras only and announces those cameras by container; an
+independent override is untouched; returning a camera to inheritance is an ordinary camera write,
+and moving a camera names both the old and the new node. Changing a MediaMTX row's address or
+credentials moves every effective consumer (explicit overrides plus cameras inheriting a node
+default that names it) and announces only the affected cameras, raising `device-config-version`;
+node generations are bumped in the same transactions by the triggers. Deletion or scope narrowing
+while a camera override or a node default still names the server is refused; migration `0022`
+makes both foreign keys `RESTRICT` so an implicit `ON DELETE SET NULL` can never clear a remaining
+reference. The Site UI exposes the allowed-node scope in the server catalog, the node default
+picker in Deployment, and inheritance/override plus the resulting destination and its external
+network dependency in the camera form.
 
 Node configuration artifacts (plan 47d §1) are built by `NodeConfigArtifactService` from one
 `REPEATABLE READ` snapshot of the Site's `ta_cfg` for an active node and its active link

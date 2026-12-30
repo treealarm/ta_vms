@@ -35,8 +35,8 @@ public partial class MediaMtxController(ICameraManager _manager) : ControllerBas
     if (!string.IsNullOrWhiteSpace(dto.StunUrl) && !StunUrlPattern().IsMatch(dto.StunUrl.Trim()))
       return BadRequest("stunUrl must be a stun: or stuns: URL, e.g. stun:stun.example.org:19302");
 
-    var ok = await _manager.UpsertMediaMtxServer(dto, ct);
-    return Ok(new ApiResponse(ok, ok ? "ok" : "failed"));
+    var (ok, message) = await _manager.UpsertMediaMtxServer(dto, ct);
+    return Ok(new ApiResponse(ok, ok ? "ok" : message));
   }
 
   [HttpDelete("servers/{id}")]
@@ -45,7 +45,7 @@ public partial class MediaMtxController(ICameraManager _manager) : ControllerBas
     if (string.IsNullOrWhiteSpace(id))
       return BadRequest("id must not be empty");
 
-    var ok = await _manager.RemoveMediaMtxServer(id, ct);
-    return Ok(new ApiResponse(ok, ok ? "ok" : "not found"));
+    var (ok, message) = await _manager.RemoveMediaMtxServer(id, ct);
+    return Ok(new ApiResponse(ok, ok ? "ok" : message));
   }
 }

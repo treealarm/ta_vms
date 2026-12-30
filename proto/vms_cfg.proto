@@ -79,7 +79,9 @@ service CfgService {
   rpc ListMediaMtxServers(ListMediaMtxServersRequest) returns (ListMediaMtxServersResponse);
   rpc UpsertMediaMtxServer(MediaMtxServer) returns (OperationStatus);
   rpc RemoveMediaMtxServer(MediaMtxServerRequest) returns (OperationStatus);
-  rpc GetOrAssignMediaMtxServer(SourceRequest) returns (GetOrAssignMediaMtxServerResponse);
+  // Read-only effective MediaMTX destination for a camera: explicit camera override -> its node
+  // default -> none. Never writes an assignment and never substitutes an unavailable server.
+  rpc GetCameraMediaMtxServer(SourceRequest) returns (GetCameraMediaMtxServerResponse);
   rpc ListMonitors(ListMonitorsRequest) returns (ListMonitorsResponse);
   rpc UpsertMonitor(MonitorSetup) returns (MonitorSetup);
   rpc RemoveMonitor(RemoveMonitorRequest) returns (OperationStatus);
@@ -330,6 +332,8 @@ message CameraSetup {
   optional Credentials cred = 5;
   optional OnvifConnection onvif_conn = 6;
   repeated CameraStream streams = 9;
+  // Explicit per-camera MediaMTX override. Absent/NULL means inherit the camera's node default;
+  // the read-only effective choice is carried separately in effective_media_mtx_server_id.
   optional string media_mtx_server_id = 10;
   bool onvif_events_enabled = 11;
   bool has_onvif_filters    = 12;
@@ -346,6 +350,9 @@ message CameraSetup {
   // Read-only mirror of the assigned media router's stun_url, so the browser can build its ICE
   // config from the camera alone. Unset = no router assigned; empty = no STUN (LAN only).
   optional string effective_webrtc_stun_url = 20;
+  // Read-only resolved destination: explicit override, otherwise the camera's node default,
+  // otherwise unset (no live destination). Never persisted back over the explicit override.
+  optional string effective_media_mtx_server_id = 30;
   // Which of this camera's streams to recover from the camera's own storage when its archive has a
   // gap; empty disables it. Camera-level because the card holds ONE archive: the camera records
   // either its main or its sub stream, chosen in the camera itself, and ONVIF does not say which.
@@ -535,6 +542,9 @@ message MediaServerNode {
   // on the node. Empty means this node has no analytics (its cameras produce no CV detections and
   // its ONVIF forwarding is off); callers skip it in fan-outs.
   string analytics_id = 7;
+  // The node's default MediaMTX destination, or empty. Cameras on this node without an explicit
+  // override inherit it.
+  string media_mtx_server_id = 8;
 }
 
 message ListMediaServersRequest {}
@@ -839,7 +849,7 @@ message ListMediaMtxServersResponse {
   repeated MediaMtxServer servers = 1;
 }
 
-message GetOrAssignMediaMtxServerResponse {
+message GetCameraMediaMtxServerResponse {
   bool          found  = 1;
   MediaMtxServer server = 2;
 }

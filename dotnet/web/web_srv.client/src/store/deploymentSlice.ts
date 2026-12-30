@@ -94,6 +94,24 @@ export const removeNode = createAsyncThunk('deployment/remove', async (serverId:
   return (await response.json()) as ApiResponseDto
 })
 
+// Sets or clears the node's default MediaMTX destination (empty clears it). The server must be
+// allowed on the node; a refusal keeps the message for the panel to show.
+export const setNodeMediaMtxServer = createAsyncThunk(
+  'deployment/setNodeMediaMtx',
+  async (payload: { serverId: string; mediaMtxServerId: string }) => {
+    const response = await fetch(
+      `/api/deployment/nodes/${encodeURIComponent(payload.serverId)}/media-mtx`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mediaMtxServerId: payload.mediaMtxServerId || null }),
+      },
+    )
+    if (!response.ok) await failure(response)
+    return (await response.json()) as ApiResponseDto
+  }
+)
+
 // Registers the node and saves its package, node-<name>.tar.gz, as a download.
 export const downloadNodePackage = createAsyncThunk(
   'deployment/package',
@@ -175,6 +193,9 @@ const deploymentSlice = createSlice({
       })
       .addCase(downloadNodePackage.fulfilled, (state, action) => {
         state.status = `OK: node-${action.payload}.tar.gz`
+      })
+      .addCase(setNodeMediaMtxServer.fulfilled, (state) => {
+        state.status = 'Ready'
       })
       .addMatcher(
         (action: AnyAction) => isMutation(action) && action.type.endsWith('/pending'),

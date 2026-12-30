@@ -117,7 +117,36 @@ public class DeploymentController(
       .ToDictionary(s => s.ServerId, s => s.Status, StringComparer.Ordinal);
     return Ok(nodes.Nodes.Select(n => new DeploymentNodeDto(
       n.ServerId, n.Name, n.Address, n.MediaMtx, n.Configured, n.EnrolledAt.ToDateTime(),
-      status.GetValueOrDefault(n.ServerId, "unknown"), n.Active)));
+      status.GetValueOrDefault(n.ServerId, "unknown"), n.Active, n.MediaMtxServerId)));
+  }
+
+  [HttpPut("nodes/{serverId}/media-mtx")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> SetNodeMediaMtx(string serverId, NodeMediaMtxDto body, CancellationToken ct)
+  {
+    try
+    {
+      await cfg.SetNodeMediaMtxServerAsync(new SetNodeMediaMtxServerRequest
+      {
+        ServerId = serverId,
+        MediaMtxServerId = body.MediaMtxServerId ?? string.Empty,
+      }, Options(ct));
+    }
+    catch (RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.InvalidArgument)
+    {
+      return BadRequest(new { error = ex.Status.Detail });
+    }
+    catch (RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.NotFound)
+    {
+      return NotFound(new { error = ex.Status.Detail });
+    }
+    catch (RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.FailedPrecondition)
+    {
+      return Conflict(new { error = ex.Status.Detail });
+    }
+    logger.LogInformation("Node '{ServerId}' default MediaMTX set to '{MediaMtx}' by '{User}'",
+      serverId, body.MediaMtxServerId ?? string.Empty, User.Identity?.Name);
+    return Ok(new ApiResponse(true, "ok"));
   }
 
   [HttpDelete("nodes/{serverId}")]
@@ -246,4 +275,5 @@ public record AppTokenResponseDto(string Token);
 public record EnrollmentDto(bool Open);
 public record DeploymentNodeDto(
   string ServerId, string Name, string Address, bool MediaMtx, bool Configured, DateTime EnrolledAt, string Status,
-  bool Active);
+  bool Active, string MediaMtxServerId);
+public record NodeMediaMtxDto(string? MediaMtxServerId);

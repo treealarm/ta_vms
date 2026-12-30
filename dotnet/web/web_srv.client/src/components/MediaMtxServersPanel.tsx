@@ -304,7 +304,7 @@ export default function MediaMtxServersPanel({ ref }: { ref?: React.Ref<ApplyIfD
           selected={selected?.id === s.id}
           onClick={() => select(s.id)}
           primary={s.name}
-          secondary={`${s.host}:${s.rtspPort}`}
+          secondary={`${s.host}:${s.rtspPort} · ${s.serverId || t('mediaMtx.nodeServerIdShared')}`}
         />
       ))}
       {servers.length === 0 && (

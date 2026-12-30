@@ -243,6 +243,8 @@ public class CameraManager : ICameraManager
       Cred             = setup.Cred == null ? null : new CredentialsDto { User = setup.Cred.User, Pass = setup.Cred.Pass },
       OnvifConn        = setup.OnvifConn == null ? null : new OnvifConnectionDto { ip = setup.OnvifConn.Ip, port = setup.OnvifConn.Port, xaddr = setup.OnvifConn.Xaddr },
       MediaMtxServerId    = setup.HasMediaMtxServerId ? setup.MediaMtxServerId : null,
+      EffectiveMediaMtxServerId = setup.HasEffectiveMediaMtxServerId
+        ? setup.EffectiveMediaMtxServerId : null,
       EffectiveWebrtcStunUrl = setup.HasEffectiveWebrtcStunUrl ? setup.EffectiveWebrtcStunUrl : null,
       OnvifEventsEnabled  = setup.OnvifEventsEnabled,
       HasOnvifFilters     = setup.HasOnvifFilters,
@@ -288,21 +290,26 @@ public class CameraManager : ICameraManager
     return response.Servers.Select(ToMediaMtxDto).ToList();
   }
 
-  public async Task<bool> UpsertMediaMtxServer(MediaMtxServerDto dto, CancellationToken ct = default)
+  public async Task<(bool Success, string Message)> UpsertMediaMtxServer(
+    MediaMtxServerDto dto, CancellationToken ct = default)
   {
     var response = await _cfgClient.UpsertMediaMtxServerAsync(ToMediaMtxProto(dto), CfgOptions(ct));
-    return response.Success;
+    return (response.Success, response.Message);
   }
 
-  public async Task<bool> RemoveMediaMtxServer(string id, CancellationToken ct = default)
+  public async Task<(bool Success, string Message)> RemoveMediaMtxServer(
+    string id, CancellationToken ct = default)
   {
-    var response = await _cfgClient.RemoveMediaMtxServerAsync(new MediaMtxServerRequest { Id = id }, CfgOptions(ct));
-    return response.Success;
+    var response = await _cfgClient.RemoveMediaMtxServerAsync(
+      new MediaMtxServerRequest { Id = id }, CfgOptions(ct));
+    return (response.Success, response.Message);
   }
 
-  public async Task<MediaMtxServerDto?> GetOrAssignMediaMtxServer(string cameraId, CancellationToken ct = default)
+  public async Task<MediaMtxServerDto?> GetCameraMediaMtxServer(
+    string cameraId, CancellationToken ct = default)
   {
-    var response = await _cfgClient.GetOrAssignMediaMtxServerAsync(new SourceRequest { SourceId = cameraId }, CfgOptions(ct));
+    var response = await _cfgClient.GetCameraMediaMtxServerAsync(
+      new SourceRequest { SourceId = cameraId }, CfgOptions(ct));
     return response.Found ? ToMediaMtxDto(response.Server) : null;
   }
 
@@ -348,6 +355,7 @@ public class CameraManager : ICameraManager
     Status   = server.Status,
     FsId     = server.FsId,
     OnvifId  = server.OnvifId,
+    MediaMtxServerId = server.MediaMtxServerId ?? string.Empty,
   };
 
   private static CameraSetup ToSetupProto(CameraSetupDto dto)

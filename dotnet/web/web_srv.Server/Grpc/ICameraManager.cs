@@ -25,8 +25,9 @@ namespace web_srv
     Task<bool?> GetArmed(string cameraId, CancellationToken ct = default);
 
     Task<List<MediaMtxServerDto>> ListMediaMtxServers(CancellationToken ct = default);
-    Task<bool> UpsertMediaMtxServer(MediaMtxServerDto dto, CancellationToken ct = default);
-    Task<bool> RemoveMediaMtxServer(string id, CancellationToken ct = default);
-    Task<MediaMtxServerDto?> GetOrAssignMediaMtxServer(string cameraId, CancellationToken ct = default);
+    Task<(bool Success, string Message)> UpsertMediaMtxServer(MediaMtxServerDto dto, CancellationToken ct = default);
+    Task<(bool Success, string Message)> RemoveMediaMtxServer(string id, CancellationToken ct = default);
+    /// <summary>Read-only effective MediaMTX destination: explicit override -> node default -> null.</summary>
+    Task<MediaMtxServerDto?> GetCameraMediaMtxServer(string cameraId, CancellationToken ct = default);
   }
 }

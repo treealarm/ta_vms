@@ -57,7 +57,7 @@
   означает отсутствие назначения, а **не** автоматическую замену недоступного сервера.
   При первом локальном join standalone предложить созданный сервер как default узла (до 47h —
   фикстура). Для старых камер сохранить заданные ID, в том числе ранее назначенные автоматически.
-- [ ] Вместо случайной записи при первом просмотре в `CameraStorage.GetOrAssignMediaMtxServerAsync`
+- [x] Вместо случайной записи при первом просмотре в `CameraStorage.GetOrAssignMediaMtxServerAsync`
   дать чистое разрешение назначения для `CfgServiceImpl`, `VmsUtils.MediaMtxServerCache.GetAsync`,
   `CameraManager`, `LiveController` и `WhepProxyService`. Не записывать результат наследования
   поверх NULL. В `proto/vms_cfg.proto` и DTO различить явное и эффективное значения. Каталог
@@ -358,6 +358,36 @@ MediaMTX и отсутствие вывода default из `server_id`, конф
 `VmsCfg.Tests` — 290/290 на чистой БД `ta_cfg_test_47d_artifacts`; также дополнен
 `NodeConfigGenerationPostgresTests` проверкой подъёма поколения узла при смене его default
 MediaMTX. Сценарии реальной передачи по 47c-ссылке и применения на Node — §2.
+
+**2026-12-30, §1 пункт 6 — чистое разрешение MediaMTX, ревизии, удаление и формы Site.**
+Случайная запись при первом просмотре удалена: `CameraStorage.ResolveMediaMtxServerAsync` и RPC
+`GetCameraMediaMtxServer` только читают правило «явное переопределение камеры → default узла →
+нет live» (с проверкой допустимости сервера для узла, без подмены недоступного), не меняя NULL
+камеры; на него переведены `CfgServiceImpl`, `VmsUtils.MediaMtxServerCache`, `CameraManager`,
+`WhepProxyService` и `LiveController` (последние больше не назначают MediaMTX при
+создании/переносе/смене состояния). В `CameraSetup`/`CameraSetupDto` различены явный
+`media_mtx_server_id` и эффективный `effective_media_mtx_server_id` (плюс STUN эффективного
+сервера); `MediaServerNode`/DTO отдают default узла. `CameraStorage.SetupCameraAsync` проверяет
+явный сервер при записи и переносе, а `CameraConfigService` отдаёт отказ как
+`FailedPrecondition`. Смена default узла (`NodeRegistry.SetMediaMtxServerAsync`, RPC
+`SetNodeMediaMtxServer`, `PUT /api/deployment/nodes/{id}/media-mtx`) в той же транзакции двигает
+`config_revision` только наследующих камер; независимое переопределение не затрагивается, возврат
+к наследованию — обычная запись камеры, перенос наследуемой камеры называет оба узла. Изменение
+строки MediaMTX двигает ревизии всех эффективных потребителей (явные override и наследующие
+default узла), адресные `device-config-changed` публикуются только затронутым камерам с их
+контейнерами и поднимают `device-config-version`; поколения узлов двигаются триггерами.
+Удаление используемого сервера отклоняется до снятия/замены ссылок камер и default узлов;
+`0022_media_mtx_references_restrict.sql` заменяет `ON DELETE SET NULL` на `RESTRICT` для обеих
+ссылок. В UI: `MediaMtxServersPanel` показывает область допустимых узлов и общую запись (не
+default), `DeploymentPanel` — выбор default узла с итогом и предупреждением о внешней сети,
+`CameraSetupPanel` — наследование/override, итоговый сервер и зависимость live от сети (все 5
+языков). Проверено: `VmsCfg.Tests` 292/292 на чистой БД `ta_cfg_test_47d_item6` (новые и
+обновлённые тесты `CameraConfigEventsPostgresTests` и `MediaMtxDestinationPostgresTests`:
+read-only разрешение, явное/эффективное чтение и STUN, смена default и независимый override,
+возврат к наследованию, перенос с отказом недопустимого override, изменение сервера только для
+эффективных потребителей, версии/поколения/адресные события, отказ удаления и FK RESTRICT),
+`VmsUtils.Tests` 4/4, `web_srv.Tests` 197/197, web-клиент 445/445 и сборка. Живые
+Compose/systemd-стенды не перезапускались.
 
 ## Приёмка
 

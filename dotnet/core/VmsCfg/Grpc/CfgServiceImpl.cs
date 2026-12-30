@@ -82,18 +82,6 @@ namespace VmsCfg
       }
     }
 
-    private async Task AnnounceAllCamerasConfigAsync(CancellationToken ct)
-    {
-      try
-      {
-        await deviceConfigNotifier.NotifyAsync(DeviceKinds.Camera, DeviceKinds.Onvif, [], [], ct);
-      }
-      catch (Exception ex)
-      {
-        logger.LogWarning(ex, "Announcing a camera-wide configuration change failed");
-      }
-    }
-
     private Task AnnounceCameraConfigAsync(string cameraId, CancellationToken ct) =>
       string.IsNullOrWhiteSpace(cameraId)
         ? Task.CompletedTask
@@ -284,6 +272,7 @@ namespace VmsCfg
         {
           ServerId = serverId, FsId = node.FsId, OnvifId = node.OnvifId, LoggerId = node.LoggerId, RoiId = node.RoiId,
           AnalyticsId = node.AnalyticsId, Status = status,
+          MediaMtxServerId = node.MediaMtxServerId ?? string.Empty,
         });
       }
       return response;
@@ -325,8 +314,10 @@ namespace VmsCfg
     {
       if (string.IsNullOrWhiteSpace(request.ServerId))
         return new OperationStatus { Success = false, Message = "server_id must not be empty" };
-      await nodes.SetMediaMtxServerAsync(
+      var affected = await nodes.SetMediaMtxServerAsync(
         request.ServerId.Trim(), request.MediaMtxServerId, context.CancellationToken);
+      if (affected.Count > 0)
+        await cameraConfig.AnnounceCameraConfigAsync(affected, null, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -767,17 +758,20 @@ namespace VmsCfg
       if (string.IsNullOrWhiteSpace(request.Host))
         return new OperationStatus { Success = false, Message = "host must not be empty" };
 
+      IReadOnlyList<string> affected;
       try
       {
-        await storage.UpsertMediaMtxServerAsync(request, context.CancellationToken);
+        affected = await storage.UpsertMediaMtxServerAsync(request, context.CancellationToken);
       }
       catch (InvalidOperationException ex)
       {
         return new OperationStatus { Success = false, Message = ex.Message };
       }
-      logger.LogInformation("MediaMTX server '{Name}' upserted (id={Id})", request.Name, request.Id);
-      // Routing for every camera may have changed: all cameras can be stale.
-      await AnnounceAllCamerasConfigAsync(context.CancellationToken);
+      logger.LogInformation(
+        "MediaMTX server '{Name}' upserted (id={Id}, affected cameras={Count})",
+        request.Name, request.Id, affected.Count);
+      if (affected.Count > 0)
+        await AnnounceCameraConfigAsync(affected, null, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -788,33 +782,31 @@ namespace VmsCfg
       if (string.IsNullOrWhiteSpace(request.Id))
         return new OperationStatus { Success = false, Message = "id must not be empty" };
 
-      var removed = await storage.RemoveMediaMtxServerAsync(request.Id, context.CancellationToken);
-      if (removed)
+      bool removed;
+      try
       {
-        logger.LogInformation("MediaMTX server '{Id}' removed", request.Id);
-        await AnnounceAllCamerasConfigAsync(context.CancellationToken);
+        removed = await storage.RemoveMediaMtxServerAsync(request.Id, context.CancellationToken);
       }
-      return new OperationStatus { Success = removed };
+      catch (InvalidOperationException ex)
+      {
+        return new OperationStatus { Success = false, Message = ex.Message };
+      }
+      if (removed)
+        logger.LogInformation("MediaMTX server '{Id}' removed", request.Id);
+      return new OperationStatus { Success = removed, Message = removed ? string.Empty : "not found" };
     }
 
-    public override async Task<GetOrAssignMediaMtxServerResponse> GetOrAssignMediaMtxServer(
+    public override async Task<GetCameraMediaMtxServerResponse> GetCameraMediaMtxServer(
       SourceRequest request,
       ServerCallContext context)
     {
       if (string.IsNullOrWhiteSpace(request.SourceId))
-        return new GetOrAssignMediaMtxServerResponse { Found = false };
+        return new GetCameraMediaMtxServerResponse { Found = false };
 
-      var (server, assigned) = await storage.GetOrAssignMediaMtxServerAsync(request.SourceId, context.CancellationToken);
-      if (server is null)
-        return new GetOrAssignMediaMtxServerResponse { Found = false };
-
-      // A first assignment is a configuration write like any other. Unannounced, video_srv kept the
-      // camera's push target from before it had a server -- the environment's default, without the
-      // server's publish credentials -- and live video failed with 401 until it restarted.
-      if (assigned)
-        await AnnounceCameraConfigAsync(request.SourceId, context.CancellationToken);
-
-      return new GetOrAssignMediaMtxServerResponse { Found = true, Server = server };
+      var server = await storage.ResolveMediaMtxServerAsync(request.SourceId, context.CancellationToken);
+      return server is null
+        ? new GetCameraMediaMtxServerResponse { Found = false }
+        : new GetCameraMediaMtxServerResponse { Found = true, Server = server };
     }
 
     public override async Task<ListMonitorsResponse> ListMonitors(

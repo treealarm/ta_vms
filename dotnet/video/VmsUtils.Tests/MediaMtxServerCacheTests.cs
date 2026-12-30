@@ -30,15 +30,15 @@ public class MediaMtxServerCacheTests
   {
     private int _calls;
     public int Calls => Volatile.Read(ref _calls);
-    public Func<int, Task<GetOrAssignMediaMtxServerResponse>> Answer { get; set; } =
+    public Func<int, Task<GetCameraMediaMtxServerResponse>> Answer { get; set; } =
       _ => Task.FromResult(ServerReply(Host));
 
-    public override AsyncUnaryCall<GetOrAssignMediaMtxServerResponse> GetOrAssignMediaMtxServerAsync(
+    public override AsyncUnaryCall<GetCameraMediaMtxServerResponse> GetCameraMediaMtxServerAsync(
       SourceRequest request, CallOptions options)
     {
       var call = Interlocked.Increment(ref _calls);
       var task = Answer(call);
-      return new AsyncUnaryCall<GetOrAssignMediaMtxServerResponse>(
+      return new AsyncUnaryCall<GetCameraMediaMtxServerResponse>(
         task,
         Task.FromResult(new Metadata()),
         () => Status.DefaultSuccess,
@@ -47,7 +47,7 @@ public class MediaMtxServerCacheTests
     }
   }
 
-  private static GetOrAssignMediaMtxServerResponse ServerReply(string host) => new()
+  private static GetCameraMediaMtxServerResponse ServerReply(string host) => new()
   {
     Found = true,
     Server = new MediaMtxServer
@@ -104,7 +104,7 @@ public class MediaMtxServerCacheTests
     Assert.Equal(Host, second?.Host);
     Assert.Equal(1, cfg.Calls);
 
-    cfg.Answer = _ => Task.FromResult(new GetOrAssignMediaMtxServerResponse { Found = false });
+    cfg.Answer = _ => Task.FromResult(new GetCameraMediaMtxServerResponse { Found = false });
     time.Advance(Ttl - TimeSpan.FromSeconds(1));
     Assert.Equal(Host, (await cache.GetAsync(Camera, default))?.Host);
     Assert.Equal(1, cfg.Calls);
@@ -145,10 +145,10 @@ public class MediaMtxServerCacheTests
   }
 
   [Fact]
-  public async Task AConcurrentMissCoalescesIntoASingleGetOrAssign()
+  public async Task AConcurrentMissCoalescesIntoASingleResolution()
   {
     var time = new ManualTime();
-    var firstLoaded = new TaskCompletionSource<GetOrAssignMediaMtxServerResponse>(
+    var firstLoaded = new TaskCompletionSource<GetCameraMediaMtxServerResponse>(
       TaskCreationOptions.RunContinuationsAsynchronously);
     var cfg = new FakeCfg
     {
@@ -182,7 +182,7 @@ public class MediaMtxServerCacheTests
   public async Task ALoadThatRacedAnInvalidationIsNotCached()
   {
     var time = new ManualTime();
-    var firstLoad = new TaskCompletionSource<GetOrAssignMediaMtxServerResponse>(
+    var firstLoad = new TaskCompletionSource<GetCameraMediaMtxServerResponse>(
       TaskCreationOptions.RunContinuationsAsynchronously);
     var cfg = new FakeCfg
     {
