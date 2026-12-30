@@ -16,6 +16,13 @@ public sealed class DemoInstallService(IServiceScopeFactory scopes, SiteBackupSe
         if (string.IsNullOrWhiteSpace(key))
             return;
 
+        // A Node carries only the configuration applied from its Site; demo seeding is disabled.
+        if (DeploymentProfile.FromEnvironment() is { NodeProfile: true })
+        {
+            log.LogWarning("DEMO_CONFIG names '{Key}', but demo seeding is disabled on a Node", key);
+            return;
+        }
+
         // The demo world's cameras hang off a local video node (DemoCameras requires OWN_SERVER_ID).
         // A new Site profile without one is a valid store, not a place that must fail its startup.
         if (DeploymentProfile.FromEnvironment() is { NewSiteProfile: true } &&

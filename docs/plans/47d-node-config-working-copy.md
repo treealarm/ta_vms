@@ -220,6 +220,21 @@ durable-запрос `camera_storage_assignment_pending` (миграция `0016
 `DeviceRegistryPostgresTests.TrashingACameraKeepsItsConfigurationAndAnnouncesTheNode` из-за
 накопленных строк (первая страница `ListDevices`), к этому изменению не относится.
 
+**2026-12-30, §2 «Сначала развести запуск».** `DeploymentProfile` различает процесс Node по
+`TAVMS_ROLE` (`NodeProfile`), а не по `Roles` (у standalone Site в списке есть и `node`). На Node
+`DbMigrator.SeedAsync` ничего не импортирует и не сеёт; `Program.cs` не создаёт builtin-манифест,
+проекцию ONVIF и не доводит pending-назначение тома; demo-установка отключена (`DemoInstallService`
+и `InstallDemo`). `NodeRegistry.ConfiguredPairs` разрешает пустой `MEDIA_SERVER_PAIRS` для обоих
+manifest-профилей, а локальный `site_id` из миграции `0013` на Node не выдаётся за удостоверенного
+родителя (`GetDeployment` возвращает пустой `SiteId`, enrollment закрыт, legacy enroll/token/enrollment
+отклонены). В `../ta_install` `ServiceCatalog.NodeServices` получил локальный `vmscfg`, а
+`InstallationPlanner` — отдельную БД/роль `cfg` на слот Node: в standalone Site и Node имеют разные
+`ta_cfg_*`, роли, контуры и порты; golden-фикстуры плана и рендера пересобраны. Проверено:
+`VmsCfg.Tests` 269/269 (включая `An_empty_node_starts_twice_without_fabricating_rows_or_certifying_a_parent`
+— два старта пустого Node без Site: ни узлов, ни камер, ни томов, ни MediaMTX, ни manifest-строк;
+`SiteProfileTests`), `TaVmsHost.Tests` 221/221 (+2 пропущенных Postgres backup), `installation-plan-test.sh`
+— все проверки. Живой standalone с двумя `vmscfg` на systemd/Compose-стенде ещё не прогонялся.
+
 ## Приёмка
 
 - [ ] Камеры с заданным URL и с `GetStreamUri` записывают читаемые сегменты после холодного

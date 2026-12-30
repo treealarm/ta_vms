@@ -51,7 +51,10 @@ public sealed class NodeRegistry(
   {
     var raw = Environment.GetEnvironmentVariable("MEDIA_SERVER_PAIRS")
       ?? throw new InvalidOperationException("Required environment variable 'MEDIA_SERVER_PAIRS' is not set");
-    return ParseConfiguredPairs(raw, allowEmpty: (profile ?? DeploymentProfile.FromEnvironment()).NewSiteProfile);
+    var current = profile ?? DeploymentProfile.FromEnvironment();
+    // Both manifest profiles start empty: a Site imports its pairs once (possibly none), a Node
+    // takes its pair from the applied slice rather than from the local environment.
+    return ParseConfiguredPairs(raw, allowEmpty: current.NewSiteProfile || current.NodeProfile);
   }
 
   internal static IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> ParseConfiguredPairs(string raw, bool allowEmpty = false)
@@ -163,8 +166,11 @@ public sealed class NodeRegistry(
     {
       Distributed = DistributedDir is not null,
       CoreAddress = CoreAddress ?? string.Empty,
-      EnrollmentOpen = !current.NewSiteProfile && row.EnrollmentOpen,
-      SiteId = row.SiteId.ToString(),
+      EnrollmentOpen = current.LegacyJoinAvailable && row.EnrollmentOpen,
+      // A Node's local ta_cfg receives a random site_id from migration 0013; that UUID is local
+      // only and does not certify a parent. The parent identity comes from membership, never
+      // from this row.
+      SiteId = current.NodeProfile ? string.Empty : row.SiteId.ToString(),
       LegacyJoin = current.LegacyJoinAvailable,
     };
     deployment.Roles.AddRange(current.Roles);
@@ -177,7 +183,7 @@ public sealed class NodeRegistry(
   /// </summary>
   public async Task CloseLegacyEnrollmentForNewSiteAsync(CancellationToken ct)
   {
-    if (!Profile.NewSiteProfile)
+    if (!Profile.NewSiteProfile && !Profile.NodeProfile)
       return;
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     var changed = await db.Deployments.Where(d => d.Id == 1 && d.EnrollmentOpen)
@@ -248,9 +254,9 @@ public sealed class NodeRegistry(
 
   public async Task SetEnrollmentOpenAsync(bool open, CancellationToken ct)
   {
-    if (Profile.NewSiteProfile)
+    if (!Profile.LegacyJoinAvailable)
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
-        "this Site profile has no legacy node enrollment: plan 47h provides the join protocol"));
+        "this installation profile has no legacy node enrollment: plan 47h provides the join protocol"));
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await db.Deployments.Where(d => d.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(d => d.EnrollmentOpen, open), ct);
     logger.LogInformation("Node enrollment {State}", open ? "opened: machines join without a password" : "closed: joining takes an administrator's password");
@@ -279,9 +285,9 @@ public sealed class NodeRegistry(
   /// </remarks>
   public async Task<string> IssueAppTokenAsync(string appId, CancellationToken ct)
   {
-    if (Profile.NewSiteProfile)
+    if (!Profile.LegacyJoinAvailable)
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
-        "this Site profile does not issue legacy Sentry app tokens; plan 47h provides the join protocol"));
+        "this installation profile does not issue legacy Sentry app tokens; plan 47h provides the join protocol"));
     if (DistributedDir is null)
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
         "this is not the core of a deployment over several machines: there is no sidecar certificate authority"));
@@ -306,9 +312,9 @@ public sealed class NodeRegistry(
   public async Task<(DbMediaServerNode Node, byte[] Package)> EnrollAsync(
     string name, string address, bool mediaMtx, bool administrator, CancellationToken ct)
   {
-    if (Profile.NewSiteProfile)
+    if (!Profile.LegacyJoinAvailable)
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
-        "this Site profile has no legacy node package issuance; plan 47h provides the join protocol"));
+        "this installation profile has no legacy node package issuance; plan 47h provides the join protocol"));
     if (DistributedDir is null)
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
         "this is not the core of a deployment over several machines (install it with Role=core)"));

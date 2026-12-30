@@ -941,6 +941,9 @@ namespace VmsCfg
       if (!string.Equals(request.DemoKey, VmsCfg.Demo.DemoMonitor.DemoKey, StringComparison.Ordinal))
         throw new RpcException(new Status(
           StatusCode.InvalidArgument, $"There is no demo world '{request.DemoKey}'"));
+      if (DeploymentProfile.FromEnvironment() is { NodeProfile: true })
+        throw new RpcException(new Status(StatusCode.FailedPrecondition,
+          "demo seeding is disabled on a Node: its configuration comes from the applied Site slice"));
       if (DeploymentProfile.FromEnvironment() is { NewSiteProfile: true } &&
           string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OWN_SERVER_ID")))
         throw new RpcException(new Status(StatusCode.FailedPrecondition,

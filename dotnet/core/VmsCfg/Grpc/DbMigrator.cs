@@ -71,6 +71,12 @@ public class DbMigrator(
 
   internal async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
   {
+    if (_profile.NodeProfile)
+    {
+      // A Node's local ta_cfg is filled only by an applied Site slice; startup must not import
+      // MEDIA_SERVER_PAIRS, seed a MediaMTX row, a storage or any local node of its own.
+      return;
+    }
     if (_profile.NewSiteProfile)
     {
       // A new Site owns its registry in the database and must not fabricate a node, a storage or

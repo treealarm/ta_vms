@@ -88,21 +88,28 @@ var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogg
 await SiteBackupService.RunStartupWritesAsync(startupBackup, async () =>
 {
   await app.Services.GetRequiredService<NodeRegistry>().CloseLegacyEnrollmentForNewSiteAsync(CancellationToken.None);
-  // The camera's built-in manifest must exist before the first ListDeviceKinds. A malformed
-  // embedded resource stops startup here rather than serving a kind the Core cannot describe.
-  var integrations = app.Services.GetRequiredService<IntegrationRegistry>();
-  await integrations.EnsureBuiltinAsync(CancellationToken.None);
-  // A projection of the nodes seeded by the migration step and the seed hook, before the first
-  // request: a camera's assignment and the tree's instance list both read it.
-  await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+  if (!deploymentProfile.NodeProfile)
+  {
+    // The camera's built-in manifest must exist before the first ListDeviceKinds. A malformed
+    // embedded resource stops startup here rather than serving a kind the Core cannot describe.
+    var integrations = app.Services.GetRequiredService<IntegrationRegistry>();
+    await integrations.EnsureBuiltinAsync(CancellationToken.None);
+    // A projection of the nodes seeded by the migration step and the seed hook, before the first
+    // request: a camera's assignment and the tree's instance list both read it.
+    await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+  }
   await app.Services.GetRequiredService<NodeRegistry>().WarnIfEnrollmentOpenAsync(CancellationToken.None);
   // Loaded before the first request: GetDevice resolves schedule_active from this cache, and an
   // empty cache would report "not recording" for a camera whose window is currently open.
   await app.Services.GetRequiredService<ScheduleCache>().ReloadAsync(CancellationToken.None);
-  // A camera created without a compatible volume left a durable request; finish it after a
-  // restart instead of waiting for the next camera or storage write.
-  await app.Services.GetRequiredService<CameraConfigService>()
-    .CompletePendingStorageAssignmentsAsync(null, CancellationToken.None);
+  if (!deploymentProfile.NodeProfile)
+  {
+    // A camera created without a compatible volume left a durable request; finish it after a
+    // restart instead of waiting for the next camera or storage write. A Node takes no implicit
+    // resource assignment: its configuration comes from the applied Site slice.
+    await app.Services.GetRequiredService<CameraConfigService>()
+      .CompletePendingStorageAssignmentsAsync(null, CancellationToken.None);
+  }
 }, startupLogger, CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();
 app.MapGrpcService<StorageServiceImpl>();
