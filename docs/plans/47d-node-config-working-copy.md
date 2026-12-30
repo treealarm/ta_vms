@@ -144,7 +144,7 @@
   адреса перестать публиковать на старый. Проверить недоступный MediaMTX и отсутствие назначения
   при холодном старте; даже без live должны появляться читаемые клипы.
 
-- [ ] Локальный `IntegrationRegistry.RegisterAsync`: проверить `dapr-caller-app-id`, назначение и
+- [x] Локальный `IntegrationRegistry.RegisterAsync`: проверить `dapr-caller-app-id`, назначение и
   совместимость manifest, принять наблюдение без auto-assign. Сохранить `GetIntegrationInstanceConfig`
   и выборку по своему `instance_app_id`; `IntegrationRegistrationService` не должен завершать
   адаптер из-за недоступного Site. Проверить с `IntegrationCallerTests`, запуск BACnet без сети,
@@ -501,6 +501,31 @@ applied_at). `NodeConfigApplyService` до любых записей прове�
 `instances apply` на локальный экспорт, подтверждение поколения потребителями и UI Site,
 переключение `DAPR_CFG_APP_ID`, разбор пустого push URL в `video_srv`, `IntegrationRegistry` на
 Node.
+
+**2026-12-30, §2 — локальная регистрация интеграций на Node (пункт 6).**
+`IntegrationRegistry` получает необязательный `DeploymentProfile`: на Node после проверки
+`dapr-caller-app-id`, полей и разбора manifest `RegisterAsync` принимает только наблюдение
+размещённого на этом узле экземпляра из применённого среза. Под той же advisory-блокировкой
+`node_config_apply`, что и материализация, проверяются активный узел, локальный manifest (та же
+`api_version`, канонически тот же документ) и строка `integration_instance_placement` для этого
+узла; меняются только `version` и `last_seen_at`. Manifest и экземпляры не создаются, устройства
+не назначаются. Отсутствующий manifest или экземпляр/размещение отвечают `NotFound` (адаптер
+продолжает повторять регистрацию, пока узел не провизионирован или Site не разместил его), а
+несовместимый manifest — `FailedPrecondition`. `GetIntegrationInstanceConfig` и выборка
+`ListDevices` по своему `instance_app_id` читают применённые определения и назначения без
+изменений. В SDK регистрации транспортные ответы Dapr (`Unavailable`, `DeadlineExceeded`,
+`Unknown`, `Internal`, `Aborted`) и `NotFound` узла считаются повторяемыми, отмена при остановке
+хоста не выставляет аварийный код выхода; загрузчик конфигурации экземпляра использует тот же
+набор. Проверено: `VmsCfg.Tests` 309/309 на чистой БД `ta_cfg_test_47d_local_reg_full`, включая
+`Local_registration_records_an_observation_without_changing_the_applied_slice` (совпадение
+manifest обновляет только наблюдение, `managed_by`/`config`/`desired_state`/`display_name`
+сохраняются, лишнее устройство не назначается, выборка по `instance_app_id` возвращает только
+назначенное, `GetIntegrationInstanceConfig` читает локальное определение; несовместимый manifest
+и `ApiVersion = 2` отклоняются без изменения наблюдения, неизвестные интеграция и экземпляр —
+`NotFound` без создания строк) и проверку `dapr-caller-app-id` на Node в `IntegrationCallerTests`;
+`VmsIntegration.Contracts.Tests` 23/23 и `VmsBacnet.Tests` 56/56, включая запуск BACnet при
+недоступном реестре (`Unavailable`/`Internal`/`NotFound`): адаптер остаётся жив, повторяет
+регистрацию и отвечает на `Health`. Доставка наблюдений в Site остаётся за 47g.
 
 ## Приёмка
 

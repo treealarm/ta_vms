@@ -118,9 +118,13 @@ public class IntegrationSdkTests
 
   [Theory]
   [InlineData(StatusCode.Unavailable)]
-  // Dapr answers a target app id it cannot resolve with Unknown; an adapter that starts before
-  // VmsCfg must keep trying rather than stop.
+  // Dapr answers a target app id it cannot resolve with Unknown or Internal; an adapter that
+  // starts before VmsCfg must keep trying rather than stop.
   [InlineData(StatusCode.Unknown)]
+  [InlineData(StatusCode.Internal)]
+  [InlineData(StatusCode.Aborted)]
+  // A Node whose slice does not place this instance yet answers NotFound; it is not fatal.
+  [InlineData(StatusCode.NotFound)]
   public async Task ARegistryThatCannotBeReachedIsRetried(StatusCode failure)
   {
     using var cfg = FakeCfgHost.Start();

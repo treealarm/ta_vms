@@ -76,9 +76,7 @@ public sealed class IntegrationInstanceConfigLoader
     }
   }
 
-  // Unknown/Unavailable/DeadlineExceeded is Dapr failing to route the call, not VmsCfg's answer.
+  // A transport-shaped failure is Dapr failing to route the call, not VmsCfg's answer.
   private static bool IsRetryable(StatusCode statusCode) =>
-    statusCode is StatusCode.Unavailable
-      or StatusCode.DeadlineExceeded
-      or StatusCode.Unknown;
+    IntegrationRpcStatus.IsTransient(statusCode);
 }

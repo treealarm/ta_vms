@@ -18,7 +18,8 @@ namespace VmsCfg;
 public sealed class IntegrationRegistry(
   NpgsqlDataSource dataSource,
   IDbContextFactory<VmsCfgDbContext> dbContextFactory,
-  ILogger<IntegrationRegistry> logger)
+  ILogger<IntegrationRegistry> logger,
+  DeploymentProfile? profile = null)
 {
   // One transaction-level lock serialises every writer of the registry: registration, heartbeat
   // does not need it, and the built-in seed. Shares the key with EnsureBuiltinAsync so that a
@@ -76,6 +77,9 @@ public sealed class IntegrationRegistry(
     }
 
     var canonical = ManifestParser.ToCanonicalJson(manifest);
+
+    if (profile is { NodeProfile: true })
+      return await RegisterLocalObservationAsync(request, canonical, ct);
 
     await using var connection = await dataSource.OpenConnectionAsync(ct);
     await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -161,6 +165,90 @@ public sealed class IntegrationRegistry(
     {
       Success = true,
       Message = $"registered {request.IntegrationId}/{request.AppId}",
+    };
+  }
+
+  // On a Node the registry is not the authority: the manifest and the assigned instance arrive
+  // in the verified Site slice. Registration is therefore an observation of a configured adapter,
+  // not a declaration: it records the build version and heartbeat only when the instance is
+  // placed on this node and its manifest is still compatible. No manifest or instance is created
+  // and no device is assigned here. A missing assignment answers NotFound so the adapter keeps
+  // retrying while the Node is unprovisioned or the Site has not placed it yet; a manifest
+  // conflict is a deployment error and stays FailedPrecondition.
+  private async Task<OperationStatus> RegisterLocalObservationAsync(
+    RegisterIntegrationRequest request, string canonical, CancellationToken ct)
+  {
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var localServerId = await db.MediaServerNodes.AsNoTracking()
+      .Where(n => n.Active)
+      .OrderBy(n => n.ServerId)
+      .Select(n => n.ServerId)
+      .FirstOrDefaultAsync(ct);
+    if (localServerId is null)
+      throw new RpcException(new Status(
+        StatusCode.NotFound, "this node has no applied configuration yet"));
+
+    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+    await NodeConfigApplyService.AcquireApplyLockAsync(db, localServerId, ct);
+
+    var stored = await db.IntegrationManifests.AsNoTracking()
+      .FirstOrDefaultAsync(m => m.IntegrationId == request.IntegrationId, ct);
+    if (stored is null)
+      throw new RpcException(new Status(
+        StatusCode.NotFound,
+        $"integration '{request.IntegrationId}' is not assigned to this node"));
+
+    if (stored.ApiVersion != request.ApiVersion)
+    {
+      throw FailedPrecondition(
+        $"integration '{request.IntegrationId}' is registered with api_version " +
+        $"{stored.ApiVersion}, not {request.ApiVersion}");
+    }
+
+    var storedCanonical = CanonicalizeStored(stored.Manifest, request.IntegrationId);
+    if (!string.Equals(storedCanonical, canonical, StringComparison.Ordinal))
+    {
+      throw FailedPrecondition(
+        $"integration '{request.IntegrationId}' is already registered with a different " +
+        "manifest; one integration has one contract");
+    }
+
+    var placed = await (
+        from instance in db.IntegrationInstances.AsNoTracking()
+        join placement in db.IntegrationInstancePlacements.AsNoTracking()
+          on instance.AppId equals placement.AppId
+        where instance.IntegrationId == request.IntegrationId
+          && instance.AppId == request.AppId
+          && placement.DeploymentNode == localServerId
+        select instance.AppId).AnyAsync(ct);
+    if (!placed)
+      throw new RpcException(new Status(
+        StatusCode.NotFound,
+        $"integration instance '{request.IntegrationId}/{request.AppId}' is not assigned " +
+        "to this node"));
+
+    var now = DateTime.UtcNow;
+    var updated = await db.IntegrationInstances
+      .Where(i => i.IntegrationId == request.IntegrationId && i.AppId == request.AppId)
+      .ExecuteUpdateAsync(s => s
+        .SetProperty(i => i.Version, request.Version)
+        .SetProperty(i => i.LastSeenAt, now), ct);
+    if (updated == 0)
+      throw new RpcException(new Status(
+        StatusCode.NotFound,
+        $"integration instance '{request.IntegrationId}/{request.AppId}' is not assigned " +
+        "to this node"));
+
+    await transaction.CommitAsync(ct);
+
+    logger.LogInformation(
+      "Integration instance {IntegrationId}/{AppId} observed on this Node, version {Version}",
+      request.IntegrationId, request.AppId, request.Version);
+
+    return new OperationStatus
+    {
+      Success = true,
+      Message = $"observed {request.IntegrationId}/{request.AppId}",
     };
   }
 

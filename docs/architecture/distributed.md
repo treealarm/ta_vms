@@ -858,3 +858,17 @@ applied.
 `NodeProfileWriteGuard` keeps the Node's VmsCfg read-only except reads and the narrow runtime
 calls (`ActivateAlarmOverride`, `RecordLinkSession`, `RegisterIntegration`, `Heartbeat`); it
 refuses administrative writes, enrollment/session reservation and Site artifact assembly.
+
+Local adapter registration on a Node (plan 47d §2): `IntegrationRegistry.RegisterAsync` still
+requires the `dapr-caller-app-id` match and a valid canonical manifest, then treats registration
+only as an observation of the applied slice. Under the same per-server apply lock it checks that
+the integration manifest exists locally with the same API version and canonical content and that
+the instance is placed on this Node; it updates only `version` and `last_seen_at`, without
+creating manifests or instances and without assigning any device. An absent manifest or
+unplaced instance answers `NOT_FOUND`, so an adapter starting on an unprovisioned Node keeps
+retrying instead of exiting; a manifest conflict remains `FAILED_PRECONDITION`. The applied
+definition still serves `GetIntegrationInstanceConfig`, and `ListDevices` by the adapter's own
+`instance_app_id` reads the applied assignments unchanged. The adapter SDK treats
+transport-shaped Dapr statuses (`Unavailable`, `DeadlineExceeded`, `Unknown`, `Internal`,
+`Aborted`) and the Node's `NOT_FOUND` as retryable and returns cleanly when the host stops, so
+an unavailable Site does not terminate an adapter.

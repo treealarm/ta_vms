@@ -24,6 +24,8 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
 
   // Dequeued one per call; an empty queue answers success.
   public ConcurrentQueue<StatusCode> RegistrationFailures { get; } = new();
+  /// <summary>When set, every registration fails with this status (an unavailable registry).</summary>
+  public StatusCode? RegistrationUnavailable { get; set; }
   public ConcurrentQueue<StatusCode> HeartbeatFailures { get; } = new();
   public ConcurrentQueue<StatusCode> ListDeviceFailures { get; } = new();
   public ConcurrentQueue<StatusCode> InstanceConfigFailures { get; } = new();
@@ -49,6 +51,8 @@ public sealed class FakeCfgService : CfgService.CfgServiceBase
     ServerCallContext context)
   {
     Registrations.Enqueue(request);
+    if (RegistrationUnavailable is { } status)
+      throw new RpcException(new Status(status, "fake registration unavailable"));
     return FailOrSucceed(RegistrationFailures, "registration");
   }
 

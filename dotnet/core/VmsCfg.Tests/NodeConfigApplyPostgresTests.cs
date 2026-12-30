@@ -1,10 +1,12 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using Vms.Cfg;
 using VmsDb;
 
 namespace VmsCfg.Tests;
@@ -52,7 +54,10 @@ public sealed class NodeConfigApplyPostgresTests
     """;
   private const string AdapterManifest = """
     {
-      "integration": { "id": "adapter_a", "api_version": 1, "title_key": "integration.adapterA" },
+      "integration": {
+        "id": "adapter_a", "api_version": 1, "title_key": "integration.adapterA",
+        "instance": { "config": [{ "name": "endpoint", "type": "string" }] }
+      },
       "kinds": [{
         "kind": "sensor",
         "title_key": "deviceKind.sensor",
@@ -561,6 +566,110 @@ public sealed class NodeConfigApplyPostgresTests
   }
 
   [PostgresFact]
+  public async Task Local_registration_records_an_observation_without_changing_the_applied_slice()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    await nodeFixture.ApplyAsync(await fixture.PrepareAsync());
+
+    var registry = nodeFixture.LocalRegistry();
+    var unassignedDevice = Guid.NewGuid().ToString();
+    await node.ExecAsync("""
+      INSERT INTO device (id, kind, integration, name, enabled, generation)
+      VALUES ($1::uuid, 'sensor', $2, 'Unassigned sensor', true, $3::uuid);
+      """, unassignedDevice, AdapterIntegration, Guid.NewGuid().ToString());
+    var seenBefore = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+    await node.ExecAsync("""
+      UPDATE integration_instance SET version = '0.1.0', last_seen_at = $3
+      WHERE integration_id = $1 AND app_id = $2;
+      """, AdapterIntegration, AdapterAppId, seenBefore);
+
+    var request = new RegisterIntegrationRequest
+    {
+      IntegrationId = AdapterIntegration,
+      AppId = AdapterAppId,
+      ApiVersion = 1,
+      Version = "1.2.3",
+      ManifestJson = AdapterManifest,
+    };
+    var status = await registry.RegisterAsync(request, AdapterAppId, CancellationToken.None);
+    Assert.True(status.Success);
+
+    var instance = await node.SingleRowAsync("""
+      SELECT version, last_seen_at, display_name, config->>'endpoint', desired_state, managed_by
+      FROM integration_instance WHERE integration_id = $1 AND app_id = $2;
+      """, AdapterIntegration, AdapterAppId);
+    Assert.Equal("1.2.3", instance[0]);
+    Assert.True((DateTime)instance[1]! > seenBefore);
+    Assert.Equal("Adapter A", instance[2]);
+    Assert.Equal("local-a", instance[3]);
+    Assert.Equal(DbIntegrationInstance.DesiredRunning, instance[4]);
+    Assert.Equal(DbIntegrationInstance.ManagedDefined, instance[5]);
+    Assert.Equal(1L, await node.CountAsync(
+      "SELECT count(*) FROM integration_instance WHERE integration_id = $1;", AdapterIntegration));
+    Assert.Equal(1L, await node.CountAsync(
+      "SELECT count(*) FROM integration_manifest WHERE integration_id = $1;", AdapterIntegration));
+
+    Assert.Equal(1L, await node.CountAsync(
+      "SELECT count(*) FROM device WHERE id = $1::uuid AND instance_app_id IS NULL;",
+      unassignedDevice));
+    var page = await new DeviceRegistryStorage(node.Source, node.Factory).ListAsync(
+      string.Empty, AdapterIntegration, string.Empty, AdapterAppId, string.Empty,
+      false, false, "name", DeviceRegistryStorage.MaxPageSize, string.Empty, CancellationToken.None);
+    var listed = Assert.Single(page.Rows);
+    Assert.Equal("Adapter A device", listed.Device.Name);
+    Assert.Equal(AdapterAppId, listed.Device.InstanceAppId);
+
+    var config = await registry.GetInstanceConfigAsync(
+      AdapterAppId, AdapterAppId, CancellationToken.None);
+    using (var document = JsonDocument.Parse(config.ConfigJson))
+    {
+      Assert.Equal("local-a", document.RootElement.GetProperty("endpoint").GetString());
+    }
+
+    var incompatible = request.Clone();
+    incompatible.ManifestJson =
+      AdapterManifest.Replace("deviceKind.sensor", "deviceKind.other");
+    var conflict = await Assert.ThrowsAsync<RpcException>(() =>
+      registry.RegisterAsync(incompatible, AdapterAppId, CancellationToken.None));
+    Assert.Equal(StatusCode.FailedPrecondition, conflict.StatusCode);
+    Assert.Equal(1L, await node.CountAsync(
+      "SELECT count(*) FROM integration_instance WHERE integration_id = $1 AND version = '1.2.3' AND last_seen_at = $2;",
+      AdapterIntegration, (DateTime)instance[1]!));
+
+    var oldVersion = request.Clone();
+    oldVersion.ApiVersion = 2;
+    var unsupported = await Assert.ThrowsAsync<RpcException>(() =>
+      registry.RegisterAsync(oldVersion, AdapterAppId, CancellationToken.None));
+    Assert.Equal(StatusCode.InvalidArgument, unsupported.StatusCode);
+
+    var unassignedInstance = request.Clone();
+    unassignedInstance.AppId = "adapter-a-unassigned";
+    var missingInstance = await Assert.ThrowsAsync<RpcException>(() =>
+      registry.RegisterAsync(unassignedInstance, unassignedInstance.AppId, CancellationToken.None));
+    Assert.Equal(StatusCode.NotFound, missingInstance.StatusCode);
+    Assert.Equal(0L, await node.CountAsync(
+      "SELECT count(*) FROM integration_instance WHERE app_id = $1;", unassignedInstance.AppId));
+
+    var unknown = request.Clone();
+    unknown.IntegrationId = "unassigned_adapter";
+    unknown.AppId = "unassigned-adapter-1";
+    unknown.ManifestJson = AdapterManifest.Replace("adapter_a", unknown.IntegrationId);
+    var missingIntegration = await Assert.ThrowsAsync<RpcException>(() =>
+      registry.RegisterAsync(unknown, unknown.AppId, CancellationToken.None));
+    Assert.Equal(StatusCode.NotFound, missingIntegration.StatusCode);
+    Assert.Equal(0L, await node.CountAsync(
+      "SELECT count(*) FROM integration_manifest WHERE integration_id = $1;", unknown.IntegrationId));
+    Assert.Equal(0L, await node.CountAsync(
+      "SELECT count(*) FROM integration_instance WHERE app_id = $1;", unknown.AppId));
+  }
+
+  [PostgresFact]
   public async Task Apply_requires_current_active_membership_and_keeps_the_active_copy_on_rejection()
   {
     PostgresFactAttribute.RequireDsn();
@@ -767,6 +876,10 @@ public sealed class NodeConfigApplyPostgresTests
 
     public Task<NodeConfigApplyState> GetStateAsync() =>
       Service().GetStateAsync(CancellationToken.None);
+
+    public IntegrationRegistry LocalRegistry() => new(
+      Db.Source, Db.Factory, NullLogger<IntegrationRegistry>.Instance,
+      DeploymentProfile.FromRole("node", null));
 
     private NodeConfigApplyService Service(NodeConfigInvalidationDispatcher? dispatcher = null) => new(
       Db.Factory, Db.Source, NullLogger<NodeConfigApplyService>.Instance,

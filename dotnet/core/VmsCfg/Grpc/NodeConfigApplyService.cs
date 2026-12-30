@@ -423,7 +423,7 @@ public sealed class NodeConfigApplyService(
     copy.Nonce.AsSpan().SequenceEqual(descriptor.Nonce) &&
     copy.Ciphertext.AsSpan().SequenceEqual(ciphertext);
 
-  private static async Task AcquireApplyLockAsync(
+  internal static async Task AcquireApplyLockAsync(
     VmsCfgDbContext db, string serverId, CancellationToken ct)
   {
     var connection = (NpgsqlConnection)db.Database.GetDbConnection();
