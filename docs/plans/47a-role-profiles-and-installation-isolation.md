@@ -358,6 +358,7 @@
   Повторены `apply`, repair без смены PID соседа, прерванный `apply`→`recover`→повтор.
 - **Legacy.** `LegacyImporter` сохраняет узловой `ta_fs`/`POSTGRES_FS_*` блок и файл секрета
   (node.env/site.env); граница legacy и полный список владельцев слота зафиксированы в
-  `docs/architecture/distributed.md`; рабочая схема до 47i не менялась. **Остаётся:** Windows
-  вживую (MSI/Burn/SCM/WFP/SID, upgrade/rollback/uninstall, холодный старт) — нужен доступ/пароль
-  оператора; полная сверка копии реальной старой установки не выполнялась.
+  `docs/architecture/distributed.md`; рабочая схема до 47i не менялась. **Отложено оператором
+  (2026-12-30):** Windows вживую (MSI/Burn/SCM/WFP/SID, upgrade/rollback/uninstall, холодный
+  старт) — не проверено и не засчитано. **Остаётся:** полная сверка копии реальной старой
+  установки не выполнялась.
