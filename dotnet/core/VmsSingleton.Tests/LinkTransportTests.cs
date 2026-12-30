@@ -178,7 +178,20 @@ public sealed class LinkTransportTests
           true,
           ["vms", "vmsfs"],
           [new LinkAssignmentExecutorStop("vms", string.Empty, null)]),
-      ]);
+      ])
+    {
+      DevicePurges =
+      [
+        new LinkDevicePurgeBarrier(
+          LinkTestData.AllowedCamera,
+          "camera",
+          LinkTestData.MemberServerId,
+          "55555555-5555-5555-5555-555555555555",
+          3,
+          ["vms", "vmsfs"],
+          [new LinkDevicePurgeExecutorStop("vms", string.Empty, null)]),
+      ],
+    };
     await world.StartBothAsync();
 
     Assert.True(await WaitUntilAsync(() =>
@@ -198,6 +211,14 @@ public sealed class LinkTransportTests
     Assert.True(stop.Complete);
     Assert.Equal(["vms", "vmsfs"], stop.RequiredExecutors);
     Assert.Equal("vms", Assert.Single(stop.Executors).ExecutorId);
+    var purge = Assert.Single(first.Report.DevicePurges);
+    Assert.Equal(LinkTestData.AllowedCamera, purge.DeviceId);
+    Assert.Equal("camera", purge.Kind);
+    Assert.Equal(LinkTestData.MemberServerId, purge.ServerId);
+    Assert.Equal("55555555-5555-5555-5555-555555555555", purge.DeviceGeneration);
+    Assert.Equal(3UL, purge.AssignmentRevision);
+    Assert.Equal(["vms", "vmsfs"], purge.RequiredExecutors);
+    Assert.Equal("vms", Assert.Single(purge.Executors).ExecutorId);
 
     // The confirmation advances on a later heartbeat and the whole snapshot replaces the old one.
     world.NodeConfigReport.Report = new NodeConfigExecutionReport(

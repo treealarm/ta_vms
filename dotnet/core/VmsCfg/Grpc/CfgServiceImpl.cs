@@ -35,7 +35,9 @@ namespace VmsCfg
     NodeConfigReportStorage? nodeReports = null,
     NodeConfigApplyService? nodeApply = null,
     NodeCameraAssignmentService? nodeAssignments = null,
-    CameraMoveService? cameraMoves = null) : CfgService.CfgServiceBase
+    CameraMoveService? cameraMoves = null,
+    DevicePurgeBarrierService? devicePurges = null,
+    NodeDevicePurgeService? nodeDevicePurges = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -48,6 +50,8 @@ namespace VmsCfg
     private readonly NodeConfigApplyService? _nodeApply = nodeApply;
     private readonly NodeCameraAssignmentService? _nodeAssignments = nodeAssignments;
     private readonly CameraMoveService? _cameraMoves = cameraMoves;
+    private readonly DevicePurgeBarrierService? _devicePurges = devicePurges;
+    private readonly NodeDevicePurgeService? _nodeDevicePurges = nodeDevicePurges;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -1547,6 +1551,54 @@ namespace VmsCfg
       CompleteDevicePurgeRequest request, ServerCallContext context) =>
       devices.CompletePurgeAsync(request, context.CancellationToken);
 
+    public override async Task<OperationStatus> ConfirmDevicePurgeCarrier(
+      ConfirmDevicePurgeCarrierRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "carrier dispositions are recorded on the Site's VmsCfg"));
+      if (_devicePurges is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "device purge barrier storage is not configured on this VmsCfg"));
+      return await _devicePurges.ConfirmCarrierAsync(
+        request.DeviceId, request.ServerId, request.Disposition, request.ConfirmedBy,
+        context.CancellationToken);
+    }
+
+    public override async Task<DevicePurgeBarrierList> ListDevicePurgeBarriers(
+      Empty request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "device purge barriers are read by a Node's local VmsCfg"));
+      if (_nodeDevicePurges is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "node device purge storage is not configured on this VmsCfg"));
+      var barriers = await _nodeDevicePurges.ListAsync(null, context.CancellationToken);
+      var response = new DevicePurgeBarrierList();
+      response.Barriers.AddRange(barriers.Select(ToProto));
+      return response;
+    }
+
+    public override async Task<OperationStatus> ReportDevicePurgeStop(
+      ReportDevicePurgeStopRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "device purge stops are accepted only by a Node's local VmsCfg"));
+      if (_nodeDevicePurges is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "node device purge storage is not configured on this VmsCfg"));
+      return await _nodeDevicePurges.ReportAsync(
+        request.ServerId, request.DeviceId, request.ExecutorId, request.Error,
+        context.CancellationToken);
+    }
+
     public override async Task<Vms.Cfg.LinkSessionReservation> ReserveLinkSession(
       LinkSessionReservationRequest request, ServerCallContext context)
     {
@@ -1632,6 +1684,11 @@ namespace VmsCfg
         var stops = await _nodeAssignments.ListAsync(state.ActiveServerId, context.CancellationToken);
         response.AssignmentStops.AddRange(stops.Select(ToProto));
       }
+      if (_nodeDevicePurges is not null)
+      {
+        var purges = await _nodeDevicePurges.ListAsync(state.ActiveServerId, context.CancellationToken);
+        response.DevicePurges.AddRange(purges.Select(ToProto));
+      }
       return response;
     }
 
@@ -1661,6 +1718,29 @@ namespace VmsCfg
             e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList())).ToList();
         await _cameraMoves.RecordNodeReportAsync(
           request.ServerId, stops, context.CancellationToken);
+      }
+      if (response.Success && _devicePurges is not null && request.DevicePurges.Count > 0)
+      {
+        var reports = request.DevicePurges
+          .SelectMany(b => b.Executors.Select(e => new DevicePurgeStopReport(
+            b.DeviceId, e.ExecutorId, e.Error)))
+          .ToList();
+        try
+        {
+          await _devicePurges.RecordNodeReportsAsync(
+            request.ServerId, reports, context.CancellationToken);
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+          throw;
+        }
+        catch (Exception ex)
+        {
+          // The heartbeat repeats the whole snapshot; a failed store is retried by the next one.
+          logger.LogWarning(
+            ex, "Recording device purge stop confirmations for '{ServerId}' failed",
+            request.ServerId);
+        }
       }
       return response;
     }
@@ -1957,5 +2037,26 @@ namespace VmsCfg
     private LinkMembershipStorage RequireLinkMembership() =>
       _linkMembership ?? throw new RpcException(new Status(
         StatusCode.FailedPrecondition, "link membership storage is not configured on this VmsCfg"));
+    private static DevicePurgeExecutorStopState ToProto(NodeDevicePurgeExecutorStop stop) => new()
+    {
+      ExecutorId = stop.ExecutorId,
+      Error = stop.Error,
+      UpdatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(stop.UpdatedAt, DateTimeKind.Utc)),
+    };
+
+    private static DevicePurgeBarrierState ToProto(NodeDevicePurgeBarrierView barrier)
+    {
+      var proto = new DevicePurgeBarrierState
+      {
+        DeviceId = barrier.DeviceId.ToString("D"),
+        Kind = barrier.Kind,
+        ServerId = barrier.ServerId,
+        DeviceGeneration = barrier.DeviceGeneration,
+        AssignmentRevision = barrier.AssignmentRevision > 0 ? (ulong)barrier.AssignmentRevision : 0,
+      };
+      proto.RequiredExecutors.AddRange(barrier.RequiredExecutors);
+      proto.Executors.AddRange(barrier.Executors.Select(ToProto));
+      return proto;
+    }
   }
 }

@@ -830,10 +830,13 @@ public sealed class NodeConfigArtifactService(
       .Where(m => m.Phase == CameraMovePhases.StoppingOld && m.FromServerId == serverId)
       .OrderBy(m => m.CameraId)
       .ToListAsync(ct);
-    var closedIntervals = await db.CameraAssignmentIntervals.AsNoTracking()
-      .Where(i => i.ServerId == serverId && i.ToRevision != null)
-      .Select(i => new { i.CameraId, i.ToRevision })
-      .ToListAsync(ct);
+    // Only cameras that still exist in the registry need a closed ownership fence; a purged
+    // camera is covered by the device purge tombstone, and its id must not return to the slice.
+    var closedIntervals = await (
+      from i in db.CameraAssignmentIntervals.AsNoTracking()
+      join c in db.CameraSetups.AsNoTracking() on i.CameraId equals c.CameraId
+      where i.ServerId == serverId && i.ToRevision != null
+      select new { i.CameraId, i.ToRevision }).ToListAsync(ct);
     var closedFences = closedIntervals
       .GroupBy(i => i.CameraId, StringComparer.Ordinal)
       .Select(g => new NodeConfigAssignmentFence
@@ -842,6 +845,50 @@ public sealed class NodeConfigArtifactService(
         AssignmentRevision = (ulong)g.Max(i => i.ToRevision ?? 0),
       })
       .OrderBy(f => f.CameraId, StringComparer.Ordinal)
+      .ToList();
+
+    // Purge barriers this Node is an owner of: a deleting device keeps its history barrier until
+    // every node that owned its intervals or queues confirmed the stop. The Node writes a durable
+    // tombstone before removing the device and reports its executors' confirmations back.
+    var deletingDevices = await db.Devices.AsNoTracking()
+      .Where(d => d.Status == "deleting")
+      .Select(d => new { d.Id, d.Kind, d.Generation })
+      .ToListAsync(ct);
+    var deletingById = deletingDevices
+      .Where(d => Guid.TryParse(d.Id, out _))
+      .ToDictionary(d => Guid.Parse(d.Id));
+    var purgeDeviceIds = deletingById.Keys.ToList();
+    var purgeBarriers = purgeDeviceIds.Count == 0
+      ? []
+      : await db.DevicePurgeBarriers.AsNoTracking()
+          .Where(b => purgeDeviceIds.Contains(b.DeviceId))
+          .ToListAsync(ct);
+    var purgeOwners = purgeBarriers.Count == 0
+      ? []
+      : await db.DevicePurgeOwners.AsNoTracking()
+          .Where(o => purgeDeviceIds.Contains(o.DeviceId) && o.ServerId == serverId)
+          .OrderBy(o => o.DeviceId).ThenBy(o => o.ExecutorId)
+          .ToListAsync(ct);
+    var purgeOwnersByDevice = purgeOwners
+      .GroupBy(o => o.DeviceId)
+      .ToDictionary(g => g.Key, g => g.ToList());
+    var devicePurges = purgeBarriers
+      .Where(b => purgeOwnersByDevice.ContainsKey(b.DeviceId))
+      .OrderBy(b => b.DeviceId)
+      .Select(b =>
+      {
+        var owners = purgeOwnersByDevice[b.DeviceId];
+        return new NodeConfigDevicePurge
+        {
+          DeviceId = b.DeviceId.ToString("D"),
+          Kind = b.Kind,
+          ServerId = serverId,
+          DeviceGeneration = b.DeviceGeneration.ToString("D"),
+          AssignmentRevision = (ulong)Math.Max(0, owners.Max(o => o.AssignmentRevision)),
+          RequiredExecutors = owners.Select(o => o.ExecutorId)
+            .Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList(),
+        };
+      })
       .ToList();
 
     return new NodeConfigArtifactContent
@@ -963,6 +1010,7 @@ public sealed class NodeConfigArtifactService(
         RequiredExecutors = m.RequiredExecutors.ToList(),
       }).ToList(),
       AssignmentFences = closedFences,
+      DevicePurges = devicePurges,
     };
   }
 

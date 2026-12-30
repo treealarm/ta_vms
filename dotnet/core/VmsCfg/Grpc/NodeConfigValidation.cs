@@ -514,6 +514,33 @@ internal static partial class NodeConfigValidator
           $"is newer than the slice camera revision {camera.AssignmentRevision}");
     }
 
+    var purgeDevices = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var purge in content.DevicePurges ?? [])
+    {
+      RequireUuid(purge.DeviceId, "device purge device id");
+      if (!purgeDevices.Add(purge.DeviceId))
+        throw new NodeConfigApplyRejectedException(
+          $"device purge barrier for '{purge.DeviceId}' is listed twice");
+      if (string.IsNullOrWhiteSpace(purge.Kind))
+        throw new NodeConfigApplyRejectedException(
+          $"device purge barrier for '{purge.DeviceId}' has no kind");
+      if (!string.Equals(purge.ServerId, serverId, StringComparison.Ordinal))
+        throw new NodeConfigApplyRejectedException(
+          $"device purge barrier for '{purge.DeviceId}' belongs to node '{purge.ServerId}', not '{serverId}'");
+      RequireUuid(purge.DeviceGeneration, "device purge device generation");
+      if (purge.AssignmentRevision > long.MaxValue)
+        throw new NodeConfigApplyRejectedException(
+          $"device purge barrier for '{purge.DeviceId}' has an out-of-range assignment revision");
+      var required = (purge.RequiredExecutors ?? [])
+        .Select(id => (id ?? string.Empty).Trim())
+        .Where(id => id.Length > 0)
+        .Distinct(StringComparer.Ordinal)
+        .ToList();
+      if (required.Count == 0)
+        throw new NodeConfigApplyRejectedException(
+          $"device purge barrier for '{purge.DeviceId}' has no required executors");
+    }
+
     var partKeys = new HashSet<(string CameraId, string Kind, string Token)>();
     foreach (var part in content.Parts ?? [])
     {

@@ -278,6 +278,8 @@ public static class NodeCameraAssignmentStorage
     server = state.ActiveServerId;
 
     var revision = (long)assignmentRevision;
+    if (await NodeDevicePurgeStorage.IsTombstonedAsync(db, cameraGuid, ct))
+      return (false, $"camera '{normalizedCamera}' is purged on this node");
     var fence = await db.NodeCameraAssignmentFences.AsNoTracking()
       .SingleOrDefaultAsync(f => f.CameraId == normalizedCamera, ct);
     var camera = await db.CameraSetups.AsNoTracking()

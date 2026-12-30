@@ -359,7 +359,10 @@ public class CameraStorage(
       WHERE camera_setup.camera_id = $1::uuid
         AND NOT EXISTS (
           SELECT 1 FROM node_camera_assignment_fence f
-          WHERE f.camera_id = camera_setup.camera_id AND f.stop_move_id IS NOT NULL);
+          WHERE f.camera_id = camera_setup.camera_id AND f.stop_move_id IS NOT NULL)
+        AND NOT EXISTS (
+          SELECT 1 FROM node_device_purge_tombstone t
+          WHERE t.device_id = camera_setup.camera_id);
       """, connection))
     {
       cmd.Parameters.AddWithValue(cameraId);
@@ -1835,8 +1838,13 @@ public class CameraStorage(
     var stoppedCameras = db.NodeCameraAssignmentFences
       .Where(f => f.StopMoveId != null)
       .Select(f => f.CameraId);
+    var purgedCameras = await db.NodeDevicePurgeTombstones.AsNoTracking()
+      .Select(t => t.DeviceId)
+      .ToListAsync(ct);
     var query = db.AnalyticsWatches.Where(
-      w => activeCameras.Contains(w.CameraId) && !stoppedCameras.Contains(w.CameraId));
+      w => activeCameras.Contains(w.CameraId)
+        && !stoppedCameras.Contains(w.CameraId)
+        && !purgedCameras.Contains(w.CameraId));
     if (!string.IsNullOrWhiteSpace(serverId))
     {
       // Node-scoped instance: only cameras whose media server is this node.

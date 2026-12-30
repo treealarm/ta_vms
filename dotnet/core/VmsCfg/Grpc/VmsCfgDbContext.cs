@@ -62,6 +62,11 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbCameraMoveStopConfirmation> CameraMoveStopConfirmations { get; set; }
   public DbSet<DbNodeCameraAssignmentFence> NodeCameraAssignmentFences { get; set; }
   public DbSet<DbNodeCameraAssignmentStop> NodeCameraAssignmentStops { get; set; }
+  public DbSet<DbDevicePurgeBarrier> DevicePurgeBarriers { get; set; }
+  public DbSet<DbDevicePurgeOwner> DevicePurgeOwners { get; set; }
+  public DbSet<DbDevicePurgeCarrierDisposition> DevicePurgeCarrierDispositions { get; set; }
+  public DbSet<DbNodeDevicePurgeTombstone> NodeDevicePurgeTombstones { get; set; }
+  public DbSet<DbNodeDevicePurgeStop> NodeDevicePurgeStops { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -646,6 +651,75 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ExecutorId).HasColumnName("executor_id");
       e.Property(x => x.Error).HasColumnName("error");
       e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbDevicePurgeBarrier>(e =>
+    {
+      e.ToTable("device_purge_barrier");
+      e.HasKey(x => x.DeviceId);
+      e.Property(x => x.DeviceId).HasColumnName("device_id");
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.DeviceGeneration).HasColumnName("device_generation");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+    });
+
+    modelBuilder.Entity<DbDevicePurgeOwner>(e =>
+    {
+      e.ToTable("device_purge_owner");
+      e.HasKey(x => new { x.DeviceId, x.ServerId, x.ExecutorId });
+      e.Property(x => x.DeviceId).HasColumnName("device_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.ConfirmedAt).HasColumnName("confirmed_at");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+      e.HasOne<DbDevicePurgeBarrier>()
+       .WithMany()
+       .HasForeignKey(x => x.DeviceId)
+       .OnDelete(DeleteBehavior.Cascade);
+    });
+
+    modelBuilder.Entity<DbDevicePurgeCarrierDisposition>(e =>
+    {
+      e.ToTable("device_purge_carrier_disposition");
+      e.HasKey(x => new { x.DeviceId, x.ServerId });
+      e.Property(x => x.DeviceId).HasColumnName("device_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Disposition).HasColumnName("disposition");
+      e.Property(x => x.ConfirmedBy).HasColumnName("confirmed_by");
+      e.Property(x => x.ConfirmedAt).HasColumnName("confirmed_at");
+      e.HasOne<DbDevicePurgeBarrier>()
+       .WithMany()
+       .HasForeignKey(x => x.DeviceId)
+       .OnDelete(DeleteBehavior.Cascade);
+    });
+
+    modelBuilder.Entity<DbNodeDevicePurgeTombstone>(e =>
+    {
+      e.ToTable("node_device_purge_tombstone");
+      e.HasKey(x => x.DeviceId);
+      e.Property(x => x.DeviceId).HasColumnName("device_id").HasConversion(UuidText);
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.DeviceGeneration).HasColumnName("device_generation");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.RequiredExecutors).HasColumnName("required_executors").HasColumnType("text[]");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeDevicePurgeStop>(e =>
+    {
+      e.ToTable("node_device_purge_stop");
+      e.HasKey(x => new { x.DeviceId, x.ExecutorId });
+      e.Property(x => x.DeviceId).HasColumnName("device_id").HasConversion(UuidText);
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+      e.HasOne<DbNodeDevicePurgeTombstone>()
+       .WithMany()
+       .HasForeignKey(x => x.DeviceId)
+       .OnDelete(DeleteBehavior.Cascade);
     });
 
     modelBuilder.Entity<DbDevice>(e =>
@@ -1241,6 +1315,53 @@ public sealed class DbNodeCameraAssignmentStop
   public Guid MoveId { get; set; }
   public string CameraId { get; set; } = string.Empty;
   public long AssignmentRevision { get; set; }
+  public string ExecutorId { get; set; } = string.Empty;
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbDevicePurgeBarrier
+{
+  public Guid DeviceId { get; set; }
+  public string Kind { get; set; } = string.Empty;
+  public Guid DeviceGeneration { get; set; }
+  public DateTime CreatedAt { get; set; }
+}
+
+public sealed class DbDevicePurgeOwner
+{
+  public Guid DeviceId { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+  public string ExecutorId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public DateTime? ConfirmedAt { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbDevicePurgeCarrierDisposition
+{
+  public Guid DeviceId { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+  public string Disposition { get; set; } = string.Empty;
+  public string ConfirmedBy { get; set; } = string.Empty;
+  public DateTime ConfirmedAt { get; set; }
+}
+
+public sealed class DbNodeDevicePurgeTombstone
+{
+  public string DeviceId { get; set; } = string.Empty;
+  public string Kind { get; set; } = string.Empty;
+  public Guid DeviceGeneration { get; set; }
+  public long AssignmentRevision { get; set; }
+  public string[] RequiredExecutors { get; set; } = [];
+  public DateTime CreatedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbNodeDevicePurgeStop
+{
+  public string DeviceId { get; set; } = string.Empty;
   public string ExecutorId { get; set; } = string.Empty;
   public string Error { get; set; } = string.Empty;
   public DateTime UpdatedAt { get; set; }

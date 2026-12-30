@@ -36,6 +36,20 @@ public sealed record NodeConfigArtifactContent
   // Durable revision fences for cameras that have left this Node's ownership. The Node never
   // forgets the highest revision, so a reissued old snapshot cannot revive an old assignment.
   [JsonPropertyName("assignment_fences")] public IReadOnlyList<NodeConfigAssignmentFence> AssignmentFences { get; init; } = [];
+  // Durable history purge barriers for devices whose deleting purge lists this Node as an owner
+  // of their intervals or queues. The Node writes its tombstone before removing local rows and
+  // reports executor confirmations back over the link.
+  [JsonPropertyName("device_purges")] public IReadOnlyList<NodeConfigDevicePurge> DevicePurges { get; init; } = [];
+}
+
+public sealed record NodeConfigDevicePurge
+{
+  [JsonPropertyName("device_id")] public string DeviceId { get; init; } = string.Empty;
+  [JsonPropertyName("kind")] public string Kind { get; init; } = string.Empty;
+  [JsonPropertyName("server_id")] public string ServerId { get; init; } = string.Empty;
+  [JsonPropertyName("device_generation")] public string DeviceGeneration { get; init; } = string.Empty;
+  [JsonPropertyName("assignment_revision")] public ulong AssignmentRevision { get; init; }
+  [JsonPropertyName("required_executors")] public IReadOnlyList<string> RequiredExecutors { get; init; } = [];
 }
 
 public sealed record NodeConfigAssignmentStop

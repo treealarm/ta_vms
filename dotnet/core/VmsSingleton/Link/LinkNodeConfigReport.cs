@@ -19,6 +19,18 @@ public sealed record LinkAssignmentStop(
   IReadOnlyList<string> RequiredExecutors,
   IReadOnlyList<LinkAssignmentExecutorStop> Executors);
 
+public sealed record LinkDevicePurgeExecutorStop(
+  string ExecutorId, string Error, DateTime? UpdatedAt);
+
+public sealed record LinkDevicePurgeBarrier(
+  string DeviceId,
+  string Kind,
+  string ServerId,
+  string DeviceGeneration,
+  ulong AssignmentRevision,
+  IReadOnlyList<string> RequiredExecutors,
+  IReadOnlyList<LinkDevicePurgeExecutorStop> Executors);
+
 /// <summary>The Node's apply state, consumer confirmations and assignment stops as observed by the link transport.</summary>
 public sealed record NodeConfigExecutionReport(
   string Status,
@@ -27,6 +39,8 @@ public sealed record NodeConfigExecutionReport(
   IReadOnlyList<NodeConfigConsumerConfirmation> Consumers,
   IReadOnlyList<LinkAssignmentStop> AssignmentStops)
 {
+  public IReadOnlyList<LinkDevicePurgeBarrier> DevicePurges { get; init; } = [];
+
   public NodeConfigExecutionState ToProto()
   {
     var state = new NodeConfigExecutionState
@@ -69,6 +83,31 @@ public sealed record NodeConfigExecutionReport(
       }
       state.AssignmentStops.Add(proto);
     }
+    foreach (var purge in DevicePurges)
+    {
+      var proto = new LinkDevicePurgeBarrierState
+      {
+        DeviceId = purge.DeviceId,
+        Kind = purge.Kind,
+        ServerId = purge.ServerId,
+        DeviceGeneration = purge.DeviceGeneration,
+        AssignmentRevision = purge.AssignmentRevision,
+      };
+      proto.RequiredExecutors.AddRange(purge.RequiredExecutors);
+      foreach (var executor in purge.Executors)
+      {
+        var executorProto = new LinkDevicePurgeExecutorStopState
+        {
+          ExecutorId = executor.ExecutorId,
+          Error = executor.Error,
+        };
+        if (executor.UpdatedAt is { } updated)
+          executorProto.UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(updated, DateTimeKind.Utc));
+        proto.Executors.Add(executorProto);
+      }
+      state.DevicePurges.Add(proto);
+    }
     return state;
   }
 
@@ -83,7 +122,16 @@ public sealed record NodeConfigExecutionReport(
           s.RequiredExecutors.ToList(),
           s.Executors.Select(e => new LinkAssignmentExecutorStop(
             e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
-        .ToList());
+        .ToList())
+      {
+        DevicePurges = state.DevicePurges
+          .Select(p => new LinkDevicePurgeBarrier(
+            p.DeviceId, p.Kind, p.ServerId, p.DeviceGeneration, p.AssignmentRevision,
+            p.RequiredExecutors.ToList(),
+            p.Executors.Select(e => new LinkDevicePurgeExecutorStop(
+              e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
+          .ToList(),
+      };
 }
 
 /// <summary>Node side: reads the local VmsCfg's applied state for the heartbeat.</summary>
@@ -111,7 +159,16 @@ public sealed class CfgLinkNodeConfigReportSource(CfgService.CfgServiceClient cf
           s.RequiredExecutors.ToList(),
           s.Executors.Select(e => new LinkAssignmentExecutorStop(
             e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
-        .ToList());
+        .ToList())
+      {
+        DevicePurges = state.DevicePurges
+          .Select(p => new LinkDevicePurgeBarrier(
+            p.DeviceId, p.Kind, p.ServerId, p.DeviceGeneration, p.AssignmentRevision,
+            p.RequiredExecutors.ToList(),
+            p.Executors.Select(e => new LinkDevicePurgeExecutorStop(
+              e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
+          .ToList(),
+      };
   }
 }
 
@@ -167,6 +224,31 @@ public sealed class CfgLinkNodeConfigReportSink(CfgService.CfgServiceClient cfgC
         proto.Executors.Add(executorProto);
       }
       request.AssignmentStops.Add(proto);
+    }
+    foreach (var purge in report.DevicePurges)
+    {
+      var proto = new Vms.Cfg.DevicePurgeBarrierState
+      {
+        DeviceId = purge.DeviceId,
+        Kind = purge.Kind,
+        ServerId = purge.ServerId,
+        DeviceGeneration = purge.DeviceGeneration,
+        AssignmentRevision = purge.AssignmentRevision,
+      };
+      proto.RequiredExecutors.AddRange(purge.RequiredExecutors);
+      foreach (var executor in purge.Executors)
+      {
+        var executorProto = new Vms.Cfg.DevicePurgeExecutorStopState
+        {
+          ExecutorId = executor.ExecutorId,
+          Error = executor.Error,
+        };
+        if (executor.UpdatedAt is { } updated)
+          executorProto.UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(updated, DateTimeKind.Utc));
+        proto.Executors.Add(executorProto);
+      }
+      request.DevicePurges.Add(proto);
     }
     var response = await cfgClient.ReportNodeConfigStatusAsync(request, cancellationToken: ct);
     if (!response.Success)

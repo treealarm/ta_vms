@@ -16,6 +16,9 @@ internal static class NodeConfigMaterializer
     VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId, CancellationToken ct)
   {
     var tracker = await NodeConfigInvalidationTracker.CreateAsync(db, content, serverId, ct);
+    // Purge tombstones are written first: the device disappears from this slice in the same
+    // transaction, and an old snapshot carrying the same generation cannot revive it.
+    await NodeDevicePurgeStorage.SyncAsync(db, content, serverId, ct);
     await NodeCameraAssignmentStorage.SyncAsync(db, content, serverId, ct);
     await SyncSharedAsync(db, content, serverId, tracker, ct);
     await SyncDevicesAsync(db, content, tracker, ct);

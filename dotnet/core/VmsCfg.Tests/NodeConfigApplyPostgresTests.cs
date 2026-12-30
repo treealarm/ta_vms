@@ -1374,6 +1374,11 @@ public sealed class NodeConfigApplyPostgresTests
       NodeId, "unknown", string.Empty, 1, [], CancellationToken.None)).Success);
   }
 
+  private sealed class NoopDevicePurgeNotifier : IDevicePurgeNotifier
+  {
+    public Task NotifyAsync(string kind, string id, CancellationToken ct) => Task.CompletedTask;
+  }
+
   private sealed class NoopDeviceConfigNotifier : IDeviceConfigNotifier
   {
     public List<(IReadOnlyList<string> CameraIds, IReadOnlyDictionary<string, string>? OldServers)> Moves { get; } = [];
@@ -1611,6 +1616,10 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Equal(targetStorageId.ToString(), await site.ScalarAsync(
       "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid;", fixture.CameraId));
     // Read through the fixture helper to keep the assertions independent of raw reader details.
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal("active", await site.ScalarAsync(
+      "SELECT status FROM device WHERE id = $1::uuid;", fixture.CameraId));
     var intervalRows = new List<object?[]>();
     await using (var command = site.Source.CreateCommand("""
       SELECT server_id, fs_id, from_revision, to_revision
@@ -1701,6 +1710,282 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Equal(CameraMovePhases.Cancelled, superseded.Phase);
     Assert.Equal(7L, await site.ScalarAsync(
       "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+  }
+
+  [PostgresFact]
+  public async Task Purge_barrier_reaches_every_interval_owner_and_fences_stale_snapshot_and_delayed_facts()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    using var targetRoot = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var oldNodeDb = await TempDatabase.CreateAsync();
+    await using var newNodeDb = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    const string targetNodeId = "node-purge-target";
+    var targetIdentity = new NodeConfigLocalIdentity(
+      targetNodeId, targetNodeId + "-fs", targetNodeId + "-onvif", targetNodeId + "-logger",
+      string.Empty, string.Empty);
+    var targetStorageId = Guid.NewGuid();
+    var targetLocalStorageId = Guid.NewGuid();
+    await site.ExecAsync("""
+      INSERT INTO media_server_node (
+        server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, active, configured)
+      VALUES ($1, $2, $3, $4, '', '', $1, true, false);
+      INSERT INTO link_membership (
+        authority_id, member_id, membership_id, link_id, active, next_session_number,
+        accepted_session_number, recipient_public_key)
+      VALUES ($5, $1, $6, $7, true, 1, 0, $8);
+      INSERT INTO storage (
+        storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
+      VALUES ($9::uuid, $10, 1000, false, $1, $11::uuid);
+      """, targetNodeId, targetIdentity.FsId, targetIdentity.OnvifId, targetIdentity.LoggerId,
+      AuthorityId, MembershipId, LinkId, publicKey, targetStorageId.ToString(), targetRoot.Path,
+      targetLocalStorageId.ToString());
+
+    var oldNode = await NodeFixture.CreateAsync(oldNodeDb, fixture.Identity, privateKey);
+    var newNode = await NodeFixture.CreateAsync(newNodeDb, targetIdentity, privateKey);
+    await site.ExecAsync(
+      "DELETE FROM ptz_slave_binding WHERE slave_camera_id = $1::uuid;", fixture.CameraId);
+
+    var moves = new CameraMoveService(
+      site.Factory, new NoopDeviceConfigNotifier(), NullLogger<CameraMoveService>.Instance);
+    var reports = new NodeConfigReportStorage(site.Factory);
+    var generations = new NodeConfigGenerationStorage(site.Factory);
+    var siteCfg = new CfgServiceImpl(
+      null!, null!, null!, null!, null!, null!, null!, null!,
+      new VmsCfgBusSettings("orderpubsub", "statestore"),
+      null!, null!, null!, null!, null!, null!, null!,
+      NullLogger<CfgServiceImpl>.Instance,
+      nodeGenerations: generations,
+      nodeReports: reports,
+      cameraMoves: moves,
+      devicePurges: new DevicePurgeBarrierService(site.Factory));
+    var context = TestServerCallContext.Default;
+    var directStorage = new CameraStorage(
+      site.Source, site.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    var integrations = new IntegrationRegistry(
+      site.Source, site.Factory, NullLogger<IntegrationRegistry>.Instance);
+    var registry = new DeviceRegistryStorage(site.Source, site.Factory);
+    var cameraConfig = new CameraConfigService(
+      directStorage,
+      new NodeRegistry(site.Factory, directStorage, NullLogger<NodeRegistry>.Instance),
+      new StorageDb(site.Factory), site.Factory, new NoopDeviceConfigNotifier(),
+      NullLogger<CameraConfigService>.Instance);
+    var devices = new DeviceLifecycleService(
+      registry,
+      site.Factory,
+      integrations,
+      [new CameraLifecycleHandler(cameraConfig, directStorage),
+       new ManifestDeviceLifecycleHandler(registry)],
+      new NoopDeviceConfigNotifier(),
+      new NoopDevicePurgeNotifier(),
+      NullLogger<DeviceLifecycleService>.Instance);
+
+    // A real Site move records both ownership intervals; the move itself neither starts a purge
+    // nor creates a barrier.
+    var initial = await fixture.PrepareAsync();
+    var initialContent = await fixture.ContentAsync(initial, privateKey);
+    await oldNode.ApplyAsync(initial);
+    var started = await moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    var stopArtifact = await fixture.PrepareAsync();
+    await oldNode.ApplyAsync(stopArtifact);
+    var complete = new CameraAssignmentStopState
+    {
+      MoveId = started.MoveId.ToString(),
+      CameraId = fixture.CameraId,
+      AssignmentRevision = 2,
+      ServerId = NodeId,
+      Complete = true,
+    };
+    complete.RequiredExecutors.AddRange(started.RequiredExecutors);
+    foreach (var executorId in started.RequiredExecutors)
+    {
+      complete.Executors.Add(new CameraAssignmentExecutorStopState
+      {
+        ExecutorId = executorId,
+        Error = string.Empty,
+      });
+    }
+    Assert.True((await siteCfg.ReportNodeConfigStatus(new ReportNodeConfigStatusRequest
+    {
+      ServerId = NodeId,
+      Status = NodeConfigApplyStatuses.Applied,
+      AppliedGeneration = (ulong)stopArtifact.Descriptor.Generation,
+      AssignmentStops = { complete },
+    }, context)).Success);
+    Assert.Equal(CameraMovePhases.Completed,
+      (await moves.GetAsync(started.MoveId, null, CancellationToken.None))!.Phase);
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal("active", await site.ScalarAsync(
+      "SELECT status FROM device WHERE id = $1::uuid;", fixture.CameraId));
+
+    // Moving to the trash and then beginning the permanent purge creates the durable barrier.
+    await devices.TrashAsync(fixture.CameraId, CancellationToken.None);
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", fixture.CameraId));
+    await devices.BeginPurgeAsync(fixture.CameraId, CancellationToken.None);
+    var deviceGeneration = (await site.ScalarAsync(
+      "SELECT generation::text FROM device WHERE id = $1::uuid;", fixture.CameraId))!.ToString();
+    var pending = (await devices.ListPendingPurgeAsync(CancellationToken.None))
+      .Devices.Single(d => d.Id == fixture.CameraId);
+    Assert.False(pending.BarrierReady);
+    Assert.Equal(deviceGeneration, pending.DeviceGeneration);
+    Assert.Equal(
+      new[] { NodeId, targetNodeId }.OrderBy(id => id, StringComparer.Ordinal),
+      pending.Owners.Select(o => o.ServerId).Distinct().OrderBy(id => id, StringComparer.Ordinal));
+    Assert.Equal(3, pending.Owners.Count(o => o.ServerId == NodeId));
+    Assert.Equal(3, pending.Owners.Count(o => o.ServerId == targetNodeId));
+    Assert.Equal(1L, await site.ScalarAsync(
+      "SELECT min(assignment_revision) FROM device_purge_owner WHERE device_id = $1::uuid AND server_id = $2;",
+      fixture.CameraId, NodeId));
+    Assert.Equal(2L, await site.ScalarAsync(
+      "SELECT min(assignment_revision) FROM device_purge_owner WHERE device_id = $1::uuid AND server_id = $2;",
+      fixture.CameraId, targetNodeId));
+    var refused = await Assert.ThrowsAsync<RpcException>(() => devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = fixture.CameraId, Kind = CameraKind }, CancellationToken.None));
+    Assert.Equal(StatusCode.FailedPrecondition, refused.StatusCode);
+
+    // The old Node receives the purge barrier: a durable tombstone is written before the camera
+    // disappears from its local slice, and the camera is hidden from its read contract.
+    var purgeArtifact = await fixture.PrepareAsync();
+    var purgeContent = await fixture.ContentAsync(purgeArtifact, privateKey);
+    Assert.DoesNotContain(purgeContent.Cameras, c => c.CameraId == fixture.CameraId);
+    Assert.DoesNotContain(purgeContent.Devices, d => d.Id == fixture.CameraId);
+    var purge = Assert.Single(purgeContent.DevicePurges, p => p.DeviceId == fixture.CameraId);
+    Assert.Equal(CameraKind, purge.Kind);
+    Assert.Equal(NodeId, purge.ServerId);
+    Assert.Equal(deviceGeneration, purge.DeviceGeneration);
+    Assert.Equal(1UL, purge.AssignmentRevision);
+    Assert.Equal(
+      new[] { NodeId, NodeId + "-fs", NodeId + "-onvif" }.OrderBy(id => id, StringComparer.Ordinal),
+      purge.RequiredExecutors.OrderBy(id => id, StringComparer.Ordinal));
+    await oldNode.ApplyAsync(purgeArtifact);
+    var tombstone = await oldNodeDb.SingleRowAsync(
+      "SELECT kind, device_generation::text, assignment_revision, array_to_string(required_executors, ',') FROM node_device_purge_tombstone WHERE device_id = $1::uuid;",
+      fixture.CameraId);
+    Assert.Equal(CameraKind, tombstone[0]);
+    Assert.Equal(deviceGeneration, tombstone[1]);
+    Assert.Equal(1L, tombstone[2]);
+
+    var oldRegistry = new DeviceRegistryStorage(oldNodeDb.Source, oldNodeDb.Factory);
+    Assert.Null(await oldRegistry.GetAsync(fixture.CameraId, CancellationToken.None));
+    var oldDevices = await oldRegistry.ListAsync(
+      CameraKind, "onvif", NodeId, string.Empty, string.Empty, false, false, "id", 100,
+      string.Empty, CancellationToken.None);
+    Assert.DoesNotContain(oldDevices.Rows, r => r.Device.Id == fixture.CameraId);
+    var oldStorage = new CameraStorage(
+      oldNodeDb.Source, oldNodeDb.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    Assert.Empty(await oldStorage.ListAnalyticsWatchesAsync(
+      fixture.CameraId, NodeId, CancellationToken.None));
+
+    // The delayed fact tail of the old revision is rejected while the tombstone stands.
+    var nodeAssignments = new NodeCameraAssignmentService(oldNodeDb.Factory);
+    var delayed = await nodeAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, CancellationToken.None);
+    Assert.False(delayed.Allowed);
+    Assert.Contains("purged", delayed.Reason);
+
+    // A reissued old snapshot (same device generation, even at a newer artifact generation) cannot
+    // revive the purged camera or lift the barrier.
+    var staleSnapshot = Seal(
+      initialContent with { Generation = purgeArtifact.Descriptor.Generation + 10 }, publicKey);
+    var staleError = await AssertRejected(() => oldNode.ApplyAsync(staleSnapshot), "old snapshot");
+    Assert.Contains("purged", staleError.Message);
+    Assert.Equal(1L, await oldNodeDb.CountAsync(
+      "SELECT count(*) FROM node_device_purge_tombstone WHERE device_id = $1::uuid;", fixture.CameraId));
+
+    // Executors confirm through the Node's local VmsCfg; the Node reports the aggregate over the
+    // link heartbeat into the Site barrier. The target node is silent (unavailable), so the
+    // device stays deleting and history owners are not cleared.
+    var nodePurges = new NodeDevicePurgeService(oldNodeDb.Factory);
+    var localBarrier = Assert.Single(await nodePurges.ListAsync(NodeId, CancellationToken.None));
+    Assert.Equal(Guid.Parse(fixture.CameraId), localBarrier.DeviceId);
+    foreach (var executor in localBarrier.RequiredExecutors)
+    {
+      Assert.True((await nodePurges.ReportAsync(
+        NodeId, fixture.CameraId, executor, string.Empty, CancellationToken.None)).Success);
+    }
+    var reported = Assert.Single(await nodePurges.ListAsync(NodeId, CancellationToken.None));
+    var reportProto = new DevicePurgeBarrierState
+    {
+      DeviceId = reported.DeviceId.ToString("D"),
+      Kind = reported.Kind,
+      ServerId = reported.ServerId,
+      DeviceGeneration = reported.DeviceGeneration,
+      AssignmentRevision = (ulong)reported.AssignmentRevision,
+    };
+    reportProto.RequiredExecutors.AddRange(reported.RequiredExecutors);
+    foreach (var executor in reported.Executors)
+    {
+      reportProto.Executors.Add(new DevicePurgeExecutorStopState
+      {
+        ExecutorId = executor.ExecutorId,
+        Error = executor.Error,
+        UpdatedAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(executor.UpdatedAt, DateTimeKind.Utc)),
+      });
+    }
+    Assert.True((await siteCfg.ReportNodeConfigStatus(new ReportNodeConfigStatusRequest
+    {
+      ServerId = NodeId,
+      Status = NodeConfigApplyStatuses.Applied,
+      AppliedGeneration = (ulong)purgeArtifact.Descriptor.Generation,
+      DevicePurges = { reportProto },
+    }, context)).Success);
+    var halfConfirmed = (await devices.ListPendingPurgeAsync(CancellationToken.None))
+      .Devices.Single(d => d.Id == fixture.CameraId);
+    Assert.False(halfConfirmed.BarrierReady);
+    Assert.All(
+      halfConfirmed.Owners.Where(o => o.ServerId == NodeId),
+      o => Assert.True(o.Confirmed));
+    Assert.All(
+      halfConfirmed.Owners.Where(o => o.ServerId == targetNodeId),
+      o => Assert.False(o.Confirmed));
+    var stillRefused = await Assert.ThrowsAsync<RpcException>(() => devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = fixture.CameraId, Kind = CameraKind }, CancellationToken.None));
+    Assert.Equal(StatusCode.FailedPrecondition, stillRefused.StatusCode);
+
+    // Once the last known owner confirms, the barrier is ready and the device may complete.
+    await DevicePurgeBarrierStorage.RecordNodeReportsAsync(
+      site.Factory, targetNodeId,
+      [
+        new DevicePurgeStopReport(fixture.CameraId, targetNodeId, string.Empty),
+        new DevicePurgeStopReport(fixture.CameraId, targetNodeId + "-fs", string.Empty),
+        new DevicePurgeStopReport(fixture.CameraId, targetNodeId + "-onvif", string.Empty),
+      ], CancellationToken.None);
+    Assert.True((await devices.ListPendingPurgeAsync(CancellationToken.None))
+      .Devices.Single(d => d.Id == fixture.CameraId).BarrierReady);
+    var completed = await devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = fixture.CameraId, Kind = CameraKind }, CancellationToken.None);
+    Assert.True(completed.Success);
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM device WHERE id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", fixture.CameraId));
+
+    // The tombstone stays durable after the Site finished; only a genuinely new incarnation of the
+    // same id (another device generation) lifts it.
+    Assert.Equal(1L, await oldNodeDb.CountAsync(
+      "SELECT count(*) FROM node_device_purge_tombstone WHERE device_id = $1::uuid;", fixture.CameraId));
+    var newGeneration = Guid.NewGuid();
+    var newIncarnation = initialContent with
+    {
+      Generation = purgeArtifact.Descriptor.Generation + 20,
+      Devices = initialContent.Devices.Select(d => d.Id == fixture.CameraId
+        ? d with { Generation = newGeneration } : d).ToList(),
+      Cameras = initialContent.Cameras.Select(c => c.CameraId == fixture.CameraId
+        ? c with { ServerId = NodeId, AssignmentRevision = 3 } : c).ToList(),
+    };
+    var applied = await oldNode.ApplyAsync(Seal(newIncarnation, publicKey));
+    Assert.Equal(NodeConfigApplyOutcome.Applied, applied.Outcome);
+    Assert.Equal(0L, await oldNodeDb.CountAsync(
+      "SELECT count(*) FROM node_device_purge_tombstone WHERE device_id = $1::uuid;", fixture.CameraId));
+    var revived = await oldRegistry.GetAsync(fixture.CameraId, CancellationToken.None);
+    Assert.NotNull(revived);
+    Assert.Equal(newGeneration, revived!.Generation);
   }
 
   private static CfgServiceImpl NodeConsumerCfg(

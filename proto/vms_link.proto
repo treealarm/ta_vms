@@ -102,6 +102,22 @@ message LinkCameraAssignmentStopState {
   repeated string required_executors = 7;
 }
 
+message LinkDevicePurgeExecutorStopState {
+  string executor_id = 1;
+  string error = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message LinkDevicePurgeBarrierState {
+  string device_id = 1;
+  string kind = 2;
+  string server_id = 3;
+  string device_generation = 4;
+  uint64 assignment_revision = 5;
+  repeated string required_executors = 6;
+  repeated LinkDevicePurgeExecutorStopState executors = 7;
+}
+
 message NodeConfigExecutionState {
   // unprovisioned, applied or corrupt.
   string status = 1;
@@ -109,4 +125,5 @@ message NodeConfigExecutionState {
   uint64 applied_generation = 3;
   repeated NodeConfigConsumerState consumers = 4;
   repeated LinkCameraAssignmentStopState assignment_stops = 5;
+  repeated LinkDevicePurgeBarrierState device_purges = 6;
 }
