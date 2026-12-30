@@ -231,7 +231,12 @@ administrator reconciliation).
 - Restores each `db/<key>.sql` through `psql --single-transaction --set ON_ERROR_STOP=1` as the
   unprivileged database owner (the dump omits comments and extension-owned configuration tables
   and the Keycloak dump carries its migration model version, so pre-created extensions need no
-  superuser), then closes legacy enrollment (`deployment.enrollment_open = false`).
+  superuser), then closes legacy enrollment (`deployment.enrollment_open = false`). Because the
+  export runs inside the source's maintenance pause, the restored `ta_cfg` would otherwise carry
+  the source's active pause, running backup attempt and host-specific schedule target: restore
+  clears `maintenance_state`, marks any `running` `backup_runs` row `failed` (interrupted by the
+  restore) and resets `backup_settings` to disabled/unconfigured so the isolated Site starts
+  unpaused and its administrator verifies a target before enabling a schedule.
 - Retry after failure or interruption is safe: for the same target, Site/period and bundle
   identity, only the databases recorded as `loading`/`loaded`/`verified` in the unfinished
   attempt's own journal entry and covered by its own restore marker are cleaned (non-extension
@@ -316,4 +321,8 @@ administrator reconciliation).
   in the live systemd VM with the installed Keycloak CLI (`restore` verified 5 databases and
   reconciled administrators; restored realm login checked against a temporary Keycloak on the
   restored database). A live service-start refusal under systemd with an existing
-  `restore.pending` marker and the Windows host path remain renderer/unit-checked only.
+  `restore.pending` marker and the Windows host path remain renderer/unit-checked only. On
+  2026-12-30 the systemd VM restore discovered the stale maintenance pause/running attempt
+  carried by a bundle exported during the pause; the cleanup above is covered by the live
+  PostgreSQL `SiteBackupTaskTests` restore fixture (seeded pause, running attempt and enabled
+  schedule assert the clean target), while a full systemd restore after that fix was not repeated.
