@@ -108,6 +108,14 @@ public sealed class NodeRegistry(
             + "that name: take the entry out, start, and remove that node in Administration → Deployment first");
       }
 
+      var existed = false;
+      await using (var known = new NpgsqlCommand(
+        "SELECT 1 FROM media_server_node WHERE server_id = $1;", connection))
+      {
+        known.Parameters.AddWithValue(serverId);
+        existed = await known.ExecuteScalarAsync(ct) is not null;
+      }
+
       await using var upsert = new NpgsqlCommand("""
         INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, configured)
         VALUES ($1, $2, $3, $4, $5, $6, $1, true)
@@ -122,6 +130,25 @@ public sealed class NodeRegistry(
       upsert.Parameters.AddWithValue(roiId);
       upsert.Parameters.AddWithValue(analyticsId);
       await upsert.ExecuteNonQueryAsync(ct);
+
+      // The first local join of a standalone/legacy installation proposes the seeded shared
+      // MediaMTX as the node's default destination. It is a node choice stored explicitly, never
+      // derived from media_mtx_server.server_id, and it runs once: a later administrator clearing
+      // the default must not have it reappear at the next start.
+      if (!existed)
+      {
+        await using var propose = new NpgsqlCommand("""
+          UPDATE media_server_node
+          SET media_mtx_server_id = (
+            SELECT id FROM media_mtx_server
+            WHERE server_id IS NULL
+            ORDER BY (name = 'Default') DESC, name, id
+            LIMIT 1)
+          WHERE server_id = $1 AND media_mtx_server_id IS NULL;
+          """, connection);
+        propose.Parameters.AddWithValue(serverId);
+        await propose.ExecuteNonQueryAsync(ct);
+      }
     }
 
     await using var release = new NpgsqlCommand(
@@ -356,7 +383,14 @@ public sealed class NodeRegistry(
     await db.SaveChangesAsync(ct);
 
     if (mediaMtx)
-      await EnsureMediaMtxAsync(node, from, ct);
+    {
+      var ownServerId = await EnsureMediaMtxAsync(node, from, ct);
+      if (node.MediaMtxServerId is null && ownServerId is not null)
+      {
+        node.MediaMtxServerId = ownServerId;
+        await db.SaveChangesAsync(ct);
+      }
+    }
     logger.LogInformation("Node '{Name}' ({ServerId}) at {Address} {How}", name, serverId, address,
       existing is null ? "enrolled"
         : from == address ? "enrolled again: a new package for it"
@@ -369,7 +403,7 @@ public sealed class NodeRegistry(
   /// shared one, every MediaMTX of a deployment using the core's, at the node's address. One the node
   /// has already moves with it from <paramref name="from"/>, its address before.
   /// </summary>
-  private async Task EnsureMediaMtxAsync(DbMediaServerNode node, string from, CancellationToken ct)
+  private async Task<string?> EnsureMediaMtxAsync(DbMediaServerNode node, string from, CancellationToken ct)
   {
     var servers = await storage.ListMediaMtxServersAsync(ct);
     var own = servers.Where(s => s.ServerId == node.ServerId).ToList();
@@ -379,20 +413,59 @@ public sealed class NodeRegistry(
       await storage.UpsertMediaMtxServerAsync(moved, ct);
     }
     if (own.Count > 0)
-      return;
+      return own[0].Id;
     var shared = servers.FirstOrDefault(s => string.IsNullOrEmpty(s.ServerId));
     if (shared is null)
     {
       logger.LogWarning("No shared MediaMTX to take accounts from: add node '{Name}''s in the web interface", node.Name);
-      return;
+      return null;
     }
-    await storage.UpsertMediaMtxServerAsync(new MediaMtxServer
+    var created = new MediaMtxServer
     {
       Name = node.Name, Host = node.Address, ServerId = node.ServerId,
       RtspPort = shared.RtspPort, WebrtcPort = shared.WebrtcPort, ApiPort = shared.ApiPort, StunUrl = shared.StunUrl,
       PublishUser = shared.PublishUser, PublishPass = shared.PublishPass,
       ReadUser = shared.ReadUser, ReadPass = shared.ReadPass,
-    }, ct);
+    };
+    await storage.UpsertMediaMtxServerAsync(created, ct);
+    return created.Id;
+  }
+
+  /// <summary>
+  /// Sets or clears the node's default MediaMTX destination. The selected server must exist and
+  /// be allowed on this node (shared in the Site or restricted to it); a missing or unavailable
+  /// destination is never replaced automatically.
+  /// </summary>
+  public async Task SetMediaMtxServerAsync(string serverId, string? mediaMtxServerId, CancellationToken ct)
+  {
+    var node = await dbFactory.CreateDbContextAsync(ct);
+    await using (node)
+    {
+      var row = await node.MediaServerNodes.SingleOrDefaultAsync(n => n.ServerId == serverId, ct)
+        ?? throw new RpcException(new Status(StatusCode.NotFound, $"there is no node '{serverId}'"));
+      var requested = MediaMtxDestination.NonEmpty(mediaMtxServerId);
+      if (requested is null)
+      {
+        row.MediaMtxServerId = null;
+      }
+      else
+      {
+        if (!Guid.TryParse(requested, out var parsed))
+          throw new RpcException(new Status(StatusCode.InvalidArgument, "media_mtx_server_id must be a UUID"));
+        var server = await node.MediaMtxServers.AsNoTracking()
+          .SingleOrDefaultAsync(s => s.Id == parsed.ToString(), ct)
+          ?? throw new RpcException(new Status(
+            StatusCode.FailedPrecondition, $"MediaMTX server '{requested}' does not exist"));
+        if (!MediaMtxDestination.IsAllowedForNode(server.ServerId, serverId))
+          throw new RpcException(new Status(
+            StatusCode.FailedPrecondition,
+            $"MediaMTX server '{requested}' belongs to node '{server.ServerId}' and cannot be the default of node '{serverId}'"));
+        row.MediaMtxServerId = server.Id;
+      }
+      await node.SaveChangesAsync(ct);
+    }
+    logger.LogInformation("Node '{ServerId}' default MediaMTX set to '{MediaMtxServerId}'",
+      serverId, MediaMtxDestination.NonEmpty(mediaMtxServerId) ?? "(none)");
   }
 
   /// <summary>

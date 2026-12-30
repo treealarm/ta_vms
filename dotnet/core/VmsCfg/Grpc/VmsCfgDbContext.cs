@@ -35,6 +35,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbCameraSetup> CameraSetups { get; set; }
   public DbSet<DbOnvifEventSubscription> OnvifEventSubscriptions { get; set; }
   public DbSet<DbMediaServerNode> MediaServerNodes { get; set; }
+  public DbSet<DbMediaMtxServer> MediaMtxServers { get; set; }
   public DbSet<DbDeployment> Deployments { get; set; }
   public DbSet<DbBackupSettings> BackupSettings { get; set; }
   public DbSet<DbBackupRun> BackupRuns { get; set; }
@@ -271,6 +272,27 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Configured).HasColumnName("configured");
       e.Property(x => x.Active).HasColumnName("active");
       e.Property(x => x.EnrolledAt).HasColumnName("enrolled_at");
+      e.Property(x => x.MediaMtxServerId).HasColumnName("media_mtx_server_id").HasConversion(NullableUuidText);
+    });
+
+    modelBuilder.Entity<DbMediaMtxServer>(e =>
+    {
+      e.ToTable("media_mtx_server");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id").HasConversion(UuidText);
+      e.Property(x => x.Name).HasColumnName("name");
+      e.Property(x => x.Host).HasColumnName("host");
+      e.Property(x => x.WebrtcHost).HasColumnName("webrtc_host");
+      e.Property(x => x.RtspPort).HasColumnName("rtsp_port");
+      e.Property(x => x.WebrtcPort).HasColumnName("webrtc_port");
+      e.Property(x => x.ApiPort).HasColumnName("api_port");
+      e.Property(x => x.StunUrl).HasColumnName("stun_url");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.PublishUser).HasColumnName("publish_user");
+      e.Property(x => x.PublishPass).HasColumnName("publish_pass");
+      e.Property(x => x.ReadUser).HasColumnName("read_user");
+      e.Property(x => x.ReadPass).HasColumnName("read_pass");
+      e.Property(x => x.TranscodeHevc).HasColumnName("transcode_hevc");
     });
 
     modelBuilder.Entity<DbDeployment>(e =>
@@ -663,6 +685,25 @@ public sealed class DbMediaServerNode
   public bool Configured { get; set; }
   public bool Active { get; set; } = true;
   public DateTime EnrolledAt { get; set; }
+  public string? MediaMtxServerId { get; set; }
+}
+
+public sealed class DbMediaMtxServer
+{
+  public string Id { get; set; } = string.Empty;
+  public string Name { get; set; } = string.Empty;
+  public string Host { get; set; } = string.Empty;
+  public string WebrtcHost { get; set; } = string.Empty;
+  public int RtspPort { get; set; } = 8554;
+  public int WebrtcPort { get; set; } = 8889;
+  public int ApiPort { get; set; } = 9997;
+  public string StunUrl { get; set; } = string.Empty;
+  public string? ServerId { get; set; }
+  public string PublishUser { get; set; } = string.Empty;
+  public string PublishPass { get; set; } = string.Empty;
+  public string ReadUser { get; set; } = string.Empty;
+  public string ReadPass { get; set; } = string.Empty;
+  public bool TranscodeHevc { get; set; }
 }
 
 public sealed class DbDeployment

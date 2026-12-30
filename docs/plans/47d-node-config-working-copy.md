@@ -49,7 +49,7 @@
   тревожный override, heartbeat, доступ ко всем БД и секреты соседей. Не использовать экспортные RPC с
   побочным auto-assign. Секреты только для адресата, шифрование при хранении и передаче.
   Передавать только необходимые узлу назначения MediaMTX и его собственные полномочия.
-- [ ] **Назначение MediaMTX.** Сохранить каталог Site и `media_mtx_server.server_id` как
+- [x] **Назначение MediaMTX.** Сохранить каталог Site и `media_mtx_server.server_id` как
   ограничение допустимых узлов (NULL — общий в этом Site), не использовать его как выбор
   по умолчанию. На записи видеоузла в `media_server_node` задать необязательную ссылку на
   MediaMTX. `camera_setup.media_mtx_server_id` — явное переопределение, NULL — наследование.
@@ -303,6 +303,30 @@ welcome несёт `authority_generation`, heartbeat — `applied_generation` и
 общие профили/расписания, storage/MediaMTX, интеграции и `armed`, RPC-чтение),
 `VmsSingleton.Tests` 153/153 (2 новых link-теста отставания на handshake и периодической
 проверке без сигнала). Живые Compose/systemd-стенды не перезапускались.
+
+**2026-12-30, §1 пункт 5 — модель назначения MediaMTX.** Миграция
+`0020_media_mtx_destination.sql` добавляет `media_server_node.media_mtx_server_id` (необязательный
+default узла) и сохраняет `media_mtx_server.server_id` только как ограничение допустимых узлов
+(NULL — общий сервер Site). Единственное правило выбора — явное переопределение
+`camera_setup.media_mtx_server_id` → default узла → отсутствие live-назначения — закреплено в
+`MediaMtxDestination` и не заменяет недоступный сервер автоматически; ограничение из `server_id`
+само по себе default не создаёт. `CameraStorage.SetupCameraAsync` проверяет существование и
+допустимость явного сервера для узла камеры, в том числе при переносе; `NodeRegistry` получил
+`SetMediaMtxServerAsync`/RPC `SetNodeMediaMtxServer` с той же проверкой, а его seed и первичный
+legacy-enroll задают узлу созданный локальный MediaMTX как default только при первом локальном
+join (после явной очистки повторный seed его не восстанавливает). `UpsertMediaMtxServer`
+проверяет известность узла ограничения и отказывает в сужении/переносе области, пока на сервер
+ссылаются камеры или default узла. Миграция сохраняет прежние `media_mtx_server_id` камер (в том
+числе назначенные автоматически), а для старых установок выводит default узла из его собственного
+сервера или единственного общего. Триггер поколений `media_mtx_server` теперь учитывает и узлы,
+у которых сервер выбран default (наследующие камеры). Проверено: `VmsCfg.Tests` — новые
+`MediaMtxDestinationPostgresTests` (3 теста: допустимость override и перенос, default/resolution
+без выбора по `server_id`, отказ сужения области до снятия ссылок) и
+`Standalone_seed_proposes_the_created_mediamtx_as_node_default_once`, а также прежние наборы
+`CameraConfigEventsPostgresTests`/`StorageOwnershipPostgresTests` 30/30. Старые
+`GetOrAssignMediaMtxServer`, вызывающие его сервисы и форма Site ещё не переведены на чистое
+разрешение без записи — это следующий пункт §1; удаление используемой записи по-прежнему идёт
+через прежний FK до его пункта.
 
 ## Приёмка
 

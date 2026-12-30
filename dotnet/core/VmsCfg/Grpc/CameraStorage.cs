@@ -165,8 +165,37 @@ public class CameraStorage(
       }
     }
 
-    Guid? mediaMtxServerId = !string.IsNullOrEmpty(camera.MediaMtxServerId)
-      && Guid.TryParse(camera.MediaMtxServerId, out var parsedMmx) ? parsedMmx : null;
+    Guid? mediaMtxServerId = null;
+    if (!string.IsNullOrWhiteSpace(camera.MediaMtxServerId))
+    {
+      if (!Guid.TryParse(camera.MediaMtxServerId, out var parsedMmx))
+        throw new InvalidOperationException(
+          $"Camera '{camera.CameraId}': media_mtx_server_id must be a UUID");
+      mediaMtxServerId = parsedMmx;
+
+      // The catalog entry restricts which nodes a MediaMTX may serve; an explicit camera
+      // override must be a real server allowed on the camera's node. Changing the node on a
+      // move is checked here too, before the row is rewritten.
+      string? mediaMtxNodeId;
+      await using (var existsCmd = new NpgsqlCommand(
+        "SELECT server_id FROM media_mtx_server WHERE id = $1::uuid;", connection, tx))
+      {
+        existsCmd.Parameters.Add(new NpgsqlParameter
+        {
+          Value = mediaMtxServerId.Value,
+          NpgsqlDbType = NpgsqlDbType.Uuid,
+        });
+        await using var reader = await existsCmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+          throw new InvalidOperationException(
+            $"Camera '{camera.CameraId}': MediaMTX server '{mediaMtxServerId}' does not exist");
+        mediaMtxNodeId = reader.IsDBNull(0) ? null : reader.GetString(0);
+      }
+      if (!MediaMtxDestination.IsAllowedForNode(mediaMtxNodeId, camera.ServerId))
+        throw new InvalidOperationException(
+          $"MediaMTX server '{mediaMtxServerId}' belongs to node '{mediaMtxNodeId}' and cannot " +
+          $"serve camera '{camera.CameraId}' on node '{camera.ServerId}'");
+    }
 
     await using (var command = new NpgsqlCommand("""
       INSERT INTO camera_setup (camera_id, server_id, cred_user, cred_pass, onvif_ip, onvif_port, onvif_xaddr, media_mtx_server_id, name, edge_backfill_stream, roi_transcode, roi_delay_hours, roi_min_coverage, roi_max_coverage, onvif_metadata_disabled, has_telemetry, geo_from_device, store_tracks)
@@ -966,6 +995,64 @@ public class CameraStorage(
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var tx = await connection.BeginTransactionAsync(ct);
 
+    var restrictedNodeId = MediaMtxDestination.NonEmpty(server.ServerId);
+    if (restrictedNodeId is not null)
+    {
+      await using var knownNode = new NpgsqlCommand(
+        "SELECT 1 FROM media_server_node WHERE server_id = $1;", connection, tx);
+      knownNode.Parameters.AddWithValue(restrictedNodeId);
+      if (await knownNode.ExecuteScalarAsync(ct) is null)
+        throw new InvalidOperationException(
+          $"MediaMTX server '{server.Name}' cannot be restricted to unknown node '{restrictedNodeId}'");
+    }
+
+    // Narrowing or moving a server's allowed-node restriction while a camera override or a node
+    // default still names it would silently leave an invalid destination behind. Require the
+    // administrator to clear or replace those references first; never migrate them implicitly.
+    if (Guid.TryParse(server.Id, out var existingId))
+    {
+      await using (var oldScope = new NpgsqlCommand(
+        "SELECT server_id FROM media_mtx_server WHERE id = $1::uuid;", connection, tx))
+      {
+        oldScope.Parameters.Add(new NpgsqlParameter { Value = existingId, NpgsqlDbType = NpgsqlDbType.Uuid });
+        var previous = await oldScope.ExecuteScalarAsync(ct) as string;
+        var scopeChanged = !string.Equals(
+          MediaMtxDestination.NonEmpty(previous), restrictedNodeId, StringComparison.Ordinal);
+        if (scopeChanged && restrictedNodeId is not null)
+        {
+          await using var cameraRef = new NpgsqlCommand("""
+            SELECT camera_id::text, server_id
+            FROM camera_setup
+            WHERE media_mtx_server_id = $1::uuid AND server_id <> $2
+            LIMIT 1;
+            """, connection, tx);
+          cameraRef.Parameters.Add(new NpgsqlParameter { Value = existingId, NpgsqlDbType = NpgsqlDbType.Uuid });
+          cameraRef.Parameters.AddWithValue(restrictedNodeId);
+          await using (var reader = await cameraRef.ExecuteReaderAsync(ct))
+          {
+            if (await reader.ReadAsync(ct))
+              throw new InvalidOperationException(
+                $"MediaMTX server is assigned to camera '{reader.GetString(0)}' on node " +
+                $"'{reader.GetString(1)}'; clear or replace that override before restricting the " +
+                $"server to node '{restrictedNodeId}'");
+          }
+
+          await using var nodeRef = new NpgsqlCommand("""
+            SELECT server_id
+            FROM media_server_node
+            WHERE media_mtx_server_id = $1::uuid AND server_id <> $2
+            LIMIT 1;
+            """, connection, tx);
+          nodeRef.Parameters.Add(new NpgsqlParameter { Value = existingId, NpgsqlDbType = NpgsqlDbType.Uuid });
+          nodeRef.Parameters.AddWithValue(restrictedNodeId);
+          if (await nodeRef.ExecuteScalarAsync(ct) is string otherNode)
+            throw new InvalidOperationException(
+              $"MediaMTX server is the default destination of node '{otherNode}'; replace that " +
+              $"node default before restricting the server to node '{restrictedNodeId}'");
+        }
+      }
+    }
+
     Guid id;
     await using (var command = new NpgsqlCommand("""
       INSERT INTO media_mtx_server (
@@ -999,7 +1086,7 @@ public class CameraStorage(
       command.Parameters.AddWithValue(server.WebrtcPort);
       command.Parameters.AddWithValue(server.ApiPort);
       command.Parameters.AddWithValue(server.StunUrl ?? string.Empty);
-      command.Parameters.AddWithValue(server.ServerId ?? string.Empty);
+      command.Parameters.AddWithValue(restrictedNodeId ?? string.Empty);
       command.Parameters.AddWithValue(server.PublishUser?.Trim() ?? string.Empty);
       command.Parameters.AddWithValue(server.PublishPass ?? string.Empty);
       command.Parameters.AddWithValue(server.ReadUser?.Trim() ?? string.Empty);

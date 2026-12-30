@@ -318,6 +318,16 @@ namespace VmsCfg
       return new EnrollNodeResponse { Node = ToProto(node), Package = Google.Protobuf.ByteString.CopyFrom(package) };
     }
 
+    public override async Task<OperationStatus> SetNodeMediaMtxServer(
+      SetNodeMediaMtxServerRequest request, ServerCallContext context)
+    {
+      if (string.IsNullOrWhiteSpace(request.ServerId))
+        return new OperationStatus { Success = false, Message = "server_id must not be empty" };
+      await nodes.SetMediaMtxServerAsync(
+        request.ServerId.Trim(), request.MediaMtxServerId, context.CancellationToken);
+      return new OperationStatus { Success = true };
+    }
+
     public override async Task<OperationStatus> RemoveNode(RemoveNodeRequest request, ServerCallContext context)
     {
       await nodes.RemoveAsync(request.ServerId, context.CancellationToken);
@@ -382,6 +392,7 @@ namespace VmsCfg
     {
       ServerId = n.ServerId, Name = n.Name, Address = n.Address, MediaMtx = n.MediaMtx, Configured = n.Configured,
       Active = n.Active, AnalyticsId = n.AnalyticsId,
+      MediaMtxServerId = n.MediaMtxServerId ?? string.Empty,
       EnrolledAt = Timestamp.FromDateTime(DateTime.SpecifyKind(n.EnrolledAt, DateTimeKind.Utc)),
     };
 
@@ -754,7 +765,14 @@ namespace VmsCfg
       if (string.IsNullOrWhiteSpace(request.Host))
         return new OperationStatus { Success = false, Message = "host must not be empty" };
 
-      await storage.UpsertMediaMtxServerAsync(request, context.CancellationToken);
+      try
+      {
+        await storage.UpsertMediaMtxServerAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        return new OperationStatus { Success = false, Message = ex.Message };
+      }
       logger.LogInformation("MediaMTX server '{Name}' upserted (id={Id})", request.Name, request.Id);
       // Routing for every camera may have changed: all cameras can be stale.
       await AnnounceAllCamerasConfigAsync(context.CancellationToken);

@@ -21,6 +21,9 @@ service CfgService {
   // FAILED_PRECONDITION when this is not the core of a deployment over several machines.
   rpc EnrollNode(EnrollNodeRequest) returns (EnrollNodeResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (OperationStatus);
+  // Sets or clears a video node's default MediaMTX destination. The server must be allowed on
+  // that node (shared or restricted to it); NULL/empty clears the choice.
+  rpc SetNodeMediaMtxServer(SetNodeMediaMtxServerRequest) returns (OperationStatus);
   // A Sentry token for an app id the deployment is about to run. Deployment tools (instances.sh,
   // TaVmsHost instances apply) ask for the sidecar of an instance definition, which no node package
   // was made for. The core signs it with the key a node's tokens are signed with; this service
@@ -680,6 +683,15 @@ message DeploymentNode {
   // The VmsAnalytics instance this node runs, or empty. Listed for every registered row, active or
   // historical, so a purge can tell "analytics never existed here" from "its owner is unavailable".
   string analytics_id = 8;
+  // The node's default MediaMTX destination, or empty for no default. Cameras without an explicit
+  // override inherit this choice; it is a node decision, not inferred from the server catalog.
+  string media_mtx_server_id = 9;
+}
+
+message SetNodeMediaMtxServerRequest {
+  string server_id = 1;
+  // Empty clears the node default.
+  string media_mtx_server_id = 2;
 }
 
 message ListNodesResponse {
@@ -787,10 +799,10 @@ message MediaMtxServer {
   // STUN server the browser uses when negotiating WHEP playback. Empty = no STUN at all,
   // i.e. host candidates only (LAN-only viewing, no public server round-trip).
   string stun_url    = 8;
-  // The media server node this MediaMTX serves. Empty means shared — it answers for any node,
-  // which is what a single-box installation wants. Cameras are only assigned a server that is
-  // either theirs or shared: the push travels from video_srv to MediaMTX, so a cross-node
-  // assignment would carry video over whatever link separates the two.
+  // The media server node this MediaMTX may serve. Empty means shared — it answers for any node,
+  // which is what a single-box installation wants. This is an allowed-node restriction only, not
+  // a default selector: a camera override or a node default must name a server allowed for its
+  // node, and the effective destination is explicit override -> node default -> none.
   string server_id   = 9;
   // RTSP publish account used by video_srv. Empty user means unauthenticated publish.
   string publish_user = 10;

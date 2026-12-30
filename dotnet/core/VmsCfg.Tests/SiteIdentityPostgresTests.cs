@@ -702,4 +702,61 @@ public sealed class SiteIdentityPostgresTests
       RestoreEnv(saved);
     }
   }
+
+  [PostgresFact]
+  public async Task Standalone_seed_proposes_the_created_mediamtx_as_node_default_once()
+  {
+    PostgresFactAttribute.RequireDsn();
+    var saved = SnapshotEnv();
+    await using var db = await TempDatabase.CreateAsync();
+    try
+    {
+      Environment.SetEnvironmentVariable("TAVMS_ROLE", "core");
+      Environment.SetEnvironmentVariable("TAVMS_INSTALLATION_PROFILE", "");
+      Environment.SetEnvironmentVariable("MEDIA_SERVER_PAIRS", "vms:vmsfs:vmsonvif:vmslogger");
+      Environment.SetEnvironmentVariable("VMS_MTX_HOST", "127.0.0.1");
+      Environment.SetEnvironmentVariable("VMS_STORAGE_BASE_PATH", "");
+      Environment.SetEnvironmentVariable("TAVMS_DISTRIBUTED_DIR", "/tmp/dist");
+      var profile = DeploymentProfile.FromEnvironment();
+
+      await SeedAsync(db, profile);
+      var registry = Registry(db, profile);
+      var node = Assert.Single(await registry.ListAsync(CancellationToken.None));
+      Assert.False(string.IsNullOrWhiteSpace(node.MediaMtxServerId));
+      var defaultMtxId = node.MediaMtxServerId;
+
+      int serverCount;
+      string? defaultName;
+      await using (var cmd = db.Source.CreateCommand("""
+        SELECT (SELECT count(*) FROM media_mtx_server)::int,
+               (SELECT name FROM media_mtx_server WHERE id = $1::uuid);
+        """))
+      {
+        cmd.Parameters.AddWithValue(defaultMtxId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        serverCount = reader.GetInt32(0);
+        defaultName = reader.GetString(1);
+      }
+      Assert.Equal(1, serverCount);
+      Assert.Equal("Default", defaultName);
+
+      // Clearing the proposed default is an explicit administrator choice; the next seed must not
+      // infer it again from the catalog.
+      await using (var clear = db.Source.CreateCommand(
+        "UPDATE media_server_node SET media_mtx_server_id = NULL WHERE server_id = $1;"))
+      {
+        clear.Parameters.AddWithValue(node.ServerId);
+        await clear.ExecuteNonQueryAsync();
+      }
+      await SeedAsync(db, profile);
+      Assert.Null((await Registry(db, profile).ListAsync(CancellationToken.None))
+        .Single(n => n.ServerId == node.ServerId).MediaMtxServerId);
+    }
+    finally
+    {
+      RestoreEnv(saved);
+    }
+  }
+
 }

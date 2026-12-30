@@ -742,3 +742,14 @@ lag in `LinkDirectionStatus`/`NodeLinkStatus`, the Site checks it at handshake a
 arrives, and the node refreshes its applied generation on heartbeats so a later apply converges
 without reconnecting. Until the slice application of §2 records the applied Site generation on the
 Node, a Node truthfully reports applied generation 0.
+
+MediaMTX destinations follow one declarative rule on the Site (plan 47d §1): an explicit
+`camera_setup.media_mtx_server_id` override, otherwise the video node's
+`media_server_node.media_mtx_server_id` default, otherwise no live destination — a missing or
+unavailable server is never substituted. `media_mtx_server.server_id` remains only the allowed-node
+restriction (NULL = shared in the Site), not a default selector. Writes and camera moves validate
+the selected server against the camera's node and the server's allowed-node scope; changing that
+scope while references remain is refused until the administrator replaces them. The legacy seed
+and first enrollment propose the locally created server as the node default once; old camera
+assignments are preserved by migration, and MediaMTX changes bump both explicit users and nodes
+whose cameras inherit the changed default.
