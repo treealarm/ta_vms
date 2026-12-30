@@ -416,6 +416,7 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Null(corrupt.ActiveGeneration);
     Assert.Equal(0L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
     Assert.Equal(0L, await node.CountAsync("SELECT count(*) FROM camera_setup;"));
+    Assert.Equal(0L, await node.CountAsync("SELECT count(*) FROM node_config_invalidation_job;"));
 
     // A valid artifact still applies afterwards and clears the diagnostic detail.
     var report = await nodeFixture.ApplyAsync(valid);
@@ -423,6 +424,140 @@ public sealed class NodeConfigApplyPostgresTests
     var applied = await nodeFixture.GetStateAsync();
     Assert.Equal(NodeConfigApplyStatuses.Applied, applied.Status);
     Assert.Equal(string.Empty, applied.Detail);
+    Assert.True(await node.CountAsync("SELECT count(*) FROM node_config_invalidation_job;") > 0);
+  }
+
+  [PostgresFact]
+  public async Task Apply_records_durable_invalidation_jobs_and_delivers_addressed_signals()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    // Dapr is unreachable right after commit: the slice is still applied and the jobs stay pending.
+    var publisher = new RecordingPublisher { Fail = true };
+    var firstDispatcher = nodeFixture.Dispatcher(publisher);
+    var first = await fixture.PrepareAsync();
+    var report = await nodeFixture.ApplyAsync(first, firstDispatcher);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, report.Outcome);
+    Assert.Equal(NodeConfigApplyStatuses.Applied, (await nodeFixture.GetStateAsync()).Status);
+    var pendingAfterFailure = await node.CountAsync(
+      "SELECT count(*) FROM node_config_invalidation_job WHERE completed_at IS NULL;");
+    Assert.True(pendingAfterFailure > 0);
+    Assert.Equal(pendingAfterFailure, await node.CountAsync(
+      "SELECT count(*) FROM node_config_invalidation_job;"));
+    Assert.Equal(1L, await node.CountAsync(
+      "SELECT count(*) FROM node_config_invalidation_job WHERE attempts = 1 AND last_error <> '';"));
+    Assert.Empty(publisher.VersionKeys);
+
+    // A fresh dispatcher after restart delivers everything that stayed pending.
+    publisher.Fail = false;
+    var restartedDispatcher = nodeFixture.Dispatcher(publisher);
+    var delivered = await restartedDispatcher.DispatchPendingAsync(CancellationToken.None);
+    Assert.Equal((int)pendingAfterFailure, delivered);
+    Assert.Equal(0L, await node.CountAsync(
+      "SELECT count(*) FROM node_config_invalidation_job WHERE completed_at IS NULL;"));
+    Assert.Contains("device-config-version", publisher.VersionKeys);
+    Assert.Contains("schedule-version", publisher.VersionKeys);
+
+    var deviceEvent = publisher.Published
+      .Where(p => p.Topic == "device-config-changed")
+      .Select(p => JsonDocument.Parse(p.Payload).RootElement)
+      .Single(e => e.GetProperty("device_ids").EnumerateArray()
+        .Any(id => id.GetString() == fixture.CameraId));
+    Assert.Equal("camera", deviceEvent.GetProperty("kind").GetString());
+    Assert.Equal("onvif", deviceEvent.GetProperty("integration").GetString());
+    Assert.Contains(NodeId, deviceEvent.GetProperty("container_ids").EnumerateArray()
+      .Select(id => id.GetString()));
+    var integrationEvent = publisher.Published
+      .Where(p => p.Topic == "device-config-changed")
+      .Select(p => JsonDocument.Parse(p.Payload).RootElement)
+      .Single(e => e.GetProperty("kind").GetString() == string.Empty
+                   && e.GetProperty("integration").GetString() == AdapterIntegration);
+    Assert.Empty(integrationEvent.GetProperty("device_ids").EnumerateArray());
+    Assert.Equal("storage-config-changed", publisher.Published.Single(p =>
+      p.Topic == "storage-config-changed").Topic);
+    Assert.Equal(fixture.LocalStorageId, JsonDocument.Parse(
+      publisher.Published.Single(p => p.Topic == "storage-config-changed").Payload)
+      .RootElement.GetString());
+    Assert.Equal(fixture.CameraId, JsonDocument.Parse(
+      publisher.Published.Single(p => p.Topic == "camera-storage-changed").Payload)
+      .RootElement.GetString());
+    Assert.Equal(string.Empty, JsonDocument.Parse(
+      publisher.Published.Single(p => p.Topic == "recording-schedule-changed").Payload)
+      .RootElement.GetString());
+    var runtimeEvent = JsonDocument.Parse(
+      publisher.Published.Single(p => p.Topic == "camera-runtime-changed").Payload).RootElement;
+    Assert.Equal(NodeId, runtimeEvent.GetProperty("server_id").GetString());
+    Assert.Contains(fixture.CameraId, runtimeEvent.GetProperty("camera_ids").EnumerateArray()
+      .Select(id => id.GetString()));
+    Assert.Equal(fixture.CameraId, JsonDocument.Parse(
+      publisher.Published.Single(p => p.Topic == "analytics-watch-changed").Payload)
+      .RootElement.GetString());
+    Assert.Contains(fixture.CameraId, publisher.Published
+      .Where(p => p.Topic == "camera-state-changed")
+      .Select(p => JsonDocument.Parse(p.Payload).RootElement.GetString()));
+
+    // Re-applying the same generation adds no jobs; the next generation addresses only what moved.
+    var totalJobs = await node.CountAsync("SELECT count(*) FROM node_config_invalidation_job;");
+    var repeated = await nodeFixture.ApplyAsync(first, nodeFixture.Dispatcher(publisher));
+    Assert.Equal(NodeConfigApplyOutcome.AlreadyApplied, repeated.Outcome);
+    Assert.Equal(totalJobs, await node.CountAsync(
+      "SELECT count(*) FROM node_config_invalidation_job;"));
+
+    await site.ExecAsync("UPDATE camera_setup SET name = 'renamed' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    await site.ExecAsync("UPDATE camera_states SET armed = false WHERE camera_id = $1::uuid;", fixture.CameraId);
+    await site.ExecAsync("DELETE FROM analytics_watch WHERE camera_id = $1::uuid;", fixture.CameraId);
+    await site.ExecAsync("UPDATE storage SET disabled = true WHERE storage_id = $1::uuid;", fixture.LogicalStorageId);
+    await site.ExecAsync("""
+      UPDATE recording_schedule_window SET end_second = 7200
+      WHERE schedule_id = $1::uuid AND kind = 'weekly';
+      """, fixture.ScheduleId);
+    var second = await fixture.PrepareAsync();
+    var secondPublisher = new RecordingPublisher();
+    var secondReport = await nodeFixture.ApplyAsync(second, nodeFixture.Dispatcher(secondPublisher));
+    Assert.Equal(NodeConfigApplyOutcome.Applied, secondReport.Outcome);
+    Assert.Equal(0L, await node.CountAsync(
+      "SELECT count(*) FROM node_config_invalidation_job WHERE completed_at IS NULL;"));
+
+    Assert.Contains("device-config-version", secondPublisher.VersionKeys);
+    Assert.Contains("schedule-version", secondPublisher.VersionKeys);
+    var secondDeviceEvent = secondPublisher.Published
+      .Where(p => p.Topic == "device-config-changed")
+      .Select(p => JsonDocument.Parse(p.Payload).RootElement)
+      .Single(e => e.GetProperty("device_ids").EnumerateArray()
+        .Any(id => id.GetString() == fixture.CameraId));
+    Assert.Single(secondDeviceEvent.GetProperty("device_ids").EnumerateArray());
+    Assert.Contains(fixture.LocalStorageId, secondPublisher.Published
+      .Where(p => p.Topic == "storage-config-changed")
+      .Select(p => JsonDocument.Parse(p.Payload).RootElement.GetString()));
+    Assert.DoesNotContain(secondPublisher.Published, p => p.Topic == "camera-storage-changed");
+    Assert.Contains(secondPublisher.Published, p => p.Topic == "recording-schedule-changed");
+    Assert.Contains(fixture.CameraId, JsonDocument.Parse(
+      secondPublisher.Published.Single(p => p.Topic == "camera-runtime-changed").Payload)
+      .RootElement.GetProperty("camera_ids").EnumerateArray().Select(id => id.GetString()));
+    Assert.Equal(fixture.CameraId, JsonDocument.Parse(
+      secondPublisher.Published.Single(p => p.Topic == "camera-state-changed").Payload)
+      .RootElement.GetString());
+    Assert.Equal(fixture.CameraId, JsonDocument.Parse(
+      secondPublisher.Published.Single(p => p.Topic == "analytics-watch-changed").Payload)
+      .RootElement.GetString());
+
+    // The applied generation is what a Node reports to its consumers; the Site trigger rows stay
+    // cleared, and a corrupt state reports no applied generation.
+    Assert.Equal((ulong)second.Descriptor.Generation,
+      await nodeFixture.GenerationStorage().GetGenerationAsync(NodeId, CancellationToken.None));
+    Assert.Equal(0UL,
+      await nodeFixture.GenerationStorage().GetGenerationAsync("another-node", CancellationToken.None));
+    Assert.Equal(0UL, await new NodeConfigGenerationStorage(node.Factory)
+      .GetGenerationAsync(NodeId, CancellationToken.None));
+    await node.ExecAsync("UPDATE node_config_state SET status = 'corrupt' WHERE id = 1;");
+    Assert.Equal(0UL,
+      await nodeFixture.GenerationStorage().GetGenerationAsync(NodeId, CancellationToken.None));
   }
 
   [PostgresFact]
@@ -503,6 +638,29 @@ public sealed class NodeConfigApplyPostgresTests
       "SELECT count(*) FROM node_config_copy WHERE server_id = $1;", NodeId));
     Assert.Equal("newer", await node.ScalarAsync(
       "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+  }
+
+  private sealed class RecordingPublisher : INodeConfigBusPublisher
+  {
+    public bool Fail { get; set; }
+    public List<string> VersionKeys { get; } = [];
+    public List<(string Topic, string Payload)> Published { get; } = [];
+
+    public Task WriteVersionKeyAsync(string key, CancellationToken ct)
+    {
+      if (Fail)
+        throw new InvalidOperationException("bus down");
+      VersionKeys.Add(key);
+      return Task.CompletedTask;
+    }
+
+    public Task PublishAsync(string topic, JsonElement payload, CancellationToken ct)
+    {
+      if (Fail)
+        throw new InvalidOperationException("bus down");
+      Published.Add((topic, payload.GetRawText()));
+      return Task.CompletedTask;
+    }
   }
 
   private static async Task<NodeConfigApplyRejectedException> AssertRejected(
@@ -594,8 +752,15 @@ public sealed class NodeConfigApplyPostgresTests
       return new NodeFixture(db, identity, privateKey);
     }
 
-    public Task<NodeConfigApplyReport> ApplyAsync(NodeConfigArtifactDownload artifact) =>
-      Service().ApplyAsync(artifact, CancellationToken.None);
+    public Task<NodeConfigApplyReport> ApplyAsync(
+      NodeConfigArtifactDownload artifact, NodeConfigInvalidationDispatcher? dispatcher = null) =>
+      Service(dispatcher).ApplyAsync(artifact, CancellationToken.None);
+
+    public NodeConfigInvalidationDispatcher Dispatcher(INodeConfigBusPublisher publisher) =>
+      new(Db.Factory, Db.Source, publisher, NullLogger<NodeConfigInvalidationDispatcher>.Instance);
+
+    public NodeConfigGenerationStorage GenerationStorage() =>
+      new(Db.Factory, DeploymentProfile.FromRole("node", null));
 
     public Task<NodeConfigApplyState> InspectAsync() =>
       Service().InspectAsync(CancellationToken.None);
@@ -603,9 +768,10 @@ public sealed class NodeConfigApplyPostgresTests
     public Task<NodeConfigApplyState> GetStateAsync() =>
       Service().GetStateAsync(CancellationToken.None);
 
-    private NodeConfigApplyService Service() => new(
+    private NodeConfigApplyService Service(NodeConfigInvalidationDispatcher? dispatcher = null) => new(
       Db.Factory, Db.Source, NullLogger<NodeConfigApplyService>.Instance,
-      DeploymentProfile.FromRole("node", null), Identity, () => PrivateKey);
+      DeploymentProfile.FromRole("node", null), Identity, () => PrivateKey,
+      invalidationDispatcher: dispatcher);
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
   }

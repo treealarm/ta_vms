@@ -45,7 +45,9 @@ public sealed class NodeConfigApplyService(
   DeploymentProfile? profile = null,
   NodeConfigLocalIdentity? localIdentity = null,
   Func<string?>? privateKeyProvider = null,
-  INodeStorageAccessProbe? storageProbe = null)
+  INodeStorageAccessProbe? storageProbe = null,
+  ScheduleCache? scheduleCache = null,
+  NodeConfigInvalidationDispatcher? invalidationDispatcher = null)
 {
   public const int SchemaVersion = 1;
   public const string PrivateKeyFileEnv = "VMS_NODE_CONFIG_PRIVATE_KEY_FILE";
@@ -64,6 +66,8 @@ public sealed class NodeConfigApplyService(
   private readonly NodeConfigLocalIdentity? _localIdentity = localIdentity;
   private readonly Func<string?>? _privateKeyProvider = privateKeyProvider;
   private readonly INodeStorageAccessProbe _storageProbe = storageProbe ?? new LocalNodeStorageAccessProbe();
+  private readonly ScheduleCache? _scheduleCache = scheduleCache;
+  private readonly NodeConfigInvalidationDispatcher? _invalidationDispatcher = invalidationDispatcher;
 
   public async Task<NodeConfigApplyReport> ApplyAsync(
     NodeConfigArtifactDownload artifact, CancellationToken ct)
@@ -221,6 +225,7 @@ public sealed class NodeConfigApplyService(
         await db.SaveChangesAsync(ct);
       }
       await tx.CommitAsync(ct);
+      await AfterCommitAsync();
       return new NodeConfigApplyReport(
         NodeConfigApplyOutcome.AlreadyApplied, descriptor.ServerId, descriptor.Generation,
         descriptor.Sha256);
@@ -252,9 +257,11 @@ public sealed class NodeConfigApplyService(
       await db.SaveChangesAsync(ct);
     }
 
+    NodeConfigInvalidationPlan invalidation;
     try
     {
-      await NodeConfigMaterializer.MaterializeAsync(db, content, descriptor.ServerId, ct);
+      invalidation = await NodeConfigMaterializer.MaterializeAsync(
+        db, content, descriptor.ServerId, ct);
     }
     catch (DbUpdateException ex)
     {
@@ -267,6 +274,20 @@ public sealed class NodeConfigApplyService(
         $"local configuration materialization failed: {ex.Message}", ex);
     }
 
+    foreach (var signal in invalidation.Signals)
+    {
+      db.NodeConfigInvalidationJobs.Add(new DbNodeConfigInvalidationJob
+      {
+        Generation = descriptor.Generation,
+        Kind = signal.Kind,
+        Target = signal.Target,
+        Payload = signal.PayloadJson,
+        CreatedAt = DateTime.UtcNow,
+      });
+    }
+    await db.SaveChangesAsync(ct);
+    db.ChangeTracker.Clear();
+
     await db.NodeConfigStates.Where(s => s.Id == 1).ExecuteUpdateAsync(setters => setters
       .SetProperty(s => s.Status, NodeConfigApplyStatuses.Applied)
       .SetProperty(s => s.Detail, string.Empty)
@@ -278,8 +299,40 @@ public sealed class NodeConfigApplyService(
     _logger.LogInformation(
       "Applied node configuration generation {Generation} for '{ServerId}' (sha256 {Sha256})",
       descriptor.Generation, descriptor.ServerId, descriptor.Sha256);
+    await AfterCommitAsync();
     return new NodeConfigApplyReport(
       NodeConfigApplyOutcome.Applied, descriptor.ServerId, descriptor.Generation, descriptor.Sha256);
+  }
+
+  private async Task AfterCommitAsync()
+  {
+    // The configuration is durable; local cache refresh and signal delivery are best effort here
+    // and the durable jobs stay pending for the background worker if anything below fails.
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    if (_scheduleCache is not null)
+    {
+      try
+      {
+        await _scheduleCache.ReloadAsync(timeout.Token);
+      }
+      catch (Exception ex)
+      {
+        _logger.LogWarning(
+          ex, "Reloading the local schedule cache after node configuration apply failed");
+      }
+    }
+    if (_invalidationDispatcher is not null)
+    {
+      try
+      {
+        await _invalidationDispatcher.DispatchPendingAsync(timeout.Token);
+      }
+      catch (Exception ex)
+      {
+        _logger.LogWarning(
+          ex, "Delivering node configuration invalidation jobs failed; they stay pending for retry");
+      }
+    }
   }
 
   private NodeConfigLocalIdentity ResolveLocalIdentity()

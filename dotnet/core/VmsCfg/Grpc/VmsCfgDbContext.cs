@@ -53,6 +53,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbNodeMapSliceReference> NodeMapSliceReferences { get; set; }
   public DbSet<DbNodeConfigCopy> NodeConfigCopies { get; set; }
   public DbSet<DbNodeConfigState> NodeConfigStates { get; set; }
+  public DbSet<DbNodeConfigInvalidationJob> NodeConfigInvalidationJobs { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -522,6 +523,21 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.AppliedAt).HasColumnName("applied_at");
     });
 
+    modelBuilder.Entity<DbNodeConfigInvalidationJob>(e =>
+    {
+      e.ToTable("node_config_invalidation_job");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id").UseIdentityByDefaultColumn();
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.Target).HasColumnName("target");
+      e.Property(x => x.Payload).HasColumnName("payload").HasColumnType("jsonb");
+      e.Property(x => x.Attempts).HasColumnName("attempts");
+      e.Property(x => x.LastError).HasColumnName("last_error");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.CompletedAt).HasColumnName("completed_at");
+    });
+
     modelBuilder.Entity<DbDevice>(e =>
     {
       e.ToTable("device");
@@ -690,6 +706,19 @@ public sealed class DbNodeConfigState
   public long? ActiveGeneration { get; set; }
   public string? ActiveSha256 { get; set; }
   public DateTime? AppliedAt { get; set; }
+}
+
+public sealed class DbNodeConfigInvalidationJob
+{
+  public long Id { get; set; }
+  public long Generation { get; set; }
+  public string Kind { get; set; } = NodeConfigInvalidationKinds.VersionKey;
+  public string Target { get; set; } = string.Empty;
+  public string Payload { get; set; } = "{}";
+  public int Attempts { get; set; }
+  public string LastError { get; set; } = string.Empty;
+  public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+  public DateTime? CompletedAt { get; set; }
 }
 
 public sealed class DbCameraStorage

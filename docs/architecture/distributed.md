@@ -838,6 +838,23 @@ slice loses its local declaration while archive tables and other databases are u
 `InspectAsync` reports `unprovisioned` for a fresh Node and `corrupt` when the active copy is
 missing or mismatched; old copies stay stored but are never selected automatically. A rejected
 artifact leaves the active copy in place and records the reason in `node_config_state.detail`.
+
+Durable invalidation of the applied slice (plan 47d §2): the same apply transaction writes
+`node_config_invalidation_job` rows (migration `0026`) derived from the EF-tracked changes —
+local `device-config-version` and `schedule-version` keys, addressed `device-config-changed`
+events (kind/integration groups plus removed ids, integration and node row changes scoped by
+`container_ids`), `storage-config-changed` / `camera-storage-changed`, `recording-schedule-changed`,
+`camera-runtime-changed` for cameras touched by schedule definitions or assignments,
+`analytics-watch-changed` and `camera-state-changed`. After commit the apply service reloads the
+in-process schedule cache and calls `NodeConfigInvalidationDispatcher`, which delivers jobs in
+order (version key write or pub/sub publish) and marks each completed only after the call returned.
+A failure leaves the job pending with its error; a failed pass keeps order, and the hosted
+`NodeConfigInvalidationWorker` retries pending jobs every few seconds, including jobs left by a
+restart or a lost response. A session advisory lock keeps the post-commit attempt and the worker
+from sending the same job concurrently. `GetNodeConfigGeneration` on a Node returns the applied
+generation from `node_config_state` (0 when unprovisioned or corrupt), not the Site trigger rows
+that materialization clears, so consumers and the link heartbeat read what this Node actually
+applied.
 `NodeProfileWriteGuard` keeps the Node's VmsCfg read-only except reads and the narrow runtime
 calls (`ActivateAlarmOverride`, `RecordLinkSession`, `RegisterIntegration`, `Heartbeat`); it
 refuses administrative writes, enrollment/session reservation and Site artifact assembly.

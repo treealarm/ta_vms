@@ -474,6 +474,34 @@ applied_at). `NodeConfigApplyService` до любых записей прове�
 старой копией) и 4 новых `NodeProfileWriteGuardTests`. Остаётся в пункте 1: задания инвалидации в
 транзакции и перенос `instances apply` на защищённый локальный экспорт назначения.
 
+**2026-12-30, §2 — durable-задания инвалидации и сигналы после commit (часть пунктов 1 и 3).**
+Миграция `0026_node_config_invalidation.sql` добавляет `node_config_invalidation_job`
+(`version_key`/`pubsub`, поколение, payload, попытки, последняя ошибка, время завершения с
+частичным индексом незавершённых). `NodeConfigInvalidationTracker` наблюдает изменения EF перед
+каждой записью `NodeConfigMaterializer` и после материализации строит адресный план: локальные
+`device-config-version` и `schedule-version`, `device-config-changed` по группам
+`kind`/`integration` (включая удалённые id, смену manifest/instance и строки узла в
+`container_ids`), `storage-config-changed` и `camera-storage-changed`, `recording-schedule-changed`,
+`camera-runtime-changed` для камер, затронутых определением или назначением расписания,
+`analytics-watch-changed` и `camera-state-changed`; смена эффективного MediaMTX и профиля записи
+адресует зависящие камеры. План сохраняется в той же транзакции, что копия и активный указатель;
+отклонённый артефакт заданий не создаёт. После commit `NodeConfigApplyService` перечитывает
+`ScheduleCache` и вызывает `NodeConfigInvalidationDispatcher`: задания доставляются по порядку,
+отмечаются завершёнными только после ответа шины, при сбое остаются pending с ошибкой и
+повторяются фоновым `NodeConfigInvalidationWorker` (в том числе после перезапуска и потери
+ответа); session advisory lock не даёт немедленной доставке и воркеру отправить задание дважды.
+`GetNodeConfigGeneration` на Node теперь отдаёт применённое поколение из `node_config_state`
+(0 для `unprovisioned`/`corrupt`), а не счётчик триггеров Site, который материализация очищает;
+это же поколение уходит в hello/heartbeat link. Проверено: `VmsCfg.Tests` 307/307 на чистой БД
+`ta_cfg_test_47d_inv_full`, включая новый
+`Apply_records_durable_invalidation_jobs_and_delivers_addressed_signals` (сбой шины после commit
+оставляет pending и применённый снимок, новый диспетчер после «перезапуска» доставляет всё,
+повтор того же поколения заданий не добавляет, следующее поколение адресует только изменённое,
+поколение Node читается из состояния и не отдаётся при `corrupt`). Остаётся в §2: перенос
+`instances apply` на локальный экспорт, подтверждение поколения потребителями и UI Site,
+переключение `DAPR_CFG_APP_ID`, разбор пустого push URL в `video_srv`, `IntegrationRegistry` на
+Node.
+
 ## Приёмка
 
 - [ ] Камеры с заданным URL и с `GetStreamUri` записывают читаемые сегменты после холодного

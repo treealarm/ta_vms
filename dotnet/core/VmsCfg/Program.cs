@@ -53,11 +53,19 @@ builder.Services.AddSingleton(sp => new NodeConfigArtifactService(
   sp.GetRequiredService<MapSliceStagingBudget>()));
 builder.Services.AddSingleton(new MapSliceStagingBudget());
 builder.Services.AddHostedService<NodeMapSliceRefreshService>();
+if (deploymentProfile.NodeProfile)
+{
+  builder.Services.AddSingleton<INodeConfigBusPublisher, DaprNodeConfigBusPublisher>();
+  builder.Services.AddSingleton<NodeConfigInvalidationDispatcher>();
+  builder.Services.AddHostedService<NodeConfigInvalidationWorker>();
+}
 builder.Services.AddSingleton(sp => new NodeConfigApplyService(
   sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
   sp.GetRequiredService<NpgsqlDataSource>(),
   sp.GetRequiredService<ILogger<NodeConfigApplyService>>(),
-  deploymentProfile));
+  deploymentProfile,
+  scheduleCache: sp.GetService<ScheduleCache>(),
+  invalidationDispatcher: sp.GetService<NodeConfigInvalidationDispatcher>()));
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();

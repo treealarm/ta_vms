@@ -12,18 +12,28 @@ namespace VmsCfg;
 /// </summary>
 internal static class NodeConfigMaterializer
 {
-  public static async Task MaterializeAsync(
+  public static async Task<NodeConfigInvalidationPlan> MaterializeAsync(
     VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId, CancellationToken ct)
   {
-    await SyncSharedAsync(db, content, serverId, ct);
-    await SyncDevicesAsync(db, content, ct);
-    await SyncCamerasAsync(db, content, serverId, ct);
-    await CleanupAsync(db, content, ct);
+    var tracker = await NodeConfigInvalidationTracker.CreateAsync(db, content, serverId, ct);
+    await SyncSharedAsync(db, content, serverId, tracker, ct);
+    await SyncDevicesAsync(db, content, tracker, ct);
+    await SyncCamerasAsync(db, content, serverId, tracker, ct);
+    await CleanupAsync(db, content, tracker, ct);
     await ClearLocalGenerationRowsAsync(db, ct);
+    return tracker.Build(serverId);
+  }
+
+  private static async Task SaveAndTrackAsync(
+    VmsCfgDbContext db, NodeConfigInvalidationTracker tracker, CancellationToken ct)
+  {
+    tracker.Observe(db);
+    await db.SaveChangesAsync(ct);
   }
 
   private static async Task SyncSharedAsync(
-    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId, CancellationToken ct)
+    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId,
+    NodeConfigInvalidationTracker tracker, CancellationToken ct)
   {
     // Integration manifests and instances first: devices reference instances and manifests.
     var desiredManifests = (content.IntegrationManifests ?? [])
@@ -50,7 +60,7 @@ internal static class NodeConfigMaterializer
         Manifest = desired.Manifest.GetRawText(),
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
 
     var desiredInstances = (content.IntegrationInstances ?? [])
       .ToDictionary(i => (i.IntegrationId, i.AppId));
@@ -91,7 +101,7 @@ internal static class NodeConfigMaterializer
         ManagedBy = desired.ManagedBy,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
 
     var desiredPlacements = desiredInstances.Values.ToDictionary(
       i => i.AppId, i => new DbIntegrationInstancePlacement
@@ -114,14 +124,14 @@ internal static class NodeConfigMaterializer
       if (!existingPlacementApps.Contains(desired.AppId))
         db.IntegrationInstancePlacements.Add(desired);
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
 
     foreach (var manifest in existingManifests)
     {
       if (!desiredManifests.ContainsKey(manifest.IntegrationId))
         db.IntegrationManifests.Remove(manifest);
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Recording profiles: existing rows are kept until streams stop referencing removed ones.
@@ -157,7 +167,7 @@ internal static class NodeConfigMaterializer
         IsBuiltin = desired.IsBuiltin,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Recording schedules and their windows.
@@ -210,7 +220,7 @@ internal static class NodeConfigMaterializer
       }
       db.RecordingSchedules.Add(schedule);
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // MediaMTX catalog rows: read credentials are not part of the slice and stay local.
@@ -233,7 +243,7 @@ internal static class NodeConfigMaterializer
       ApplyMediaMtx(server, desired);
       db.MediaMtxServers.Add(server);
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Node registry row: this node only.
@@ -243,7 +253,7 @@ internal static class NodeConfigMaterializer
     if (otherNodes.Count > 0)
     {
       db.MediaServerNodes.RemoveRange(otherNodes);
-      await db.SaveChangesAsync(ct);
+      await SaveAndTrackAsync(db, tracker, ct);
       db.ChangeTracker.Clear();
       existingNodes = await db.MediaServerNodes.ToListAsync(ct);
     }
@@ -269,7 +279,7 @@ internal static class NodeConfigMaterializer
     nodeRow.MediaMtx = content.Node.MediaMtx;
     nodeRow.MediaMtxServerId = NullIfEmpty(content.Node.MediaMtxServerId);
     nodeRow.Active = true;
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Storages keyed by the local UUID; assignments map logical ids onto these rows.
@@ -310,12 +320,13 @@ internal static class NodeConfigMaterializer
         Disabled = desired.Disabled,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
   }
 
   private static async Task SyncDevicesAsync(
-    VmsCfgDbContext db, NodeConfigArtifactContent content, CancellationToken ct)
+    VmsCfgDbContext db, NodeConfigArtifactContent content,
+    NodeConfigInvalidationTracker tracker, CancellationToken ct)
   {
     var desiredDevices = (content.Devices ?? [])
       .ToDictionary(d => Uuid(d.Id, "device id").ToString("D"), StringComparer.Ordinal);
@@ -357,7 +368,7 @@ internal static class NodeConfigMaterializer
         Status = DeviceStatuses.Active,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     var desiredConfigs = (content.DeviceConfigs ?? [])
@@ -386,12 +397,13 @@ internal static class NodeConfigMaterializer
         Config = desired.Config.GetRawText(),
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
   }
 
   private static async Task SyncCamerasAsync(
-    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId, CancellationToken ct)
+    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId,
+    NodeConfigInvalidationTracker tracker, CancellationToken ct)
   {
     var cameras = (content.Cameras ?? []).ToDictionary(
       c => Uuid(c.CameraId, "camera id").ToString("D"), StringComparer.Ordinal);
@@ -415,7 +427,7 @@ internal static class NodeConfigMaterializer
       ApplyCameraSetup(setup, desired, serverId);
       db.CameraSetups.Add(setup);
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     var storageLocal = (content.Storages ?? []).ToDictionary(
@@ -450,7 +462,7 @@ internal static class NodeConfigMaterializer
       ApplyStream(stream, desired);
       db.CameraStreams.Add(stream);
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Camera arming state.
@@ -471,7 +483,7 @@ internal static class NodeConfigMaterializer
         continue;
       db.CameraStates.Add(new DbCameraState { CameraId = cameraId, Armed = armed });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // ONVIF event filters.
@@ -510,7 +522,7 @@ internal static class NodeConfigMaterializer
         TextFilter = entry.Filter.TextFilter,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // ONVIF event subscriptions.
@@ -544,7 +556,7 @@ internal static class NodeConfigMaterializer
         MessageLimit = desired.MessageLimit,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Camera parts (device_settings).
@@ -574,7 +586,7 @@ internal static class NodeConfigMaterializer
         Name = desired.Name,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Analytics watches.
@@ -618,7 +630,7 @@ internal static class NodeConfigMaterializer
         StoreEmbeddings = desired.StoreEmbeddings,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // PTZ calibration and tracking policy.
@@ -660,7 +672,7 @@ internal static class NodeConfigMaterializer
         Method = desired.Method,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     var desiredPolicies = (content.Cameras ?? [])
@@ -695,7 +707,7 @@ internal static class NodeConfigMaterializer
         MasterCameraId = NullIfEmpty(desired.MasterCameraId),
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // PTZ slave bindings and their marked points.
@@ -755,7 +767,7 @@ internal static class NodeConfigMaterializer
       }
       db.PtzSlaveBindings.Add(binding);
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Camera schedules.
@@ -778,7 +790,7 @@ internal static class NodeConfigMaterializer
         continue;
       db.CameraSchedules.Add(new DbCameraSchedule { CameraId = cameraId, ScheduleId = scheduleId });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     // Camera storage assignments: map the Site's logical storage id to the local UUID.
@@ -814,19 +826,20 @@ internal static class NodeConfigMaterializer
         Priority = priority,
       });
     }
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
   }
 
   private static async Task CleanupAsync(
-    VmsCfgDbContext db, NodeConfigArtifactContent content, CancellationToken ct)
+    VmsCfgDbContext db, NodeConfigArtifactContent content,
+    NodeConfigInvalidationTracker tracker, CancellationToken ct)
   {
     var desiredProfiles = (content.RecordingProfiles ?? [])
       .Select(p => Uuid(p.Id, "recording profile id")).ToHashSet();
     var profiles = await db.RecordingProfiles.ToListAsync(ct);
     foreach (var profile in profiles.Where(p => !desiredProfiles.Contains(p.Id)))
       db.RecordingProfiles.Remove(profile);
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     var desiredSchedules = (content.RecordingSchedules ?? [])
@@ -834,7 +847,7 @@ internal static class NodeConfigMaterializer
     var schedules = await db.RecordingSchedules.ToListAsync(ct);
     foreach (var schedule in schedules.Where(s => !desiredSchedules.Contains(s.Id)))
       db.RecordingSchedules.Remove(schedule);
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     var desiredMtx = (content.MediaMtxServers ?? [])
@@ -843,7 +856,7 @@ internal static class NodeConfigMaterializer
     var mtxServers = await db.MediaMtxServers.ToListAsync(ct);
     foreach (var server in mtxServers.Where(s => !desiredMtx.Contains(s.Id)))
       db.MediaMtxServers.Remove(server);
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
     var desiredStorages = (content.Storages ?? [])
@@ -852,7 +865,7 @@ internal static class NodeConfigMaterializer
     var storages = await db.Storages.ToListAsync(ct);
     foreach (var storage in storages.Where(s => !desiredStorages.Contains(s.StorageId)))
       db.Storages.Remove(storage);
-    await db.SaveChangesAsync(ct);
+    await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
   }
 

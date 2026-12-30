@@ -204,8 +204,9 @@ service CfgService {
   rpc ReserveLinkSession(LinkSessionReservationRequest) returns (LinkSessionReservation);
   rpc RecordLinkSession(RecordLinkSessionRequest) returns (OperationStatus);
   // Declarative configuration generation for one addressable node server_id (47d). On the Site
-  // this is the desired generation bumped in the same transaction as every affecting write; it
-  // is not the device-config-version invalidation key.
+  // this is the desired generation bumped in the same transaction as every affecting write; on a
+  // Node it is the generation of the applied slice from node_config_state (0 when unprovisioned or
+  // corrupt). It is not the device-config-version invalidation key.
   rpc GetNodeConfigGeneration(NodeConfigGenerationRequest) returns (NodeConfigGeneration);
   // Builds (or returns the already saved) immutable declarative artifact for one node, encrypted
   // for its active link membership. The same node/generation slot always returns the same byte
