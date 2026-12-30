@@ -244,10 +244,10 @@ public sealed class SiteIdentityPostgresTests
     protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task An_empty_new_site_starts_without_fabricating_rows_and_keeps_one_generated_site_id()
   {
-    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    PostgresFactAttribute.RequireDsn();
     var saved = SnapshotEnv();
     await using var db = await TempDatabase.CreateAsync();
     try
@@ -316,10 +316,10 @@ public sealed class SiteIdentityPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Configured_pairs_are_imported_once_without_admission_and_legacy_seed_is_preserved()
   {
-    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    PostgresFactAttribute.RequireDsn();
     var saved = SnapshotEnv();
     await using var db = await TempDatabase.CreateAsync();
     try
@@ -370,10 +370,10 @@ public sealed class SiteIdentityPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task An_inactive_imported_node_is_listed_but_not_projected_or_assigned()
   {
-    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    PostgresFactAttribute.RequireDsn();
     var saved = SnapshotEnv();
     await using var db = await TempDatabase.CreateAsync();
     try
@@ -414,10 +414,10 @@ public sealed class SiteIdentityPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Mixed_nodes_project_only_the_active_assignment_and_follow_status_changes()
   {
-    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    PostgresFactAttribute.RequireDsn();
     var saved = SnapshotEnv();
     await using var db = await TempDatabase.CreateAsync();
     try
@@ -507,10 +507,10 @@ public sealed class SiteIdentityPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Registration_does_not_assign_devices_to_an_inactive_nodes_builtin_instance()
   {
-    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    PostgresFactAttribute.RequireDsn();
     var saved = SnapshotEnv();
     await using var db = await TempDatabase.CreateAsync();
     try
@@ -584,10 +584,10 @@ public sealed class SiteIdentityPostgresTests
     }
     """;
 
-  [Fact]
+  [PostgresFact]
   public async Task Legacy_profile_keeps_seeding_configured_pairs_at_every_start()
   {
-    if (string.IsNullOrWhiteSpace(Dsn)) return;
+    PostgresFactAttribute.RequireDsn();
     var saved = SnapshotEnv();
     await using var db = await TempDatabase.CreateAsync();
     try

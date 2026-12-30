@@ -104,9 +104,9 @@ public sealed class SiteBackupPostgresTests
     }
   }
 
-  private static async Task<Fixture?> OpenAsync()
+  private static async Task<Fixture> OpenAsync()
   {
-    if (string.IsNullOrWhiteSpace(Dsn)) return null;
+    PostgresFactAttribute.RequireDsn();
     await using (var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build())
     {
       await new VmsDbMigrator(migrationSource, "VmsCfgTest", AppContext.BaseDirectory,
@@ -174,12 +174,43 @@ public sealed class SiteBackupPostgresTests
     }
   }
 
-  [Fact]
+  [PostgresFact]
+  public async Task Startup_migration_guard_accepts_an_empty_database_without_maintenance_state()
+  {
+    PostgresFactAttribute.RequireDsn();
+    var database = "ta_maint_guard_" + Guid.NewGuid().ToString("N")[..12];
+    var adminBuilder = new NpgsqlConnectionStringBuilder(Dsn) { Database = "postgres", Pooling = false };
+    await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
+    {
+      await admin.OpenAsync();
+      await using var create = new NpgsqlCommand($"CREATE DATABASE {database};", admin);
+      await create.ExecuteNonQueryAsync();
+    }
+    try
+    {
+      var builder = new NpgsqlConnectionStringBuilder(Dsn) { Database = database, Pooling = false };
+      await using var source = new NpgsqlDataSourceBuilder(builder.ConnectionString).Build();
+      var migrations = 0;
+      await SiteBackupService.RunStartupMigrationAsync(source, _ =>
+      {
+        migrations++;
+        return Task.CompletedTask;
+      }, NullLogger.Instance, CancellationToken.None);
+      Assert.Equal(1, migrations);
+    }
+    finally
+    {
+      await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
+      await admin.OpenAsync();
+      await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE);", admin);
+      await drop.ExecuteNonQueryAsync();
+    }
+  }
+
+  [PostgresFact]
   public async Task Backup_settings_validate_period_and_require_task_verified_executor_and_target()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
 
     // Nothing can be enabled before the task reports a ready executor and a verified target:
     // VmsCfg no longer probes the path from its own process identity.
@@ -216,12 +247,10 @@ public sealed class SiteBackupPostgresTests
     Assert.Contains("not verified", refusedUnverified.Status.Detail);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Executor_report_updates_only_the_current_target_path()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     await fixture.Backup.UpdateSettingsAsync(false, 7, Target, default);
 
     await ReportReadyAsync(fixture.Backup, OtherTarget);
@@ -251,12 +280,10 @@ public sealed class SiteBackupPostgresTests
     Assert.Contains("unsupported", refused.Status.Detail);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task A_backup_period_is_claimed_once_per_attempt_and_completed_idempotently()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
 
     var attemptA = Guid.NewGuid().ToString();
     var first = await fixture.Backup.BeginPeriodAsync(PeriodA, attemptA, default);
@@ -337,12 +364,10 @@ public sealed class SiteBackupPostgresTests
     Assert.Equal("/store/b.tvmb", status.LastSuccessBundlePath);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task A_stale_running_period_can_be_reclaimed_after_a_restart()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     const string stalePeriod = "p7-12";
     var staleAttempt = Guid.NewGuid();
     await using (var cmd = fixture.Source.CreateCommand("""
@@ -365,12 +390,10 @@ public sealed class SiteBackupPostgresTests
     Assert.False(stale.Success);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Independent_writes_run_concurrently_and_are_drained_by_the_barrier()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     var replicaB = fixture.NewReplica();
     await ReportReadyAsync(fixture.Backup, Target);
     var attempt = await BeginClaimAsync(fixture.Backup, PeriodA);
@@ -420,12 +443,10 @@ public sealed class SiteBackupPostgresTests
     Assert.True(await replicaB.RunWriteAsync(() => Task.FromResult(true), default));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Barrier_aborts_without_confirmation_and_leaves_no_pause()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     await ReportReadyAsync(fixture.Backup, Target);
     var attempt = await BeginClaimAsync(fixture.Backup, PeriodA);
     fixture.Store.AutoAck = false;
@@ -456,12 +477,10 @@ public sealed class SiteBackupPostgresTests
     Assert.False(await fixture.Backup.IsMaintenanceActiveAsync(default));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task A_failed_active_publication_rolls_the_pause_and_the_attempt_back()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     await ReportReadyAsync(fixture.Backup, Target);
     var attempt = await BeginClaimAsync(fixture.Backup, PeriodA);
     fixture.Store.FailSetPhase = BackupStates.PhaseActive;
@@ -481,12 +500,10 @@ public sealed class SiteBackupPostgresTests
       PeriodA, attempt, true, "/store/a.tvmb", "", default)).Success);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Stale_end_cannot_clear_a_newer_pause_or_its_signal()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     await ReportReadyAsync(fixture.Backup, Target);
     var attempt = await BeginClaimAsync(fixture.Backup, PeriodA);
 
@@ -512,12 +529,10 @@ public sealed class SiteBackupPostgresTests
     Assert.Equal(clearsBefore, fixture.Store.Calls.Count(c => c.StartsWith("clear:", StringComparison.Ordinal)));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task An_expired_pause_does_not_block_writes_and_clears_its_own_version()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     var oldToken = Guid.NewGuid();
     await using (var cmd = fixture.Source.CreateCommand("""
       UPDATE maintenance_state SET active = true, token = $1, version = 7, phase = 'active',
@@ -547,12 +562,10 @@ public sealed class SiteBackupPostgresTests
     Assert.True(await fixture.Backup.IsMaintenanceActiveAsync(default));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Lost_confirmation_during_export_invalidates_the_attempt()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     await ReportReadyAsync(fixture.Backup, Target);
     var attempt = await BeginClaimAsync(fixture.Backup, PeriodA);
     var pause = await fixture.Backup.BeginMaintenanceAsync(30, "backup", attempt, default);
@@ -599,12 +612,10 @@ public sealed class SiteBackupPostgresTests
       PeriodB, attempt2, true, "/store/b.tvmb", "", default)).Success);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task Confirmation_lease_must_be_fresh_for_the_same_version_and_attempt()
   {
-    var f = await OpenAsync();
-    if (f is null) return;
-    await using var fixture = f;
+    await using var fixture = await OpenAsync();
     await ReportReadyAsync(fixture.Backup, Target);
     var attempt = await BeginClaimAsync(fixture.Backup, PeriodA);
     fixture.Store.AutoAck = false;

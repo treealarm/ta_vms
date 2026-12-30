@@ -2,12 +2,15 @@
 
 ## Текущий шаг
 
-**После 07c → 08-acceptance.** Этапы 01–07c выполнены; следующий незакрытый шаг — ветка
-`autonomous-nodes/47abc-08-acceptance` от `master` (одноимённая в каждом затронутом соседе) по
-[§7](#7-что-ещё-доказать-до-перехода-к-47d), включая оставшиеся [A7](#03b-linux-runtime),
-[A11](#03d-kubernetes), [R4](#07a-backup-executor) и [P2](#достоверность-тестов).
-A7 требует живого systemd под root, A11 — кластера, R4 — живого `install.sh`/`systemctl`,
-P2 — обязательного стендового job. Текущие результаты 07c — в [итогах](#итоги-07c).
+**08-acceptance выполнена; ветка ждёт команды на слияние.** Ветка
+`autonomous-nodes/47abc-08-acceptance` от `master` в `ta_vms` и одноимённая от `main` в
+`../ta_install`: закрыты [P2](#достоверность-тестов), [A7](#03b-linux-runtime),
+[A11](#03d-kubernetes), [R4](#07a-backup-executor), проведены живые проверки на настоящем systemd
+(Ubuntu 24.04 VM под QEMU/KVM), minikube + Calico и существующих Compose/Dapr-стендах; найдены и
+исправлены дефекты, не выявленные рендером и фикстурами. Ветки не слияны и не запушены, 47d не
+начат. Что осталось непроверенным по §7 (Windows-стенд, 47b рабочий комплект и GUI-цикл, 47c
+холодный старт после перезагрузки и Compose-связь обоими RPC, процессные метрики против legacy,
+итоговый архив планов) перечислено в [итогах 08](#итоги-08).
 
 ## Исходное ревью
 
@@ -93,7 +96,7 @@ legacy до 47i; отсутствие записи без Site и долгове
 | [07a-backup-executor](#07a-backup-executor) | R4–R5 после 03 и 06: реальная задача установки и Keycloak | [07a](#итоги-07a) |
 | [07b-backup-publication](#07b-backup-publication) | R6–R7, R11: публикация комплекта и потоковая обработка | [07b](#итоги-07b) |
 | [07c-restore](#07c-restore) | R8–R10: перенос и проверка чистого Site | [07c](#итоги-07c) |
-| [08-acceptance](#7-что-ещё-доказать-до-перехода-к-47d) | Сквозные регрессии, условия закрытия и обновление всех отметок. Не заменять ими тесты в 01–07 | — |
+| [08-acceptance](#7-что-ещё-доказать-до-перехода-к-47d) | Сквозные регрессии, условия закрытия и обновление всех отметок. Не заменять ими тесты в 01–07 | [08](#итоги-08) |
 
 Для 03 — `ta_install`, `ta_vms`, при необходимости `video_a`.
 Номера задают порядок работы в одной сессии за раз. Независимые блоки 03, 04 и 06 можно
@@ -271,7 +274,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   валидировать контракт каждого процесса до переключения. Повторить последовательность из smoke,
   сравнить наборы ключей и реально поднять как минимум web, VmsCfg, VmsMap и их sidecar.
 
-- [ ] **A7 · P1. Нативная инфраструктура systemd не получает доступ к файлам и настройкам.**
+- [x] **A7 · P1. Нативная инфраструктура systemd не получает доступ к файлам и настройкам.**
   `InstallationApplier.cs:133`, `ServiceMaterializer.cs:103–104`, `SystemdRenderer.cs:124–136,
   169–171,233–248,639–658,667–672`. После установки root меняется владелец листовых каталогов,
   но не обеспечен проход через закрытых родителей; юнит PostgreSQL использует исходный init-скрипт,
@@ -313,7 +316,7 @@ legacy до 47i; отсутствие записи без Site и долгове
 
 ### 03d-kubernetes
 
-- [ ] **A11 · P1. Keycloak не смонтирует realm в управляемом Kubernetes.**
+- [x] **A11 · P1. Keycloak не смонтирует realm в управляемом Kubernetes.**
   `KubernetesRenderer.cs:186–191,377–380,875–877`: создан `Secret keycloak-realm`, а volume
   указывает на `ConfigMap`. Использовать `secret.secretName`; проверять согласованность типа,
   namespace, имени и ключа всех ссылок при рендере. Тест: отрицательный пример, проверка всего
@@ -462,7 +465,7 @@ legacy до 47i; отсутствие записи без Site и долгове
 
 ### 07a-backup-executor
 
-- [ ] **R4 · P0. У реального CLI и теста разные пути чтения ключа.** `Program.cs:229`,
+- [x] **R4 · P0. У реального CLI и теста разные пути чтения ключа.** `Program.cs:229`,
   `SiteBackupTask.cs:100,113,363–366`: рассчитан `env`, но передан исходный nullable `environment`.
   CLI не передаёт делегат, его вызов завершается `NullReferenceException`. В
   `../ta_install/windows/TaVmsHost.Tests/SiteBackupTaskTests.cs:219` передан тестовый `Env`.
@@ -560,12 +563,14 @@ legacy до 47i; отсутствие записи без Site и долгове
   rollback, удаление одного слота с сохранением данных. Сосед и общая инфраструктура не меняются.
   На Windows — реальный MSI/Burn, SCM, WFP и дочерние SID, на Linux — настоящий systemd с пользователями
   и Compose. Не выполнять привилегированные или разрушающие операции на рабочей установке.
+  **Статус 08:** Compose-стенд (две установки, три Node-слота, negative preflight, второй UID, остановка слота без влияния на инфраструктуру и соседа), чистый systemd-стенд (реальные пользователи, БД, vhost, nftables, перезапуск) и plan/preflight-отказы прогнаны; Windows MSI/Burn/SCM/WFP и удаление/rollback слота с сохранением данных на Windows вживую не проверялись.
 - [ ] **47b §1–3, 47i №19.** Два старта Site без интернета и Node с тем же `site_id`, локальные
   пользователи, права, карта, роли, пустой UI, Keycloak после смены пароля, отсутствие seed. В исходном
   рабочем комплекте — камера, том, запись, просмотр, поиск, права двух пользователей, остановка одного
   FS и повтор. Далее реальный цикл GUI → расписание → комплект → ошибка следующей попытки → чистый
   изолированный Site из предыдущей копии. Проверить вход пользователей и администратора, ключи realm,
   дерево с файлами, ссылки, права, `site_id`, отсутствие повторного импорта/возобновления доверий.
+  **Статус 08:** живой Site на systemd (пустой старт, локальный вход администратора realm, повторный старт, БК без Site) и сквозной цикл «реальный комплект Site (БД, карта, права, пользователь realm) → scheduled-task CLI → чистый Site на втором PostgreSQL → вход пользователя и администратора» выполнены; работающий продуктовый комплект с камерой/записью/поиском/двумя пользователями, GUI-расписание и сбой следующей попытки на том же стенде не прогонялись.
 - [ ] **47c §1, §3, 47i №1, 3, 4.** Без Site после холодного старта Linux и Windows: локальная
   invocation, state между двумя app id, два получателя pub/sub, миграции повторно, реальный
   `VmsOnvifActors` с тестовым PTZ без внешнего scheduler. Готовность проверять операцией, в том числе
@@ -573,6 +578,7 @@ legacy до 47i; отсутствие записи без Site и долгове
   от LAN discovery, Core и сетевого входа. Указать лимиты PostgreSQL/RabbitMQ и доказать независимость
   lifecycle. Для Site + двух Node снять число процессов, RAM, CPU и диск относительно legacy при
   равных функциях, один комплект БД/брокера на установку, отдельные resolver, placement только у акторов.
+  **Статус 08:** реальный Site на systemd и Kubernetes стартует без Site и без MediaMTX, локальные invocation/state/миграции работают; Dapr-изоляция, три Node-слота, worker/ROI и actor-callback проверены существующими live-скриптами. Холодный старт после перезагрузки и на Windows, настоящий VmsOnvifActors/PTZ без внешнего scheduler, недоступный внешний MediaMTX, лимиты PostgreSQL/RabbitMQ и замеры процессов/RAM/CPU/диска против legacy не выполнялись.
 - [ ] **47c, соединение частей.** По текущим записям отдельно проверены TCP echo в netns и mTLS
   с локальными процессами. Выполнить оба RPC через **отрендеренный** Compose и штатные токены с
   тестовым членством. Проверить одновременный запуск sidecar, `SQLITE_BUSY` (47c:311–313), kill и
@@ -580,16 +586,19 @@ legacy до 47i; отсутствие записи без Site и долгове
   и повтор запуска с ограничением времени в реальном launcher, а не только в тесте. Повторить
   транспорт на поставляемом Windows runtime и нативном Linux; сохранить фактические версию и digest,
   результаты C1–C6. На этом этапе FS-фикстура допустима; настоящий путь записи — 47d.
+  **Статус 08:** `LinkDaprLiveTests` (оба RPC, поток, отмена, mTLS) и L4-проброс в отрендеренном Compose-контуре пройдены; оба RPC через отрендеренный Compose со штатными токенами и тестовым членством, одновременный старт sidecar, SQLITE_BUSY/kill/PID и Windows-runtime вживую не проверялись.
 - [ ] **Kubernetes и границы перехода.** Валидировать манифесты, задокументировать и проверить
   конкретный режим из 47c:40–44. Не называть обычный pod с API Secret/PVC холодным автономным
   стартом. Для старого `node.env`/`site.env` сверить сохранность тома `ta_fs` и блоков БД, для слотов —
   полный список владельцев от подготовки до подключения. В 47c:10–17 и 263–271 явно согласовать
   расхождение о legacy: подготовить проверяемый импорт, не подменять рабочую схему до 47i.
+  **Статус 08:** отрендеренные манифесты реально запущены в minikube + Calico (управляемый pod-режим с API Secret/PVC; это не холодный автономный старт), граф ресурсов валидируется рендером, импорт legacy проверяется dry-run и тестами `LegacyImporter`; полная сверка томов `ta_fs`/блоков БД и владельцев слотов на копии старой установки не выполнялась — рабочая схема до 47i не менялась.
 - [ ] **Итоговый аудит.** Отдельно сверить журналы всех репозиториев и подпланов с тестами. Для
   каждого оставшегося пункта указать результат, commit, среду, ограничение и причину пропуска.
   Пропуск не равен прохождению. Синхронизировать `distributed.md`, `site-backup.md`, инструкции и
   исходные чекбоксы. Закрывать и архивировать только после фактической приёмки и слияния всех
   затронутых веток, обновить ссылки в `docs/plans/README.md`, `docs/README.md` и контракте 47.
+  **Статус 08:** журналы и отметки 47a/b/c и `47abc` сверены, архитектурные документы обновлены; архивирование отложено до слияния ветки 08 и остаётся открытым вместе с пунктами §7.
 
 ## 8. Прогресс и проблемы
 
@@ -616,7 +625,7 @@ Compose, systemd, Windows, Kubernetes, C++ и браузерные стенды.
 
 ### Достоверность тестов
 
-- [ ] **P2 · Достоверность тестов.** В `SiteIdentityPostgresTests.cs:109,174,228` и
+- [x] **P2 · Достоверность тестов.** В `SiteIdentityPostgresTests.cs:109,174,228` и
   `SiteBackupPostgresTests.cs:50,78` отсутствие `VMS_CFG_TEST_DSN` даёт обычный возврат, то есть
   ложное прохождение. Оформить явный skip, как `DaprFact`, и обязательный стендовый job с временной
   БД, где пропуск — ошибка. Проверить прогон с переменной и без неё. Для новых тестов именовать
@@ -1460,3 +1469,112 @@ credentials и вход на остановленном Keycloak, но согл�
 заново читающим журнал с диска (те же файлы состояния, что у нового процесса), а не отдельным
 процессом CLI. Следующий незакрытый шаг — `autonomous-nodes/47abc-08-acceptance` (оставшиеся
 A7, A11, R4, P2 и сквозная приёмка §7).
+
+### Итоги 08
+
+**2026-12-30 — этап 08-acceptance, P2, A7, A11, R4 и сквозная приёмка §7.** Ветки
+`autonomous-nodes/47abc-08-acceptance`: `ta_vms` от `master` (`f25cf491`), код и тесты —
+`9276cfa6` (P2), `b608dc79` (VmsCfg на пустой БД), документация — этим коммитом;
+`../ta_install` от `main` (`232c099`), коммиты `bf22dba` (P2), `e8ca341` (Kubernetes
+`imagePullPolicy`), `5dd1246` (повторный apply и ACL systemd), `6d40b4c` (пустые Secret,
+NetworkPolicy Dapr, RabbitMQ config), `3800425` (доступ задачи копирования к файлам systemd),
+`f0aa4c4`, `001412e`, `ea5eb11` (живой Kubernetes-скрипт, его ожидания готовности и README), `af3dc02` (очистка контейнера обёртки Keycloak в тесте). Ветки не слияны и не запушены; 47d не начат; данные
+оператора и рабочая установка не использовались.
+
+Сделано:
+
+- **P2 — достоверность тестов.** В `VmsCfg.Tests` добавлен `PostgresFactAttribute`: без
+  `VMS_CFG_TEST_DSN` тесты явно пропускаются (17 → 35 пропусков вместо ложных прохождений),
+  а при `VMS_TEST_REQUIRE_DATABASES=1` отсутствие DSN — ошибка с именем переменной. На него
+  переведены `SiteIdentityPostgresTests`, `SiteBackupPostgresTests`, `DeviceAssignmentConcurrencyPostgresTests`
+  и `IntegrationRegistryPostgresTests`; `SiteBackupTaskTests` в `../ta_install` получил такой же
+  `BackupPostgresFactAttribute`. В `ta_vms/.github/workflows/tests.yml` стендовый job с временным
+  PostgreSQL проверяет TRX на отсутствие `NotExecuted`; добавлен `../ta_install/.github/workflows/tests.yml`
+  с временным PostgreSQL (PostGIS+pgvector), запуском `TaVmsHost.Tests` и той же проверкой TRX.
+- **A7 — живой systemd.** Одноразовая Ubuntu 24.04.5 VM (QEMU/KVM): чистая установка Site-профиля
+  `apply` + `render --platform systemd --apply`, `install.sh` инфраструктуры и слота, реальные
+  пользователи `tavms-ta1`, `tavms-ta1-backup`, `tavms-pg-pc-1`, `tavms-rmq-pc-1`, PostgreSQL 16.16
+  на 21256 через установленный `/etc/treealarm/postgres-init-pc-1.sh`, RabbitMQ 3.12.1 на
+  21257/21258 с bootstrap из `rabbitmq-admin.env`, `db-prepare`, provisioning, перезапуск:
+  все 9 сервисов (`db-prepare`, `vmscfg`, `vmsmap`, `vmsutils`, `vmssingleton`,
+  `vmsptztrackingsingleton`, `vmslogger`, `web-vms`, `keycloak`) active; `/api/health` и вход
+  web 200; realm `tavms-ta1` и токен администратора получены; своя роль БД подключается только к
+  своей БД (к соседней — отказ); vhost `tavms-ta1` и права пользователя созданы; слот-пользователь
+  читает свой config, не читает secrets; backup-пользователь читает secrets/config и не может
+  в них писать; посторонний UID не проходит по цепочке каталогов. Исправлены реальные дефекты:
+  повторный `apply`/`--provision` сбрасывал POSIX ACL mask и перезаписывал env/секреты (теперь
+  существующие каталоги/файлы сохраняют режимы и владельцев, неизменное содержимое не
+  переписывается); `VmsCfg` падал на пустой БД из-за запроса к ещё не созданной `maintenance_state`
+  (проверка разведена на два запроса); backup-задаче не хватало traverse на `instances/` и
+  явного чтения config при traverse-only ACL. Тесты: `Repeat_apply_preserves_installed_directory_and_file_modes`,
+  `Startup_migration_guard_accepts_an_empty_database_without_maintenance_state`,
+  проверки `InstallationRuntimeTests`/`installation-systemd-test.sh`; `TaVmsHost.Tests` 214/214
+  (с DSN), `VmsCfg.Tests` 265/265 (с DSN), `VmsSingleton.Tests` 150/150.
+  Ключ стенда: `<install-prefix>/keycloak` должен быть один раз собран `kc.sh build`
+  (`start --optimized` в юните рассчитан на подготовленный образ) и `<install-prefix>/jre`
+  указывает на Java 21.
+- **A11 — живой Kubernetes.** minikube v1.39.0 (Kubernetes v1.37.0, CNI Calico), Dapr 1.18.3
+  (`dapr init -k`), локальные образы `treealarm/*` из этой ветки, чистые namespace
+  `tavms-infra-pc-1`/`tavms-pc-1-ta1`: все 7 приложений с Dapr sidecar 2/2 Running, Keycloak 1/1
+  Running, PVC (включая `logs` RWX) Bound, provisioning через port-forward в кластерные PostgreSQL
+  и RabbitMQ; realm `tavms-ta1` импортирован из Secret, токен администратора realm получен,
+  неверный пароль отклонён, `/api/health` и вход web 200 через port-forward. Исправлены дефекты,
+  найденные реальным кластером: `imagePullPolicy: IfNotPresent` (иначе `:latest` тянулся из
+  реестра вместо локального образа); пустые разрешённые значения env (`MEDIA_SERVER_PAIRS`)
+  рендерились YAML `null` и пропадали из Secret — теперь `""`; NetworkPolicy Dapr разрешала
+  порты Service, но Calico после DNAT видел target-порты (6500/50006/9090); RabbitMQ 4.4.2 не
+  создавал администратора из `RABBITMQ_DEFAULT_*` — конфиг с `default_user/default_pass/
+  default_permissions` рендерится в Secret и монтируется в `/etc/rabbitmq/conf.d/20-config.conf`.
+  Добавлены `KubernetesRenderTests` на эти случаи, обновлены golden-фикстуры и
+  `scripts/tests/installation-kubernetes-live-test.sh`; повторный прогон скрипта на этом кластере —
+  `all checks passed` (реальные образы: Keycloak 26.8.1, Dapr 1.18.3, Kubernetes v1.37.0).
+- **R4 — живой путь копирования и восстановления.** В той же systemd-VM установленный CLI
+  `dispatch` вызывался от UID слота (с дополнительной группой backup, как у VmsSingleton):
+  path-юнит запускал `tavms-ta1-backup.service` (`ta-install task-runner`) под UID
+  `tavms-ta1-backup`; `verify-target` вернул `{"ok":true}` и отклонил `/tmp`; `backup` периода
+  `live-p1` создал комплект 520 182 байт (`tavms-ta1-backup:backup 0600`), повтор того же
+  периода вернул тот же путь без перезаписи, отсутствие `backup-recovery.key` дало
+  `{"ok":false,"error":"...recovery key..."}` с кодом 1. Комплект `live-p2` (после добавления
+  пользователя realm `alice` и узлов/прав карты) восстановлен CLI `restore` с настоящим
+  `TAVMS_KEYCLOAK_BIN=…/keycloak/bin/kc.sh` в чистый Site на втором PostgreSQL 16.16 (роли/БД/
+  расширения PostGIS/pgvector созданы по секретам цели): `{"ok":true,"verified":true}`, журнал
+  подтверждает 5 БД и `keycloak-admin: reconciled`, `site_id` совпал, `enrollment_open=false`,
+  объекты/права карты и пользователь `alice` на месте, маркер импорта realm записан, гейт
+  восстановления снят; временный Keycloak на восстановленной БД пустил `alice` и администраторов
+  с секретами цели и отклонил старые пароли администраторов источника. Задача копирования
+  теперь читает только инфраструктурный config своей установки (не перечисляя `installations/`),
+  что закреплено `SiteBackupTaskTests`. Исполнитель Compose/Windows по-прежнему `unsupported`
+  до упаковки в 47i — это граница контракта, не регрессия.
+- **Сквозные прогоны существующих стендов** (после изменений): `TaVmsHost.Tests` 214/214,
+  `VmsCfg.Tests` 265/265, `VmsSingleton.Tests` 150/150; `installation-plan-test.sh`,
+  `installation-windows-test.sh`, `instances-render-test.sh`, `installation-systemd-test.sh`,
+  `installation-isolation-test.sh`, `installation-dapr-isolation-test.sh`,
+  `installation-node-slots-dapr-test.sh`, `installation-link-compose-test.sh`,
+  `installation-actor-callback-test.sh`, `installation-worker-live-test.sh`,
+  `installation-keycloak-backup-test.sh` (Keycloak 26.8.1), `installation-kubernetes-test.sh`,
+  `installation-compose-test.sh` — `all checks passed`. Два первых параллельных запуска
+  `installation-isolation-test.sh` и `installation-systemd-test.sh` упали на фоне одновременных
+  Docker-скриптов (`broker vhost tavms-ta2 missing`, `nft: not found` внутри alpine); повтор
+  в одиночку — `all checks passed` (это гонка последовательных Docker-операций стенда, не
+  воспроизводится на штатном ходе).
+
+Проблемы и границы (непроверенные обязательные сценарии §7):
+- **Windows вживую не проверялся** (нет доступа к тестовым машинам без пароля, который не
+  хранится): реальный MSI/Burn, SCM, WFP и дочерние SID, установка/обновление/rollback двух
+  слотов, холодный старт Node и Windows-runtime для связи.
+- **47b рабочий комплект и GUI-цикл:** живой Site на systemd и Kubernetes и сквозной backup/restore
+  Site-БД проверены, но продуктовый стенд с камерой, хранилищем, записью, просмотром, поиском,
+  правами двух пользователей, остановкой одного FS и GUI → расписание → копия → ошибка следующей
+  попытки на одной установке не прогонялся.
+- **47c холодный старт и метрики:** повторный старт после перезагрузки и Windows-профиль, реальный
+  `VmsOnvifActors` с PTZ без внешнего scheduler, недоступный внешний MediaMTX, лимиты PostgreSQL/
+  RabbitMQ и сравнение процессов/RAM/CPU/диска с legacy не проверялись. Оба RPC через
+  **отрендеренный Compose** со штатными токенами и тестовым членством, одновременный старт
+  sidecar, `SQLITE_BUSY`, kill/смена PID и потеря владельца netns проверены раздельно
+  (`LinkDaprLiveTests` + L4-форвардер), но не одним сквозным прогоном.
+- **Kubernetes-режим:** подтверждён режим управляемого pod с API Secret/PVC (не холодный
+  автономный старт по 47c:40–44); автономный Kubernetes-режим не реализовывался. Legacy-раскладка
+  до 47i не менялась, импорт проверен dry-run и `LegacyImporter`; полная сверка томов/владельцев
+  старой установки на копии не выполнялась.
+- **Итоговый архив:** `docs/plans/` и ссылки обновлены, но архивирование отложено до команды на
+  слияние ветки 08.

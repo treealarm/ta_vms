@@ -295,10 +295,17 @@ CLI so no second port/name allocator exists.
   `scripts/prepare-databases.sh` with the manifest's complete per-database blocks before apps, and
   an nftables rule that restricts the slot's loopback ports to its UID; Kubernetes gets a namespace
   per slot with default-deny NetworkPolicy, per-service Secrets, PVCs, Services and Dapr component
-  CRs (the Keycloak realm is mounted from its Secret, not a ConfigMap), validated without an API
-  server across the whole resource graph — type, namespace, name and key of every Secret/ConfigMap
-  reference, PVC claim, volume mount and `subPath`, Dapr token secret and app-id Service, Service
-  selector and target port, cluster-local DNS Service/port reference and NetworkPolicy selector;
+  CRs (the Keycloak realm is mounted from its Secret, not a ConfigMap; RabbitMQ's administrator
+  config with `default_user`/`default_pass` is a Secret mounted at
+  `/etc/rabbitmq/conf.d/20-config.conf`; empty allowed env values are explicit quoted `""`; every
+  container uses `imagePullPolicy: IfNotPresent` so locally loaded images are not pulled from a
+  registry; the Dapr control-plane policy allows both Service and post-DNAT target ports), validated
+  without an API server across the whole resource graph — type, namespace, name and key of every
+  Secret/ConfigMap reference, PVC claim, volume mount and `subPath`, Dapr token secret and app-id
+  Service, Service selector and target port, cluster-local DNS Service/port reference and
+  NetworkPolicy selector. This is the managed-pod mode of 47c:40–44 (API Secrets/PVCs, Dapr
+  control plane required; it is not a cold autonomous start) and was run live in minikube with
+  Calico by `scripts/tests/installation-kubernetes-live-test.sh`;
   Windows gets `instance.json` facts and
   per-installation PostgreSQL/RabbitMQ settings (Erlang node name, distribution/EPMD ports,
   cookie). Placement is planned only for a contour that hosts ONVIF actors: a node, never a Site.
@@ -345,12 +352,19 @@ CLI so no second port/name allocator exists.
 - Native systemd install scripts grant each slot and infrastructure user execute-only traversal
   on the closed ancestor chain (a named execute-only POSIX ACL entry, `setfacl`, with an
   execute-only fallback where ACL tooling is absent) without opening or listing the installation
-  root; the slot user owns only its own tree. A Site slot's scheduled backup runs in a dedicated
+  root; the slot user owns only its own tree. A repeated `apply`/`render` keeps existing directory
+  modes and POSIX ACLs (only new directories get the default private mode, unchanged files are not
+  rewritten, overwritten files keep their mode). The install prefix must carry real PostgreSQL,
+  RabbitMQ/Erlang, Dapr, MediaMTX, Keycloak/JRE (Keycloak built once with `kc.sh build` for the
+  `start --optimized` unit), the service executables and `ta-install`. A Site slot's scheduled
+  backup runs in a dedicated
   `tavms-<slot>-backup` user/oneshot unit triggered by a spool path unit: VmsSingleton only
   dispatches a request through the group-writable spool, the task user owns the secrets
-  directory read-only and reads the manifest/config via minimal ACL/group rights, and its unit
-  rejects private `/tmp`-like targets so only a persistent destination is accepted (see
-  [site-backup.md](site-backup.md)). PostgreSQL and RabbitMQ units run installed copies
+  directory read-only and reads the manifest/config via minimal ACL/group rights (the install
+  script grants the backup user traverse on `instances/` and explicit `rX` on its config and
+  components, including the installation's infrastructure config; the task never lists
+  `installations/`), and its unit rejects private `/tmp`-like targets so only a persistent
+  destination is accepted (see [site-backup.md](site-backup.md)). PostgreSQL and RabbitMQ units run installed copies
   under `/etc/treealarm/` (`postgres-init-<id>.sh`, `rabbitmq-init-<id>.sh`), and the broker
   bootstrap builds its runtime config from the secret-free rendered `rabbitmq.conf` plus the
   prepared owner-only `rabbitmq-admin.env` (`default_user`/`default_pass`/`default_permissions`

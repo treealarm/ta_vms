@@ -22,10 +22,9 @@ public class IntegrationRegistryPostgresTests
   private const string VersionTwo = "0.2.0";
   private const string SensorApp = "vmstestsensor";
 
-  [Fact]
+  [PostgresFact]
   public async Task ARepeatedRegistrationKeepsOneRowAndRegistrationMayChangeTheVersion()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -45,10 +44,9 @@ public class IntegrationRegistryPostgresTests
     Assert.Equal(VersionTwo, instance.Version);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task ASecondAppIdIsAnotherInstanceOfTheSameManifest()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -61,10 +59,9 @@ public class IntegrationRegistryPostgresTests
     Assert.Equal(2, (await InstancesAsync(fixture, integrationId)).Count);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task ADifferentManifestForTheSameIntegrationIsRefused()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -76,10 +73,9 @@ public class IntegrationRegistryPostgresTests
       integrationId, "vmstestsensor-b", SensorManifest(integrationId, titleKey: "deviceKind.second"))));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AnUnsupportedManifestApiVersionIsRefused()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -89,10 +85,9 @@ public class IntegrationRegistryPostgresTests
       integrationId, SensorApp, SensorManifest(integrationId, apiVersion: 2))));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task TypedStorageIsRefusedForAkindTheCoreDoesNotOwn()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -104,10 +99,9 @@ public class IntegrationRegistryPostgresTests
       RegisterAsync(fixture, Request(integrationId, SensorApp, manifest)));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AStateCodeKeepsOneClassAcrossIntegrations()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -122,10 +116,9 @@ public class IntegrationRegistryPostgresTests
       secondId, NewAppId(), SensorManifest(secondId, stateCode: stateCode, stateClass: "alarm"))));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AHeartbeatOfAnUnknownInstanceIsNotFound()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -133,10 +126,9 @@ public class IntegrationRegistryPostgresTests
       HeartbeatAsync(fixture, NewIntegrationId(), SensorApp));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AvailabilityIsAggregatedFromFreshInstances()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -164,10 +156,9 @@ public class IntegrationRegistryPostgresTests
     Assert.Equal(1u, summary.AvailableInstances);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task ARouteNeedsADeviceOnceThereIsMoreThanOneInstance()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -190,10 +181,9 @@ public class IntegrationRegistryPostgresTests
       fixture.Registry.ResolveRouteAsync(NewIntegrationId(), string.Empty, CancellationToken.None));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task KindsAreListedWithTheirFullDescriptorAndCanBeFiltered()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -218,10 +208,9 @@ public class IntegrationRegistryPostgresTests
     Assert.Contains(all.Kinds, k => k.Integration == integrationId && k.Kind == "test_sensor");
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AnUnknownCapabilityDoesNotBreakRegistration()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -237,10 +226,9 @@ public class IntegrationRegistryPostgresTests
     Assert.Equal("warp_drive", Assert.Single(kinds.Kinds).Capabilities[0].Id);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task TheBuiltinCameraIsReplacedByTheFirstLiveRegistrationAndThenFixed()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -276,10 +264,9 @@ public class IntegrationRegistryPostgresTests
     Assert.Equal("deviceKind.cameraRegistered", camera.TitleKey);
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task InstancesAreListedForTheCreateFormWithFreshnessAndVersion()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -312,10 +299,9 @@ public class IntegrationRegistryPostgresTests
       });
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AnUnknownIntegrationHasNoInstanceList()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -324,10 +310,9 @@ public class IntegrationRegistryPostgresTests
         NewIntegrationId(), CancellationToken.None));
   }
 
-  [Fact]
+  [PostgresFact]
   public async Task AnIntegrationWithoutInstancesIsUnavailableRatherThanBuiltin()
   {
-    if (Skip()) return;
     var fixture = await CreateAsync();
     await using var source = fixture.Source;
 
@@ -345,17 +330,6 @@ public class IntegrationRegistryPostgresTests
   public void TheAdminSummaryHasNoAppIdField()
   {
     Assert.Null(IntegrationSummary.Descriptor.FindFieldByName("app_id"));
-  }
-
-  private static bool Skip()
-  {
-    if (!string.IsNullOrWhiteSpace(Dsn))
-    {
-      return false;
-    }
-
-    // Without a scratch database the suite is a no-op, like the other Postgres tests.
-    return true;
   }
 
   private static async Task<Fixture> CreateAsync()
