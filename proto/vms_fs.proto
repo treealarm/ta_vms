@@ -448,6 +448,10 @@ message ListDirectoriesRequest {
   // List the files in `path` alongside its directories. Off for the storage-root picker, which
   // chooses a directory; on for a camera's stream path, which may name one clip.
   bool include_files = 2;
+  // Restrict the listing to this node's locally configured storage base
+  // (VMS_STORAGE_BASE_PATH): the only tree a new storage root may be chosen from. An empty path
+  // lists the base itself as the single selectable root.
+  bool storage_base_only = 3;
 }
 
 message DirectoryEntry {

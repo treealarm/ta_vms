@@ -18,6 +18,10 @@ public interface ISiteLinkFsClient
     string targetAppId, GetFsActivityRequest request, DateTime? deadline,
     Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct);
 
+  Task<ListDirectoriesResponse> ListDirectoriesAsync(
+    string targetAppId, ListDirectoriesRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct);
+
   Task ReadArchiveTsAsync(
     string targetAppId, ReadArchiveTsRequest request,
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
@@ -185,6 +189,68 @@ public sealed class SiteLinkService(
       RecordCallOutcome(member, session, ex, mapped, budget);
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "SiteLink call to node '{ServerId}' failed", member.ServerId);
+      throw mapped;
+    }
+  }
+
+  public Task<ListDirectoriesResponse> ListDirectoriesAsync(
+    ListDirectoriesRequest request, ServerCallContext context) =>
+    ListDirectoriesAsync(
+      LinkRoutes.RequireRoute(LinkRoutes.ListDirectories),
+      RequireTargetHeader(context.RequestHeaders),
+      request,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders,
+      context.ResponseTrailers,
+      context.CancellationToken);
+
+  public Task<ListDirectoriesResponse> ListDirectoriesAsync(
+    string targetAppId, ListDirectoriesRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ListDirectoriesAsync(
+      LinkRoutes.RequireRoute(LinkRoutes.ListDirectories),
+      targetAppId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private async Task<ListDirectoriesResponse> ListDirectoriesAsync(
+    LinkRoute route, string targetAppId, ListDirectoriesRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
+  {
+    var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options, time);
+    using var budget = LinkCallBudget.Create(callDeadline, time, ct);
+    LinkMembershipDocument document;
+    LinkMember member;
+    try
+    {
+      (document, member) = await ResolveTargetAsync(route, targetAppId, budget.Token);
+    }
+    catch (OperationCanceledException) when (budget.Expired)
+    {
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, "link call deadline exceeded"));
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw new RpcException(new Status(StatusCode.Cancelled, "call cancelled"));
+    }
+    var filtered = LinkRoutes.FilterListDirectoriesRequest(request);
+    var session = RequireSession(member, document);
+    using var lease = session.RegisterCall(budget.Token);
+    var client = new FsService.FsServiceClient(GetInvoker(member, session));
+    try
+    {
+      using var call = client.ListDirectoriesAsync(
+        filtered,
+        BuildCallOptions(callerHeaders, member, session, callDeadline, lease.Token));
+      var response = await call.ResponseAsync;
+      state.RecordReverse(member.ServerId, session, true, null, "ok");
+      LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), responseTrailers);
+      return response;
+    }
+    catch (Exception ex)
+    {
+      var mapped = LinkCallHelper.MapFailure(ex, ct, lease, budget);
+      RecordCallOutcome(member, session, ex, mapped, budget);
+      if (ex is not RpcException and not OperationCanceledException)
+        logger.LogWarning(ex, "SiteLink list directories call to node '{ServerId}' failed", member.ServerId);
       throw mapped;
     }
   }
@@ -398,6 +464,10 @@ public sealed class SiteLinkFsGateway(SiteLinkService link) : FsService.FsServic
   public override Task<GetFsActivityResponse> GetFsActivity(
     GetFsActivityRequest request, ServerCallContext context) =>
     link.GetFsActivityAsync(request, context);
+
+  public override Task<ListDirectoriesResponse> ListDirectories(
+    ListDirectoriesRequest request, ServerCallContext context) =>
+    link.ListDirectoriesAsync(request, context);
 
   public override Task ReadArchiveTs(
     ReadArchiveTsRequest request,

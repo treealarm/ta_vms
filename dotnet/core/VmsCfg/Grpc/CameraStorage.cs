@@ -142,15 +142,14 @@ public class CameraStorage(
     }
     await StorageLocks.AcquireStoragesAsync(connection, tx, storageIds, ct);
 
-    // A camera moving to another node must not carry a storage assignment shared with cameras of
-    // its previous node: the storage root is one node's disk, and the old node keeps cleaning it.
+    // A camera moving to another node must not carry a storage owned by its previous node: the
+    // storage root is one node's disk and its physical owner does not follow the camera.
     await using (var conflictCmd = new NpgsqlCommand("""
-      SELECT a.storage_id::text, other.camera_id::text, other.server_id
+      SELECT a.storage_id::text, s.owner_server_id
       FROM camera_storage a
-      JOIN camera_storage shared ON shared.storage_id = a.storage_id AND shared.camera_id <> a.camera_id
-      JOIN camera_setup other ON other.camera_id = shared.camera_id
+      JOIN storage s ON s.storage_id = a.storage_id
       WHERE a.camera_id = $1::uuid
-        AND other.server_id <> $2
+        AND s.owner_server_id <> $2
       LIMIT 1;
       """, connection, tx))
     {
@@ -160,9 +159,9 @@ public class CameraStorage(
       if (await reader.ReadAsync(ct))
       {
         throw new InvalidOperationException(
-          $"Storage '{reader.GetString(0)}' is assigned to camera '{reader.GetString(1)}' on node " +
-          $"'{reader.GetString(2)}'; a storage belongs to one node, so camera '{camera.CameraId}' " +
-          $"cannot move to node '{camera.ServerId}' while using it");
+          $"Storage '{reader.GetString(0)}' belongs to node '{reader.GetString(1)}'; a storage " +
+          $"belongs to one node, so camera '{camera.CameraId}' cannot move to node " +
+          $"'{camera.ServerId}' while using it");
       }
     }
 

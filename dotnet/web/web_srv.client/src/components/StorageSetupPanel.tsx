@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Box, Button, FormControlLabel, List, Stack, Switch, TextField, Typography } from '@mui/material'
+import { Box, Button, FormControlLabel, List, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../store'
 import { addStorage, loadStorages, removeStorage, updateStorage } from '../store/storageSlice'
@@ -35,10 +35,12 @@ function StorageForm({ ref, storage, onSaved, onRemoved }: FormProps) {
   const { t } = useTranslation()
   const confirm = useConfirm()
   const isNew = storage === null
+  const servers = useAppSelector((state) => state.live.servers)
 
   // The id is internal now — a UUID the server accepts as the row's key — so a new storage gets
   // one here and the operator never types it. rootPath is what identifies a storage to a person.
   const [storageId] = useState(() => storage?.storageId ?? crypto.randomUUID())
+  const [ownerServerId, setOwnerServerId] = useState(storage?.ownerServerId ?? '')
   const [rootPath, setRootPath] = useState(storage?.rootPath ?? '')
   const [reservedGb, setReservedGb] =
     useState(toGbString(storage?.reservedBytes ?? DEFAULT_RESERVED_GB * GIB))
@@ -70,6 +72,10 @@ function StorageForm({ ref, storage, onSaved, onRemoved }: FormProps) {
       return false
     }
     if (isNew) {
+      if (!ownerServerId.trim()) {
+        setError(t('storage.ownerRequired'))
+        return false
+      }
       if (!rootPath.trim()) {
         setError(t('storage.required'))
         return false
@@ -86,6 +92,7 @@ function StorageForm({ ref, storage, onSaved, onRemoved }: FormProps) {
         rootPath: rootPath.trim(),
         reservedBytes,
         disabled,
+        ownerServerId: ownerServerId.trim(),
       }))
       setSaving(false)
       if (addStorage.rejected.match(result)) {
@@ -102,6 +109,8 @@ function StorageForm({ ref, storage, onSaved, onRemoved }: FormProps) {
       rootPath: storage.rootPath,
       reservedBytes,
       disabled,
+      ownerServerId: storage.ownerServerId,
+      localStorageId: storage.localStorageId,
     }))
     setSaving(false)
     if (updateStorage.rejected.match(result)) {
@@ -167,6 +176,24 @@ function StorageForm({ ref, storage, onSaved, onRemoved }: FormProps) {
 
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 2 }}>
         <Stack spacing={2} sx={{ maxWidth: 420 }}>
+          <TextField
+            select
+            label={t('storage.ownerServer')}
+            value={ownerServerId}
+            onChange={(e) => {
+              setOwnerServerId(e.target.value)
+              // A path belongs to the node whose disk it is.
+              setRootPath('')
+            }}
+            size="small"
+            disabled={!isNew}
+            required
+            helperText={isNew ? t('storage.ownerServerHint') : undefined}
+          >
+            {servers.map((s) => (
+              <MenuItem key={s.serverId} value={s.serverId}>{s.serverId}</MenuItem>
+            ))}
+          </TextField>
           <Stack direction="row" spacing={1} alignItems="flex-start">
             <TextField
               label={t('storage.rootPath')}
@@ -181,7 +208,13 @@ function StorageForm({ ref, storage, onSaved, onRemoved }: FormProps) {
             {/* Browsing only makes sense while the root is still editable — an existing storage's
                 path is fixed, moving it would orphan every clip already recorded under it. */}
             {isNew && (
-              <Button variant="outlined" size="small" sx={{ mt: 0.5 }} onClick={() => setBrowsing(true)}>
+              <Button
+                variant="outlined"
+                size="small"
+                sx={{ mt: 0.5 }}
+                disabled={!ownerServerId}
+                onClick={() => setBrowsing(true)}
+              >
                 {t('storage.browse')}
               </Button>
             )}
@@ -192,6 +225,8 @@ function StorageForm({ ref, storage, onSaved, onRemoved }: FormProps) {
               open={browsing}
               onClose={() => setBrowsing(false)}
               onPick={(picked) => setRootPath(picked)}
+              serverId={ownerServerId || undefined}
+              storageBaseOnly
             />
           )}
           <TextField

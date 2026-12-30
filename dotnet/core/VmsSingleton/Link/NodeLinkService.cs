@@ -79,6 +79,30 @@ public sealed class NodeLinkService(
     }
   }
 
+  public async Task<ListDirectoriesResponse> ListDirectoriesAsync(
+    ListDirectoriesRequest request, ServerCallContext context)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await AdmitAsync(context, LinkRoutes.ListDirectories, budget.Token);
+    var filtered = LinkRoutes.FilterListDirectoriesRequest(request);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
+    var client = new FsService.FsServiceClient(invokers.Get(admitted.LocalAppId));
+    try
+    {
+      using var call = client.ListDirectoriesAsync(filtered, BuildCallOptions(deadline, lease.Token));
+      var response = await call.ResponseAsync;
+      LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), context.ResponseTrailers);
+      return response;
+    }
+    catch (Exception ex)
+    {
+      if (ex is not RpcException and not OperationCanceledException)
+        logger.LogWarning(ex, "NodeLink directory listing for '{ServerId}' failed", admitted.Member.ServerId);
+      throw LinkCallHelper.MapFailure(ex, context.CancellationToken, lease, budget);
+    }
+  }
+
   public async Task<GetRecordingByUidResponse> GetRecordingByUidAsync(
     GetRecordingByUidRequest request, ServerCallContext context)
   {
@@ -159,6 +183,10 @@ public sealed class NodeLinkFsGateway(NodeLinkService link) : FsService.FsServic
   public override Task<GetFsActivityResponse> GetFsActivity(
     GetFsActivityRequest request, ServerCallContext context) =>
     link.GetFsActivityAsync(request, context);
+
+  public override Task<ListDirectoriesResponse> ListDirectories(
+    ListDirectoriesRequest request, ServerCallContext context) =>
+    link.ListDirectoriesAsync(request, context);
 
   public override Task<GetRecordingByUidResponse> GetRecordingByUid(
     GetRecordingByUidRequest request, ServerCallContext context) =>

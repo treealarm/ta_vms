@@ -30,7 +30,7 @@ public sealed class StorageOwnershipPostgresTests
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
 
-    var storageId = await fixture.AddStorageAsync("root-shared");
+    var storageId = await fixture.AddStorageAsync("root-shared", NodeA);
     var cameraA = await fixture.AddCameraAsync(NodeA);
     var cameraB = await fixture.AddCameraAsync(NodeB);
 
@@ -51,8 +51,8 @@ public sealed class StorageOwnershipPostgresTests
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
 
-    var storageA = await fixture.AddStorageAsync("root-a");
-    var storageB = await fixture.AddStorageAsync("root-b");
+    var storageA = await fixture.AddStorageAsync("root-a", NodeA);
+    var storageB = await fixture.AddStorageAsync("root-b", NodeB);
     var cameraA = await fixture.AddCameraAsync(NodeA);
     var cameraB = await fixture.AddCameraAsync(NodeB);
 
@@ -71,7 +71,7 @@ public sealed class StorageOwnershipPostgresTests
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
 
-    var storageId = await fixture.AddStorageAsync("root-move");
+    var storageId = await fixture.AddStorageAsync("root-move", NodeA);
     var moved = await fixture.AddCameraAsync(NodeA);
     var staying = await fixture.AddCameraAsync(NodeA);
     await fixture.StorageDb.SetCameraStoragesAsync(
@@ -96,7 +96,7 @@ public sealed class StorageOwnershipPostgresTests
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
 
-    var storageId = await fixture.AddStorageAsync("root-concurrent");
+    var storageId = await fixture.AddStorageAsync("root-concurrent", NodeA);
     var cameraA = await fixture.AddCameraAsync(NodeA);
     var cameraB = await fixture.AddCameraAsync(NodeB);
 
@@ -127,7 +127,7 @@ public sealed class StorageOwnershipPostgresTests
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
 
-    var storageId = await fixture.AddStorageAsync("root-move-race");
+    var storageId = await fixture.AddStorageAsync("root-move-race", NodeA);
     var moved = await fixture.AddCameraAsync(NodeA);
     var staying = await fixture.AddCameraAsync(NodeA);
     await fixture.StorageDb.SetCameraStoragesAsync(
@@ -164,10 +164,11 @@ public sealed class StorageOwnershipPostgresTests
     var storageIds = new[] { Guid.NewGuid().ToString(), Guid.NewGuid().ToString() }
       .OrderBy(id => id, StringComparer.Ordinal)
       .ToArray();
-    var otherNodeStorage = await fixture.AddStorageAsync("root-other-node");
-    var disabledStorage = await fixture.AddStorageAsync("root-disabled", disabled: true);
-    var freeStorage = await fixture.AddStorageAsync("root-free", storageId: storageIds[0]);
-    var sameNodeStorage = await fixture.AddStorageAsync("root-same-node", storageId: storageIds[1]);
+    var otherNodeStorage = await fixture.AddStorageAsync("root-other-node", nodeA);
+    var disabledStorage = await fixture.AddStorageAsync("root-disabled", nodeB, disabled: true);
+    var freeStorage = await fixture.AddStorageAsync("root-free", nodeB, storageId: storageIds[0]);
+    var sameNodeStorage = await fixture.AddStorageAsync(
+      "root-same-node", nodeB, storageId: storageIds[1]);
     try
     {
       var cameraA = await fixture.AddCameraAsync(nodeA);
@@ -207,53 +208,37 @@ public sealed class StorageOwnershipPostgresTests
     }
   }
 
-  // Both automatic assignments read the candidate list while the only enabled storage is occupied
-  // by a third node, then wait on its lock. A free storage added before they resume must not be
-  // picked: it was not in the candidate set they locked, and each assignment is restricted to
-  // that set. Without the restriction both would pick it and one disk would belong to two nodes.
+  // The automatic assignment snapshots the node's candidate list, then waits on the storage
+  // ownership lock. A volume added while it waits was not in the locked candidate set and must
+  // not be picked: on a busy node that would let a camera choose a disk this transaction never
+  // checked for conflicts or disablement.
   [Fact]
-  public async Task ConcurrentDefaultAssignmentsDoNotPickAStorageAddedAfterTheirCandidateList()
+  public async Task DefaultAssignmentDoesNotPickAStorageAddedAfterItsCandidateList()
   {
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
     var nodeA = $"{NodeA}-default-race-{Guid.NewGuid():N}";
-    var nodeB = $"{NodeB}-default-race-{Guid.NewGuid():N}";
-    var nodeC = $"node-c-default-race-{Guid.NewGuid():N}";
-    var oldStorage = await fixture.AddStorageAsync("root-old-candidate");
+    var oldStorage = await fixture.AddStorageAsync("root-old-candidate", nodeA);
     var newStorage = Guid.NewGuid().ToString();
     try
     {
-      var owner = await fixture.AddCameraAsync(nodeC);
-      await fixture.StorageDb.SetCameraStoragesAsync(
-        owner, [Assign(oldStorage)], CancellationToken.None);
-      var cameraA = await fixture.AddCameraAsync(nodeA);
-      var cameraB = await fixture.AddCameraAsync(nodeB);
+      var camera = await fixture.AddCameraAsync(nodeA);
 
-      // Both assignments lock the candidate storages in sorted order; holding the lowest one
-      // stops both after they have snapshotted the candidate list.
-      var firstCandidate = await fixture.MinEnabledStorageAsync();
-      do
-      {
-        var suffix = Guid.NewGuid().ToString("N")[20..];
-        newStorage = $"00000000-0000-0000-0000-{suffix}";
-      } while (string.CompareOrdinal(newStorage, firstCandidate) >= 0);
-
-      await using var heldLock = await fixture.HoldStorageOwnershipLockAsync(firstCandidate);
-      var first = fixture.StorageDb.AssignDefaultStorageAsync(cameraA, CancellationToken.None);
-      var second = fixture.StorageDb.AssignDefaultStorageAsync(cameraB, CancellationToken.None);
-
+      await using var heldLock = await fixture.HoldStorageOwnershipLockAsync(oldStorage);
+      var assignment = fixture.StorageDb.AssignDefaultStorageAsync(camera, CancellationToken.None);
       Assert.True(
-        await WaitForStorageLockWaitersAsync(fixture, firstCandidate, count: 2),
-        "both default assignments must wait on the shared storage ownership lock");
+        await WaitForStorageLockWaitersAsync(fixture, oldStorage, count: 1),
+        "default assignment must wait on the storage ownership lock of its candidate");
+
       await fixture.StorageDb.AddStorageAsync(new Storage
       {
         StorageId = newStorage,
+        OwnerServerId = nodeA,
         RootPath = $"/root-new-{newStorage}",
       }, CancellationToken.None);
       await heldLock.ReleaseAsync();
 
-      var outcomes = await Task.WhenAll(first, second);
-      Assert.All(outcomes, outcome => Assert.NotEqual(newStorage, outcome));
+      Assert.Equal(oldStorage, await assignment);
       Assert.Equal(0, await fixture.CountCameraStoragesAsync(newStorage));
     }
     finally
@@ -267,13 +252,14 @@ public sealed class StorageOwnershipPostgresTests
   {
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
-    var storageId = await fixture.AddStorageAsync("root-disable-lock");
+    var storageId = await fixture.AddStorageAsync("root-disable-lock", NodeA);
     try
     {
       await using var heldLock = await fixture.HoldStorageOwnershipLockAsync(storageId);
       var disable = fixture.StorageDb.AddStorageAsync(new Storage
       {
         StorageId = storageId,
+        OwnerServerId = NodeA,
         RootPath = $"/root-disabled-{storageId}",
         Disabled = true,
       }, CancellationToken.None);
@@ -308,8 +294,8 @@ public sealed class StorageOwnershipPostgresTests
       var fixture = await Fixture.OpenAsync(DatabaseDsn(baseBuilder, database));
       try
       {
-        var storageA = await fixture.AddStorageAsync("root-delete-a");
-        var storageB = await fixture.AddStorageAsync("root-delete-b");
+        var storageA = await fixture.AddStorageAsync("root-delete-a", NodeA);
+        var storageB = await fixture.AddStorageAsync("root-delete-b", NodeA);
 
         await using var held = await fixture.HoldCatalogLockAsync();
         var first = fixture.StorageDb.RemoveStorageAsync(storageA, CancellationToken.None);
@@ -340,21 +326,246 @@ public sealed class StorageOwnershipPostgresTests
   }
 
   [Fact]
-  public async Task MovingACameraWithItsOwnStorageToAnotherNodeIsAllowed()
+  public async Task MovingACameraWithAStorageOwnedByItsOldNodeIsRefusedUntilUnassigned()
   {
     if (Dsn is null) return;
     await using var fixture = await Fixture.OpenAsync();
 
-    var storageId = await fixture.AddStorageAsync("root-own");
+    var storageId = await fixture.AddStorageAsync("root-own", NodeA);
+    var before = Assert.Single(
+      await fixture.StorageDb.ListStoragesAsync(CancellationToken.None),
+      s => s.StorageId == storageId);
     var camera = await fixture.AddCameraAsync(NodeA);
     await fixture.StorageDb.SetCameraStoragesAsync(
-      camera, [new CameraStorageAssignment { StorageId = storageId, Priority = 0 }], CancellationToken.None);
+      camera, [Assign(storageId)], CancellationToken.None);
 
-    await fixture.Camera.SetupCameraAsync(new CameraSetup { CameraId = camera, ServerId = NodeB }, CancellationToken.None);
+    var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      fixture.Camera.SetupCameraAsync(
+        new CameraSetup { CameraId = camera, ServerId = NodeB }, CancellationToken.None));
+    Assert.Contains(storageId, error.Message);
+    Assert.Contains(NodeA, error.Message);
+    Assert.Contains(NodeB, error.Message);
+
+    // The volume stays with its physical owner even when its last camera leaves; the camera can
+    // move once it no longer carries an assignment to the old node's disk.
+    await fixture.StorageDb.SetCameraStoragesAsync(camera, [], CancellationToken.None);
+    await fixture.Camera.SetupCameraAsync(
+      new CameraSetup { CameraId = camera, ServerId = NodeB }, CancellationToken.None);
 
     var (found, setup) = await fixture.Camera.GetCameraConfigAsync(camera, CancellationToken.None);
     Assert.True(found);
     Assert.Equal(NodeB, setup!.ServerId);
+    var after = Assert.Single(
+      await fixture.StorageDb.ListStoragesAsync(CancellationToken.None),
+      s => s.StorageId == storageId);
+    Assert.Equal(NodeA, after.OwnerServerId);
+    Assert.Equal(before.LocalStorageId, after.LocalStorageId);
+  }
+
+  [Fact]
+  public async Task TwoNodesMayUseTheSameRootPathOnTheirOwnHosts()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    var rootPath = $"/data/media_storage-{Guid.NewGuid():N}";
+    var firstId = Guid.NewGuid().ToString();
+    var secondId = Guid.NewGuid().ToString();
+    var sameLocal = Guid.NewGuid().ToString();
+    try
+    {
+      await fixture.StorageDb.AddStorageAsync(new Storage
+      {
+        StorageId = firstId,
+        OwnerServerId = NodeA,
+        LocalStorageId = sameLocal,
+        RootPath = rootPath,
+      }, CancellationToken.None);
+      await fixture.StorageDb.AddStorageAsync(new Storage
+      {
+        StorageId = secondId,
+        OwnerServerId = NodeB,
+        LocalStorageId = sameLocal,
+        RootPath = rootPath,
+      }, CancellationToken.None);
+
+      var storages = await fixture.StorageDb.ListStoragesAsync(CancellationToken.None);
+      var first = Assert.Single(storages, s => s.StorageId == firstId);
+      var second = Assert.Single(storages, s => s.StorageId == secondId);
+      Assert.Equal(rootPath, first.RootPath);
+      Assert.Equal(rootPath, second.RootPath);
+      Assert.Equal(NodeA, first.OwnerServerId);
+      Assert.Equal(NodeB, second.OwnerServerId);
+    }
+    finally
+    {
+      await fixture.DeleteStoragesAsync([firstId, secondId]);
+    }
+  }
+
+  [Fact]
+  public async Task OverlappingRootPathsOnOneNodeAreRefused()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    var baseRoot = $"/data/node-{Guid.NewGuid():N}/media_storage";
+    var parentId = Guid.NewGuid().ToString();
+    var childId = Guid.NewGuid().ToString();
+    try
+    {
+      await fixture.StorageDb.AddStorageAsync(new Storage
+      {
+        StorageId = parentId,
+        OwnerServerId = NodeA,
+        RootPath = baseRoot,
+      }, CancellationToken.None);
+
+      var nested = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        fixture.StorageDb.AddStorageAsync(new Storage
+        {
+          StorageId = childId,
+          OwnerServerId = NodeA,
+          RootPath = baseRoot + "/cameras",
+        }, CancellationToken.None));
+      Assert.Contains(parentId, nested.Message);
+
+      var sameDifferentCase = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        fixture.StorageDb.AddStorageAsync(new Storage
+        {
+          StorageId = childId,
+          OwnerServerId = NodeA,
+          RootPath = baseRoot.ToUpperInvariant() + "/",
+        }, CancellationToken.None));
+      Assert.Contains(parentId, sameDifferentCase.Message);
+    }
+    finally
+    {
+      await fixture.DeleteStoragesAsync([parentId, childId]);
+    }
+  }
+
+  [Fact]
+  public async Task UpdatingAStorageKeepsItsLocalIdAndAnUnusedVolumeIsNotMintedAgain()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    var storageId = Guid.NewGuid().ToString();
+    var owner = $"{NodeA}-stable-{Guid.NewGuid():N}";
+    var rootPath = $"/data/stable-{Guid.NewGuid():N}";
+    try
+    {
+      await fixture.StorageDb.AddStorageAsync(new Storage
+      {
+        StorageId = storageId,
+        OwnerServerId = owner,
+        RootPath = rootPath,
+      }, CancellationToken.None);
+      var original = Assert.Single(
+        await fixture.StorageDb.ListStoragesAsync(CancellationToken.None),
+        s => s.StorageId == storageId);
+      Assert.True(Guid.TryParse(original.LocalStorageId, out _));
+
+      var camera = await fixture.AddCameraAsync(owner);
+      await fixture.StorageDb.SetCameraStoragesAsync(
+        camera, [Assign(storageId)], CancellationToken.None);
+
+      await fixture.StorageDb.AddStorageAsync(new Storage
+      {
+        StorageId = storageId,
+        OwnerServerId = owner,
+        RootPath = rootPath,
+        ReservedBytes = 4096,
+        Disabled = true,
+      }, CancellationToken.None);
+      var updated = Assert.Single(
+        await fixture.StorageDb.ListStoragesAsync(CancellationToken.None),
+        s => s.StorageId == storageId);
+      Assert.Equal(original.LocalStorageId, updated.LocalStorageId);
+      Assert.True(updated.Disabled);
+      Assert.Equal(4096UL, updated.ReservedBytes);
+
+      // A new local id is never issued for an existing disk.
+      var changedLocal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        fixture.StorageDb.AddStorageAsync(new Storage
+        {
+          StorageId = storageId,
+          OwnerServerId = owner,
+          LocalStorageId = Guid.NewGuid().ToString(),
+          RootPath = rootPath,
+        }, CancellationToken.None));
+      Assert.Contains(original.LocalStorageId, changedLocal.Message);
+
+      // The last camera leaves: the volume stays with its owner and keeps its local id; a new
+      // camera on the node later gets the same volume back.
+      await using (var delete = fixture.Source.CreateCommand(
+        "DELETE FROM device WHERE id = $1::uuid;"))
+      {
+        delete.Parameters.AddWithValue(camera);
+        await delete.ExecuteNonQueryAsync();
+      }
+      var withoutCamera = Assert.Single(
+        await fixture.StorageDb.ListStoragesAsync(CancellationToken.None),
+        s => s.StorageId == storageId);
+      Assert.Equal(owner, withoutCamera.OwnerServerId);
+      Assert.Equal(original.LocalStorageId, withoutCamera.LocalStorageId);
+      Assert.Equal(0u, withoutCamera.CameraCount);
+
+      await fixture.StorageDb.AddStorageAsync(new Storage
+      {
+        StorageId = storageId,
+        OwnerServerId = owner,
+        RootPath = rootPath,
+        Disabled = false,
+      }, CancellationToken.None);
+      var nextCamera = await fixture.AddCameraAsync(owner);
+      Assert.Equal(storageId, await fixture.StorageDb.AssignDefaultStorageAsync(nextCamera, CancellationToken.None));
+      var afterAssign = Assert.Single(
+        await fixture.StorageDb.ListStoragesAsync(CancellationToken.None),
+        s => s.StorageId == storageId);
+      Assert.Equal(original.LocalStorageId, afterAssign.LocalStorageId);
+    }
+    finally
+    {
+      await fixture.DeleteStoragesAsync([storageId]);
+    }
+  }
+
+  [Fact]
+  public async Task StorageOwnerIsRequiredAndCannotBeChanged()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    var storageId = Guid.NewGuid().ToString();
+    var rootPath = $"/data/owner-{Guid.NewGuid():N}";
+    try
+    {
+      var missingOwner = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        fixture.StorageDb.AddStorageAsync(new Storage
+        {
+          StorageId = storageId,
+          RootPath = rootPath,
+        }, CancellationToken.None));
+      Assert.Contains("owner_server_id", missingOwner.Message);
+
+      await fixture.StorageDb.AddStorageAsync(new Storage
+      {
+        StorageId = storageId,
+        OwnerServerId = NodeA,
+        RootPath = rootPath,
+      }, CancellationToken.None);
+      var moved = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        fixture.StorageDb.AddStorageAsync(new Storage
+        {
+          StorageId = storageId,
+          OwnerServerId = NodeB,
+          RootPath = rootPath,
+        }, CancellationToken.None));
+      Assert.Contains(NodeA, moved.Message);
+      Assert.Contains(NodeB, moved.Message);
+    }
+    finally
+    {
+      await fixture.DeleteStoragesAsync([storageId]);
+    }
   }
 
   private static CameraStorageAssignment Assign(string storageId) =>
@@ -485,13 +696,6 @@ public sealed class StorageOwnershipPostgresTests
       }
     }
 
-    public async Task<string> MinEnabledStorageAsync()
-    {
-      await using var command = _source.CreateCommand(
-        "SELECT storage_id::text FROM storage WHERE NOT disabled ORDER BY storage_id LIMIT 1;");
-      return (string)(await command.ExecuteScalarAsync())!;
-    }
-
     public async Task<long> CountCameraStoragesAsync(string storageId)
     {
       await using var command = _source.CreateCommand(
@@ -530,14 +734,16 @@ public sealed class StorageOwnershipPostgresTests
     }
 
     public async Task<string> AddStorageAsync(
-      string name, bool disabled = false, string? storageId = null)
+      string name, string ownerServerId, bool disabled = false, string? storageId = null)
     {
       storageId ??= Guid.NewGuid().ToString();
       await using var cmd = _source.CreateCommand(
-        "INSERT INTO storage (storage_id, root_path, reserved_bytes, disabled) VALUES ($1::uuid, $2, 0, $3);");
+        "INSERT INTO storage (storage_id, root_path, reserved_bytes, disabled, owner_server_id) " +
+        "VALUES ($1::uuid, $2, 0, $3, $4);");
       cmd.Parameters.AddWithValue(storageId);
       cmd.Parameters.AddWithValue($"/{name}-{storageId}");
       cmd.Parameters.AddWithValue(disabled);
+      cmd.Parameters.AddWithValue(ownerServerId);
       await cmd.ExecuteNonQueryAsync();
       return storageId;
     }

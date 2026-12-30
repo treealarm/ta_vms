@@ -23,7 +23,9 @@ public sealed class StorageController(
   public async Task<IActionResult> ListStorages(CancellationToken ct)
   {
     var resp = await storageClient.ListStoragesAsync(new ListStoragesRequest(), cancellationToken: ct);
-    var dtos = resp.Storages.Select(s => new StorageDto(s.StorageId, s.RootPath, s.ReservedBytes, s.Disabled, s.CameraCount)).ToList();
+    var dtos = resp.Storages.Select(s => new StorageDto(
+      s.StorageId, s.RootPath, s.ReservedBytes, s.Disabled, s.CameraCount,
+      s.OwnerServerId, s.LocalStorageId)).ToList();
     return Ok(dtos);
   }
 
@@ -32,6 +34,8 @@ public sealed class StorageController(
   {
     if (string.IsNullOrWhiteSpace(dto.StorageId))
       return BadRequest(new { error = "storageId is required" });
+    if (string.IsNullOrWhiteSpace(dto.OwnerServerId))
+      return BadRequest(new { error = "ownerServerId is required" });
     if (string.IsNullOrWhiteSpace(dto.RootPath))
       return BadRequest(new { error = "rootPath is required" });
     // Either OS style: the path belongs to the recording node, which may well run Windows while
@@ -39,18 +43,69 @@ public sealed class StorageController(
     if (!HostPath.IsAbsolute(dto.RootPath))
       return BadRequest(new { error = "rootPath must be an absolute path, e.g. /srv/video or D:\\video" });
 
+    var (canonicalRoot, confirmError) = await ConfirmStorageRootAsync(
+      dto.OwnerServerId, dto.RootPath, ct);
+    if (confirmError is not null)
+      return confirmError;
+
     var resp = await storageClient.AddStorageAsync(new Storage
     {
-      StorageId     = dto.StorageId,
-      RootPath      = dto.RootPath,
-      ReservedBytes = dto.ReservedBytes,
-      Disabled      = dto.Disabled
+      StorageId      = dto.StorageId,
+      RootPath       = canonicalRoot!,
+      ReservedBytes  = dto.ReservedBytes,
+      Disabled       = dto.Disabled,
+      OwnerServerId  = dto.OwnerServerId.Trim(),
+      LocalStorageId = dto.LocalStorageId ?? "",
     }, cancellationToken: ct);
 
     if (!resp.Success)
       return BadRequest(new { error = resp.Message });
 
     return Ok(new ApiResponse(true, "ok"));
+  }
+
+  /// <summary>
+  /// The physical owner confirms the root: the node's file service must answer that the path is
+  /// writable and lies inside its locally configured storage base (VMS_STORAGE_BASE_PATH), and its
+  /// canonical path is what the Site stores. Over the link this is the allowlisted ListDirectories
+  /// request restricted to that base.
+  /// </summary>
+  private async Task<(string? Path, IActionResult? Error)> ConfirmStorageRootAsync(
+    string serverId, string rootPath, CancellationToken ct)
+  {
+    FsService.FsServiceClient fsClient;
+    try
+    {
+      fsClient = registry.GetFsClient(serverId);
+    }
+    catch (InvalidOperationException ex)
+    {
+      return (null, BadRequest(new { error = ex.Message }));
+    }
+
+    ListDirectoriesResponse listing;
+    try
+    {
+      listing = await fsClient.ListDirectoriesAsync(
+        new ListDirectoriesRequest { Path = rootPath, StorageBaseOnly = true },
+        deadline: DateTime.UtcNow.Add(BrowseTimeout), cancellationToken: ct);
+    }
+    catch (RpcException ex)
+    {
+      return (null, StatusCode(StatusCodes.Status503ServiceUnavailable, new
+      {
+        error = $"Recording node '{serverId}' did not confirm the storage root: {ex.Status.Detail}"
+      }));
+    }
+
+    if (!listing.Writable || string.IsNullOrWhiteSpace(listing.Path))
+      return (null, BadRequest(new
+      {
+        error = string.IsNullOrWhiteSpace(listing.Message)
+          ? "The recording node refused the storage root"
+          : listing.Message
+      }));
+    return (listing.Path, null);
   }
 
   /// <summary>
@@ -64,7 +119,7 @@ public sealed class StorageController(
   [HttpGet("browse")]
   public async Task<IActionResult> BrowseDirectories(
     [FromQuery] string? serverId, [FromQuery] string? path, [FromQuery] bool includeFiles,
-    CancellationToken ct)
+    [FromQuery] bool storageBaseOnly, CancellationToken ct)
   {
     if (string.IsNullOrWhiteSpace(serverId))
       return BadRequest(new { error = "serverId is required" });
@@ -84,7 +139,12 @@ public sealed class StorageController(
     try
     {
       resp = await fsClient.ListDirectoriesAsync(
-        new ListDirectoriesRequest { Path = path ?? "", IncludeFiles = includeFiles },
+        new ListDirectoriesRequest
+        {
+          Path = path ?? "",
+          IncludeFiles = includeFiles,
+          StorageBaseOnly = storageBaseOnly,
+        },
         deadline: DateTime.UtcNow.Add(BrowseTimeout), cancellationToken: ct);
     }
     catch (RpcException ex)
@@ -114,17 +174,36 @@ public sealed class StorageController(
   {
     if (storageId != dto.StorageId)
       return BadRequest(new { error = "storageId mismatch" });
+    if (string.IsNullOrWhiteSpace(dto.OwnerServerId))
+      return BadRequest(new { error = "ownerServerId is required" });
     if (string.IsNullOrWhiteSpace(dto.RootPath))
       return BadRequest(new { error = "rootPath is required" });
     if (!HostPath.IsAbsolute(dto.RootPath))
       return BadRequest(new { error = "rootPath must be an absolute path, e.g. /srv/video or D:\\video" });
 
+    // Disabling or reserving an existing volume needs no round trip to its node — a pulled disk
+    // must be disableable while that node is offline. Only a new root is confirmed by the owner.
+    var rootPath = dto.RootPath;
+    var existing = (await storageClient.ListStoragesAsync(
+      new ListStoragesRequest(), cancellationToken: ct)).Storages
+      .FirstOrDefault(s => s.StorageId == storageId);
+    if (existing is null || !string.Equals(existing.RootPath, dto.RootPath, StringComparison.Ordinal))
+    {
+      var (canonicalRoot, confirmError) = await ConfirmStorageRootAsync(
+        dto.OwnerServerId, dto.RootPath, ct);
+      if (confirmError is not null)
+        return confirmError;
+      rootPath = canonicalRoot!;
+    }
+
     var resp = await storageClient.AddStorageAsync(new Storage
     {
-      StorageId     = dto.StorageId,
-      RootPath      = dto.RootPath,
-      ReservedBytes = dto.ReservedBytes,
-      Disabled      = dto.Disabled
+      StorageId      = dto.StorageId,
+      RootPath       = rootPath,
+      ReservedBytes  = dto.ReservedBytes,
+      Disabled       = dto.Disabled,
+      OwnerServerId  = dto.OwnerServerId.Trim(),
+      LocalStorageId = dto.LocalStorageId ?? "",
     }, cancellationToken: ct);
 
     if (!resp.Success)
@@ -181,7 +260,9 @@ public sealed class StorageController(
   }
 }
 
-public record StorageDto(string StorageId, string RootPath, ulong ReservedBytes, bool Disabled = false, uint CameraCount = 0);
+public record StorageDto(
+  string StorageId, string RootPath, ulong ReservedBytes, bool Disabled = false,
+  uint CameraCount = 0, string OwnerServerId = "", string LocalStorageId = "");
 /// <param name="Writable">False for a directory that cannot hold the archive — still listed, so a
 /// writable directory inside it stays reachable, but it cannot be picked.</param>
 /// <param name="IsFile">A file rather than a directory. Only ever set when the caller asked for

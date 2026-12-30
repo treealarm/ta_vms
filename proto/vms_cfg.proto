@@ -734,6 +734,13 @@ message Storage {
   // How many cameras record here. Deleting the storage takes their assignments with it —
   // the foreign key cascades — so the operator is told the cost before paying it.
   uint32 camera_count   = 5;
+  // The addressable node server_id whose disk this storage is. A storage belongs to exactly one
+  // node; two nodes may use the same path on their own hosts. Empty only on legacy rows created
+  // before explicit ownership existed.
+  string owner_server_id = 6;
+  // The UUID the owning node uses for this volume (canonical path and physical limits live on
+  // the node). The Site keeps the mapping; it is assigned once and preserved across updates.
+  string local_storage_id = 7;
 }
 
 message CameraStorageAssignment {

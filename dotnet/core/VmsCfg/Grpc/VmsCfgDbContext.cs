@@ -119,6 +119,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.RootPath).HasColumnName("root_path");
       e.Property(x => x.ReservedBytes).HasColumnName("reserved_bytes");
       e.Property(x => x.Disabled).HasColumnName("disabled");
+      e.Property(x => x.OwnerServerId).HasColumnName("owner_server_id");
+      e.Property(x => x.LocalStorageId).HasColumnName("local_storage_id").HasConversion(UuidText);
     });
 
     modelBuilder.Entity<DbCameraStorage>(e =>
@@ -470,6 +472,8 @@ public sealed class DbStorage
   public string RootPath { get; set; } = string.Empty;
   public long ReservedBytes { get; set; }
   public bool Disabled { get; set; }
+  public string OwnerServerId { get; set; } = string.Empty;
+  public string LocalStorageId { get; set; } = string.Empty;
 }
 
 public sealed class DbCameraStorage

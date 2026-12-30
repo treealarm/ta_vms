@@ -47,8 +47,17 @@ public class StorageServiceImpl(
       return new OperationStatus { Success = false, Message = "storage_id must be a UUID" };
     if (string.IsNullOrWhiteSpace(request.RootPath))
       return new OperationStatus { Success = false, Message = "root_path must not be empty" };
+    if (string.IsNullOrWhiteSpace(request.OwnerServerId))
+      return new OperationStatus { Success = false, Message = "owner_server_id is required" };
 
-    await db.AddStorageAsync(request, context.CancellationToken);
+    try
+    {
+      await db.AddStorageAsync(request, context.CancellationToken);
+    }
+    catch (InvalidOperationException ex)
+    {
+      return new OperationStatus { Success = false, Message = ex.Message };
+    }
     logger.LogInformation(
       "Storage '{StorageId}' added (root={RootPath}, disabled={Disabled})",
       request.StorageId, request.RootPath, request.Disabled);

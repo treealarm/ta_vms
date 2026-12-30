@@ -12,6 +12,11 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
 
   public async Task AddStorageAsync(Storage storage, CancellationToken ct)
   {
+    if (string.IsNullOrWhiteSpace(storage.OwnerServerId))
+      throw new InvalidOperationException(
+        "owner_server_id is required: a storage belongs to exactly one node");
+    var ownerServerId = storage.OwnerServerId.Trim();
+
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
 
@@ -22,17 +27,93 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
     await StorageLocks.AcquireStorageAsync(db, storage.StorageId, ct);
 
     var existing = await db.Storages.FirstOrDefaultAsync(s => s.StorageId == storage.StorageId, ct);
+    string localStorageId;
     if (existing is null)
     {
-      existing = new DbStorage { StorageId = storage.StorageId };
+      if (!string.IsNullOrWhiteSpace(storage.LocalStorageId))
+      {
+        if (!Guid.TryParse(storage.LocalStorageId, out var requestedLocal))
+          throw new InvalidOperationException("local_storage_id must be a UUID");
+        localStorageId = requestedLocal.ToString("D");
+      }
+      else
+      {
+        localStorageId = Guid.NewGuid().ToString("D");
+      }
+
+      if (await db.Storages.AsNoTracking().AnyAsync(
+            s => s.OwnerServerId == ownerServerId && s.LocalStorageId == localStorageId, ct))
+        throw new InvalidOperationException(
+          $"Storage '{storage.StorageId}' cannot reuse local storage id '{localStorageId}' on node '{ownerServerId}'");
+
+      existing = new DbStorage
+      {
+        StorageId = storage.StorageId,
+        OwnerServerId = ownerServerId,
+        LocalStorageId = localStorageId,
+      };
       db.Storages.Add(existing);
     }
+    else
+    {
+      if (!string.Equals(existing.OwnerServerId, ownerServerId, StringComparison.Ordinal))
+        throw new InvalidOperationException(
+          $"Storage '{storage.StorageId}' belongs to node '{existing.OwnerServerId}' and cannot be " +
+          $"moved to node '{ownerServerId}'");
+      localStorageId = existing.LocalStorageId;
+      if (!string.IsNullOrWhiteSpace(storage.LocalStorageId))
+      {
+        if (!Guid.TryParse(storage.LocalStorageId, out var requestedLocal) ||
+            !string.Equals(localStorageId, requestedLocal.ToString("D"), StringComparison.Ordinal))
+          throw new InvalidOperationException(
+            $"Storage '{storage.StorageId}' keeps its local storage id '{localStorageId}'; " +
+            "a new local id is never issued for an existing disk");
+      }
+    }
+
+    var overlapping = await db.Storages.AsNoTracking()
+      .Where(s => s.OwnerServerId == ownerServerId && s.StorageId != storage.StorageId)
+      .Select(s => new { s.StorageId, s.RootPath })
+      .ToListAsync(ct);
+    foreach (var other in overlapping.Where(s => PathsOverlap(s.RootPath, storage.RootPath)))
+    {
+      throw new InvalidOperationException(
+        $"Storage root '{storage.RootPath}' overlaps storage '{other.StorageId}' " +
+        $"('{other.RootPath}') on node '{ownerServerId}'");
+    }
+
     existing.RootPath = storage.RootPath;
     existing.ReservedBytes = (long)storage.ReservedBytes;
     existing.Disabled = storage.Disabled;
 
     await db.SaveChangesAsync(ct);
     await tx.CommitAsync(ct);
+  }
+
+  /// <summary>
+  /// Same rule the installer uses for host path reservations (47a): after normalizing separators
+  /// and trailing slashes, paths overlap when equal or one contains the other. Comparison is
+  /// case-insensitive so a Windows node cannot record one storage into another's subtree.
+  /// </summary>
+  internal static bool PathsOverlap(string left, string right)
+  {
+    var l = NormalizeStoragePath(left);
+    var r = NormalizeStoragePath(right);
+    if (l.Length == 0 || r.Length == 0)
+      return false;
+    if (l == "/" || r == "/")
+      return true;
+    return string.Equals(l, r, StringComparison.OrdinalIgnoreCase) ||
+           l.StartsWith(r + "/", StringComparison.OrdinalIgnoreCase) ||
+           r.StartsWith(l + "/", StringComparison.OrdinalIgnoreCase);
+  }
+
+  private static string NormalizeStoragePath(string path)
+  {
+    var value = path.Trim().Replace('\\', '/');
+    while (value.Length > 1 && value.EndsWith('/'))
+      value = value[..^1];
+    return value;
   }
 
   /// <summary>
@@ -61,13 +142,13 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
     await StorageLocks.AcquireCatalogAsync(db, ct);
     await StorageLocks.AcquireStorageAsync(db, storageId, ct);
 
-    if (await db.Storages.CountAsync(ct) <= 1)
-      throw new InvalidOperationException(
-        "The last storage cannot be removed — without one nothing records. Disable it instead.");
-
     var storage = await db.Storages.FirstOrDefaultAsync(s => s.StorageId == storageId, ct);
     if (storage is null)
       return false;
+
+    if (await db.Storages.CountAsync(s => s.OwnerServerId == storage.OwnerServerId, ct) <= 1)
+      throw new InvalidOperationException(
+        "The last storage of the node cannot be removed — without one nothing records. Disable it instead.");
 
     db.Storages.Remove(storage);
     await db.SaveChangesAsync(ct);
@@ -86,6 +167,8 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
         s.RootPath,
         s.ReservedBytes,
         s.Disabled,
+        s.OwnerServerId,
+        s.LocalStorageId,
         CameraCount = db.CameraStorages.Count(cs => cs.StorageId == s.StorageId),
       })
       .ToListAsync(ct);
@@ -97,6 +180,8 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
       ReservedBytes = (ulong)s.ReservedBytes,
       Disabled = s.Disabled,
       CameraCount = (uint)s.CameraCount,
+      OwnerServerId = s.OwnerServerId,
+      LocalStorageId = s.LocalStorageId,
     }).ToList();
   }
 
@@ -130,23 +215,22 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
 
     if (cameraServerId is not null)
     {
-      foreach (var a in assignments)
+      var assignedIds = assignments.Select(a => a.StorageId).Distinct(StringComparer.Ordinal).ToList();
+      var storages = await db.Storages.AsNoTracking()
+        .Where(s => assignedIds.Contains(s.StorageId))
+        .Select(s => new { s.StorageId, s.OwnerServerId })
+        .ToListAsync(ct);
+      foreach (var assignment in assignments)
       {
-        var storageId = a.StorageId;
-        var conflict = await (
-          from cs in db.CameraStorages.AsNoTracking()
-          join setup in db.CameraSetups.AsNoTracking() on cs.CameraId equals setup.CameraId
-          where cs.StorageId == storageId
-            && setup.CameraId != cameraId
-            && setup.ServerId != cameraServerId
-          select new { setup.CameraId, setup.ServerId }
-        ).FirstOrDefaultAsync(ct);
-        if (conflict is not null)
+        var storage = storages.FirstOrDefault(s => s.StorageId == assignment.StorageId);
+        if (storage is null)
+          throw new InvalidOperationException($"Storage '{assignment.StorageId}' not found");
+        if (!string.Equals(storage.OwnerServerId, cameraServerId, StringComparison.Ordinal))
         {
           throw new InvalidOperationException(
-            $"Storage '{storageId}' is already assigned to camera '{conflict.CameraId}' on node " +
-            $"'{conflict.ServerId}'; a storage belongs to one node and cannot be assigned to camera " +
-            $"'{cameraId}' on node '{cameraServerId}'");
+            $"Storage '{assignment.StorageId}' belongs to node '{storage.OwnerServerId}'; " +
+            $"a storage belongs to one node and cannot be assigned to camera '{cameraId}' " +
+            $"on node '{cameraServerId}'");
         }
       }
     }
@@ -241,10 +325,11 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
       return null;
     }
 
-    // Lock every candidate storage in the shared order before choosing, matching SetCameraStorages
-    // and CameraStorage.SetupCameraAsync so the ownership check below cannot race another writer.
+    // Lock every candidate storage of this node in the shared order before choosing, matching
+    // SetCameraStorages and CameraStorage.SetupCameraAsync so a concurrent catalog change cannot
+    // race the choice. A storage explicitly owned by another node is never a candidate.
     var candidateIds = await db.Storages.AsNoTracking()
-      .Where(s => !s.Disabled)
+      .Where(s => !s.Disabled && s.OwnerServerId == serverId)
       .Select(s => s.StorageId)
       .ToListAsync(ct);
     await StorageLocks.AcquireStoragesAsync(db, candidateIds, ct);
@@ -254,37 +339,30 @@ public class StorageDb(IDbContextFactory<VmsCfgDbContext> dbFactory)
     // Re-read only what was locked: a newly inserted storage is not a candidate for this camera,
     // and a storage disabled while we waited on its lock is now seen as disabled.
     var enabledIds = await db.Storages.AsNoTracking()
-      .Where(s => candidateIds.Contains(s.StorageId) && !s.Disabled)
+      .Where(s => candidateIds.Contains(s.StorageId) && !s.Disabled && s.OwnerServerId == serverId)
       .Select(s => s.StorageId)
       .ToListAsync(ct);
     if (enabledIds.Count == 0)
       return null;
 
-    var owners = await db.CameraStorages.AsNoTracking()
-      .Where(cs => enabledIds.Contains(cs.StorageId))
+    var compatible = enabledIds
+      .OrderBy(id => id, StringComparer.Ordinal)
+      .ToList();
+
+    // Prefer a volume this node already records to over a fresh one, still within its own owner.
+    var ownedByNode = await db.CameraStorages.AsNoTracking()
+      .Where(cs => compatible.Contains(cs.StorageId))
       .Join(
         db.CameraSetups.AsNoTracking(),
         cs => cs.CameraId,
         setup => setup.CameraId,
         (cs, setup) => new { cs.StorageId, setup.ServerId })
+      .Where(x => x.ServerId == serverId)
+      .Select(x => x.StorageId)
+      .Distinct()
       .ToListAsync(ct);
-
-    var incompatible = owners
-      .Where(o => o.ServerId != serverId)
-      .Select(o => o.StorageId)
-      .ToHashSet(StringComparer.Ordinal);
-    var compatible = enabledIds
-      .Where(id => !incompatible.Contains(id))
-      .OrderBy(id => id, StringComparer.Ordinal)
-      .ToList();
-    if (compatible.Count == 0)
-      return null;
-
-    var ownedByNode = owners
-      .Where(o => o.ServerId == serverId)
-      .Select(o => o.StorageId)
-      .ToHashSet(StringComparer.Ordinal);
-    var chosen = compatible.FirstOrDefault(ownedByNode.Contains) ?? compatible[0];
+    var alreadyUsed = ownedByNode.ToHashSet(StringComparer.Ordinal);
+    var chosen = compatible.FirstOrDefault(alreadyUsed.Contains) ?? compatible[0];
 
     db.CameraStorages.Add(new DbCameraStorage
     {

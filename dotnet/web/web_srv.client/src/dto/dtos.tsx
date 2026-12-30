@@ -556,6 +556,10 @@ export type StorageDto = {
   disabled?: boolean
   /** Cameras recording here. They lose their assignment if it is deleted — the FK cascades. */
   cameraCount?: number
+  /** The node that owns the disk. A storage belongs to exactly one node. */
+  ownerServerId: string
+  /** The UUID the owning node uses for this volume; the Site keeps the mapping stable. */
+  localStorageId?: string
 }
 
 /** One writable directory on a recording node's disk. `path` is that node's own path style. */

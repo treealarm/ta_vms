@@ -48,10 +48,107 @@ public static class WritableDirectoryBrowser
   private static readonly string[] SystemMountPrefixes =
     ["/proc", "/sys", "/dev", "/run", "/snap", "/var/snap", "/var/lib/docker", "/var/lib/kubelet"];
 
-  public static ListDirectoriesResponse List(string? requestedPath, bool includeFiles = false)
+  public static ListDirectoriesResponse List(
+    string? requestedPath, bool includeFiles = false, bool storageBaseOnly = false)
   {
+    if (storageBaseOnly)
+      return ListWithinStorageBase(requestedPath, includeFiles);
+
     var path = requestedPath ?? string.Empty;
     return string.IsNullOrWhiteSpace(path) ? ListRoots() : ListChildren(path, includeFiles);
+  }
+
+  // The storage-root picker on a node may only choose inside the locally configured media
+  // storage base (VMS_STORAGE_BASE_PATH). An empty request lists the base itself as the single
+  // selectable entry; a non-empty path outside it is refused, never listed.
+  private static ListDirectoriesResponse ListWithinStorageBase(string? requestedPath, bool includeFiles)
+  {
+    var configuredBase = Environment.GetEnvironmentVariable("VMS_STORAGE_BASE_PATH");
+    if (string.IsNullOrWhiteSpace(configuredBase) || !IsAbsolute(configuredBase))
+    {
+      return new ListDirectoriesResponse
+      {
+        Path = "",
+        ParentPath = "",
+        Message = "Storage base is not configured on this node",
+      };
+    }
+
+    var basePath = CanonicalPath(configuredBase);
+    if (string.IsNullOrWhiteSpace(requestedPath))
+    {
+      var response = new ListDirectoriesResponse
+      {
+        Path = "",
+        ParentPath = "",
+        Writable = IsWritable(basePath),
+      };
+      response.Entries.Add(Describe(basePath, basePath));
+      if (!response.Writable)
+        response.Message = "Storage base is not writable on this node";
+      return response;
+    }
+
+    var requested = CanonicalPath(requestedPath);
+    if (!IsWithinBase(requested, basePath))
+    {
+      return new ListDirectoriesResponse
+      {
+        Path = requested,
+        ParentPath = "",
+        Message = "Path is outside this node's allowed storage base",
+      };
+    }
+
+    var children = ListChildren(requested, includeFiles);
+    if (string.Equals(TrimTrailingSeparators(requested), TrimTrailingSeparators(basePath),
+          OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+      children.ParentPath = "";
+    return children;
+  }
+
+  private static string CanonicalPath(string path)
+  {
+    var full = Path.GetFullPath(path);
+    try
+    {
+      var info = new DirectoryInfo(full);
+      if (info.Exists && info.LinkTarget is not null)
+      {
+        var target = info.ResolveLinkTarget(returnFinalTarget: true);
+        if (target is not null)
+          full = Path.GetFullPath(target.FullName);
+      }
+    }
+    catch (Exception)
+    {
+      // A dangling/inaccessible link stays its lexical path and the probe below reports it.
+    }
+    return TrimTrailingSeparators(full);
+  }
+
+  private static bool IsWithinBase(string path, string basePath)
+  {
+    var comparison = OperatingSystem.IsWindows()
+      ? StringComparison.OrdinalIgnoreCase
+      : StringComparison.Ordinal;
+    var candidate = TrimTrailingSeparators(path);
+    var root = TrimTrailingSeparators(basePath);
+    if (string.Equals(candidate, root, comparison))
+      return true;
+    var separator = OperatingSystem.IsWindows() ? '\\' : '/';
+    if (root.Length > 0 && (root[^1] == '/' || root[^1] == '\\'))
+      return candidate.StartsWith(root, comparison);
+    return candidate.StartsWith(root + separator, comparison);
+  }
+
+  private static string TrimTrailingSeparators(string path)
+  {
+    var root = Path.GetPathRoot(path);
+    var trimmed = path.TrimEnd('/', '\\');
+    return trimmed.Length < (root?.TrimEnd('/', '\\').Length ?? 0)
+      ? root ?? path
+      : trimmed;
   }
 
   // ── Roots ───────────────────────────────────────────────────────────────────────────────────

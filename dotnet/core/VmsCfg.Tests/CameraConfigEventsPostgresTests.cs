@@ -1205,7 +1205,8 @@ public class CameraConfigEventsPostgresTests
       await using var fixture = opened!;
 
       var added = await fixture.StorageService.AddStorage(
-        new Storage { RootPath = "/data/media_storage" }, TestServerCallContext.Default);
+        new Storage { RootPath = "/data/media_storage", OwnerServerId = ServerA },
+        TestServerCallContext.Default);
       Assert.True(added.Success);
       fixture.ClearEvents();
 
@@ -1282,7 +1283,8 @@ public class CameraConfigEventsPostgresTests
         fixture.ClearEvents();
 
         var added = await fixture.StorageService.AddStorage(
-          new Storage { RootPath = "/data/media_storage" }, TestServerCallContext.Default);
+          new Storage { RootPath = "/data/media_storage", OwnerServerId = ServerA },
+          TestServerCallContext.Default);
         Assert.True(added.Success);
 
         Assert.NotNull(await CameraStorageIdAsync(fixture, cameraId));
