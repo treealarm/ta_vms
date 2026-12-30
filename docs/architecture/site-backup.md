@@ -292,13 +292,17 @@ administrator reconciliation).
   destination secrets, that the source administrator passwords are refused, that the temporary
   restore administrator is gone, and that a new user created through the Admin REST API can log
   in.
-- The systemd renderer provisions the dedicated backup task described above; waiting for a real
-  root run of `install.sh`, `systemctl` and a restart under the separate backup/slot UIDs remains
-  unverified (no root in the development environment). Wiring the same local task for
-  Compose/Windows and packaging `ta-install` at
-  `<install-prefix>/ta-install` remain to be done when the delivery cutover (47i) picks the
-  platform layout; on those layouts the executor reads as `unsupported` and the schedule cannot
-  be enabled. The CLI path and the spool protocol are tested.
+- The systemd renderer's dedicated backup task was verified live on 2026-12-30 in a disposable
+  Ubuntu 24.04 VM: `install.sh`, `systemctl`, the path unit triggering `task-runner` under the
+  separate `tavms-<slot>-backup` UID, `verify-target`, a backup of the real Site databases, a
+  same-period retry returning the same file, the missing-key error, and `restore` into a clean
+  Site on a second PostgreSQL with the real Keycloak CLI (realm user login, target administrator
+  secrets accepted, source administrator passwords refused). The task reads only its own
+  installation's infrastructure config and never lists `installations/`. Wiring the same local
+  task for Compose/Windows and packaging `ta-install` at `<install-prefix>/ta-install` remain to
+  be done when the delivery cutover (47i) picks the platform layout; on those layouts the
+  executor reads as `unsupported` and the schedule cannot be enabled. The CLI path and the spool
+  protocol are tested.
 - The barrier is implemented and tested against a real PostgreSQL with two service instances
   sharing the database; a two-process/live Compose run, a real Keycloak realm change during an
   export, and a throughput/pause-duration benchmark were not performed. Keycloak remains an
@@ -308,6 +312,8 @@ administrator reconciliation).
   racing the dump and proves the bundle restores the pre-write snapshot, so a realm change
   during export is excluded rather than half-copied and R1 is closed. The >2 GiB test uses a
   sparse file part; a real 2 GiB database export was not run. The isolated restore was exercised
-  against real Keycloak through a container launcher for `TAVMS_KEYCLOAK_BIN`; a live host run of
-  `restore` against the systemd/Windows Keycloak installation and a live service-start refusal
-  under systemd or `TaVmsHost` were not performed (renderer/unit checks cover the gate).
+  against real Keycloak through a container launcher for `TAVMS_KEYCLOAK_BIN` and, on 2026-12-30,
+  in the live systemd VM with the installed Keycloak CLI (`restore` verified 5 databases and
+  reconciled administrators; restored realm login checked against a temporary Keycloak on the
+  restored database). A live service-start refusal under systemd with an existing
+  `restore.pending` marker and the Windows host path remain renderer/unit-checked only.

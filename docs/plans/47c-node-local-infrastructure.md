@@ -402,3 +402,17 @@
   1.18.3 и 1.18.12); полный `dotnet build dotnet/ta_vms.sln` — 0 ошибок. Открытым остаётся
   перенос максимума/транзакции выдачи в API владельца и проверка рестарта в 47d, а также
   Compose/Windows стенд и реальный `VmsFs` в 47i.
+
+**Прогресс 47abc 08 (2026-12-30).** Ветка `autonomous-nodes/47abc-08-acceptance` (`ta_vms`
+`b608dc79`, `../ta_install` `f0aa4c4`, `6d40b4c`); подробности — в
+[итогах 08](47abc-review-and-remediation.md#итоги-08).
+
+- Локальный Site-контур без MediaMTX и без Site поднят на настоящем systemd (все сервисы,
+  Dapr sidecars, PostgreSQL/RabbitMQ, nftables) и в minikube; холодный старт из пустой БД
+  исправлен (`maintenance_state` проверяется без parse-error).
+- В Kubernetes подтверждён управляемый pod-режим с API Secret/PVC (не автономный холодный
+  старт); NetworkPolicy учитывает target-порты Dapr; RabbitMQ-администратор задаётся Secret-
+  конфигом; образы не тянутся при наличии локальных.
+- **Осталось по §7:** холодный старт после перезагрузки/Windows, реальный VmsOnvifActors/PTZ без
+  scheduler, недоступный внешний MediaMTX, лимиты БД/брокера и метрики против legacy; оба RPC
+  одним прогоном через отрендеренный Compose со штатным членством, SQLITE_BUSY/kill/PID.
