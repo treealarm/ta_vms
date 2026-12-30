@@ -547,7 +547,6 @@ class Harness:
             "VMS_STORAGE_BASE_PATH": str(base / "archive"),
             "VMS_EXPORT_BASE_PATH": str(base / "exports"),
             "VMS_LOG_PATH": str(base / "logs"),
-            "VMS_WEBRTC_RTSP_BASE_URL": "rtsp://localhost:8554",
             "VMS_MTX_HOST": "localhost",
             "VMS_SOURCE_LIVENESS_PERIOD_SECONDS": "15",
             "VMS_STREAM_STATS_PERIOD_SECONDS": "15",

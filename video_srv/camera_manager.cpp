@@ -138,28 +138,23 @@ bool camera_manager::configure_camera(
     }
 
     // Only the WebRTC publish settings changed — update in-place without RTSP reconnect.
-    // Use the stream's current streaming state, not s.web_rtc: VmsCfg does not store
-    // WebRTC-enabled state (that is owned by LiveController), so s.web_rtc is always
-    // false from reload_cameras and would incorrectly kill live video.
-    //
-    // transcode_hevc is compared too: it decides which processor compat_sink builds, so a change
-    // to it has to restart the publish or the router's new setting would not reach the stream
-    // until something else happened to restart it.
-    // The empty-URL guard covers the URL only. A deployment whose push target comes from
-    // VMS_WEBRTC_RTSP_BASE_URL always sends an empty one, and gating the whole comparison on it
-    // meant the router's transcode switch never reached the stream there; cam_stream keeps the
-    // URL it has.
+    // Compare the whole config, including the empty URL: a confirmed removal of the MediaMTX
+    // assignment must stop publishing to the old target, and a changed target must stop
+    // publishing to the previous address. Recording and analytics sinks are untouched.
     const auto& current = stream->get_webrtc_config();
-    const bool url_changed = !s.webrtc.rtsp_push_url.empty()
-      && current.rtsp_push_url != s.webrtc.rtsp_push_url;
-    if (url_changed || current.transcode_hevc != s.webrtc.transcode_hevc)
+    if (current != s.webrtc)
     {
-      std::string dummy;
-      stream->update_webrtc_publish(
-        s.webrtc, stream->is_web_rtc_streaming(), dummy);
-      logger::instance().info(std::format(
-        "Stream '{}' for camera '{}' WebRTC publish settings updated (transcode_hevc={})",
-        s.stream_name, camera_id, s.webrtc.transcode_hevc));
+      std::string publish_error;
+      stream->update_webrtc_publish(s.webrtc, publish_error);
+      if (!publish_error.empty())
+        logger::instance().warning(std::format(
+          "Stream '{}' for camera '{}' WebRTC publish update failed: {}",
+          s.stream_name, camera_id, publish_error));
+      else
+        logger::instance().info(std::format(
+          "Stream '{}' for camera '{}' WebRTC publish settings updated (assigned={}, transcode_hevc={})",
+          s.stream_name, camera_id, !s.webrtc.rtsp_push_url.empty(),
+          s.webrtc.transcode_hevc));
     }
 
     // Recording policy — hot-update, no reconnect needed.
@@ -483,7 +478,7 @@ std::vector<std::shared_ptr<cam_stream>> camera_manager::webrtc_streams_snapshot
   std::vector<std::shared_ptr<cam_stream>> result;
   for (const auto& [_, device] : m_cameras)
     for (const auto& [__, stream] : device->streams())
-      if (stream->is_web_rtc_enabled())
+      if (stream->is_web_rtc_enabled() && stream->has_webrtc_push_target())
         result.push_back(stream);
   return result;
 }

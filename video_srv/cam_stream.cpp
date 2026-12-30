@@ -133,9 +133,15 @@ bool cam_stream::start_web_rtc(std::string& error)
       error = "web rtc stream already running";
       return false;
     }
+    const std::string url = resolve_webrtc_rtsp_push_url(
+      m_camera_id, m_stream_name, m_webrtc.rtsp_push_url);
+    if (url.empty())
+    {
+      error = "no MediaMTX server is assigned to this camera";
+      return false;
+    }
     m_webrtc_output_sink = std::make_shared<webrtc_output_sink>(
-      resolve_webrtc_rtsp_push_url(m_camera_id, m_stream_name, m_webrtc.rtsp_push_url),
-      m_webrtc.transcode_hevc);
+      url, m_webrtc.transcode_hevc);
     sink = m_webrtc_output_sink;
   }
   m_reader->add_sink(sink);
@@ -218,28 +224,26 @@ bool cam_stream::stop_web_rtc(std::string& error)
   return true;
 }
 
-void cam_stream::update_webrtc_publish(const webrtc_publish_config& cfg, bool web_rtc, std::string& error)
+void cam_stream::update_webrtc_publish(const webrtc_publish_config& cfg, std::string& error)
 {
-  // Empty URL means MediaMTX not configured — never clobber an already-set push URL. VmsCfg
-  // returns "" for cameras without a MediaMTX server assignment, and a deployment that points at
-  // its router through VMS_WEBRTC_RTSP_BASE_URL has it empty always. Only the URL is protected:
-  // returning here outright also discarded transcode_hevc, so on such a deployment the router's
-  // switch changed the database and nothing else.
-  webrtc_publish_config next = cfg;
-  if (next.rtsp_push_url.empty())
-    next.rtsp_push_url = m_webrtc.rtsp_push_url;
+  bool was_streaming = false;
+  {
+    std::scoped_lock lock(m_sinks_mutex);
+    if (cfg == m_webrtc)
+      return;
+    was_streaming = m_webrtc_output_sink != nullptr;
+    m_webrtc = cfg;
+  }
 
-  if (next.rtsp_push_url == m_webrtc.rtsp_push_url && next.transcode_hevc == m_webrtc.transcode_hevc)
+  if (!was_streaming)
     return;
 
-  const bool was_streaming = is_web_rtc_streaming();
-  if (was_streaming)
-    stop_web_rtc(error);
+  std::string stop_error;
+  stop_web_rtc(stop_error);
 
-  m_webrtc = next;
-  m_web_rtc_enabled = web_rtc;
-
-  if (web_rtc)
+  // A confirmed removal has no target to resume: stop the old publication and stay stopped.
+  // The recording sink and any analytics push are separate sinks and are not touched here.
+  if (!cfg.rtsp_push_url.empty())
     start_web_rtc(error);
 }
 

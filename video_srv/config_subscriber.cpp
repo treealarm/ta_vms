@@ -166,12 +166,33 @@ bool config_subscriber::configure_entry(
   const std::string user = c.has_cred() ? c.cred().user() : "";
   const std::string pass = c.has_cred() ? c.cred().pass() : "";
 
+  // VmsCfg resolves the destination as explicit override -> node default -> none and carries the
+  // answer in effective_media_mtx_server_id. An empty effective id with no explicit override is a
+  // confirmed absence of assignment: publish stays empty and nothing is published. A named server
+  // that is not in the successfully fetched server list is a read inconsistency, not a removal —
+  // fail the entry so the current push target is kept.
   webrtc_publish_config publish;
-  if (c.has_media_mtx_server_id() && !c.media_mtx_server_id().empty())
+  const bool has_effective = c.has_effective_media_mtx_server_id()
+    && !c.effective_media_mtx_server_id().empty();
+  const bool has_explicit = c.has_media_mtx_server_id()
+    && !c.media_mtx_server_id().empty();
+  if (has_effective)
   {
-    auto it = mtx_publish_by_id.find(c.media_mtx_server_id());
-    if (it != mtx_publish_by_id.end())
-      publish = it->second;
+    const auto& server_id = c.effective_media_mtx_server_id();
+    auto it = mtx_publish_by_id.find(server_id);
+    if (it == mtx_publish_by_id.end())
+    {
+      error = std::format("assigned MediaMTX server '{}' is not in the listed servers", server_id);
+      return false;
+    }
+    publish = it->second;
+  }
+  else if (has_explicit)
+  {
+    error = std::format(
+      "MediaMTX server '{}' could not be resolved from the listed servers",
+      c.media_mtx_server_id());
+    return false;
   }
 
   std::vector<camera_manager::stream_config> streams;
