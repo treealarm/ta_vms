@@ -331,3 +331,33 @@
   проходит целиком.
 - **Осталось по §7:** Windows MSI/Burn/SCM/WFP/SID вживую, реальные процессы/порты/монтирования на
   всех парах в одном прогоне и удаление/rollback слота Windows с сохранением данных.
+
+**Прогресс 47abc 08-followup (2026-12-30).** Ветка
+`autonomous-nodes/47abc-08-acceptance-followup` (`../ta_install` `f95e95a`, `2af0878`, `a8a9395`,
+`794a69d`, `3a68a5e`, `c17a97f`, `7f60163`, `b6c9a2d`; `ta_vms` — коммитом документации);
+подробности и живые прогоны — в
+[итогах 08-followup](47abc-review-and-remediation.md#итоги-08-followup).
+
+- **Лимиты и порты инфраструктуры.** PostgreSQL `max_connections=200`, роли с
+  `CONNECTION LIMIT 40` и без повышения прав; RabbitMQ user-limits 40/100,
+  `vm_memory_high_watermark.relative=0.4`, `disk_free_limit.absolute=1GB`; distribution-listener
+  RabbitMQ закреплён в плановом `erlang-distribution` порту (`distribution.listener.port_range.*`,
+  `interface=127.0.0.1`) во всех рендерах — на живом systemd брокер перестал занимать случайный
+  порт 41769 и слушает плановый 21771; EPMD установки — на плановом 21772.
+- **Обслуживание слота на Linux.** `ta-install slot stop|uninstall --platform compose|systemd`
+  проверяет активный манифест, реестр, резервации и наличие рендерного входа до первого действия;
+  удаление Compose — `docker compose -p … -f … down --remove-orphans` (флаги до подкоманды),
+  systemd — stop/disable цели и firewall-юнита, удаление только своих установленных unit/wants и
+  backup-команды, `daemon-reload`. Данные, секреты, манифест, БД, vhost и резервации сохраняются,
+  инфраструктура не останавливается; живой systemd- и Compose-прогоны подтвердили сохранность
+  соседа и данных.
+- **Runtime-аудит и отказы.** На systemd-VM один манифест сверен с фактическими портами (123/131
+  привязаны, 8 ожидаемо не привязаны с причинами), процессами/пользователями, БД/ролями, vhost/
+  правами/лимитами, владельцами каталогов — 14/14 проверок. Живые отказы до изменений: занятый
+  wildcard TCP и UDP MediaMTX, исключённый порт, BACnet UDP 47809, место/бинарник/оборудование.
+  Повторены `apply`, repair без смены PID соседа, прерванный `apply`→`recover`→повтор.
+- **Legacy.** `LegacyImporter` сохраняет узловой `ta_fs`/`POSTGRES_FS_*` блок и файл секрета
+  (node.env/site.env); граница legacy и полный список владельцев слота зафиксированы в
+  `docs/architecture/distributed.md`; рабочая схема до 47i не менялась. **Остаётся:** Windows
+  вживую (MSI/Burn/SCM/WFP/SID, upgrade/rollback/uninstall, холодный старт) — нужен доступ/пароль
+  оператора; полная сверка копии реальной старой установки не выполнялась.

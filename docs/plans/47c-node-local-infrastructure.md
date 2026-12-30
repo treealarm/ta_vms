@@ -416,3 +416,28 @@
 - **Осталось по §7:** холодный старт после перезагрузки/Windows, реальный VmsOnvifActors/PTZ без
   scheduler, недоступный внешний MediaMTX, лимиты БД/брокера и метрики против legacy; оба RPC
   одним прогоном через отрендеренный Compose со штатным членством, SQLITE_BUSY/kill/PID.
+
+**Прогресс 47abc 08-followup (2026-12-30).** Ветка
+`autonomous-nodes/47abc-08-acceptance-followup` (`../ta_install` `f95e95a`, `2af0878`, `a8a9395`,
+`3a68a5e`, `704445b`, `1899c61`, `b6c9a2d`; `ta_vms` — коммитом документации); подробности — в
+[итогах 08-followup](47abc-review-and-remediation.md#итоги-08-followup).
+
+- **Локальная инфраструктура.** Явные лимиты PostgreSQL 200/роль 40 и RabbitMQ 40/100 +
+  watermark/disk лимиты; distribution-listener закреплён в плановом порту (живой systemd:
+  21771 вместо случайного порта 41769); упорядоченный старт SQLite-resolver на systemd и проверка
+  одновременного старта/остановки sidecar, смены PID, потери владельца netns на Compose.
+- **Живой systemd-VM:** холодный старт после перезагрузки (все три target и инфраструктура
+  active, 0 failed, web 200, миграции повторяются, resolver-БД и `site_id` сохранены); локальные
+  invocation/state/pub-sub между двумя app id; реальный `VmsOnvifActors` PTZ через placement без
+  scheduler (несколько типов движения и stop, OnvifSim pose изменился); Node без процесса
+  MediaMTX и с недоступным внешним `media_mtx_server` стартует за ~3.5 с без DNS/сетевых
+  ожиданий (Dapr healthz 204); сняты процессы/PSS/CPU/диск Site+2Node против legacy (см.
+  ограничение о неравных функциях legacy dev-стека).
+- **Связь через отрендеренный Compose.** Исправлена маршрутизация FS-вызовов Site `web-vms`
+  (`VMS_LINK_FORWARD_APP_ID`/`VMS_LINK_REMOTE_APP_IDS`). Новый
+  `installation-link-rpcs-compose-test.sh` с минимальной фикстурой FS прогнал оба RPC через
+  отрендеренные контуры со штатными токенами и тестовым членством: фильтр scope в
+  `GetFsActivity`, побайтовый `ReadArchiveTs`, отказ `NotFound`/0 байт для чужого клипа,
+  проверка app-token на фикстуре.
+- **Остаётся:** Windows cold start/процессы и Windows-runtime для связи вживую (нужен доступ к
+  машинам); автономный Kubernetes-режим не реализован (подтверждён только управляемый pod-режим).

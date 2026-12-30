@@ -373,6 +373,85 @@ CLI so no second port/name allocator exists.
 The current standalone/core launches in `../ta_install` are not switched to manifest apply yet;
 that cutover is plan 47i.
 
+### Limits, maintenance, runtime audit and legacy boundary (plan 47a follow-up)
+
+- **Explicit infrastructure limits.** One installation PostgreSQL runs with
+  `max_connections=200`; every provisioned database role is `LOGIN NOSUPERUSER NOCREATEDB
+  NOCREATEROLE CONNECTION LIMIT 40`. Each installation RabbitMQ user is capped at
+  `max-connections=40`, `max-channels=100` through the management user-limits API, and the broker
+  config sets `vm_memory_high_watermark.relative = 0.4` and `disk_free_limit.absolute = 1GB`.
+  The broker's Erlang distribution listener is pinned to the planned `erlang-distribution` port on
+  `127.0.0.1` via `distribution.listener.port_range.min/max/interface` in the rendered RabbitMQ
+  configuration (Compose, systemd and Windows) and the installation's EPMD port through
+  `ERL_EPMD_PORT`, so no random inter-node port leaks outside the plan.
+- **Ordered SQLite resolver start.** The native systemd slot renders a one-shot
+  `tavms-<slot>-dapr-resolver` unit before the app sidecars: it starts a short-lived `daprd` and
+  waits until the shared SQLite name resolver has initialized, then the sidecars depend on it
+  (`Requires=`/`After=`). Compose/Windows launch sidecars one by one as before; a fresh-resolver
+  concurrent start no longer produces `SQLITE_BUSY`. The Compose resilience test also covers a
+  fresh concurrent start, shutting one sidecar down through `/v1.0/shutdown` (a restart gets a new
+  PID), loss of the contour netns owner (the published entry breaks) and group recreation with
+  `docker compose up -d --force-recreate` without losing data.
+- **Systemd placement, firewall and installed entry points.** Every slot's placement uses a planned
+  `placement.raft` port and starts with `--initial-cluster dapr-placement-0=127.0.0.1:<raft>`;
+  placement's healthz/metrics bind the wildcard despite their listen-address flags, so the slot's
+  nftables `input` chain drops non-loopback traffic to every internal TCP port. The systemd
+  `web-vms` unit sets `ASPNETCORE_WEBROOT=<prefix>/dotnet/web_srv.Server/wwwroot` because its
+  working directory is the slot root (otherwise the SPA 404s), Keycloak's realm import runs with
+  `kc.sh import --optimized --file` (the prefix is read-only under `ProtectSystem=strict`; the
+  installed Keycloak must have been built with `kc.sh build` including `KC_DB=postgres`), and slot
+  install scripts restart their target on reinstall so a repaired render actually takes effect.
+- **Linux slot stop/uninstall.** `ta-install slot stop|uninstall --platform compose|systemd`
+  verifies the active manifest, the installation registration and slot/path/name reservations and
+  the rendered platform entry (`instances/<slot>/compose.yml` or
+  `instances/<slot>/systemd/<prefix>.target`) before any action; a swapped `(installation, slot)`
+  pair, missing render or inactive installation is refused with nothing called. Compose stop/down
+  runs `docker compose -p <project> -f <file> stop|down --remove-orphans` for that slot's project
+  only. Systemd stops the slot target and its firewall unit, disables the target, deletes only
+  that prefix's installed `/etc/systemd/system/<prefix>.target`,
+  `<prefix>-*.service|path`, its wants links and `/etc/treealarm/ta-install-backup-<slot>`, and
+  reloads systemd; the firewall unit carries no `PartOf=` so it is stopped explicitly to remove its
+  nftables table. Uninstall keeps the slot's data, media storage, logs, secrets, config, rendered
+  files, databases, vhosts, active manifest and all host reservations; shared installation
+  infrastructure is never stopped. A later `render --apply` and `install.sh` reinstalls a removed
+  slot.
+- **Runtime audit from one manifest input.** The systemd stand's `131` planned ports, `88`
+  installation processes, database roles/databases, RabbitMQ vhosts/users/permissions/limits and
+  file ownership were compared against the plan: `123` planned listeners were bound; the eight
+  remaining are the two `vmssingleton.link*` ports per slot (link is not configured without
+  `VMS_LINK_*`) and `vmsonvif.app` on the two Node slots (VmsCfg's imported node rows stay
+  `active=false` until 47h enrolment, so `VmsOnvif` refuses to open its port while the actor host
+  and the rest of the node run). All slot processes run as their planned OS users, each slot has
+  its own SQLite resolver and placement runs only on nodes, all roles carry the connection limit,
+  and all slot data/logs/secrets have the planned owners. The web port is the only public bind by
+  design; placement wildcard binds are covered by the nftables input rules. Two installations on
+  one host remain covered by the Compose stand (`installation-compose-test.sh`).
+- **Legacy boundary and slot resource ownership.** The pre-47a layout is deliberately NOT replaced
+  until 47i. A legacy joined node keeps its archive database in its own local PostgreSQL described
+  by `node.env`'s `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB` block (the volume is
+  `data/postgres` for the node's `ta_fs`; `site.env` holds the core's `POSTGRES_*`/`POSTGRES_FS_*`
+  on Windows). `ta-install import-legacy` maps that node block into the manifest (its infrastructure
+  postgres port comes from `POSTGRES_FS_PORT`, the `ta_fs` database and `fs` role are preserved, the
+  secret reference names the file that actually holds `POSTGRES_FS_PASSWORD` and the imported node
+  env keeps `POSTGRES_FS_HOST/PORT`), is dry-run only and refuses to apply the legacy layout in
+  place (`InstallationManifestTests.Legacy_node_import_preserves_its_own_ta_fs_block_and_local_postgres_port`).
+  The old `node.env`/`site.env`, volume names and runtime names stay unchanged until 47i.
+- **Ownership from reservation to use.** The host registry owns the slot name `ta<N>`, port block
+  (including UDP), paths, database names, database roles, broker vhost/user, Keycloak realm/client
+  and names (`composeProject`, `systemdPrefix`, `osUser`, `windowsService`,
+  `firewallGroup`, `registryKey`, `controlPipe`). The installation (installation id) owns one
+  PostgreSQL/RabbitMQ pair, its process users, data directories, ports, admin secrets and Erlang
+  cookie; a slot never starts, stops or updates it. Each slot instance owns
+  `instances/<slot>` (data, media_storage, exports, logs, staging, config, dapr components and
+  SQLite resolver, secrets), OS user `tavms-<slot>` plus `tavms-<slot>-backup` on a Site, its Dapr
+  app ids and API/app tokens, its databases/roles and vhost/broker user, its Keycloak realm/client
+  and realm-admin secret, its MediaMTX accounts and media ports when enabled, its systemd unit
+  prefix/target or Compose project/network, its nftables table, and (Site) the backup spool,
+  verified target and recovery key. `apply` reserves all of it, `render` materializes
+  secrets/env/components, `apply --provision` creates the database roles/databases and broker
+  user/vhost/permissions/limits, `install.sh` installs units/ACL/firewall, and then the slot's
+  sidecars and apps connect using only those values.
+
 ## Site profile: composition, identity and empty store (plan 47b)
 
 A manifest `site` instance is the store's authority and runs only `web_srv.Server`, Keycloak,
@@ -544,3 +623,47 @@ no `daprd` binary is installed and were run against 1.18.3 and the Compose image
 `VmsSingleton.Tests/LinkSessionLifecycleTests` covers the session-ordering, admission lifetime,
 clock-rollback, revocation/binding-change, call-admission, capabilities, reverse-probe, silent-peer
 and bounded-handshake regressions in-process.
+
+### Rendered-Compose link RPCs, cold start and measurements (plan 47c follow-up)
+
+- **Standard tokens and membership through rendered Compose.** With `--link-fixture` the Compose
+  renderer now also gives the Site's `web-vms` app `VMS_LINK_FORWARD_APP_ID=<Site vmssingleton app
+  id>` and `VMS_LINK_REMOTE_APP_IDS=<every linked node's vmsfs app id>`; a node contour never gets
+  the forwarding pair. Without those variables the Site's `DaprServiceInvokerFactory` looked for
+  node FS app ids in the local Dapr instead of the SiteLink gateway. The new
+  `scripts/tests/installation-link-rpcs-compose-test.sh` (with the minimal fixture app under
+  `scripts/tests/link-fixture-app/`) starts only the rendered netns owners, forwarders and
+  singleton/fixture-FS services with their rendered sidecars, then calls through the rendered
+  `web-vms` Dapr sidecar using the generated `DAPR_API_TOKEN` and the generated
+  `APP_API_TOKEN`s. It verifies both `GetFsActivity` and `ReadArchiveTs` cross the mTLS link through
+  the rendered membership fixture: allowed-camera events only after scope filtering, streamed bytes
+  match for an allowed clip, a clip owned by a denied camera is refused (`NotFound`, zero bytes),
+  the node fixture validates the rendered app token on every call, and both RPCs reach the fixture
+  behind the node sidecar. The fixture's membership addresses use `host.docker.internal` with
+  matching certificate SANs because the two contours are separate netns; product bootstrap and
+  LAN addresses remain 47h.
+- **Node without MediaMTX.** A Node slot with `mediaMtx: false` renders no MediaMTX unit, process
+  or media ports (the systemd stand's `ta3` has none while `ta2`'s local MediaMTX owns its own
+  ports). In the same stand, pointing VmsCfg's `media_mtx_server` host at an unresolvable external
+  name did not delay Node readiness: `tavms-ta3.target` became active with `vms`/`vmsfs` running
+  and the Dapr healthz operation answering `204` in about 3.5 s, with no failed units and no DNS
+  or connection errors in `vms`. No camera was assigned, and nothing in the Node startup path waits
+  for a MediaMTX API or DNS answer.
+- **Cold start after reboot.** After rebooting the three-slot systemd VM (Site `ta1`, two Nodes
+  `ta2`/`ta3`, one installation PostgreSQL/RabbitMQ), systemd brought up the infrastructure, all
+  three targets and every service with zero failed units; `web_vms` `/api/health` returned 200,
+  `db-prepare` succeeded with the existing databases reported as already present, each slot's
+  SQLite resolver existed and the `site_id` in `ta_cfg.deployment` persisted. Local Dapr
+  invocation/state/pub-sub and the real `VmsOnvifActors` PTZ path without a scheduler were checked
+  on the same stand earlier in this follow-up (see the 47abc follow-up results).
+- **Measurements vs legacy.** On the idle systemd stand (Site + two Nodes + installation
+  PostgreSQL/RabbitMQ, no cameras) the installation had 88 processes and about 2.43 GiB summed PSS
+  (Site 1.18 GiB, Node `ta2` 0.57 GiB, Node `ta3` 0.49 GiB, infrastructure 0.20 GiB), about 21% of
+  one CPU over 10 s, 216 MB installation root, 879 MB shared install prefix and 92 MB of
+  databases. The legacy dev stack on this host (single combined core/node stack, one video node
+  pair plus dev-only `vmsbacnet`/`vmstestsensor`/`roitrc`, 30 app+sidecar processes, external
+  Keycloak container) measured about 2.12 GiB PSS and 30% of one CPU, with container RSS about
+  140 MiB PostgreSQL + 157 MiB RabbitMQ + 35 MiB MediaMTX + 600 MiB Keycloak. The legacy stack is
+  not an equal-function deployment (one combined stack and one node pair, debug binaries), so this
+  is a recorded baseline, not a strict like-for-like comparison; the systemd stand uses one
+  PostgreSQL/RabbitMQ pair per installation and placement only on the Node slots.
