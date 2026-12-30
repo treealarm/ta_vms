@@ -198,6 +198,10 @@ service CfgService {
   // by test provisioning until plan 47h adds the product join protocol.
   rpc ReserveLinkSession(LinkSessionReservationRequest) returns (LinkSessionReservation);
   rpc RecordLinkSession(RecordLinkSessionRequest) returns (OperationStatus);
+  // Declarative configuration generation for one addressable node server_id (47d). On the Site
+  // this is the desired generation bumped in the same transaction as every affecting write; it
+  // is not the device-config-version invalidation key.
+  rpc GetNodeConfigGeneration(NodeConfigGenerationRequest) returns (NodeConfigGeneration);
 }
 
 service StorageService {
@@ -1763,4 +1767,14 @@ message RecordLinkSessionRequest {
   string membership_id = 3;
   string link_id = 4;
   uint64 session_number = 5;
+}
+
+message NodeConfigGenerationRequest {
+  string server_id = 1;
+}
+
+message NodeConfigGeneration {
+  string server_id = 1;
+  // 0 when no declaration change has yet been recorded for this node.
+  uint64 generation = 2;
 }

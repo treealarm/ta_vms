@@ -46,6 +46,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbIntegrationInstancePlacement> IntegrationInstancePlacements { get; set; }
   public DbSet<DbDevice> Devices { get; set; }
   public DbSet<DbDeviceConfig> DeviceConfigs { get; set; }
+  public DbSet<DbNodeConfigGeneration> NodeConfigGenerations { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -391,6 +392,14 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.DeploymentNode).HasColumnName("deployment_node");
     });
 
+    modelBuilder.Entity<DbNodeConfigGeneration>(e =>
+    {
+      e.ToTable("node_config_generation");
+      e.HasKey(x => x.Sequence);
+      e.Property(x => x.Sequence).HasColumnName("seq");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+    });
+
     modelBuilder.Entity<DbDevice>(e =>
     {
       e.ToTable("device");
@@ -474,6 +483,12 @@ public sealed class DbStorage
   public bool Disabled { get; set; }
   public string OwnerServerId { get; set; } = string.Empty;
   public string LocalStorageId { get; set; } = string.Empty;
+}
+
+public sealed class DbNodeConfigGeneration
+{
+  public long Sequence { get; set; }
+  public string ServerId { get; set; } = string.Empty;
 }
 
 public sealed class DbCameraStorage

@@ -27,11 +27,13 @@ namespace VmsCfg
     ILogger<CfgServiceImpl> logger,
     SiteBackupService? backup = null,
     MediaServerStatusReader? statusReader = null,
-    LinkMembershipStorage? linkMembership = null) : CfgService.CfgServiceBase
+    LinkMembershipStorage? linkMembership = null,
+    NodeConfigGenerationStorage? nodeGenerations = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
     private readonly LinkMembershipStorage? _linkMembership = linkMembership;
+    private readonly NodeConfigGenerationStorage? _nodeGenerations = nodeGenerations;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -1526,6 +1528,23 @@ namespace VmsCfg
         request.LinkId,
         request.SessionNumber,
         context.CancellationToken);
+
+    public override async Task<NodeConfigGeneration> GetNodeConfigGeneration(
+      NodeConfigGenerationRequest request, ServerCallContext context)
+    {
+      if (string.IsNullOrWhiteSpace(request.ServerId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "server_id is required"));
+      if (_nodeGenerations is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config generation storage is not configured on this VmsCfg"));
+      var generation = await _nodeGenerations.GetGenerationAsync(
+        request.ServerId, context.CancellationToken);
+      return new NodeConfigGeneration
+      {
+        ServerId = request.ServerId.Trim(),
+        Generation = generation,
+      };
+    }
 
     private LinkMembershipStorage RequireLinkMembership() =>
       _linkMembership ?? throw new RpcException(new Status(

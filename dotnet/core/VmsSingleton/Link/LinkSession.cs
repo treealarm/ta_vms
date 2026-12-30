@@ -261,7 +261,10 @@ public sealed record LinkDirectionStatus(
   bool ClockSkewExceeded = false,
   string? ReverseSessionId = null,
   string? ReverseStatus = null,
-  IReadOnlyList<string>? Capabilities = null);
+  IReadOnlyList<string>? Capabilities = null,
+  ulong? AppliedGeneration = null,
+  ulong? AuthorityGeneration = null,
+  bool GenerationLagging = false);
 
 public sealed record SiteSessionAdmission(bool Accepted, LinkSession? Previous, string? RejectionReason);
 
@@ -290,6 +293,9 @@ public sealed class SiteLinkState
     public ReverseEntry? Reverse;
     public TimeSpan? ClockSkew;
     public bool ClockSkewExceeded;
+    public ulong? AppliedGeneration;
+    public ulong? AuthorityGeneration;
+    public bool GenerationLagging;
   }
 
   private readonly object _gate = new();
@@ -335,6 +341,9 @@ public sealed class SiteLinkState
       entry.Reverse = null;
       entry.ClockSkew = null;
       entry.ClockSkewExceeded = false;
+      entry.AppliedGeneration = null;
+      entry.AuthorityGeneration = null;
+      entry.GenerationLagging = false;
     }
     previous?.Close(LinkCloseReason.Replaced);
     return new SiteSessionAdmission(true, previous, null);
@@ -399,6 +408,34 @@ public sealed class SiteLinkState
     }
   }
 
+  public void RecordGeneration(
+    string serverId, LinkSession session, ulong appliedGeneration, ulong authorityGeneration)
+  {
+    lock (_gate)
+    {
+      if (!_servers.TryGetValue(serverId, out var entry) ||
+          entry.Current is null ||
+          !string.Equals(entry.Current.SessionId, session.SessionId, StringComparison.Ordinal))
+        return;
+      entry.AppliedGeneration = appliedGeneration;
+      entry.AuthorityGeneration = authorityGeneration;
+      entry.GenerationLagging = appliedGeneration < authorityGeneration;
+    }
+  }
+
+  public void RecordAppliedGeneration(string serverId, LinkSession session, ulong appliedGeneration)
+  {
+    lock (_gate)
+    {
+      if (!_servers.TryGetValue(serverId, out var entry) ||
+          entry.Current is null ||
+          !string.Equals(entry.Current.SessionId, session.SessionId, StringComparison.Ordinal))
+        return;
+      entry.AppliedGeneration = appliedGeneration;
+      entry.GenerationLagging = appliedGeneration < (entry.AuthorityGeneration ?? 0);
+    }
+  }
+
   public void RecordIncompatible(string serverId, string reason)
   {
     lock (_gate)
@@ -450,7 +487,10 @@ public sealed class SiteLinkState
         active && (entry?.ClockSkewExceeded ?? false),
         reverse?.SessionId,
         reverse?.Status,
-        active ? session!.Capabilities : null);
+        active ? session!.Capabilities : null,
+        active ? entry?.AppliedGeneration : null,
+        active ? entry?.AuthorityGeneration : null,
+        active && (entry?.GenerationLagging ?? false));
     }
   }
 
@@ -474,7 +514,10 @@ public sealed record NodeLinkStatus(
   DateTime? AdmissionExpiresUtc,
   TimeSpan? ClockSkew,
   bool ClockSkewExceeded,
-  IReadOnlyList<string>? Capabilities);
+  IReadOnlyList<string>? Capabilities,
+  ulong? AppliedGeneration = null,
+  ulong? AuthorityGeneration = null,
+  bool GenerationLagging = false);
 
 /// <summary>Node side current Session accepted by its parent; a replacement cancels the old one
 /// and a stale welcome (lower or equal number in the same membership epoch) is rejected without
@@ -493,6 +536,9 @@ public sealed class NodeLinkState
   private string? _linkId;
   private TimeSpan? _clockSkew;
   private bool _clockSkewExceeded;
+  private ulong? _appliedGeneration;
+  private ulong? _authorityGeneration;
+  private bool _generationLagging;
 
   public LinkSession? Current
   {
@@ -544,6 +590,9 @@ public sealed class NodeLinkState
       _controlError = null;
       _clockSkew = null;
       _clockSkewExceeded = false;
+      _appliedGeneration = null;
+      _authorityGeneration = null;
+      _generationLagging = false;
     }
     previous?.Close(LinkCloseReason.Replaced);
     rejectionReason = null;
@@ -611,6 +660,22 @@ public sealed class NodeLinkState
     }
   }
 
+  public void RecordGeneration(
+    LinkSession session, ulong? appliedGeneration, ulong? authorityGeneration)
+  {
+    lock (_gate)
+    {
+      if (_current is null || !string.Equals(_current.SessionId, session.SessionId, StringComparison.Ordinal))
+        return;
+      if (appliedGeneration.HasValue)
+        _appliedGeneration = appliedGeneration;
+      if (authorityGeneration.HasValue)
+        _authorityGeneration = authorityGeneration;
+      _generationLagging = _appliedGeneration.HasValue && _authorityGeneration.HasValue &&
+                           _appliedGeneration.Value < _authorityGeneration.Value;
+    }
+  }
+
   public LinkSession RequireCurrent(string sessionId)
   {
     LinkSession? current;
@@ -641,7 +706,10 @@ public sealed class NodeLinkState
         active ? _current!.Admission?.ExpiresUtc.UtcDateTime : null,
         active ? _clockSkew : null,
         active && _clockSkewExceeded,
-        active ? _current!.Capabilities : null);
+        active ? _current!.Capabilities : null,
+        active ? _appliedGeneration : null,
+        active ? _authorityGeneration : null,
+        active && _generationLagging);
     }
   }
 }

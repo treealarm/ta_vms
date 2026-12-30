@@ -94,6 +94,102 @@ public sealed class LinkTransportTests
   }
 
   [Fact]
+  public async Task Handshake_and_periodic_check_detect_generation_lag_without_a_config_signal()
+  {
+    await using var world = new LinkTestWorld(
+      generationCheckInterval: TimeSpan.FromMilliseconds(50));
+    world.SiteGeneration.Generation = 4;
+    world.NodeGeneration.Generation = 4;
+    await world.StartBothAsync();
+
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 4, AuthorityGeneration: 4, GenerationLagging: false }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 4, AuthorityGeneration: 4, GenerationLagging: false }));
+
+    // No configuration-change signal is sent: only the Site's periodic check notices that its
+    // desired generation moved while the Node still reports the previous applied generation.
+    world.SiteGeneration.Generation = 7;
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 4, AuthorityGeneration: 7, GenerationLagging: true }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 4, AuthorityGeneration: 7, GenerationLagging: true }));
+
+    // The Node applies the slice and reports the new generation in its heartbeat; both sides
+    // converge without a reconnect.
+    world.NodeGeneration.Generation = 7;
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 7, AuthorityGeneration: 7, GenerationLagging: false }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 7, AuthorityGeneration: 7, GenerationLagging: false }));
+  }
+
+  [Fact]
+  public async Task Handshake_detects_lag_against_the_generation_reported_in_hello()
+  {
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 5;
+    world.NodeGeneration.Generation = 3;
+    await world.StartBothAsync();
+
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 3, AuthorityGeneration: 5, GenerationLagging: true }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 3, AuthorityGeneration: 5, GenerationLagging: true }));
+  }
+
+  private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
+  {
+    var deadline = Environment.TickCount64 + timeoutMs;
+    while (Environment.TickCount64 < deadline)
+    {
+      if (condition()) return true;
+      await Task.Delay(20);
+    }
+    return condition();
+  }
+
+  [Fact]
+  public async Task Linked_directory_listing_is_limited_to_the_storage_base()
+  {
+    await using var world = new LinkTestWorld();
+    ListDirectoriesRequest? received = null;
+    world.NodeInvokerFactory.Invoker.ListDirectoriesHandler = (request, _) =>
+    {
+      received = request;
+      var response = new ListDirectoriesResponse { Path = "/base", Writable = true };
+      response.Entries.Add(new DirectoryEntry { Path = "/base", Name = "/base", Writable = true });
+      return Task.FromResult(response);
+    };
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    var headers = new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } };
+
+    var response = await client.ListDirectoriesAsync(
+      new ListDirectoriesRequest { StorageBaseOnly = true }, new CallOptions(headers: headers));
+    Assert.True(response.Writable);
+    Assert.True(Assert.Single(response.Entries).Writable);
+    Assert.NotNull(received);
+    Assert.True(received!.StorageBaseOnly);
+
+    var refused = await Assert.ThrowsAsync<RpcException>(async () =>
+      await client.ListDirectoriesAsync(
+        new ListDirectoriesRequest(), new CallOptions(headers: headers)).ResponseAsync);
+    Assert.Equal(StatusCode.PermissionDenied, refused.StatusCode);
+    Assert.Contains("storage base", refused.Status.Detail, StringComparison.OrdinalIgnoreCase);
+  }
+
+  [Fact]
   public async Task Link_rejects_over_limit_unknown_target_and_inactive_membership()
   {
     await using var world = new LinkTestWorld();

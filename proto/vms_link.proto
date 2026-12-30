@@ -60,10 +60,18 @@ message SessionWelcome {
   string membership_id = 7;
   string link_id = 8;
   repeated string capabilities = 9;
+  // The Site's current declarative generation for this member at handshake time; the Node
+  // compares it with the generation it has applied to detect lag.
+  uint64 authority_generation = 10;
 }
 
 message Heartbeat {
   uint64 sequence = 1;
   google.protobuf.Timestamp sent_at_utc = 2;
   google.protobuf.Timestamp received_at_utc = 3;
+  // Node -> Site: the declarative generation the Node has applied. Site checks it against its
+  // own current generation on receipt and at least once per minute even without a config signal.
+  uint64 applied_generation = 4;
+  // Site -> Node: the Site's current declarative generation, refreshed periodically.
+  uint64 authority_generation = 5;
 }

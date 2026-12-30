@@ -569,9 +569,11 @@ active membership and session — socket state alone is not proof.
 
 `proto/vms_link.proto` defines the Node-initiated duplex control session: hello/welcome negotiate
 protocol version `[1, 1]`, exchange authority/member/membership/link ids and capabilities, carry
-applied generation/hash and stream cursors without requiring the not-yet-introduced generation or
-cursor features, and carry heartbeats (15 s default, three missed heartbeats make the session stale;
-reconnect uses exponential backoff with jitter clamped inside the configured 1–60 s bounds). Required
+the node's applied generation/hash and stream cursors, and carry heartbeats (15 s default, three
+missed heartbeats make the session stale; reconnect uses exponential backoff with jitter clamped
+inside the configured 1–60 s bounds). The welcome carries the Site's current declarative
+generation for the member (`authority_generation`), and heartbeats carry the node's applied
+generation and the Site's refreshed authority generation (see the 47d section below). Required
 capabilities for the currently linked methods (`fs`) are advertised in hello and welcome; a missing
 capability is a separate `incompatible` state, not an inactive member or an offline session. The
 handshake timeout starts before hello is written and covers waiting for welcome; stale-heartbeat
@@ -606,9 +608,11 @@ reason, session number/id, admission expiry, clock skew, capabilities, and rever
 bound to the current session id.
 
 Only explicitly allowlisted typed methods cross the link — currently
-`vms.fs.FsService/GetFsActivity`, `vms.fs.FsService/ReadArchiveTs` and the internal
+`vms.fs.FsService/GetFsActivity`, `vms.fs.FsService/ReadArchiveTs`, the internal
 `vms.fs.FsService/GetRecordingByUid` lookup used by `ReadArchiveTs` (never exposed on the Site's
-local Dapr listener). The Site rebuilds cross-contour metadata from an allowlist and never
+local Dapr listener), and `vms.fs.FsService/ListDirectories` restricted to the node's local
+storage-base tree (`storage_base_only = true`, within `VMS_STORAGE_BASE_PATH`) for the Site's
+storage inventory and root confirmation. The Site rebuilds cross-contour metadata from an allowlist and never
 forwards `dapr-app-id`, `dapr-stream`, API tokens or user credentials; the Node resolves the local
 app id only from its own `MEDIA_SERVER_PAIRS` entry and calls its local Dapr sidecar with fresh
 metadata. Target app ids are resolved strictly by the pair `(service kind of the LinkRoute, target
@@ -699,3 +703,42 @@ and bounded-handshake regressions in-process.
   PostgreSQL/RabbitMQ pair per installation and placement only on the Node slots. An
   equal-function legacy deployment for a strict metric comparison has not been built on this
   stand, so that comparison remains a recorded limitation.
+
+## Node configuration ownership, storage and generations (plan 47d, in progress)
+
+A Site storage row keeps the logical `storage_id` used by camera assignments and the UI, the
+physical owner `owner_server_id`, and the mapping `local_storage_id` to the UUID the owning node
+uses for the volume; the node's local configuration is the authority for the canonical path and
+physical limits. Migration `0018` scopes storage root uniqueness to the physical owner and checks
+overlap (equal or nested, normalized and case-insensitive) on that host the same way the installer
+checks host path reservations: two nodes may each use `/data/media_storage`, while one node cannot
+register equal or nested roots. The local UUID is assigned once, preserved across updates and
+never regenerated for an existing disk; legacy rows keep their historical storage UUID, and a
+volume stays with its owner when its last camera leaves instead of being reassigned. Storage
+assignment and default assignment validate the explicit owner, not inferred camera usage. The
+storage form picks the owning node and browses through its allowed storage base: VmsFs restricts
+`ListDirectories` with `storage_base_only` to `VMS_STORAGE_BASE_PATH` (refusing paths outside,
+including symlink escapes), the Site reaches it through the allowlisted typed link request, and
+`AddStorage`/a changed root is confirmed by the node's writable answer with the canonical path
+before the Site stores it. Disabling or re-reserving an existing storage stays possible while its
+node is offline.
+
+The Site's VmsCfg keeps a declarative configuration generation per addressable node `server_id`
+(`node_config_generation`, migration `0019`). Every write that changes what a node must apply
+appends one generation row in the same transaction as the declaration through database triggers:
+camera creation/update/move/delete (a move bumps both the new and the previous owner), streams,
+recording profiles and schedules, storage assignments/catalog changes, MediaMTX assignments and
+server rows, ONVIF/PTZ/device settings, device enable/disable/trash/delete, integration manifests,
+instances and placements, and the effective `armed` application. Shared dependencies resolve the
+affected nodes through indexed reverse references (`camera_stream(recording_profile_id,
+override_profile_id)`, `camera_schedule(schedule_id)`, `camera_setup(media_mtx_server_id)`,
+`camera_storage(storage_id)`, and the device integration/instance index); a rollback removes the
+generation rows with the declaration. `GetNodeConfigGeneration` exposes the current count for a
+node. `device-config-version` remains an invalidation key with a meaningless value, not this
+numeric generation. The link transport reports the node's applied generation in hello and
+heartbeats and the Site's authority generation in the welcome and heartbeats; both sides record
+lag in `LinkDirectionStatus`/`NodeLinkStatus`, the Site checks it at handshake and every minute
+(`LinkOptions.GenerationCheckInterval`, default 60 s) even when no configuration-change signal
+arrives, and the node refreshes its applied generation on heartbeats so a later apply converges
+without reconnecting. Until the slice application of §2 records the applied Site generation on the
+Node, a Node truthfully reports applied generation 0.

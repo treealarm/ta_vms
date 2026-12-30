@@ -44,6 +44,11 @@ public sealed record LinkOptions
   public TimeSpan ReconnectMin { get; init; }
   public TimeSpan ReconnectMax { get; init; }
   public TimeSpan CallTimeout { get; init; }
+  /// <summary>
+  /// How often the Site re-reads the node's current generation and compares it with the last
+  /// applied generation the node reported, even when no configuration-change signal arrived.
+  /// </summary>
+  public TimeSpan GenerationCheckInterval { get; init; } = TimeSpan.FromMinutes(1);
 
   /// <summary>
   /// Null when none of the VMS_LINK_* variables is set (legacy/dev layout). Throws when the link

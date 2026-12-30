@@ -31,6 +31,7 @@ public sealed class NodeLinkSessionWorker(
   LinkOptions options,
   LinkTlsMaterial material,
   ILinkMembership membership,
+  ILinkConfigGeneration generation,
   NodeLinkState state,
   TimeProvider time,
   ILogger<NodeLinkSessionWorker> logger) : BackgroundService
@@ -153,11 +154,25 @@ public sealed class NodeLinkSessionWorker(
     using var call = client.OpenSession(cancellationToken: stoppingToken);
 
     SessionWelcome welcome;
+    ulong appliedGeneration = 0;
     // The handshake timeout starts before hello is written and covers waiting for the welcome.
     using (var handshake = LinkCallBudget.Create(
              time.GetUtcNow().UtcDateTime + options.CallTimeout, time, stoppingToken))
     {
       var handshakeToken = handshake.Token;
+      try
+      {
+        appliedGeneration = await generation.GetNodeGenerationAsync(self.ServerId, handshakeToken);
+      }
+      catch (OperationCanceledException) when (handshakeToken.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(
+          ex, "Could not read applied config generation for '{ServerId}' at handshake", self.ServerId);
+      }
       await call.RequestStream.WriteAsync(new LinkFrame
       {
         Hello = new SessionHello
@@ -169,7 +184,7 @@ public sealed class NodeLinkSessionWorker(
           ProtocolMin = SiteLinkControlService.ProtocolVersion,
           ProtocolMax = SiteLinkControlService.ProtocolVersion,
           Capabilities = { LinkRoutes.RequiredCapabilities },
-          AppliedGeneration = 0,
+          AppliedGeneration = appliedGeneration,
           AppliedHash = "",
           ConnectionNumber = ++_connectionNumber,
         },
@@ -242,6 +257,13 @@ public sealed class NodeLinkSessionWorker(
       throw new InvalidOperationException($"stale link session welcome ignored: {rejection}");
     }
     onEstablished();
+    state.RecordGeneration(session, appliedGeneration, welcome.AuthorityGeneration);
+    if (appliedGeneration < welcome.AuthorityGeneration)
+    {
+      logger.LogWarning(
+        "Node is behind the Site configuration: applied {Applied}, authority {Authority}",
+        appliedGeneration, welcome.AuthorityGeneration);
+    }
     logger.LogInformation(
       "NodeLink session {SessionNumber} established with Site {AuthorityId}",
       welcome.SessionNumber, document.AuthorityId);
@@ -268,6 +290,7 @@ public sealed class NodeLinkSessionWorker(
             throw new InvalidOperationException("unexpected control frame after welcome");
           Volatile.Write(ref lastReceivedTick[0], time.GetTimestamp());
           RecordClockSkew(session, frame.Heartbeat);
+          state.RecordGeneration(session, null, frame.Heartbeat.AuthorityGeneration);
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "site control stream closed"));
       });
@@ -275,15 +298,31 @@ public sealed class NodeLinkSessionWorker(
       writeTask = Task.Run(async () =>
       {
         ulong sequence = 0;
+        var currentApplied = appliedGeneration;
         while (!linkedCts.IsCancellationRequested)
         {
           await Task.Delay(TimeSpan.FromMilliseconds(heartbeatMs), time, linkedCts.Token);
+          try
+          {
+            currentApplied = await generation.GetNodeGenerationAsync(self.ServerId, linkedCts.Token);
+            state.RecordGeneration(session, currentApplied, null);
+          }
+          catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+          {
+            break;
+          }
+          catch (Exception ex)
+          {
+            logger.LogWarning(
+              ex, "Could not refresh applied config generation for '{ServerId}'", self.ServerId);
+          }
           await call.RequestStream.WriteAsync(new LinkFrame
           {
             Heartbeat = new Heartbeat
             {
               Sequence = ++sequence,
               SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
+              AppliedGeneration = currentApplied,
             },
           }, linkedCts.Token);
         }
