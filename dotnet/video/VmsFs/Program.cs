@@ -85,6 +85,9 @@ if (!string.IsNullOrWhiteSpace(ownAppId))
   _ = Task.Run(async () =>
   {
     var (ownServerId, onvifAppId, roiAppId) = await ResolveOwnNodeAsync(cfg, ownAppId);
+    Console.Error.WriteLine(
+      $"VmsFs: fs '{ownAppId}' is paired with server '{ownServerId}', onvif '{onvifAppId}', " +
+      $"roi '{(string.IsNullOrWhiteSpace(roiAppId) ? "" : roiAppId)}'");
     // The node's server_id still says which cameras are this node's to enumerate in VmsCfg and
     // which local ONVIF service to ask; ta_fs itself is this node's own database.
     app.Services.GetRequiredService<LivenessSweeper>().SetScope(ownServerId);
@@ -118,10 +121,10 @@ static async Task<(string ServerId, string OnvifAppId, string? RoiAppId)> Resolv
     try
     {
       var resp = await cfg.ListMediaServersAsync(new Vms.Cfg.ListMediaServersRequest());
-      var match = resp.Servers.FirstOrDefault(s =>
-        string.Equals(s.FsId, fsAppId, StringComparison.OrdinalIgnoreCase));
-      if (match is not null && !string.IsNullOrWhiteSpace(match.OnvifId))
-        return (match.ServerId, match.OnvifId, string.IsNullOrWhiteSpace(match.RoiId) ? null : match.RoiId);
+      var resolved = OwnNodePairing.Resolve(resp.Servers, fsAppId);
+      if (resolved is { } pair)
+        return pair;
+      var match = OwnNodePairing.Find(resp.Servers, fsAppId);
       Console.Error.WriteLine(match is null
         ? $"VmsFs: no server paired with fs_id='{fsAppId}' in ListMediaServers — retrying"
         : $"VmsFs: server '{match.ServerId}' paired with fs_id='{fsAppId}' has no onvif_id in MEDIA_SERVER_PAIRS — retrying");

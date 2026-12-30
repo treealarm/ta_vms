@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Dapr.Client;
+using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -275,6 +277,253 @@ public sealed class NodeConfigApplyPostgresTests
       "SELECT count(*) FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
     Assert.Equal(1L, await node.CountAsync(
       "SELECT count(*) FROM storage WHERE storage_id = $1::uuid;", fixture.LocalStorageId));
+  }
+
+  [PostgresFact]
+  public async Task Node_local_vmscfg_serves_the_applied_read_contract_without_fact_writes_changing_it()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var artifact = await fixture.PrepareAsync();
+    var applied = await nodeFixture.ApplyAsync(artifact);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, applied.Outcome);
+
+    var savedPubSub = Environment.GetEnvironmentVariable("PUBSUB_NAME");
+    var savedStateStore = Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME");
+    Environment.SetEnvironmentVariable("PUBSUB_NAME", "orderpubsub");
+    Environment.SetEnvironmentVariable("DAPR_STATE_STORE_NAME", "statestore");
+    try
+    {
+      var settings = new VmsCfgBusSettings("orderpubsub", "statestore");
+      // No sidecar beside this test: the state-store reads fail fast and the reads still answer.
+      var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+      var scheduleDb = new ScheduleDb(node.Factory);
+      var scheduleCache = new ScheduleCache(
+        scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
+      await scheduleCache.ReloadAsync(CancellationToken.None);
+      var storage = new CameraStorage(
+        node.Source, node.Factory, scheduleCache,
+        new StreamStatsCache(dapr, NullLogger<StreamStatsCache>.Instance),
+        NullLogger<CameraStorage>.Instance);
+      var nodes = new NodeRegistry(node.Factory, storage, NullLogger<NodeRegistry>.Instance);
+      var storageDb = new StorageDb(node.Factory);
+      var integrations = new IntegrationRegistry(
+        node.Source, node.Factory, NullLogger<IntegrationRegistry>.Instance,
+        DeploymentProfile.FromRole("node", null));
+      var registry = new DeviceRegistryStorage(node.Source, node.Factory);
+      var cameraConfig = new CameraConfigService(
+        storage, nodes, storageDb, node.Factory, null!, NullLogger<CameraConfigService>.Instance);
+      var devices = new DeviceLifecycleService(
+        registry, node.Factory, integrations,
+        [
+          new CameraLifecycleHandler(cameraConfig, storage),
+          new ManifestDeviceLifecycleHandler(registry),
+        ],
+        null!, new NoPurgeNotifier(), NullLogger<DeviceLifecycleService>.Instance);
+      var cfg = new CfgServiceImpl(
+        storage, nodes,
+        new CameraDeviceSettingsStorage(node.Factory),
+        new AlarmDefinitionStorage(node.Factory),
+        new EventSubscriptionStorage(node.Factory),
+        scheduleDb, scheduleCache, dapr, settings,
+        null!, null!, cameraConfig, null!, null!, integrations, devices,
+        NullLogger<CfgServiceImpl>.Instance,
+        statusReader: new MediaServerStatusReader(
+          dapr, settings, NullLogger<MediaServerStatusReader>.Instance));
+      var storageService = new StorageServiceImpl(
+        storageDb, cameraConfig, dapr, NullLogger<StorageServiceImpl>.Instance);
+      var context = TestServerCallContext.Default;
+
+      // ListMediaServers: the node's own pair is what VmsFs/VmsOnvif/VmsAnalytics resolve.
+      var mediaServers = await cfg.ListMediaServers(new ListMediaServersRequest(), context);
+      var listedNode = Assert.Single(mediaServers.Servers);
+      Assert.Equal(NodeId, listedNode.ServerId);
+      Assert.Equal(NodeId + "-fs", listedNode.FsId);
+      Assert.Equal(NodeId + "-onvif", listedNode.OnvifId);
+      Assert.Equal(NodeId + "-logger", listedNode.LoggerId);
+      Assert.Equal(fixture.MediaMtxId, listedNode.MediaMtxServerId);
+
+      // ListDevices/GetDevice: video_srv enumerates its container and reads each camera setup.
+      var listed = await cfg.ListDevices(new ListDevicesRequest
+      {
+        Kind = CameraKind,
+        ContainerId = NodeId,
+        OrderBy = "id",
+        PageSize = 50,
+      }, context);
+      Assert.Equal(
+        new[] { fixture.CameraId, fixture.CameraMasterId }.OrderBy(id => id, StringComparer.Ordinal),
+        listed.Devices.Select(d => d.Id).OrderBy(id => id, StringComparer.Ordinal));
+      Assert.All(listed.Devices, d =>
+      {
+        Assert.True(d.Enabled);
+        Assert.Equal(NodeId, d.ContainerId);
+        Assert.True(d.ConfigRevision > 0);
+      });
+
+      var device = await cfg.GetDevice(new GetDeviceRequest { Id = fixture.CameraId }, context);
+      Assert.True(device.Found);
+      Assert.Equal(fixture.CameraId, device.Device.Camera.CameraId);
+      Assert.Equal("entrance", device.Device.Camera.Name);
+      Assert.Equal(NodeId, device.Device.Camera.ServerId);
+      Assert.Equal("camera-user", device.Device.Camera.Cred.User);
+      Assert.Equal("camera-secret", device.Device.Camera.Cred.Pass);
+      Assert.Equal(
+        new[] { "alarm", "main" },
+        device.Device.Camera.Streams.Select(s => s.StreamName).OrderBy(n => n, StringComparer.Ordinal));
+      var mainStream = device.Device.Camera.Streams.Single(s => s.StreamName == "main");
+      Assert.Equal(ContinuousProfileId, mainStream.RecordingProfile.Id);
+      Assert.Equal(fixture.ManualProfileId, mainStream.OverrideProfile.Id);
+      // The camera inherits the node's MediaMTX default without writing it back to the override.
+      Assert.False(device.Device.Camera.HasMediaMtxServerId);
+      Assert.Equal(fixture.MediaMtxId, device.Device.Camera.EffectiveMediaMtxServerId);
+      Assert.Equal(new[] { fixture.ScheduleId }, device.Device.Camera.ScheduleIds);
+      Assert.False((await cfg.GetDevice(
+        new GetDeviceRequest { Id = Guid.NewGuid().ToString() }, context)).Found);
+
+      // GetCamState/GetCamStates: the applied effective arming state.
+      Assert.True((await cfg.GetCamState(
+        new GetCamStateRequest { CameraId = fixture.CameraId }, context)).Armed);
+      var states = await cfg.GetCamStates(new GetCamStatesRequest
+      {
+        CameraIds = { fixture.CameraId, fixture.CameraMasterId },
+      }, context);
+      Assert.True(states.States.Single(s => s.CameraId == fixture.CameraId).Armed);
+      // Every camera carries its effective flag; the one the map never armed reads false.
+      Assert.False(states.States.Single(s => s.CameraId == fixture.CameraMasterId).Armed);
+
+      // StorageService: the node's local row and its camera assignment.
+      var storages = await storageService.ListStorages(new ListStoragesRequest(), context);
+      var storageRow = Assert.Single(storages.Storages);
+      Assert.Equal(fixture.LocalStorageId, storageRow.StorageId);
+      Assert.Equal(root.Path, storageRow.RootPath);
+      Assert.Equal(1_000UL, storageRow.ReservedBytes);
+      Assert.Equal(NodeId, storageRow.OwnerServerId);
+      var assignments = await storageService.GetCameraStorages(
+        new CameraStoragesRequest { CameraId = fixture.CameraId }, context);
+      var assignment = Assert.Single(assignments.Assignments);
+      Assert.Equal(fixture.LocalStorageId, assignment.StorageId);
+
+      // Recording schedules: definitions with their timezone and windows, and the ticker state.
+      var schedules = await cfg.ListRecordingSchedules(
+        new ListRecordingSchedulesRequest(), context);
+      var schedule = Assert.Single(schedules.Schedules);
+      Assert.Equal(fixture.ScheduleId, schedule.Id);
+      Assert.Equal("night", schedule.Name);
+      Assert.Equal("Europe/Berlin", schedule.Timezone);
+      Assert.Equal(2, schedule.Windows.Count);
+      var scheduleState = await cfg.GetRecordingScheduleState(new Empty(), context);
+      Assert.Contains(fixture.CameraId, scheduleState.ScheduledCameraIds);
+
+      // A stream with the base profile off is the one an alarm can switch to continuous.
+      await node.ExecAsync("""
+        UPDATE camera_stream SET recording_profile_id = '00000000-0000-0000-0000-000000000003'::uuid
+        WHERE camera_id = $1::uuid AND stream_name = 'alarm';
+        """, fixture.CameraId);
+      // Fact writes that are allowed on a Node touch only runtime/observation columns; the
+      // declarative slice stays byte-for-byte as it was.
+      var declarationBefore = await DeclarationFingerprintAsync(node, fixture.CameraId);
+      var until = DateTime.UtcNow.AddMinutes(10);
+      var outcome = await storage.ActivateAlarmOverrideAsync(
+        fixture.CameraId, "alarm", until, CancellationToken.None);
+      Assert.True(outcome.Started);
+      var streamRow = await node.SingleRowAsync("""
+        SELECT alarm_override_until, override_profile_id::text, override_revision, recording_profile_id::text
+        FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = 'alarm';
+        """, fixture.CameraId);
+      Assert.NotNull(streamRow[0]);
+      Assert.Null(streamRow[1]);
+      Assert.Equal(0L, streamRow[2]);
+      Assert.Equal("00000000-0000-0000-0000-000000000003", streamRow[3]);
+      Assert.Equal(declarationBefore, await DeclarationFingerprintAsync(node, fixture.CameraId));
+
+      var registryRow = nodeFixture.LocalRegistry();
+      // Registration only records version/last_seen_at of an instance placed on this node.
+      var manifest = await node.ScalarAsync(
+        "SELECT manifest::text FROM integration_manifest WHERE integration_id = $1;", AdapterIntegration);
+      var reportedVersionBefore = await node.ScalarAsync(
+        "SELECT version FROM integration_instance WHERE app_id = $1;", AdapterAppId);
+      await registryRow.RegisterAsync(new RegisterIntegrationRequest
+      {
+        IntegrationId = AdapterIntegration,
+        AppId = AdapterAppId,
+        ApiVersion = 1,
+        Version = "2.0.0",
+        ManifestJson = manifest!.ToString(),
+      }, AdapterAppId, CancellationToken.None);
+      Assert.Equal("2.0.0", await node.ScalarAsync(
+        "SELECT version FROM integration_instance WHERE app_id = $1;", AdapterAppId));
+      Assert.NotEqual(reportedVersionBefore, await node.ScalarAsync(
+        "SELECT version FROM integration_instance WHERE app_id = $1;", AdapterAppId));
+      Assert.Equal(declarationBefore, await DeclarationFingerprintAsync(node, fixture.CameraId));
+    }
+    finally
+    {
+      Environment.SetEnvironmentVariable("PUBSUB_NAME", savedPubSub);
+      Environment.SetEnvironmentVariable("DAPR_STATE_STORE_NAME", savedStateStore);
+    }
+  }
+
+  private static async Task<string> DeclarationFingerprintAsync(TempDatabase db, string cameraId)
+  {
+    // The declarative tables a Node reads from, excluding runtime observations and pending rows.
+    var rows = await db.SingleRowAsync("""
+      SELECT concat(
+        (SELECT coalesce(string_agg(concat_ws(',', id, kind, integration, name, enabled,
+                generation::text, config_revision::text, coalesce(instance_app_id, '')), ';' ORDER BY id), '')
+           FROM device),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', camera_id, server_id, name, cred_user, cred_pass,
+                onvif_ip, onvif_port, coalesce(media_mtx_server_id::text, '')), ';' ORDER BY camera_id), '')
+           FROM camera_setup),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', camera_id, stream_name, profile_token, path, web_rtc,
+                coalesce(recording_profile_id::text, ''), coalesce(override_profile_id::text, ''),
+                override_revision::text, recordable), ';' ORDER BY camera_id, stream_name), '')
+           FROM camera_stream),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', camera_id, armed), ';' ORDER BY camera_id), '')
+           FROM camera_states),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', storage_id, root_path, reserved_bytes::text, disabled,
+                owner_server_id), ';' ORDER BY storage_id), '')
+           FROM storage),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', camera_id, storage_id, priority::text),
+                ';' ORDER BY camera_id, storage_id), '')
+           FROM camera_storage),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', id, name, timezone, lead_in_seconds::text),
+                ';' ORDER BY id), '')
+           FROM recording_schedule),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', camera_id, schedule_id), ';' ORDER BY camera_id, schedule_id), '')
+           FROM camera_schedule),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', server_id, fs_id, onvif_id, logger_id,
+                coalesce(media_mtx_server_id::text, ''), active::text), ';' ORDER BY server_id), '')
+           FROM media_server_node),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', id, name, host, rtsp_port::text), ';' ORDER BY id), '')
+           FROM media_mtx_server),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', integration_id, app_id, display_name,
+                coalesce(config::text, ''), desired_state, managed_by), ';' ORDER BY integration_id, app_id), '')
+           FROM integration_instance),
+        '|',
+        (SELECT coalesce(string_agg(concat_ws(',', integration_id, api_version::text, manifest::text),
+                ';' ORDER BY integration_id), '')
+           FROM integration_manifest)
+      );
+      """);
+    // The fingerprint is deliberately blind to the changed value itself; compare all rows.
+    _ = cameraId;
+    return rows[0]?.ToString() ?? string.Empty;
   }
 
   [PostgresFact]
@@ -817,6 +1066,24 @@ public sealed class NodeConfigApplyPostgresTests
   {
     using var rsa = RSA.Create(2048);
     return (rsa.ExportSubjectPublicKeyInfoPem(), rsa.ExportPkcs8PrivateKeyPem());
+  }
+
+  private sealed class TestServerCallContext : ServerCallContext
+  {
+    public static TestServerCallContext Default { get; } = new();
+    protected override string MethodCore => "test";
+    protected override string HostCore => "localhost";
+    protected override string PeerCore => "ipv4:127.0.0.1:1";
+    protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(1);
+    protected override Metadata RequestHeadersCore { get; } = [];
+    protected override CancellationToken CancellationTokenCore => default;
+    protected override Metadata ResponseTrailersCore { get; } = [];
+    protected override Status StatusCore { get; set; }
+    protected override WriteOptions? WriteOptionsCore { get; set; }
+    protected override AuthContext AuthContextCore => null!;
+    protected override ContextPropagationToken CreatePropagationTokenCore(
+      ContextPropagationOptions? options) => throw new NotSupportedException();
+    protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
   }
 
   private sealed class TempDirectory : IDisposable

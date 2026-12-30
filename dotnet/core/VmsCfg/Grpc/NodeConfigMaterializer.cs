@@ -465,7 +465,7 @@ internal static class NodeConfigMaterializer
     await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
-    // Camera arming state.
+    // Camera arming state: the artifact carries the effective flag for every camera.
     var desiredStates = cameras.Values.ToDictionary(
       c => Uuid(c.CameraId, "camera id").ToString("D"), c => c.Armed, StringComparer.Ordinal);
     var existingStates = await db.CameraStates.ToListAsync(ct);

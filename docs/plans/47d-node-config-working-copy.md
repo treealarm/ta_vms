@@ -128,7 +128,7 @@
   новый запуск сначала читает его из БД. До подтверждения зависимой группой не допускать команд
   новой конфигурации, не останавливая независимые камеры. Тест: процесс остался на старом
   поколении после commit и отдельно упал при повторной инвалидации.
-- [ ] Переключить `DAPR_CFG_APP_ID` на локальный `VmsCfg`; сохранить `ListDevices/GetDevice`,
+- [x] Переключить `DAPR_CFG_APP_ID` на локальный `VmsCfg`; сохранить `ListDevices/GetDevice`,
   `ListMediaServers`, `GetCamState`, `StorageService` и чтение расписаний. Проверить блокирующие
   старты [video_srv](../../video_srv/main.cpp), `VmsOnvif.ServerPairRegistry.InitAsync`,
   `VmsFs.ResolveOwnNodeAsync`, `CameraConfigCache`, `StorageListCache`, `VmsAnalytics` и
@@ -549,6 +549,43 @@ C++-тест на файловом источнике прошёл все про
 тест с фейковым `FsService` записал без MediaMTX-назначения клип H.264 160x120 3.8 s (ffprobe и
 ffmpeg decode ok, `IngestClip` вызван). Живой Compose/systemd-стенд в этой сессии не
 перезапускался.
+
+**2026-12-30, §2 пункт 4 — локальный VmsCfg и контракт чтений (пункт закрыт).**
+В `../ta_install` `ServiceMaterializer.BuildServiceEnv` назначает `DAPR_CFG_APP_ID` каждому
+сервису по `vmscfg`-сервису его собственного экземпляра, поэтому общий legacy `.env` больше не
+может увести сервисы Node на чужой (Site-овский) VmsCfg; Kubernetes-секреты golden-фикстур
+пересобраны (в них появился `DAPR_CFG_APP_ID` у всех сервисов), проверка контракта без
+base defaults теперь ждёт `DAPR_MAP_APP_ID`. Для VmsFs вынесено чистое сопоставление
+`OwnNodePairing` (совпадение `APP_ID` = `fs_id` с `media_server_node.fs_id`, не с video
+`server_id`; после разрешения пишется строка `VmsFs: fs '…' is paired with server '…'`).
+Проверено: `TaVmsHost.Tests` 223/223 (+2 пропущенных Postgres backup), `installation-plan-test.sh`
+— все проверки, `VmsCfg.Tests` 310/310 на чистой БД `ta_cfg_test_47d_item4` (новый
+`Node_local_vmscfg_serves_the_applied_read_contract_without_fact_writes_changing_it`: на
+применённом Node-срезе через `CfgServiceImpl`/`StorageServiceImpl` читаются
+`ListMediaServers`, `ListDevices`/`GetDevice` с потоками/расписанием/наследованным MediaMTX,
+`GetCamState`/`GetCamStates`, `ListStorages`/`GetCameraStorages`,
+`ListRecordingSchedules`/`GetRecordingScheduleState`; `ActivateAlarmOverride` и
+`RegisterIntegration` меняют только runtime/observation-поля, декларация не двигается),
+`VmsFs.Tests` 84 passed / 41 skipped без Postgres-DSN (3 новых `OwnNodePairingTests`),
+`VmsAnalytics.Tests` 139 passed / 55 skipped (новый `NodeReadContractTests` — pair, container,
+storage, корень тома и node-scoped watches по контракту чтений), `VmsOnvif.Tests` 84/84 (новый
+тест повторного старта `ServerPairRegistry.InitAsync` до появления узла/FS в `ListMediaServers`),
+`VmsBacnet.Tests` 56/56, `VmsIntegration.Contracts.Tests` 23/23. Живой Compose-стенд (standalone
+`pc-47d`, два контура и два локальных `vmscfg`): Node `vmscfg` стартует `unprovisioned`; `vms`,
+`vmsfs`, `vmsonvif`, `vmsanalytics` остаются живыми и повторяют (video_srv ждёт в
+`list_cameras`/`get_own_node`, VmsOnvif — `Startup init failed, retrying`, VmsFs — `no server paired
+with fs_id`, VmsAnalytics — повтор чтения узлов); артефакт Site собирается настоящим
+`NodeConfigArtifactService` из `ta_cfg_site` и применяется настоящим `NodeConfigApplyService` в
+`ta_cfg_node` (драйвер в netns узла, проверка корня тома на примонтированном каталоге), после
+чего живой gRPC Node `vmscfg` отдаёт весь контракт чтений (включая `status=online` узла) и
+отклоняет `CreateDevice` как административную запись; в логах — `paired: fs 'vmsfs', onvif
+'vmsonvif'` и конфигурация камеры в video_srv, `VmsFs: fs 'vmsfs' is paired with server 'vms'`,
+восстановление `VmsOnvif` и `VmsAnalytics`. Оговорки стенда: применение шло вне процесса,
+поэтому Node `vmscfg` перезапущен после apply для перечитывания `ScheduleCache` (внутри процесса
+apply перечитывает его в `AfterCommitAsync`); образ `treealarm/vms` пересобран локально из
+имеющегося базового образа с текущим бинарём из `video_srv/build`, так как опубликованный образ
+был собран до Dapr-токенов (в репозиторий не входит). Новых обращений к REST MediaMTX не
+добавлялось: `mediamtx_monitor` по-прежнему ходит только через `VmsUtils`.
 
 ## Приёмка
 

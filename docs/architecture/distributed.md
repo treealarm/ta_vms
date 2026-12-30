@@ -872,3 +872,16 @@ definition still serves `GetIntegrationInstanceConfig`, and `ListDevices` by the
 transport-shaped Dapr statuses (`Unavailable`, `DeadlineExceeded`, `Unknown`, `Internal`,
 `Aborted`) and the Node's `NOT_FOUND` as retryable and returns cleanly when the host stops, so
 an unavailable Site does not terminate an adapter.
+
+Each contour reads its own VmsCfg: the manifest materializer binds every service's
+`DAPR_CFG_APP_ID` to the `vmscfg` service planned inside that instance, never to a shared legacy
+value, so a Node's services resolve the Node's local VmsCfg through its contour's Dapr resolver.
+That local VmsCfg serves the read contract from the materialized tables — `ListDevices` /
+`GetDevice`, `ListMediaServers`, `GetCamState` / `GetCamStates`, `StorageService` and the recording
+schedules — while `NodeProfileWriteGuard` refuses administrative writes. `VmsFs` finds its node
+by matching its `APP_ID` (the paired `fs_id`) against `media_server_node.fs_id`, not against the
+video server id; `VmsOnvif` and `VmsAnalytics` match `OWN_SERVER_ID` against `server_id`. Blocking
+starts (`video_srv`, `VmsOnvif`'s pair registry, `VmsFs`'s own-node resolver, `VmsAnalytics`'s
+pair refresh) retry while the Node is unprovisioned and proceed once a slice is applied, and the
+fact writes a Node may make (`ActivateAlarmOverride`, `RegisterIntegration`, `Heartbeat`,
+`RecordLinkSession`) change only runtime/observation columns.
