@@ -401,6 +401,14 @@ that cutover is plan 47i.
   `kc.sh import --optimized --file` (the prefix is read-only under `ProtectSystem=strict`; the
   installed Keycloak must have been built with `kc.sh build` including `KC_DB=postgres`), and slot
   install scripts restart their target on reinstall so a repaired render actually takes effect.
+- **Repair-safe systemd render and install.** Re-running `infrastructure/systemd/install.sh`
+  (`chmod 0700 infrastructure/config`) no longer locks the Site backup task out: it re-grants the
+  backup users' `rX` entry after the chmod, as the slot installer does. Repeated `render --apply`
+  no longer writes the placeholder realm template over the deployed
+  `instances/<slot>/config/keycloak-realm.json`; the real realm with the generated administrator
+  secret is written only when its content changes, preserving the file's owner and mode. Covered by
+  `PlatformRenderTests`/`installation-systemd-test.sh` and verified on the systemd VM (scheduled
+  backup succeeded after a repair run; repeated render kept the realm inode/owner/secret).
 - **Linux slot stop/uninstall.** `ta-install slot stop|uninstall --platform compose|systemd`
   verifies the active manifest, the installation registration and slot/path/name reservations and
   the rendered platform entry (`instances/<slot>/compose.yml` or
@@ -425,7 +433,15 @@ that cutover is plan 47i.
   its own SQLite resolver and placement runs only on nodes, all roles carry the connection limit,
   and all slot data/logs/secrets have the planned owners. The web port is the only public bind by
   design; placement wildcard binds are covered by the nftables input rules. Two installations on
-  one host remain covered by the Compose stand (`installation-compose-test.sh`).
+  one host were audited in one run on the same systemd stand (`pc-1` Site `ta1` + Nodes
+  `ta2`/`ta3`, `pc-2` Site `ta4`): 41 checks passed — 164/174 planned listeners bound (10 expected
+  unbound: link ports without `VMS_LINK_*` and `vmsonvif.app` on inactive pre-47h node rows), 61
+  running units under their own slot users, disjoint OS users/ports/databases/roles/vhosts/
+  RabbitMQ users, cross-installation database-role, broker-administrator and Site-secret access
+  refused, the same state key holding different values in each sidecar, foreign/missing/wrong
+  Dapr API tokens refused with 401, and the same topic published through each sidecar's own
+  broker; the Compose stand (`installation-compose-test.sh`,
+  `installation-node-slots-dapr-test.sh`) covers two installations and three Node slots as well.
 - **Legacy boundary and slot resource ownership.** The pre-47a layout is deliberately NOT replaced
   until 47i. A legacy joined node keeps its archive database in its own local PostgreSQL described
   by `node.env`'s `POSTGRES_FS_HOST/PORT/USER/PASSWORD/DB` block (the volume is
@@ -435,7 +451,16 @@ that cutover is plan 47i.
   secret reference names the file that actually holds `POSTGRES_FS_PASSWORD` and the imported node
   env keeps `POSTGRES_FS_HOST/PORT`), is dry-run only and refuses to apply the legacy layout in
   place (`InstallationManifestTests.Legacy_node_import_preserves_its_own_ta_fs_block_and_local_postgres_port`).
-  The old `node.env`/`site.env`, volume names and runtime names stay unchanged until 47i.
+  A named old Node lists base pair names (`vms:vmsfs:...`) while its `services.json` app ids carry
+  the node suffix; the importer now applies that suffix to the pair and `serverId` so all node
+  apps and ports are preserved. A dry-run legacy plan keeps the old saved ports even when they
+  fall in the host's ephemeral exclusion range (old Linux trees used `50051` for `vms` gRPC),
+  while any live legacy apply stays refused until 47i. The old `node.env`/`site.env`, volume
+  names and runtime names stay unchanged until 47i. A copy of the real old node snapshot with
+  `node.env` and a real PostgreSQL `data/postgres` volume (`ta_fs`) and a copy of the old core/Site
+  `site.env` tree were imported and planned dry-run: every old file kept its SHA-256, no secret
+  entered the manifest or plan, `POSTGRES_FS_*`/database role/volume paths were preserved and the
+  copied volumes still served their marker rows afterwards.
 - **Ownership from reservation to use.** The host registry owns the slot name `ta<N>`, port block
   (including UDP), paths, database names, database roles, broker vhost/user, Keycloak realm/client
   and names (`composeProject`, `systemdPrefix`, `osUser`, `windowsService`,
@@ -666,4 +691,6 @@ and bounded-handshake regressions in-process.
   140 MiB PostgreSQL + 157 MiB RabbitMQ + 35 MiB MediaMTX + 600 MiB Keycloak. The legacy stack is
   not an equal-function deployment (one combined stack and one node pair, debug binaries), so this
   is a recorded baseline, not a strict like-for-like comparison; the systemd stand uses one
-  PostgreSQL/RabbitMQ pair per installation and placement only on the Node slots.
+  PostgreSQL/RabbitMQ pair per installation and placement only on the Node slots. An
+  equal-function legacy deployment for a strict metric comparison has not been built on this
+  stand, so that comparison remains a recorded limitation.
