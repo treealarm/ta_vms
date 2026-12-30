@@ -91,8 +91,28 @@ public sealed class SiteLinkControlService(
       throw new RpcException(new Status(StatusCode.Unauthenticated, "peer admission window is not valid"));
     var binding = LinkBindings.ForSiteMember(options, document, member);
 
-    var sessionNumber = await membership.NextSessionNumberAsync(
-      member.ServerId, member.MembershipId, handshakeToken);
+    // Reserve the durable session number before publishing the session and before the welcome is
+    // written: a reserved number is never reissued, even when the handshake dies before welcome.
+    ulong sessionNumber;
+    try
+    {
+      sessionNumber = await membership.NextSessionNumberAsync(
+        document.AuthorityId, member.ServerId, member.MembershipId, member.LinkId, handshakeToken);
+    }
+    catch (OperationCanceledException) when (handshakeToken.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (RpcException ex)
+    {
+      throw new RpcException(new Status(
+        StatusCode.Unavailable, $"link session number could not be reserved: {ex.Status.Detail}"));
+    }
+    catch (Exception ex)
+    {
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, $"link session number was refused: {ex.Message}"));
+    }
     var sessionId = Guid.NewGuid().ToString("N");
     var session = new LinkSession(
       sessionId,

@@ -192,6 +192,12 @@ service CfgService {
       returns (ListDevicesPendingPurgeResponse);
   rpc CompleteDevicePurge(CompleteDevicePurgeRequest) returns (OperationStatus);
 
+  // Link membership and session numbering (47c/47d): the Site reserves a strictly higher session
+  // number for an active membership before it publishes the session and sends the welcome; the
+  // Node records the accepted maximum before it installs a welcome. Membership rows are written
+  // by test provisioning until plan 47h adds the product join protocol.
+  rpc ReserveLinkSession(LinkSessionReservationRequest) returns (LinkSessionReservation);
+  rpc RecordLinkSession(RecordLinkSessionRequest) returns (OperationStatus);
 }
 
 service StorageService {
@@ -1728,4 +1734,26 @@ message CompleteDevicePurgeRequest {
   string id = 1;
   // Optional cross-check: VmsCfg refuses a kind that does not match the stored row.
   string kind = 2;
+}
+
+message LinkSessionReservationRequest {
+  string authority_id = 1;
+  string member_id = 2;
+  string membership_id = 3;
+  string link_id = 4;
+}
+
+message LinkSessionReservation {
+  bool success = 1;
+  string message = 2;
+  // The reserved number: strictly higher than any number previously reserved for this membership.
+  uint64 session_number = 3;
+}
+
+message RecordLinkSessionRequest {
+  string authority_id = 1;
+  string member_id = 2;
+  string membership_id = 3;
+  string link_id = 4;
+  uint64 session_number = 5;
 }

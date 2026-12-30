@@ -41,9 +41,16 @@ if (isNode)
   builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
   if (linkOptions is not null && linkMaterial is not null)
   {
+    // The Node's own local VmsCfg is the durable owner of its membership record and accepted
+    // session-number maximum; the membership document still comes from the 47c test fixture.
+    var nodeCfgAppId = Require("DAPR_CFG_APP_ID");
+    builder.Services.AddSingleton(_ =>
+      new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(nodeCfgAppId)));
     builder.Services.AddSingleton(linkOptions);
     builder.Services.AddSingleton(linkMaterial);
-    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(linkOptions.MembershipPath));
+    builder.Services.AddSingleton<ILinkMembership>(sp => new CfgLinkMembership(
+      new FileLinkMembership(linkOptions.MembershipPath),
+      sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<NodeLinkState>();
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
@@ -140,7 +147,10 @@ else
   {
     builder.Services.AddSingleton(linkOptions);
     builder.Services.AddSingleton(linkMaterial);
-    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(linkOptions.MembershipPath));
+    // Session numbers are reserved durably through this Site's VmsCfg before any welcome is sent.
+    builder.Services.AddSingleton<ILinkMembership>(sp => new CfgLinkMembership(
+      new FileLinkMembership(linkOptions.MembershipPath),
+      sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());

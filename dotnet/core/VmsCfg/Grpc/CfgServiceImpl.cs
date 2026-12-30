@@ -26,10 +26,12 @@ namespace VmsCfg
     DeviceLifecycleService devices,
     ILogger<CfgServiceImpl> logger,
     SiteBackupService? backup = null,
-    MediaServerStatusReader? statusReader = null) : CfgService.CfgServiceBase
+    MediaServerStatusReader? statusReader = null,
+    LinkMembershipStorage? linkMembership = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
+    private readonly LinkMembershipStorage? _linkMembership = linkMembership;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -1498,5 +1500,35 @@ namespace VmsCfg
       CompleteDevicePurgeRequest request, ServerCallContext context) =>
       devices.CompletePurgeAsync(request, context.CancellationToken);
 
+    public override async Task<Vms.Cfg.LinkSessionReservation> ReserveLinkSession(
+      LinkSessionReservationRequest request, ServerCallContext context)
+    {
+      var reservation = await RequireLinkMembership().ReserveSessionNumberAsync(
+        request.AuthorityId,
+        request.MemberId,
+        request.MembershipId,
+        request.LinkId,
+        context.CancellationToken);
+      return new Vms.Cfg.LinkSessionReservation
+      {
+        Success = reservation.Success,
+        Message = reservation.Message,
+        SessionNumber = reservation.SessionNumber,
+      };
+    }
+
+    public override async Task<OperationStatus> RecordLinkSession(
+      RecordLinkSessionRequest request, ServerCallContext context) =>
+      await RequireLinkMembership().RecordSessionNumberAsync(
+        request.AuthorityId,
+        request.MemberId,
+        request.MembershipId,
+        request.LinkId,
+        request.SessionNumber,
+        context.CancellationToken);
+
+    private LinkMembershipStorage RequireLinkMembership() =>
+      _linkMembership ?? throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, "link membership storage is not configured on this VmsCfg"));
   }
 }

@@ -1,0 +1,112 @@
+using Npgsql;
+using Vms.Cfg;
+
+namespace VmsCfg;
+
+public readonly record struct LinkSessionReservationResult(bool Success, ulong SessionNumber, string Message);
+
+/// <summary>
+/// Durable link membership records and session high-water marks for the 47c transport. The Site
+/// reserves a strictly higher session number for an active membership before publishing a
+/// session; the Node records the highest welcome number it accepted before installing the
+/// session. Rows are provisioned by tests until plan 47h adds the product join protocol.
+/// </summary>
+public class LinkMembershipStorage(NpgsqlDataSource dataSource)
+{
+  private readonly NpgsqlDataSource _dataSource = dataSource;
+
+  /// <summary>
+  /// Reserves the next session number for an active membership. The increment commits before
+  /// the caller sends a welcome, so a crash after reservation skips a number instead of reusing
+  /// it. A missing, inactive or mismatched membership record reserves nothing.
+  /// </summary>
+  public async Task<LinkSessionReservationResult> ReserveSessionNumberAsync(
+    string authorityId,
+    string memberId,
+    string membershipId,
+    string linkId,
+    CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(authorityId) || string.IsNullOrWhiteSpace(memberId) ||
+        string.IsNullOrWhiteSpace(membershipId) || string.IsNullOrWhiteSpace(linkId))
+      return new LinkSessionReservationResult(false, 0, "link membership identifiers are incomplete");
+
+    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+    await using var command = new NpgsqlCommand("""
+      UPDATE link_membership
+      SET next_session_number = next_session_number + 1
+      WHERE authority_id = $1
+        AND member_id = $2
+        AND membership_id = $3
+        AND link_id = $4
+        AND active
+      RETURNING next_session_number - 1;
+      """, connection, tx);
+    command.Parameters.AddWithValue(authorityId);
+    command.Parameters.AddWithValue(memberId);
+    command.Parameters.AddWithValue(membershipId);
+    command.Parameters.AddWithValue(linkId);
+    var reserved = await command.ExecuteScalarAsync(ct);
+    if (reserved is null)
+    {
+      await tx.RollbackAsync(ct);
+      return new LinkSessionReservationResult(false, 0, "link membership is not current and active");
+    }
+
+    await tx.CommitAsync(ct);
+    return new LinkSessionReservationResult(true, (ulong)(long)reserved, string.Empty);
+  }
+
+  /// <summary>
+  /// Records a welcome session number on the Node. It must exceed the persisted maximum for an
+  /// active membership: a stale number is refused without changing the record. Skipping numbers
+  /// is allowed. The update commits before the caller installs the session locally.
+  /// </summary>
+  public async Task<OperationStatus> RecordSessionNumberAsync(
+    string authorityId,
+    string memberId,
+    string membershipId,
+    string linkId,
+    ulong sessionNumber,
+    CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(authorityId) || string.IsNullOrWhiteSpace(memberId) ||
+        string.IsNullOrWhiteSpace(membershipId) || string.IsNullOrWhiteSpace(linkId))
+      return new OperationStatus { Success = false, Message = "link membership identifiers are incomplete" };
+    if (sessionNumber == 0 || sessionNumber > long.MaxValue)
+      return new OperationStatus { Success = false, Message = "session number is out of range" };
+
+    await using var connection = await _dataSource.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+    await using var command = new NpgsqlCommand("""
+      UPDATE link_membership
+      SET accepted_session_number = $5
+      WHERE authority_id = $1
+        AND member_id = $2
+        AND membership_id = $3
+        AND link_id = $4
+        AND active
+        AND accepted_session_number < $5
+      RETURNING accepted_session_number;
+      """, connection, tx);
+    command.Parameters.AddWithValue(authorityId);
+    command.Parameters.AddWithValue(memberId);
+    command.Parameters.AddWithValue(membershipId);
+    command.Parameters.AddWithValue(linkId);
+    command.Parameters.AddWithValue((long)sessionNumber);
+    var recorded = await command.ExecuteScalarAsync(ct);
+    if (recorded is null)
+    {
+      await tx.RollbackAsync(ct);
+      return new OperationStatus
+      {
+        Success = false,
+        Message = "link membership is not current and active, or the session number is not newer than the accepted maximum",
+      };
+    }
+
+    await tx.CommitAsync(ct);
+    return new OperationStatus { Success = true };
+  }
+}

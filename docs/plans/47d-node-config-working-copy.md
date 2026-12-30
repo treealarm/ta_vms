@@ -235,6 +235,23 @@ manifest-профилей, а локальный `site_id` из миграции
 `SiteProfileTests`), `TaVmsHost.Tests` 221/221 (+2 пропущенных Postgres backup), `installation-plan-test.sh`
 — все проверки. Живой standalone с двумя `vmscfg` на systemd/Compose-стенде ещё не прогонялся.
 
+**2026-12-30, §1 пункт 3 — записи членства и номера сессии (часть; поколения узлов ещё нет).**
+Миграция `0017_link_membership_sessions.sql` вводит `link_membership` с `next_session_number`
+(Site) и `accepted_session_number` (Node); `LinkMembershipStorage` и RPC `ReserveLinkSession` /
+`RecordLinkSession` проверяют активную запись членства (authority/member/membership/link) и
+возвращают/записывают монотонный номер. В транспорте 47c `SiteLinkControlService` резервирует
+номер через `ILinkMembership.NextSessionNumberAsync` до `SiteLinkState.TryPublish` и welcome,
+`NodeLinkSessionWorker` сохраняет принятый максимум через `AcceptSessionNumberAsync` до
+`NodeLinkState.TrySet`; в рантайме это `CfgLinkMembership` (API своего VmsCfg, локальный `vmscfg`
+на Node). `FileLinkMembership` остаётся для in-process тестов. Проверено: `VmsCfg.Tests` 272/272
+(новый `LinkMembershipPostgresTests`: монотонность и отказ чужому/неактивному членству,
+сохранение максимума и номера после перезапуска, RPC), `VmsSingleton.Tests` 150/150 (включая live
+daprd-цепочку с фейковым VmsCfg и существующую проверку позднего старого handshake в
+`LinkSessionLifecycleTests`). Compose-скрипт связи `installation-link-rpcs-compose-test.sh`
+дополнен запуском локального `vmscfg` в обоих контурах и тестовым провижинингом строки
+членства; вживую он в этой сессии не перезапускался. Поколения адресуемых `server_id` и их
+подъём в транзакциях — следующие пункты §1.
+
 ## Приёмка
 
 - [ ] Камеры с заданным URL и с `GetStreamUri` записывают читаемые сегменты после холодного

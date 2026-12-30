@@ -209,6 +209,24 @@ public sealed class NodeLinkSessionWorker(
       throw new InvalidOperationException("link admission window is not valid");
 
     var binding = LinkBindings.ForNodeMember(options, document, self);
+    // Record the accepted maximum durably before the welcome replaces the current session. A
+    // stale welcome (equal or lower than the persisted maximum) is refused here and leaves the
+    // current session untouched.
+    try
+    {
+      await membership.AcceptSessionNumberAsync(
+        document.AuthorityId, self.ServerId, self.MembershipId, self.LinkId,
+        welcome.SessionNumber, stoppingToken);
+    }
+    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      throw new InvalidOperationException(
+        $"stale link session welcome ignored: {ex.Message}", ex);
+    }
     var session = new LinkSession(
       welcome.SessionId,
       welcome.SessionNumber,

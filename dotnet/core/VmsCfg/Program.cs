@@ -29,6 +29,7 @@ builder.Services.AddSingleton<SiteBackupService>();
 builder.Services.AddHostedService<BackupBarrierMonitor>();
 builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();
+builder.Services.AddSingleton<LinkMembershipStorage>();
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();

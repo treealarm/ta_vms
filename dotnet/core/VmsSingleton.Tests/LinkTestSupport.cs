@@ -650,17 +650,26 @@ internal sealed class BarrierMembership(ILinkMembership inner) : ILinkMembership
   public Task<LinkMembershipSnapshot> WaitForChangeAsync(string knownRevision, CancellationToken ct) =>
     inner.WaitForChangeAsync(knownRevision, ct);
 
-  public async Task<ulong> NextSessionNumberAsync(string memberId, string membershipId, CancellationToken ct)
+  public async Task<ulong> NextSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId, CancellationToken ct)
   {
     if (Interlocked.Increment(ref _calls) == 1)
     {
-      var number = await inner.NextSessionNumberAsync(memberId, membershipId, ct);
+      var number = await inner.NextSessionNumberAsync(
+        authorityId, memberId, membershipId, linkId, ct);
       FirstAllocated.TrySetResult();
       await ReleaseFirst.Task.WaitAsync(ct);
       return number;
     }
-    return await inner.NextSessionNumberAsync(memberId, membershipId, ct);
+    return await inner.NextSessionNumberAsync(
+      authorityId, memberId, membershipId, linkId, ct);
   }
+
+  public Task AcceptSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId,
+    ulong sessionNumber, CancellationToken ct) =>
+    inner.AcceptSessionNumberAsync(
+      authorityId, memberId, membershipId, linkId, sessionNumber, ct);
 }
 
 internal sealed class RawControlClient : IAsyncDisposable

@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Vms.Cfg;
 using Vms.Fs;
 using VmsLog;
 using VmsSingleton.Link;
@@ -56,6 +57,7 @@ internal static class LiveLinkData
   public const string NodeFsAppToken = "node-fs-app-token";
   public const string NodeFsDaprToken = "node-fs-dapr-token";
   public const string ConfigAppId = "vmscfg";
+  public const string CfgDaprToken = "cfg-dapr-token";
   public const string MapAppId = "vmsmap";
   public const string StateStoreName = "statestore";
   public const string PubSubName = "orderpubsub";
@@ -465,6 +467,8 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
 {
   private readonly List<CapturedProcess> _processes = [];
   private WebApplication? _fixtureHost;
+  private WebApplication? _cfgHost;
+  public LiveCfgState Cfg { get; } = new();
   private LinkTlsMaterial _siteMaterial = null!;
   private LinkTlsMaterial _nodeMaterial = null!;
 
@@ -479,10 +483,13 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
   public int NodeLocalPort { get; } = FreePort();
   public int NodeLinkPort { get; } = FreePort();
   public int FixtureFsPort { get; } = FreePort();
+  public int CfgHostPort { get; } = FreePort();
   public DaprPorts SiteSingletonDapr { get; } = new();
   public DaprPorts SiteClientDapr { get; } = new();
+  public DaprPorts SiteCfgDapr { get; } = new();
   public DaprPorts NodeSingletonDapr { get; } = new();
   public DaprPorts NodeFsDapr { get; } = new();
+  public DaprPorts NodeCfgDapr { get; } = new();
   public TcpForwarder SiteLinkFront { get; }
   public TcpForwarder NodeLinkFront { get; }
   public LiveFixtureFsState Fixture { get; } = new();
@@ -627,8 +634,9 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
     var siteConfig = WriteResolverConfig(Path.Combine(Root, "site-config.yaml"), siteResolver);
     var nodeConfig = WriteResolverConfig(Path.Combine(Root, "node-config.yaml"), nodeResolver);
 
-    // Fixture FS app listens before its sidecar asks for it.
+    // Fixture FS app and the fake VmsCfg host listen before their sidecars ask for them.
     _fixtureHost = await StartFixtureHostAsync(FixtureFsPort, Fixture);
+    _cfgHost = await StartCfgHostAsync(CfgHostPort, Cfg);
 
     var vmsSingletonDll = typeof(LinkRoutes).Assembly.Location;
     var vmsSingletonDir = Path.GetDirectoryName(vmsSingletonDll)!;
@@ -654,6 +662,7 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
         ["APP_ID"] = LiveLinkData.SiteSingletonAppId,
         ["TAVMS_ROLE"] = LinkOptions.RoleNode,
         ["SINGLETON_VMS_PORT"] = NodeLocalPort.ToString(),
+        ["DAPR_CFG_APP_ID"] = LiveLinkData.ConfigAppId,
         ["DAPR_GRPC_PORT"] = NodeSingletonDapr.Grpc.ToString(),
         ["DAPR_HTTP_PORT"] = NodeSingletonDapr.Http.ToString(),
         ["DAPR_API_TOKEN"] = LiveLinkData.NodeSingletonDaprToken,
@@ -673,12 +682,20 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
     StartSidecar("site-client-dapr", daprd, LiveLinkData.SiteClientAppId, null,
       SiteClientDapr, components, siteConfig, LiveLinkData.SiteClientDaprToken, null);
     await WaitForSidecarAsync("site-client-dapr", SiteClientDapr, LiveLinkData.SiteClientDaprToken);
+    // Each contour resolves vmscfg to the fake VmsCfg host through its own sidecar; the link
+    // reserves session numbers on Site and records accepted maxima on Node through it.
+    StartSidecar("site-cfg-dapr", daprd, LiveLinkData.ConfigAppId, CfgHostPort,
+      SiteCfgDapr, components, siteConfig, LiveLinkData.CfgDaprToken, null);
+    await WaitForSidecarAsync("site-cfg-dapr", SiteCfgDapr, LiveLinkData.CfgDaprToken);
     StartSidecar("node-singleton-dapr", daprd, LiveLinkData.SiteSingletonAppId, NodeLocalPort,
       NodeSingletonDapr, components, nodeConfig, LiveLinkData.NodeSingletonDaprToken, LiveLinkData.NodeSingletonAppToken);
     await WaitForSidecarAsync("node-singleton-dapr", NodeSingletonDapr, LiveLinkData.NodeSingletonDaprToken);
     StartSidecar("node-fs-dapr", daprd, LiveLinkData.FsAppId, FixtureFsPort,
       NodeFsDapr, components, nodeConfig, LiveLinkData.NodeFsDaprToken, LiveLinkData.NodeFsAppToken);
     await WaitForSidecarAsync("node-fs-dapr", NodeFsDapr, LiveLinkData.NodeFsDaprToken);
+    StartSidecar("node-cfg-dapr", daprd, LiveLinkData.ConfigAppId, CfgHostPort,
+      NodeCfgDapr, components, nodeConfig, LiveLinkData.CfgDaprToken, null);
+    await WaitForSidecarAsync("node-cfg-dapr", NodeCfgDapr, LiveLinkData.CfgDaprToken);
 
     await WaitForChainAsync();
     Fixture.Reset();
@@ -731,6 +748,21 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
       kestrel.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http2));
     var app = builder.Build();
     app.MapGrpcService<LiveFixtureFs>();
+    await app.StartAsync();
+    return app;
+  }
+
+  private static async Task<WebApplication> StartCfgHostAsync(int port, LiveCfgState state)
+  {
+    var builder = WebApplication.CreateBuilder();
+    builder.Logging.ClearProviders();
+    builder.Services.AddGrpc(o => o.EnableDetailedErrors = true);
+    builder.Services.AddSingleton(state);
+    builder.Services.AddSingleton<LiveCfgHost>();
+    builder.WebHost.ConfigureKestrel(kestrel =>
+      kestrel.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http2));
+    var app = builder.Build();
+    app.MapGrpcService<LiveCfgHost>();
     await app.StartAsync();
     return app;
   }
@@ -929,6 +961,11 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
     for (var i = _processes.Count - 1; i >= 0; i--)
     {
       try { await _processes[i].StopAsync(); } catch (Exception) { }
+    }
+    if (_cfgHost is not null)
+    {
+      try { await _cfgHost.StopAsync(); } catch (Exception) { }
+      await _cfgHost.DisposeAsync();
     }
     if (_fixtureHost is not null)
     {
@@ -1135,4 +1172,97 @@ internal sealed class DaprPorts
   public int Grpc { get; } = LiveLinkWorld.FreePort();
   public int Internal { get; } = LiveLinkWorld.FreePort();
   public int Metrics { get; } = LiveLinkWorld.FreePort();
+}
+
+/// <summary>In-memory VmsCfg link membership and session numbers for the live link fixture.
+/// Mirrors the durable VmsCfg RPC contract: reserve returns strictly higher numbers per
+/// membership; record accepts only a welcome number newer than the accepted maximum; both
+/// require the known active test membership.</summary>
+internal sealed class LiveCfgState
+{
+  private readonly object _gate = new();
+  private readonly Dictionary<string, Row> _rows = new(StringComparer.Ordinal);
+
+  private sealed class Row
+  {
+    public string LinkId = LiveLinkData.LinkId;
+    public bool Active = true;
+    public ulong Next = 1;
+    public ulong Accepted;
+  }
+
+  private static string Key(string authorityId, string memberId, string membershipId) =>
+    $"{authorityId}\n{memberId}\n{membershipId}";
+
+  private Row? Lookup(string authorityId, string memberId, string membershipId, string linkId)
+  {
+    var key = Key(authorityId, memberId, membershipId);
+    if (!_rows.TryGetValue(key, out var row))
+    {
+      if (authorityId == LiveLinkData.AuthorityId &&
+          memberId == LiveLinkData.ServerId &&
+          membershipId == LiveLinkData.MembershipId &&
+          linkId == LiveLinkData.LinkId)
+      {
+        row = new Row();
+        _rows[key] = row;
+      }
+    }
+    return row is not null && row.Active &&
+           string.Equals(row.LinkId, linkId, StringComparison.Ordinal)
+      ? row
+      : null;
+  }
+
+  public (bool Success, ulong Number, string Message) Reserve(
+    string authorityId, string memberId, string membershipId, string linkId)
+  {
+    lock (_gate)
+    {
+      var row = Lookup(authorityId, memberId, membershipId, linkId);
+      if (row is null)
+        return (false, 0, "link membership is not current and active");
+      return (true, row.Next++, string.Empty);
+    }
+  }
+
+  public (bool Success, string Message) Record(
+    string authorityId, string memberId, string membershipId, string linkId, ulong sessionNumber)
+  {
+    lock (_gate)
+    {
+      var row = Lookup(authorityId, memberId, membershipId, linkId);
+      if (row is null)
+        return (false, "link membership is not current and active");
+      if (sessionNumber == 0 || sessionNumber <= row.Accepted)
+        return (false, "session number is not newer than the accepted maximum");
+      row.Accepted = sessionNumber;
+      return (true, string.Empty);
+    }
+  }
+}
+
+internal sealed class LiveCfgHost(LiveCfgState state) : CfgService.CfgServiceBase
+{
+  public override Task<LinkSessionReservation> ReserveLinkSession(
+    LinkSessionReservationRequest request, ServerCallContext context)
+  {
+    var (success, number, message) = state.Reserve(
+      request.AuthorityId, request.MemberId, request.MembershipId, request.LinkId);
+    return Task.FromResult(new LinkSessionReservation
+    {
+      Success = success,
+      SessionNumber = number,
+      Message = message,
+    });
+  }
+
+  public override Task<Vms.Cfg.OperationStatus> RecordLinkSession(
+    RecordLinkSessionRequest request, ServerCallContext context)
+  {
+    var (success, message) = state.Record(
+      request.AuthorityId, request.MemberId, request.MembershipId, request.LinkId,
+      request.SessionNumber);
+    return Task.FromResult(new Vms.Cfg.OperationStatus { Success = success, Message = message });
+  }
 }

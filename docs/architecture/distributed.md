@@ -582,10 +582,15 @@ inconsistent fixture is reported as configuration error.
 The Site assigns a strictly higher session number inside one membership epoch; the highest number
 survives disconnect/removal and retired epochs are refused, while different membership epochs are
 not compared by number. A late older handshake is rejected without touching the newer session, and
-only the winner cancels the predecessor and its resources. There is no transport database:
-`VMS_LINK_MEMBERSHIP_FILE` is an explicit test fixture in 47c (in-memory session counters and
-maximum numbers) and 47d moves the maximum and allocation transaction to the owner API and adds
-restart checks on both sides; 47h replaces the fixture with the VmsCfg membership API.
+only the winner cancels the predecessor and its resources. Session numbers are durable in each
+side's own VmsCfg (`link_membership`, migration 0017): the Site reserves the next number through
+`ReserveLinkSession` before publishing the session and sending the welcome, and the Node records
+the accepted maximum through `RecordLinkSession` before installing the welcome; both require a
+current active membership row matching authority, member, membership and link ids, and a crash or
+restart never reissues a reserved number (skipping a number is allowed). `VMS_LINK_MEMBERSHIP_FILE`
+is still the 47c test fixture for the membership document, and its rows are written by test
+provisioning until 47h replaces them with the product join API; `FileLinkMembership` keeps the
+in-memory counter only for in-process transport tests.
 
 Each session's admission is bounded at handshake time by the certificates of both sides and the
 trusted chain: the earliest `notAfter` is the UTC boundary and the remaining duration on the
