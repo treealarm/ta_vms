@@ -63,12 +63,12 @@
   поверх NULL. В `proto/vms_cfg.proto` и DTO различить явное и эффективное значения. Каталог
   и доступность узлам — `MediaMtxServersPanel`, выбор для Node — `DeploymentPanel`, наследование
   и переопределение — `CameraSetupPanel`. Показывать итог и зависимость от внешней сети.
-- [ ] Проверять допустимость на сервере и при переносе камеры. Удаление используемой записи или
+- [x] Проверять допустимость на сервере и при переносе камеры. Удаление используемой записи или
   сужение области — только после явного снятия/замены ссылок, не через неявный `ON DELETE SET NULL`.
   При смене default обновить наследующие камеры, при изменении адреса или credentials — всех
   эффективных потребителей. Охватить ревизии, поколения, version keys и адресные уведомления;
   проверить смену default, независимый override, возврат к наследованию и перенос на другой Node.
-- [ ] Развести в `camera_stream` ручной `override_profile_id` (на Site без `alarm_override_until`)
+- [x] Развести в `camera_stream` ручной `override_profile_id` (на Site без `alarm_override_until`)
   и локальный тревожный срок. Передавать намерение `SetStreamOverride`/`ClearStreamOverride`
   с ревизией даже для явного снятия; только новая команда этого потока сбрасывает предыдущую
   тревожную аренду при применении. Не сбрасывать её на повторе или несвязанной правке. Сохранить
@@ -419,6 +419,26 @@ CAS; повторная сборка той же ревизии возвраща
 (CAS/конфликт/прунинг, фикстурный ассемблер) на `VMS_MAP_TEST_DSN`.
 Реальная сборка VmsMap и обязательная проводка `DAPR_MAP_APP_ID` в манифестные профили —
 47e; до этого VmsCfg использует источник среза, только если переменная задана.
+
+**2026-12-30, §1 пункт 7 (camera_stream) — ручной override и локальная тревожная аренда.**
+Миграция `0024_camera_stream_override_revision.sql` добавляет `camera_stream.override_revision`
+(старые строки с тревожным `alarm_override_until` освобождают `override_profile_id`, реальные
+ручные override получают ревизию 1). `override_profile_id` теперь только ручное намерение Site:
+`SetStreamOverrideAsync` меняет его и поднимает ревизию только при фактическом изменении,
+повторный Set той же записи — no-op без ревизии; `ClearStreamOverrideAsync` при наличии
+ручного override снимает его и поднимает ревизию (явное снятие тоже команда), повторный Clear
+ревизию не двигает. Ни Set, ни Clear не трогают `alarm_override_until`; Site-тревожный deadline
+(`ActivateAlarmOverride`/`ClearAlarmOverride`) больше не пишет и не стирает
+`override_profile_id`. `SetStreamRecordingProfile` и `SetCameraContinuousRecording` меняют
+только базовый профиль, сохраняя ручной override, ревизию, встроенные профили и `recordable`.
+В артефакт поток теперь передаёт `override_profile_id` и `override_revision` независимо от
+тревожного deadline (сам deadline по-прежнему не сериализуется); `camera_stream` proto получил
+`override_revision`, а `CameraStorage` при чтении для legacy-потребителей подставляет
+встроенный Continuous как эффективный override при активном локальном deadline без ручного.
+Проверено round-trip с фиктивным локальным runtime: повтор артефакта и несвязанная правка не
+сбрасывают тревожную аренду, новый Set ревизии и явный Clear сбрасывают, Site-тревожный deadline
+не перезаписывает ручной override; `VmsCfg.Tests` 297/297 на чистой БД
+`ta_cfg_test_47d_final2`. Гонки — 47e.
 
 ## Приёмка
 

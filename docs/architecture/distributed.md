@@ -803,3 +803,14 @@ retries the build; a revision that disappears while being fetched restarts with 
 revision. A periodic revision comparison (`NodeMapSliceRefreshService`) catches missed map-config
 signals; `DAPR_MAP_APP_ID` is the optional VmsCfg source switch until 47e makes the map assembly
 and its installation wiring mandatory.
+
+Manual stream overrides and local alarm leases are separate (plan 47d §1):
+`camera_stream.override_profile_id` is the Site-owned manual intent and `override_revision`
+advances only when that intent actually changes — including an explicit `ClearStreamOverride`,
+which is a real command with NULL profile — while a repeated Set/Clear or an unrelated base
+profile change (`SetStreamRecordingProfile`, `SetCameraContinuousRecording`) keeps the revision and
+does not touch `alarm_override_until`. The artifact carries the manual profile and its revision
+(the local alarm deadline is not serialized); a local runtime clears its alarm lease only when it
+applies a newer manual revision, so a repeated artifact or unrelated edit cannot cancel an alarm.
+The Site's legacy alarm deadline is independent of the manual column and never overwrites or
+clears it.

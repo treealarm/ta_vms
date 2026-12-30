@@ -120,8 +120,10 @@ public sealed record NodeConfigCameraStream
   [JsonPropertyName("path")] public string Path { get; init; } = string.Empty;
   [JsonPropertyName("web_rtc")] public bool WebRtc { get; init; }
   [JsonPropertyName("recording_profile_id")] public string? RecordingProfileId { get; init; }
-  /// Manual override only; the alarm override deadline is runtime state and is never serialized.
+  /// Manual override only; the alarm override deadline is local runtime state and is never
+  /// serialized.
   [JsonPropertyName("override_profile_id")] public string? OverrideProfileId { get; init; }
+  [JsonPropertyName("override_revision")] public ulong OverrideRevision { get; init; }
   [JsonPropertyName("disabled")] public bool? Disabled { get; init; }
   [JsonPropertyName("recordable")] public bool Recordable { get; init; }
   [JsonPropertyName("declared_width")] public int DeclaredWidth { get; init; }

@@ -66,6 +66,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.RecordingProfileId).HasColumnName("recording_profile_id");
       e.Property(x => x.OverrideProfileId).HasColumnName("override_profile_id");
       e.Property(x => x.AlarmOverrideUntil).HasColumnName("alarm_override_until");
+      e.Property(x => x.OverrideRevision).HasColumnName("override_revision");
       e.Property(x => x.Disabled).HasColumnName("disabled");
       e.Property(x => x.Recordable).HasColumnName("recordable");
       e.Property(x => x.DeclaredWidth).HasColumnName("declared_width");
@@ -528,6 +529,7 @@ public sealed class DbCameraStream
   public Guid? RecordingProfileId { get; set; }
   public Guid? OverrideProfileId { get; set; }
   public DateTime? AlarmOverrideUntil { get; set; }
+  public long OverrideRevision { get; set; }
   public bool? Disabled { get; set; }
   public bool Recordable { get; set; } = true;
   public int DeclaredWidth { get; set; }

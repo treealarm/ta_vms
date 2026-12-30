@@ -306,6 +306,10 @@ message CameraStream {
   // the snapshot carries a TTL in the state store, so expiry and absence are the same thing and no
   // consumer has to judge an age.
   optional StreamStats stats               = 11;
+  // Manual override command revision. It advances only when the manual override intent actually
+  // changes (including an explicit clear), never on a repeat or an unrelated stream edit; a
+  // local runtime clears its alarm lease only when it applies a newer revision.
+  uint64 override_revision                 = 12;
 }
 
 // Observed parameters of a running stream. A snapshot of the last known state, not configuration

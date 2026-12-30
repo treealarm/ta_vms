@@ -608,7 +608,7 @@ public sealed class NodeConfigArtifactService(
 
     var profileIds = streams
       .Select(s => s.RecordingProfileId)
-      .Concat(streams.Where(s => s.AlarmOverrideUntil is null).Select(s => s.OverrideProfileId))
+      .Concat(streams.Select(s => s.OverrideProfileId))
       .Where(id => id.HasValue)
       .Select(id => id!.Value)
       .Distinct()
@@ -740,10 +740,8 @@ public sealed class NodeConfigArtifactService(
             Path = s.Path,
             WebRtc = s.WebRtc,
             RecordingProfileId = s.RecordingProfileId?.ToString(),
-            // The current schema shares override_profile_id between a manual override and an
-            // active alarm override; serializing only the manual one keeps alarm runtime state
-            // out of the artifact until plan 47d splits the two columns.
-            OverrideProfileId = s.AlarmOverrideUntil is null ? s.OverrideProfileId?.ToString() : null,
+            OverrideProfileId = s.OverrideProfileId?.ToString(),
+            OverrideRevision = (ulong)Math.Max(0, s.OverrideRevision),
             Disabled = s.Disabled,
             Recordable = s.Recordable,
             DeclaredWidth = s.DeclaredWidth,

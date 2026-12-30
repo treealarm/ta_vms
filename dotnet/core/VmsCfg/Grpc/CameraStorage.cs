@@ -483,12 +483,15 @@ public class CameraStorage(
   public async Task SetStreamOverrideAsync(string cameraId, string streamName, string profileId, CancellationToken ct)
   {
     await using var command = _dataSource.CreateCommand("""
-      -- alarm_override_until is cleared with it: a manual override lasts until it is taken away,
-      -- and inheriting a deadline left by a timed one would end it at a moment nobody chose.
+      -- Manual override and the local alarm lease are independent. A real change of the manual
+      -- intent (including an explicit clear in ClearStreamOverride) advances override_revision;
+      -- a repeated Set of the same profile does not, so applying it cannot reset an alarm lease.
       WITH updated AS (
         UPDATE camera_stream
-        SET override_profile_id = $3::uuid, alarm_override_until = NULL
+        SET override_profile_id = $3::uuid,
+            override_revision = override_revision + 1
         WHERE camera_id = $1::uuid AND stream_name = $2
+          AND override_profile_id IS DISTINCT FROM $3::uuid
         RETURNING camera_id
       ),
       bumped AS (
@@ -507,12 +510,14 @@ public class CameraStorage(
   public async Task ClearStreamOverrideAsync(string cameraId, string streamName, CancellationToken ct)
   {
     await using var command = _dataSource.CreateCommand("""
-      -- Also drops the deadline: leaving it behind would have the expiry sweep act on a stream
-      -- whose override is already gone.
+      -- A clear is a manual command too: it advances the revision only when there was a manual
+      -- override to clear, so repeating Clear does not reset the local alarm lease.
       WITH updated AS (
         UPDATE camera_stream
-        SET override_profile_id = NULL, alarm_override_until = NULL
+        SET override_profile_id = NULL,
+            override_revision = override_revision + 1
         WHERE camera_id = $1::uuid AND stream_name = $2
+          AND override_profile_id IS NOT NULL
         RETURNING camera_id
       ),
       bumped AS (
@@ -679,9 +684,8 @@ public class CameraStorage(
       ),
       applied AS (
         UPDATE camera_stream cs
-        SET override_profile_id  = $3,
-            -- Never pull a deadline in: a longer window already granted outlives this alarm.
-            alarm_override_until = GREATEST(COALESCE(cs.alarm_override_until, $4), $4)
+        SET -- The alarm lease is a deadline only; the manual override stays its own field.
+            alarm_override_until = GREATEST(COALESCE(cs.alarm_override_until, $3), $3)
         FROM target t
         WHERE cs.camera_id = $1::uuid AND cs.stream_name = t.stream_name
         RETURNING t.was_until
@@ -694,7 +698,6 @@ public class CameraStorage(
 
     command.Parameters.AddWithValue(cameraId);
     command.Parameters.AddWithValue((object?)streamName ?? DBNull.Value);
-    command.Parameters.AddWithValue(BuiltinContinuousProfileId);
     command.Parameters.AddWithValue(until);
 
     await using var reader = await command.ExecuteReaderAsync(ct);
@@ -717,7 +720,7 @@ public class CameraStorage(
     await using var command = _dataSource.CreateCommand("""
       WITH cleared AS (
         UPDATE camera_stream
-        SET override_profile_id = NULL, alarm_override_until = NULL
+        SET alarm_override_until = NULL
         WHERE camera_id = $1::uuid AND stream_name = $2
           AND alarm_override_until IS NOT NULL AND alarm_override_until < $3
         RETURNING camera_id
@@ -853,10 +856,15 @@ public class CameraStorage(
       SELECT cs.camera_id::text, cs.stream_name, cs.profile_token, cs.path, cs.web_rtc,
              rp.id,  rp.name,  rp.mode,  rp.pre_record_seconds,  rp.post_record_seconds,  rp.segment_seconds,  rp.is_override_preset,  rp.is_builtin,
              ov.id,  ov.name,  ov.mode,  ov.pre_record_seconds,  ov.post_record_seconds,  ov.segment_seconds,  ov.is_override_preset,  ov.is_builtin,
-             cs.disabled, cs.recordable, cs.declared_width, cs.declared_height
+             cs.disabled, cs.recordable, cs.declared_width, cs.declared_height, cs.override_revision
       FROM camera_stream cs
       LEFT JOIN recording_profile rp ON rp.id = cs.recording_profile_id
-      LEFT JOIN recording_profile ov ON ov.id = cs.override_profile_id
+      -- A legacy alarm deadline without a manual override is still reported as the built-in
+      -- continuous override to consumers that predate the local alarm lease split.
+      LEFT JOIN recording_profile ov ON ov.id = COALESCE(
+        cs.override_profile_id,
+        CASE WHEN cs.alarm_override_until IS NOT NULL
+             THEN '00000000-0000-0000-0000-000000000001'::uuid END)
       WHERE cs.camera_id = ANY($1::uuid[])
       ORDER BY cs.camera_id, cs.stream_name;
       """, connection);
@@ -888,6 +896,7 @@ public class CameraStorage(
       stream.Recordable = reader.GetBoolean(22);
       stream.DeclaredWidth = reader.GetInt32(23);
       stream.DeclaredHeight = reader.GetInt32(24);
+      stream.OverrideRevision = (ulong)Math.Max(0, reader.GetInt64(25));
 
       camera.Streams.Add(stream);
     }

@@ -81,7 +81,7 @@ public sealed class NodeConfigArtifactPostgresTests
       recordingProfileId: ContinuousProfileId, overrideProfileId: manualProfile, alarmUntil: null,
       declaredWidth: 1920, declaredHeight: 1080);
     await db.AddStreamAsync(cameraA1, "alarm", "token-alarm", "rtsp://10.0.0.11/alarm",
-      recordingProfileId: ContinuousProfileId, overrideProfileId: alarmProfile,
+      recordingProfileId: ContinuousProfileId, overrideProfileId: null,
       alarmUntil: DateTime.UtcNow.AddHours(1), declaredWidth: 640, declaredHeight: 360);
     await db.AddStreamAsync(cameraB, "main", "token-b", "rtsp://10.0.0.99/main",
       recordingProfileId: ContinuousProfileId, overrideProfileId: null, alarmUntil: null);
@@ -640,6 +640,124 @@ public sealed class NodeConfigArtifactPostgresTests
     Assert.Null(await db.MapReferenceRevisionAsync(node));
   }
 
+  [PostgresFact]
+  public async Task Manual_override_revision_round_trips_against_a_fake_local_alarm_runtime()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var node = "node-override-roundtrip";
+    var (publicKey, privateKey) = NewRsaKey();
+    await db.AddNodeAsync(node);
+    await db.AddMembershipAsync(node, "membership-override-roundtrip", publicKey);
+    var camera = Guid.NewGuid().ToString();
+    await db.AddCameraAsync(camera, node, "camera", "u", "p", null, null, null, null);
+    // The baseline migration already seeds builtins; creating the camera stream against the
+    // built-in off profile keeps recordable=true and leaves both overrides empty.
+    await db.AddStreamAsync(camera, "main", "token", "rtsp://camera/main",
+      recordingProfileId: "00000000-0000-0000-0000-000000000003",
+      overrideProfileId: null, alarmUntil: null, declaredWidth: 1280, declaredHeight: 720);
+    var manualProfile = Guid.NewGuid();
+    await db.AddProfileAsync(manualProfile, "manual-override", "continuous");
+    var storage = new CameraStorage(
+      db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    var service = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance);
+
+    // Fake local runtime: manual override revision + local alarm lease per stream. Only a newer
+    // manual revision clears the alarm lease; an equal revision (repeat or unrelated edit) keeps it.
+    var runtime = new Dictionary<string, (ulong Revision, string? Override, DateTime? AlarmUntil)>(
+      StringComparer.Ordinal);
+    async Task ApplyArtifactAsync()
+    {
+      var descriptor = await service.PrepareAsync(node, CancellationToken.None);
+      var json = await DecryptAndParseJsonAsync(service, descriptor, privateKey);
+      foreach (var cam in json.GetProperty("cameras").EnumerateArray())
+      foreach (var stream in cam.GetProperty("streams").EnumerateArray())
+      {
+        var name = stream.GetProperty("stream_name").GetString()!;
+        var revision = stream.GetProperty("override_revision").GetUInt64();
+        var profile = stream.GetProperty("override_profile_id").ValueKind == JsonValueKind.Null
+          ? null
+          : stream.GetProperty("override_profile_id").GetString();
+        runtime.TryGetValue(name, out var state);
+        if (revision > state.Revision)
+          state = (revision, profile, null);
+        else if (state == default)
+          state = (revision, profile, null);
+        runtime[name] = state;
+      }
+    }
+
+    await ApplyArtifactAsync();
+    Assert.Equal((0UL, (string?)null, (DateTime?)null), runtime["main"]);
+    runtime["main"] = (0, null, DateTime.UtcNow.AddMinutes(5));
+
+    // Unrelated manual profile edits keep the override revision and the local alarm lease.
+    await storage.SetStreamRecordingProfileAsync(
+      camera, "main", "00000000-0000-0000-0000-000000000001", CancellationToken.None);
+    await storage.SetCameraContinuousRecordingAsync(camera, true, CancellationToken.None);
+    Assert.Equal(0L, await db.OverrideRevisionAsync(camera, "main"));
+    await ApplyArtifactAsync();
+    Assert.NotNull(runtime["main"].AlarmUntil);
+
+    // A new manual Set advances the revision and clears the local alarm lease on apply.
+    await storage.SetStreamOverrideAsync(
+      camera, "main", manualProfile.ToString(), CancellationToken.None);
+    Assert.Equal(1L, await db.OverrideRevisionAsync(camera, "main"));
+    await ApplyArtifactAsync();
+    Assert.Equal(1UL, runtime["main"].Revision);
+    Assert.Equal(manualProfile.ToString(), runtime["main"].Override);
+    Assert.Null(runtime["main"].AlarmUntil);
+
+    runtime["main"] = runtime["main"] with { AlarmUntil = DateTime.UtcNow.AddMinutes(5) };
+    await storage.SetStreamOverrideAsync(
+      camera, "main", manualProfile.ToString(), CancellationToken.None);
+    Assert.Equal(1L, await db.OverrideRevisionAsync(camera, "main"));
+    await storage.SetStreamRecordingProfileAsync(
+      camera, "main", "00000000-0000-0000-0000-000000000003", CancellationToken.None);
+    Assert.Equal(1L, await db.OverrideRevisionAsync(camera, "main"));
+    await ApplyArtifactAsync();
+    Assert.NotNull(runtime["main"].AlarmUntil);
+
+    // An explicit Clear is a new manual command: revision advances even with NULL override.
+    await storage.ClearStreamOverrideAsync(camera, "main", CancellationToken.None);
+    Assert.Equal(2L, await db.OverrideRevisionAsync(camera, "main"));
+    await ApplyArtifactAsync();
+    Assert.Equal(2UL, runtime["main"].Revision);
+    Assert.Null(runtime["main"].Override);
+    Assert.Null(runtime["main"].AlarmUntil);
+
+    runtime["main"] = runtime["main"] with { AlarmUntil = DateTime.UtcNow.AddMinutes(5) };
+    await storage.ClearStreamOverrideAsync(camera, "main", CancellationToken.None);
+    Assert.Equal(2L, await db.OverrideRevisionAsync(camera, "main"));
+    await ApplyArtifactAsync();
+    Assert.NotNull(runtime["main"].AlarmUntil);
+
+    // Built-in profiles and the stream's recordable flag survive the split; a Site alarm lease
+    // does not overwrite the manual override field.
+    await storage.ActivateAlarmOverrideAsync(
+      camera, "main", DateTime.UtcNow.AddMinutes(5), CancellationToken.None);
+    Assert.Null(await db.OverrideProfileIdAsync(camera, "main"));
+    Assert.True(await db.StreamRecordableAsync(camera, "main"));
+    Assert.Equal(3L, await db.BuiltinProfileCountAsync());
+
+    // Site manual override and Site alarm deadline are independent too: a manual Set does not
+    // wipe the alarm lease field, and alarm expiry clears only the deadline, not the manual choice.
+    await storage.SetStreamOverrideAsync(
+      camera, "main", manualProfile.ToString(), CancellationToken.None);
+    Assert.Equal(3L, await db.OverrideRevisionAsync(camera, "main"));
+    Assert.Equal(manualProfile.ToString(), await db.OverrideProfileIdAsync(camera, "main"));
+    Assert.True(await db.AlarmOverrideUntilPresentAsync(camera, "main"));
+    await db.ExecAsync("""
+      UPDATE camera_stream SET alarm_override_until = now() - interval '1 minute'
+      WHERE camera_id = $1::uuid AND stream_name = $2;
+      """, camera, "main");
+    Assert.True(await storage.ClearAlarmOverrideAsync(camera, "main", CancellationToken.None));
+    Assert.Equal(manualProfile.ToString(), await db.OverrideProfileIdAsync(camera, "main"));
+    Assert.False(await db.AlarmOverrideUntilPresentAsync(camera, "main"));
+    Assert.Equal(3L, await db.OverrideRevisionAsync(camera, "main"));
+  }
+
   private static MapExecutableSliceInfo Descriptor(
     string serverId, ulong revision, IReadOnlyList<MapInputVersion> inputs, byte[] payload) =>
     new(serverId, revision, inputs, payload.LongLength,
@@ -1026,6 +1144,30 @@ public sealed class NodeConfigArtifactPostgresTests
       (await ScalarAsync(
         "SELECT membership_id FROM link_membership WHERE member_id = $1 AND active ORDER BY membership_id LIMIT 1;",
         memberId)) as string ?? string.Empty;
+
+    public async Task<bool> AlarmOverrideUntilPresentAsync(string cameraId, string streamName) =>
+      await ScalarAsync(
+        "SELECT alarm_override_until IS NOT NULL FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+        cameraId, streamName) is true;
+
+    public async Task<long> OverrideRevisionAsync(string cameraId, string streamName) =>
+      Convert.ToInt64(await ScalarAsync(
+        "SELECT override_revision FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+        cameraId, streamName));
+
+    public async Task<string?> OverrideProfileIdAsync(string cameraId, string streamName) =>
+      await ScalarAsync(
+        "SELECT override_profile_id::text FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+        cameraId, streamName) as string;
+
+    public async Task<bool> StreamRecordableAsync(string cameraId, string streamName) =>
+      (bool)(await ScalarAsync(
+        "SELECT recordable FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+        cameraId, streamName))!;
+
+    public async Task<long> BuiltinProfileCountAsync() =>
+      Convert.ToInt64(await ScalarAsync(
+        "SELECT count(*) FROM recording_profile WHERE is_builtin = true;"));
 
     public async Task<long?> MapReferenceRevisionAsync(string serverId)
     {
