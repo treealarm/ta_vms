@@ -28,12 +28,14 @@ namespace VmsCfg
     SiteBackupService? backup = null,
     MediaServerStatusReader? statusReader = null,
     LinkMembershipStorage? linkMembership = null,
-    NodeConfigGenerationStorage? nodeGenerations = null) : CfgService.CfgServiceBase
+    NodeConfigGenerationStorage? nodeGenerations = null,
+    NodeConfigArtifactService? artifacts = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
     private readonly LinkMembershipStorage? _linkMembership = linkMembership;
     private readonly NodeConfigGenerationStorage? _nodeGenerations = nodeGenerations;
+    private readonly NodeConfigArtifactService? _artifacts = artifacts;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -1563,6 +1565,80 @@ namespace VmsCfg
         Generation = generation,
       };
     }
+
+    private NodeConfigArtifactService RequireArtifacts() =>
+      _artifacts ?? throw new RpcException(new Status(
+        StatusCode.Unavailable, "node config artifact service is not configured in this process"));
+
+    public override async Task<Vms.Cfg.NodeConfigArtifactDescriptor> PrepareNodeConfigArtifact(
+      PrepareNodeConfigArtifactRequest request, ServerCallContext context)
+    {
+      if (string.IsNullOrWhiteSpace(request.ServerId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "server_id is required"));
+      try
+      {
+        var descriptor = await RequireArtifacts().PrepareAsync(
+          request.ServerId.Trim(), context.CancellationToken);
+        return ToProto(descriptor);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+    }
+
+    public override async Task FetchNodeConfigArtifact(
+      FetchNodeConfigArtifactRequest request,
+      IServerStreamWriter<NodeConfigArtifactChunk> responseStream,
+      ServerCallContext context)
+    {
+      if (request.Generation > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "generation is out of range"));
+      NodeConfigArtifactDownload download;
+      try
+      {
+        download = await RequireArtifacts().OpenDownloadAsync(
+          request.AuthorityId, request.MembershipId, request.ServerId,
+          (long)request.Generation, context.CancellationToken);
+      }
+      catch (KeyNotFoundException ex)
+      {
+        throw new RpcException(new Status(StatusCode.NotFound, ex.Message));
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+
+      var data = download.Ciphertext;
+      var total = (ulong)data.LongLength;
+      var ct = context.CancellationToken;
+      for (long offset = 0; offset < data.LongLength; offset += NodeConfigArtifactService.MaxChunkBytes)
+      {
+        ct.ThrowIfCancellationRequested();
+        var count = (int)Math.Min(NodeConfigArtifactService.MaxChunkBytes, data.LongLength - offset);
+        await responseStream.WriteAsync(new NodeConfigArtifactChunk
+        {
+          Data = Google.Protobuf.ByteString.CopyFrom(data, (int)offset, count),
+          Offset = (ulong)offset,
+          TotalLength = total,
+        }, ct);
+      }
+    }
+
+    private static Vms.Cfg.NodeConfigArtifactDescriptor ToProto(NodeConfigArtifactInfo d) => new()
+    {
+      AuthorityId = d.AuthorityId,
+      MembershipId = d.MembershipId,
+      ServerId = d.ServerId,
+      Generation = (ulong)d.Generation,
+      SchemaVersion = (uint)d.SchemaVersion,
+      Length = (ulong)d.Length,
+      Sha256 = d.Sha256,
+      WrappedKey = Google.Protobuf.ByteString.CopyFrom(d.WrappedKey),
+      Nonce = Google.Protobuf.ByteString.CopyFrom(d.Nonce),
+      CiphertextLength = (ulong)d.CiphertextLength,
+    };
 
     private LinkMembershipStorage RequireLinkMembership() =>
       _linkMembership ?? throw new RpcException(new Status(

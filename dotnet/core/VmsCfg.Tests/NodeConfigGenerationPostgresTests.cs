@@ -155,6 +155,30 @@ public sealed class NodeConfigGenerationPostgresTests
     Assert.True(await db.GenerationAsync(nodeA) > beforeMtxChange);
     Assert.Equal(0UL, await db.GenerationAsync(nodeB));
 
+    // A node default is inherited by its cameras, so changing that server bumps the defaulting
+    // node too even when no camera names it explicitly.
+    var defaultMtxId = Guid.NewGuid().ToString();
+    await db.ExecAsync("""
+      INSERT INTO media_mtx_server (id, name, host) VALUES ($1::uuid, $2, 'default.example');
+      """, defaultMtxId, Unique("mtx-default"));
+    await db.ExecAsync("""
+      INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, name)
+      VALUES ($1, $1 || '-fs', $1 || '-onvif', $1 || '-logger', $1);
+      """, nodeB);
+    var beforeDefaultSet = await db.GenerationAsync(nodeB);
+    await db.ExecAsync(
+      "UPDATE media_server_node SET media_mtx_server_id = $2::uuid WHERE server_id = $1;",
+      nodeB, defaultMtxId);
+    var afterDefault = await db.GenerationAsync(nodeB);
+    Assert.True(afterDefault > beforeDefaultSet);
+    await db.ExecAsync(
+      "UPDATE media_mtx_server SET host = 'default2.example' WHERE id = $1::uuid;", defaultMtxId);
+    Assert.True(await db.GenerationAsync(nodeB) > afterDefault);
+    await db.ExecAsync(
+      "UPDATE media_server_node SET media_mtx_server_id = NULL WHERE server_id = $1;", nodeB);
+    await db.ExecAsync("DELETE FROM media_mtx_server WHERE id = $1::uuid;", defaultMtxId);
+    await db.ExecAsync("DELETE FROM media_server_node WHERE server_id = $1;", nodeB);
+
     await db.ExecAsync("DELETE FROM device WHERE id = $1::uuid;", cameraId);
     await db.ExecAsync("DELETE FROM storage WHERE storage_id = $1::uuid;", storageId);
     await db.ExecAsync("DELETE FROM media_mtx_server WHERE id = $1::uuid;", mtxId);

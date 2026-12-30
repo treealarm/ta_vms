@@ -48,6 +48,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbDevice> Devices { get; set; }
   public DbSet<DbDeviceConfig> DeviceConfigs { get; set; }
   public DbSet<DbNodeConfigGeneration> NodeConfigGenerations { get; set; }
+  public DbSet<DbLinkMembership> LinkMemberships { get; set; }
+  public DbSet<DbNodeConfigArtifact> NodeConfigArtifacts { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -57,9 +59,16 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.HasKey(x => new { x.CameraId, x.StreamName });
       e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
       e.Property(x => x.StreamName).HasColumnName("stream_name");
+      e.Property(x => x.ProfileToken).HasColumnName("profile_token");
+      e.Property(x => x.Path).HasColumnName("path");
+      e.Property(x => x.WebRtc).HasColumnName("web_rtc");
       e.Property(x => x.RecordingProfileId).HasColumnName("recording_profile_id");
       e.Property(x => x.OverrideProfileId).HasColumnName("override_profile_id");
       e.Property(x => x.AlarmOverrideUntil).HasColumnName("alarm_override_until");
+      e.Property(x => x.Disabled).HasColumnName("disabled");
+      e.Property(x => x.Recordable).HasColumnName("recordable");
+      e.Property(x => x.DeclaredWidth).HasColumnName("declared_width");
+      e.Property(x => x.DeclaredHeight).HasColumnName("declared_height");
       e.HasOne(x => x.RecordingProfile)
        .WithMany()
        .HasForeignKey(x => x.RecordingProfileId)
@@ -71,7 +80,13 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.ToTable("recording_profile");
       e.HasKey(x => x.Id);
       e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Name).HasColumnName("name");
       e.Property(x => x.Mode).HasColumnName("mode");
+      e.Property(x => x.PreRecordSeconds).HasColumnName("pre_record_seconds");
+      e.Property(x => x.PostRecordSeconds).HasColumnName("post_record_seconds");
+      e.Property(x => x.SegmentSeconds).HasColumnName("segment_seconds");
+      e.Property(x => x.IsOverridePreset).HasColumnName("is_override_preset");
+      e.Property(x => x.IsBuiltin).HasColumnName("is_builtin");
     });
 
     modelBuilder.Entity<DbOnvifAlarmFilter>(e =>
@@ -235,15 +250,28 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ScheduleId).HasColumnName("schedule_id");
     });
 
-    // Read-only projection of camera_setup: the schedule ticker needs each camera's media server
-    // to notify. The rest of camera_setup is still handled by raw SQL in CameraStorage.
     modelBuilder.Entity<DbCameraSetup>(e =>
     {
       e.ToTable("camera_setup");
       e.HasKey(x => x.CameraId);
       e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
       e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.CredUser).HasColumnName("cred_user");
+      e.Property(x => x.CredPass).HasColumnName("cred_pass");
+      e.Property(x => x.OnvifIp).HasColumnName("onvif_ip");
+      e.Property(x => x.OnvifPort).HasColumnName("onvif_port");
+      e.Property(x => x.OnvifXaddr).HasColumnName("onvif_xaddr");
+      e.Property(x => x.MediaMtxServerId).HasColumnName("media_mtx_server_id").HasConversion(NullableUuidText);
+      e.Property(x => x.Name).HasColumnName("name");
+      e.Property(x => x.EdgeBackfillStream).HasColumnName("edge_backfill_stream");
+      e.Property(x => x.RoiTranscode).HasColumnName("roi_transcode");
+      e.Property(x => x.RoiDelayHours).HasColumnName("roi_delay_hours");
+      e.Property(x => x.RoiMinCoverage).HasColumnName("roi_min_coverage");
+      e.Property(x => x.RoiMaxCoverage).HasColumnName("roi_max_coverage");
       e.Property(x => x.OnvifMetadataDisabled).HasColumnName("onvif_metadata_disabled");
+      e.Property(x => x.HasTelemetry).HasColumnName("has_telemetry");
+      e.Property(x => x.GeoFromDevice).HasColumnName("geo_from_device");
+      e.Property(x => x.StoreTracks).HasColumnName("store_tracks");
     });
 
     modelBuilder.Entity<DbOnvifEventSubscription>(e =>
@@ -422,6 +450,36 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ServerId).HasColumnName("server_id");
     });
 
+    modelBuilder.Entity<DbLinkMembership>(e =>
+    {
+      e.ToTable("link_membership");
+      e.HasKey(x => new { x.AuthorityId, x.MemberId, x.MembershipId });
+      e.Property(x => x.AuthorityId).HasColumnName("authority_id");
+      e.Property(x => x.MemberId).HasColumnName("member_id");
+      e.Property(x => x.MembershipId).HasColumnName("membership_id");
+      e.Property(x => x.LinkId).HasColumnName("link_id");
+      e.Property(x => x.Active).HasColumnName("active");
+      e.Property(x => x.NextSessionNumber).HasColumnName("next_session_number");
+      e.Property(x => x.AcceptedSessionNumber).HasColumnName("accepted_session_number");
+      e.Property(x => x.RecipientPublicKey).HasColumnName("recipient_public_key");
+    });
+
+    modelBuilder.Entity<DbNodeConfigArtifact>(e =>
+    {
+      e.ToTable("node_config_artifact");
+      e.HasKey(x => new { x.AuthorityId, x.MembershipId, x.ServerId, x.Generation });
+      e.Property(x => x.AuthorityId).HasColumnName("authority_id");
+      e.Property(x => x.MembershipId).HasColumnName("membership_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.SchemaVersion).HasColumnName("schema_version");
+      e.Property(x => x.Length).HasColumnName("length");
+      e.Property(x => x.Sha256).HasColumnName("sha256");
+      e.Property(x => x.WrappedKey).HasColumnName("wrapped_key");
+      e.Property(x => x.Nonce).HasColumnName("nonce");
+      e.Property(x => x.Ciphertext).HasColumnName("ciphertext");
+    });
+
     modelBuilder.Entity<DbDevice>(e =>
     {
       e.ToTable("device");
@@ -454,16 +512,29 @@ public sealed class DbCameraStream
 {
   public string CameraId { get; set; } = string.Empty;
   public string StreamName { get; set; } = string.Empty;
+  public string ProfileToken { get; set; } = string.Empty;
+  public string Path { get; set; } = string.Empty;
+  public bool WebRtc { get; set; }
   public Guid? RecordingProfileId { get; set; }
   public Guid? OverrideProfileId { get; set; }
   public DateTime? AlarmOverrideUntil { get; set; }
+  public bool? Disabled { get; set; }
+  public bool Recordable { get; set; } = true;
+  public int DeclaredWidth { get; set; }
+  public int DeclaredHeight { get; set; }
   public DbRecordingProfile? RecordingProfile { get; set; }
 }
 
 public sealed class DbRecordingProfile
 {
   public Guid Id { get; set; }
+  public string Name { get; set; } = string.Empty;
   public string Mode { get; set; } = string.Empty;
+  public int PreRecordSeconds { get; set; }
+  public int PostRecordSeconds { get; set; }
+  public int SegmentSeconds { get; set; } = 60;
+  public bool IsOverridePreset { get; set; }
+  public bool IsBuiltin { get; set; }
 }
 
 public sealed class DbOnvifAlarmFilter
@@ -511,6 +582,32 @@ public sealed class DbNodeConfigGeneration
 {
   public long Sequence { get; set; }
   public string ServerId { get; set; } = string.Empty;
+}
+
+public sealed class DbLinkMembership
+{
+  public string AuthorityId { get; set; } = string.Empty;
+  public string MemberId { get; set; } = string.Empty;
+  public string MembershipId { get; set; } = string.Empty;
+  public string LinkId { get; set; } = string.Empty;
+  public bool Active { get; set; } = true;
+  public long NextSessionNumber { get; set; } = 1;
+  public long AcceptedSessionNumber { get; set; }
+  public string RecipientPublicKey { get; set; } = string.Empty;
+}
+
+public sealed class DbNodeConfigArtifact
+{
+  public string AuthorityId { get; set; } = string.Empty;
+  public string MembershipId { get; set; } = string.Empty;
+  public string ServerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public int SchemaVersion { get; set; }
+  public long Length { get; set; }
+  public string Sha256 { get; set; } = string.Empty;
+  public byte[] WrappedKey { get; set; } = [];
+  public byte[] Nonce { get; set; } = [];
+  public byte[] Ciphertext { get; set; } = [];
 }
 
 public sealed class DbCameraStorage
@@ -625,8 +722,23 @@ public sealed class DbCameraSetup
 {
   public string CameraId { get; set; } = string.Empty;
   public string ServerId { get; set; } = string.Empty;
+  public string? CredUser { get; set; }
+  public string? CredPass { get; set; }
+  public string? OnvifIp { get; set; }
+  public int? OnvifPort { get; set; }
+  public string? OnvifXaddr { get; set; }
+  public string? MediaMtxServerId { get; set; }
+  public string Name { get; set; } = string.Empty;
+  public string EdgeBackfillStream { get; set; } = string.Empty;
+  public bool RoiTranscode { get; set; }
+  public double RoiDelayHours { get; set; }
+  public double RoiMinCoverage { get; set; }
+  public double RoiMaxCoverage { get; set; } = 1;
   /// Drop the object boxes this camera puts in its own RTSP metadata track, before they are parsed.
   public bool OnvifMetadataDisabled { get; set; }
+  public bool HasTelemetry { get; set; }
+  public bool GeoFromDevice { get; set; }
+  public bool StoreTracks { get; set; } = true;
 }
 
 /// Whether VmsOnvif keeps a pull-point subscription open for this camera, and how it polls.

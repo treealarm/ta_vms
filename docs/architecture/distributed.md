@@ -753,3 +753,20 @@ scope while references remain is refused until the administrator replaces them. 
 and first enrollment propose the locally created server as the node default once; old camera
 assignments are preserved by migration, and MediaMTX changes bump both explicit users and nodes
 whose cameras inherit the changed default.
+
+Node configuration artifacts (plan 47d §1) are built by `NodeConfigArtifactService` from one
+`REPEATABLE READ` snapshot of the Site's `ta_cfg` for an active node and its active link
+membership. The canonical JSON payload contains only that node's declarative slice — pair and
+assignments, active devices/parts and `device_config`, cameras with ONVIF/RTSP, MediaMTX explicit
+and effective destinations, streams, manual override, effective `armed`, ONVIF filters and
+subscription, schedules with timezone and windows, owned storages and assignments, watches, PTZ,
+recording profiles, placed integration adapters/manifests and needed MediaMTX publish credentials —
+never computed `schedule_active`, alarm override deadlines, integration heartbeats, another node's
+secrets or read-only MediaMTX credentials. Migration `0021` stores only the envelope:
+`link_membership.recipient_public_key` wraps a random AES-256-GCM data key with RSA-OAEP-SHA256,
+and the encrypted payload is bound by associated data to authority, membership, server, generation,
+schema, length and plaintext SHA-256. One `(authority, membership, server, generation)` slot holds
+one immutable byte set via CAS; `PrepareNodeConfigArtifact` returns its descriptor (never
+plaintext) and `FetchNodeConfigArtifact` streams the ciphertext in at most 1 MiB chunks while the
+membership is active. Until plan 47h provisions real join keys, membership rows and recipient keys
+are written by test provisioning.
