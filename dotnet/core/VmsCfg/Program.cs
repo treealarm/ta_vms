@@ -10,7 +10,12 @@ builder.AddVmsLogging();
 
 var grpcPort = RequirePort("CFG_VMS_PORT");
 
-builder.Services.AddGrpc(options => options.Interceptors.Add<VmsCfg.MaintenanceInterceptor>());
+builder.Services.AddGrpc(options =>
+{
+  options.Interceptors.Add<NodeProfileWriteGuard>();
+  options.Interceptors.Add<VmsCfg.MaintenanceInterceptor>();
+});
+builder.Services.AddSingleton<NodeProfileWriteGuard>();
 builder.Services.AddDaprClient();
 var postgresConnStr = BuildPostgresConnectionString();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
@@ -48,6 +53,11 @@ builder.Services.AddSingleton(sp => new NodeConfigArtifactService(
   sp.GetRequiredService<MapSliceStagingBudget>()));
 builder.Services.AddSingleton(new MapSliceStagingBudget());
 builder.Services.AddHostedService<NodeMapSliceRefreshService>();
+builder.Services.AddSingleton(sp => new NodeConfigApplyService(
+  sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
+  sp.GetRequiredService<NpgsqlDataSource>(),
+  sp.GetRequiredService<ILogger<NodeConfigApplyService>>(),
+  deploymentProfile));
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();
@@ -128,6 +138,20 @@ await SiteBackupService.RunStartupWritesAsync(startupBackup, async () =>
     // resource assignment: its configuration comes from the applied Site slice.
     await app.Services.GetRequiredService<CameraConfigService>()
       .CompletePendingStorageAssignmentsAsync(null, CancellationToken.None);
+  }
+  else
+  {
+    // A Node starts from its active verified copy, or honestly reports unprovisioned/corrupt;
+    // it never treats an absent copy as a successfully applied empty configuration. An inactive
+    // older copy stays protected but is not selected automatically.
+    var nodeConfig = await app.Services.GetRequiredService<NodeConfigApplyService>()
+      .InspectAsync(CancellationToken.None);
+    if (nodeConfig.Status == NodeConfigApplyStatuses.Corrupt)
+      startupLogger.LogError("Node configuration is corrupt: {Detail}", nodeConfig.Detail);
+    else if (nodeConfig.Status == NodeConfigApplyStatuses.Unprovisioned)
+      startupLogger.LogInformation("Node configuration is unprovisioned: {Detail}", nodeConfig.Detail);
+    else if (nodeConfig.Detail.Length > 0)
+      startupLogger.LogWarning("Last node configuration apply failed: {Detail}", nodeConfig.Detail);
   }
 }, startupLogger, CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();

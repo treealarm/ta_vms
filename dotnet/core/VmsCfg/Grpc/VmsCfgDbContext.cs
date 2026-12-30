@@ -51,6 +51,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbLinkMembership> LinkMemberships { get; set; }
   public DbSet<DbNodeConfigArtifact> NodeConfigArtifacts { get; set; }
   public DbSet<DbNodeMapSliceReference> NodeMapSliceReferences { get; set; }
+  public DbSet<DbNodeConfigCopy> NodeConfigCopies { get; set; }
+  public DbSet<DbNodeConfigState> NodeConfigStates { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -491,6 +493,35 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.InputVersions).HasColumnName("input_versions").HasColumnType("jsonb");
     });
 
+    modelBuilder.Entity<DbNodeConfigCopy>(e =>
+    {
+      e.ToTable("node_config_copy");
+      e.HasKey(x => new { x.ServerId, x.Generation });
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.AuthorityId).HasColumnName("authority_id");
+      e.Property(x => x.MembershipId).HasColumnName("membership_id");
+      e.Property(x => x.SchemaVersion).HasColumnName("schema_version");
+      e.Property(x => x.Length).HasColumnName("length");
+      e.Property(x => x.Sha256).HasColumnName("sha256");
+      e.Property(x => x.WrappedKey).HasColumnName("wrapped_key");
+      e.Property(x => x.Nonce).HasColumnName("nonce");
+      e.Property(x => x.Ciphertext).HasColumnName("ciphertext");
+    });
+
+    modelBuilder.Entity<DbNodeConfigState>(e =>
+    {
+      e.ToTable("node_config_state");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Status).HasColumnName("status");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.ActiveServerId).HasColumnName("active_server_id");
+      e.Property(x => x.ActiveGeneration).HasColumnName("active_generation");
+      e.Property(x => x.ActiveSha256).HasColumnName("active_sha256");
+      e.Property(x => x.AppliedAt).HasColumnName("applied_at");
+    });
+
     modelBuilder.Entity<DbDevice>(e =>
     {
       e.ToTable("device");
@@ -627,6 +658,38 @@ public sealed class DbNodeMapSliceReference
   public string ServerId { get; set; } = string.Empty;
   public long Revision { get; set; }
   public string InputVersions { get; set; } = "[]";
+}
+
+public sealed class DbNodeConfigCopy
+{
+  public string ServerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public string AuthorityId { get; set; } = string.Empty;
+  public string MembershipId { get; set; } = string.Empty;
+  public int SchemaVersion { get; set; }
+  public long Length { get; set; }
+  public string Sha256 { get; set; } = string.Empty;
+  public byte[] WrappedKey { get; set; } = [];
+  public byte[] Nonce { get; set; } = [];
+  public byte[] Ciphertext { get; set; } = [];
+}
+
+public static class NodeConfigApplyStatuses
+{
+  public const string Unprovisioned = "unprovisioned";
+  public const string Applied = "applied";
+  public const string Corrupt = "corrupt";
+}
+
+public sealed class DbNodeConfigState
+{
+  public int Id { get; set; } = 1;
+  public string Status { get; set; } = NodeConfigApplyStatuses.Unprovisioned;
+  public string Detail { get; set; } = string.Empty;
+  public string? ActiveServerId { get; set; }
+  public long? ActiveGeneration { get; set; }
+  public string? ActiveSha256 { get; set; }
+  public DateTime? AppliedAt { get; set; }
 }
 
 public sealed class DbCameraStorage

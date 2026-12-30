@@ -814,3 +814,30 @@ does not touch `alarm_override_until`. The artifact carries the manual profile a
 applies a newer manual revision, so a repeated artifact or unrelated edit cannot cancel an alarm.
 The Site's legacy alarm deadline is independent of the manual column and never overwrites or
 clears it.
+
+Applying a node configuration slice on the Node (plan 47d §2): migration `0025` adds
+`node_config_copy` (immutable encrypted artifact envelopes kept for recovery) and a single
+`node_config_state` row. `NodeConfigApplyService` verifies the descriptor (addressee, schema,
+length, hash, ciphertext size), decrypts with the Node's private key (`VMS_NODE_CONFIG_PRIVATE_KEY_FILE`
+until 47h provisions it), and validates the decrypted slice before any write: exact authority,
+membership, server and generation; the node's own pair from `MEDIA_SERVER_PAIRS`; complete
+profile/schedule/storage/MediaMTX/device/integration references; schedule timezones and windows;
+storage identity, overlap and enabled-root writability through `INodeStorageAccessProbe`; the
+MediaMTX explicit → node default → none rule; well-formed secrets (no NUL); and map-slice
+length/hash. The apply holds a per-server advisory transaction lock, rechecks the artifact
+membership active (`FOR SHARE`) and the active state row (`FOR UPDATE`), refuses a stale
+generation, returns the already saved copy for an identical generation and rejects a different
+byte set for the same generation. One transaction saves the immutable copy, materializes only
+declarative columns of existing `ta_cfg` tables through `NodeConfigMaterializer`, moves the active
+pointer and clears the Site generation trigger rows on the Node. Runtime/pending fields survive:
+`camera_stream.alarm_override_until` is cleared only when a newer manual `override_revision`
+arrives; `camera_storage_assignment_pending`, `alarm_override_expiry_pending`, adapter
+`version`/`last_seen_at`, `device.created_at`, MediaMTX read credentials, `media_server_node`
+`enrolled_at`/`configured` and membership rows are not overwritten. A camera absent from the full
+slice loses its local declaration while archive tables and other databases are untouched. Startup
+`InspectAsync` reports `unprovisioned` for a fresh Node and `corrupt` when the active copy is
+missing or mismatched; old copies stay stored but are never selected automatically. A rejected
+artifact leaves the active copy in place and records the reason in `node_config_state.detail`.
+`NodeProfileWriteGuard` keeps the Node's VmsCfg read-only except reads and the narrow runtime
+calls (`ActivateAlarmOverride`, `RecordLinkSession`, `RegisterIntegration`, `Heartbeat`); it
+refuses administrative writes, enrollment/session reservation and Site artifact assembly.

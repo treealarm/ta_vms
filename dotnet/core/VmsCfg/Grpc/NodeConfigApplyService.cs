@@ -1,0 +1,423 @@
+using System.Data;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
+
+namespace VmsCfg;
+
+public enum NodeConfigApplyOutcome
+{
+  Applied,
+  AlreadyApplied,
+  Stale,
+}
+
+public sealed record NodeConfigApplyReport(
+  NodeConfigApplyOutcome Outcome,
+  string ServerId,
+  long Generation,
+  string Sha256);
+
+public sealed record NodeConfigApplyState(
+  string Status,
+  string Detail,
+  string? ActiveServerId,
+  long? ActiveGeneration,
+  string? ActiveSha256,
+  DateTime? AppliedAt);
+
+/// <summary>
+/// Applies verified, addressee-encrypted Site configuration artifacts on a Node's local ta_cfg.
+/// Verification (addressee, schema, length/hash, local pair, complete references, timezone,
+/// storage rights, secrets, map slice) happens before any write; application is serialized by an
+/// advisory lock, rechecks the active link membership and generation under lock, stores the
+/// immutable encrypted copy, materializes only declarative columns in one transaction and moves
+/// the active pointer only when that transaction commits. A rejected artifact never replaces the
+/// active copy.
+/// </summary>
+public sealed class NodeConfigApplyService(
+  IDbContextFactory<VmsCfgDbContext> dbFactory,
+  NpgsqlDataSource dataSource,
+  ILogger<NodeConfigApplyService> logger,
+  DeploymentProfile? profile = null,
+  NodeConfigLocalIdentity? localIdentity = null,
+  Func<string?>? privateKeyProvider = null,
+  INodeStorageAccessProbe? storageProbe = null)
+{
+  public const int SchemaVersion = 1;
+  public const string PrivateKeyFileEnv = "VMS_NODE_CONFIG_PRIVATE_KEY_FILE";
+  private const int MaxDetailLength = 2000;
+
+  private static readonly JsonSerializerOptions ArtifactJsonOptions = new()
+  {
+    PropertyNameCaseInsensitive = false,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+  };
+
+  private readonly IDbContextFactory<VmsCfgDbContext> _dbFactory = dbFactory;
+  private readonly NpgsqlDataSource _dataSource = dataSource;
+  private readonly ILogger<NodeConfigApplyService> _logger = logger;
+  private readonly DeploymentProfile? _profile = profile;
+  private readonly NodeConfigLocalIdentity? _localIdentity = localIdentity;
+  private readonly Func<string?>? _privateKeyProvider = privateKeyProvider;
+  private readonly INodeStorageAccessProbe _storageProbe = storageProbe ?? new LocalNodeStorageAccessProbe();
+
+  public async Task<NodeConfigApplyReport> ApplyAsync(
+    NodeConfigArtifactDownload artifact, CancellationToken ct)
+  {
+    if (_profile is { NodeProfile: false })
+      throw new InvalidOperationException(
+        "node configuration can be applied only by a Node's local VmsCfg");
+    if (artifact is null || artifact.Descriptor is null)
+      throw new NodeConfigApplyRejectedException("artifact descriptor is missing");
+
+    var descriptor = artifact.Descriptor;
+    try
+    {
+      var identity = ResolveLocalIdentity();
+      NodeConfigValidator.ValidateDescriptor(descriptor, identity, artifact.Ciphertext);
+      var privateKey = ResolvePrivateKey();
+      var associatedData = NodeConfigArtifactCipher.AssociatedData(
+        descriptor.AuthorityId, descriptor.MembershipId, descriptor.ServerId,
+        descriptor.Generation, descriptor.SchemaVersion, descriptor.Length, descriptor.Sha256);
+      byte[] plaintext;
+      try
+      {
+        plaintext = NodeConfigArtifactCipher.Decrypt(
+          descriptor.WrappedKey, descriptor.Nonce, artifact.Ciphertext, associatedData, privateKey);
+      }
+      catch (Exception ex) when (ex is CryptographicException or InvalidOperationException or ArgumentException)
+      {
+        throw new NodeConfigApplyRejectedException(
+          $"artifact cannot be decrypted for this node: {ex.Message}", ex);
+      }
+      if (plaintext.LongLength != descriptor.Length)
+        throw new NodeConfigApplyRejectedException(
+          $"decrypted artifact length {plaintext.LongLength} does not match descriptor {descriptor.Length}");
+      var actualHash = Convert.ToHexString(SHA256.HashData(plaintext)).ToLowerInvariant();
+      if (!string.Equals(actualHash, descriptor.Sha256, StringComparison.Ordinal))
+        throw new NodeConfigApplyRejectedException(
+          "decrypted artifact hash does not match its descriptor");
+
+      NodeConfigArtifactContent content;
+      try
+      {
+        content = JsonSerializer.Deserialize<NodeConfigArtifactContent>(
+            plaintext, ArtifactJsonOptions)
+          ?? throw new NodeConfigApplyRejectedException("artifact payload is empty");
+      }
+      catch (JsonException ex)
+      {
+        throw new NodeConfigApplyRejectedException(
+          $"artifact payload is not valid configuration JSON: {ex.Message}", ex);
+      }
+
+      await NodeConfigValidator.ValidateContentAsync(
+        content, descriptor, identity, _storageProbe, ct);
+      return await ApplyVerifiedAsync(artifact, content, ct);
+    }
+    catch (NodeConfigApplyRejectedException ex)
+    {
+      await TryRecordFailureAsync(descriptor, ex.Message);
+      throw;
+    }
+  }
+
+  /// <summary>
+  /// Startup/read diagnostics: verifies that the active pointer still names an existing immutable
+  /// copy. A Node without a valid copy is unprovisioned or corrupt, never a successful empty
+  /// slice; an inactive older copy is kept but never selected automatically.
+  /// </summary>
+  public async Task<NodeConfigApplyState> InspectAsync(CancellationToken ct)
+  {
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    var state = await db.NodeConfigStates.SingleOrDefaultAsync(s => s.Id == 1, ct);
+    if (state is null)
+      return new NodeConfigApplyState(
+        NodeConfigApplyStatuses.Unprovisioned, "no configuration copy has been applied", null, null, null, null);
+
+    if (state.ActiveGeneration is { } generation)
+    {
+      string? problem = null;
+      if (string.IsNullOrWhiteSpace(state.ActiveServerId))
+      {
+        problem = "active server id is missing";
+      }
+      else
+      {
+        var copy = await db.NodeConfigCopies.AsNoTracking().SingleOrDefaultAsync(
+          c => c.ServerId == state.ActiveServerId && c.Generation == generation, ct);
+        if (copy is null)
+          problem = $"active configuration copy generation {generation} is missing";
+        else if (!string.Equals(copy.Sha256, state.ActiveSha256, StringComparison.Ordinal))
+          problem = $"active configuration copy generation {generation} does not match its recorded hash";
+      }
+      if (problem is not null)
+      {
+        state.Status = NodeConfigApplyStatuses.Corrupt;
+        state.Detail = Truncate(problem);
+        await db.SaveChangesAsync(ct);
+      }
+    }
+    else if (state.Status == NodeConfigApplyStatuses.Applied)
+    {
+      state.Status = NodeConfigApplyStatuses.Corrupt;
+      state.Detail = Truncate("active generation is missing");
+      await db.SaveChangesAsync(ct);
+    }
+
+    return ToState(state);
+  }
+
+  public async Task<NodeConfigApplyState> GetStateAsync(CancellationToken ct)
+  {
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    var state = await db.NodeConfigStates.AsNoTracking().SingleOrDefaultAsync(s => s.Id == 1, ct);
+    return state is null
+      ? new NodeConfigApplyState(
+        NodeConfigApplyStatuses.Unprovisioned, "no configuration copy has been applied", null, null, null, null)
+      : ToState(state);
+  }
+
+  private async Task<NodeConfigApplyReport> ApplyVerifiedAsync(
+    NodeConfigArtifactDownload artifact, NodeConfigArtifactContent content, CancellationToken ct)
+  {
+    var descriptor = artifact.Descriptor;
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+    await AcquireApplyLockAsync(db, descriptor.ServerId, ct);
+    await RequireActiveMembershipLockedAsync(db, descriptor, ct);
+    await LockStateRowAsync(db, ct);
+
+    var state = await db.NodeConfigStates.SingleAsync(s => s.Id == 1, ct);
+    var activeGeneration = state.ActiveGeneration;
+    if (activeGeneration is not null &&
+        !string.Equals(state.ActiveServerId, descriptor.ServerId, StringComparison.Ordinal))
+    {
+      throw new NodeConfigApplyRejectedException(
+        $"node has an active configuration for server '{state.ActiveServerId}', " +
+        $"not '{descriptor.ServerId}'");
+    }
+    if (activeGeneration is not null && descriptor.Generation < activeGeneration)
+    {
+      await tx.RollbackAsync(ct);
+      return new NodeConfigApplyReport(
+        NodeConfigApplyOutcome.Stale, descriptor.ServerId, descriptor.Generation, descriptor.Sha256);
+    }
+    if (activeGeneration == descriptor.Generation && activeGeneration is not null)
+    {
+      var activeCopy = await db.NodeConfigCopies.AsNoTracking().SingleOrDefaultAsync(
+        c => c.ServerId == descriptor.ServerId && c.Generation == descriptor.Generation, ct);
+      if (activeCopy is null || !CopyMatches(activeCopy, descriptor, artifact.Ciphertext))
+        throw new NodeConfigApplyRejectedException(
+          $"generation {descriptor.Generation} is already applied with different content");
+      if (state.Detail.Length > 0 || state.Status != NodeConfigApplyStatuses.Applied)
+      {
+        state.Status = NodeConfigApplyStatuses.Applied;
+        state.Detail = string.Empty;
+        await db.SaveChangesAsync(ct);
+      }
+      await tx.CommitAsync(ct);
+      return new NodeConfigApplyReport(
+        NodeConfigApplyOutcome.AlreadyApplied, descriptor.ServerId, descriptor.Generation,
+        descriptor.Sha256);
+    }
+
+    var existingCopy = await db.NodeConfigCopies.AsNoTracking().SingleOrDefaultAsync(
+      c => c.ServerId == descriptor.ServerId && c.Generation == descriptor.Generation, ct);
+    if (existingCopy is not null)
+    {
+      if (!CopyMatches(existingCopy, descriptor, artifact.Ciphertext))
+        throw new NodeConfigApplyRejectedException(
+          $"configuration copy for generation {descriptor.Generation} already exists with different content");
+    }
+    else
+    {
+      db.NodeConfigCopies.Add(new DbNodeConfigCopy
+      {
+        ServerId = descriptor.ServerId,
+        Generation = descriptor.Generation,
+        AuthorityId = descriptor.AuthorityId,
+        MembershipId = descriptor.MembershipId,
+        SchemaVersion = descriptor.SchemaVersion,
+        Length = descriptor.Length,
+        Sha256 = descriptor.Sha256,
+        WrappedKey = descriptor.WrappedKey,
+        Nonce = descriptor.Nonce,
+        Ciphertext = artifact.Ciphertext,
+      });
+      await db.SaveChangesAsync(ct);
+    }
+
+    try
+    {
+      await NodeConfigMaterializer.MaterializeAsync(db, content, descriptor.ServerId, ct);
+    }
+    catch (DbUpdateException ex)
+    {
+      throw new NodeConfigApplyRejectedException(
+        $"local configuration materialization failed: {ex.InnerException?.Message ?? ex.Message}", ex);
+    }
+    catch (NpgsqlException ex)
+    {
+      throw new NodeConfigApplyRejectedException(
+        $"local configuration materialization failed: {ex.Message}", ex);
+    }
+
+    await db.NodeConfigStates.Where(s => s.Id == 1).ExecuteUpdateAsync(setters => setters
+      .SetProperty(s => s.Status, NodeConfigApplyStatuses.Applied)
+      .SetProperty(s => s.Detail, string.Empty)
+      .SetProperty(s => s.ActiveServerId, descriptor.ServerId)
+      .SetProperty(s => s.ActiveGeneration, descriptor.Generation)
+      .SetProperty(s => s.ActiveSha256, descriptor.Sha256)
+      .SetProperty(s => s.AppliedAt, DateTime.UtcNow), ct);
+    await tx.CommitAsync(ct);
+    _logger.LogInformation(
+      "Applied node configuration generation {Generation} for '{ServerId}' (sha256 {Sha256})",
+      descriptor.Generation, descriptor.ServerId, descriptor.Sha256);
+    return new NodeConfigApplyReport(
+      NodeConfigApplyOutcome.Applied, descriptor.ServerId, descriptor.Generation, descriptor.Sha256);
+  }
+
+  private NodeConfigLocalIdentity ResolveLocalIdentity()
+  {
+    if (_localIdentity is not null)
+      return _localIdentity;
+    var raw = Environment.GetEnvironmentVariable("MEDIA_SERVER_PAIRS") ?? string.Empty;
+    IReadOnlyList<(string ServerId, string FsId, string OnvifId, string LoggerId, string RoiId, string AnalyticsId)> pairs;
+    try
+    {
+      pairs = NodeRegistry.ParseConfiguredPairs(raw, allowEmpty: true);
+    }
+    catch (InvalidOperationException ex)
+    {
+      throw new NodeConfigApplyRejectedException($"local node pair is invalid: {ex.Message}", ex);
+    }
+    if (pairs.Count != 1)
+      throw new NodeConfigApplyRejectedException(
+        "local MEDIA_SERVER_PAIRS must name exactly one node pair to apply a configuration slice");
+    var pair = pairs[0];
+    return new NodeConfigLocalIdentity(
+      pair.ServerId, pair.FsId, pair.OnvifId, pair.LoggerId, pair.RoiId, pair.AnalyticsId);
+  }
+
+  private string ResolvePrivateKey()
+  {
+    if (_privateKeyProvider is not null)
+    {
+      var provided = _privateKeyProvider();
+      if (string.IsNullOrWhiteSpace(provided))
+        throw new NodeConfigApplyRejectedException("node configuration private key is not configured");
+      return provided;
+    }
+    var path = Environment.GetEnvironmentVariable(PrivateKeyFileEnv);
+    if (string.IsNullOrWhiteSpace(path))
+      throw new NodeConfigApplyRejectedException(
+        $"node configuration private key is not configured ({PrivateKeyFileEnv} is not set)");
+    try
+    {
+      return File.ReadAllText(path);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+      throw new NodeConfigApplyRejectedException(
+        $"node configuration private key file '{path}' cannot be read: {ex.Message}", ex);
+    }
+  }
+
+  private async Task TryRecordFailureAsync(NodeConfigArtifactInfo descriptor, string message)
+  {
+    try
+    {
+      await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+      var state = await db.NodeConfigStates.SingleOrDefaultAsync(s => s.Id == 1, CancellationToken.None);
+      if (state is null)
+      {
+        state = new DbNodeConfigState();
+        db.NodeConfigStates.Add(state);
+      }
+      var hasActive = state.ActiveServerId is not null &&
+                      state.ActiveGeneration is not null &&
+                      state.ActiveSha256 is not null;
+      state.Status = hasActive && state.Status == NodeConfigApplyStatuses.Applied
+        ? NodeConfigApplyStatuses.Applied
+        : NodeConfigApplyStatuses.Corrupt;
+      state.Detail = Truncate(message);
+      await db.SaveChangesAsync(CancellationToken.None);
+      _logger.LogWarning(
+        "Rejected node configuration artifact for '{ServerId}' generation {Generation}: {Reason}",
+        descriptor.ServerId, descriptor.Generation, message);
+    }
+    catch (Exception ex)
+    {
+      _logger.LogError(
+        ex, "Could not record rejected node configuration artifact for '{ServerId}' generation {Generation}",
+        descriptor.ServerId, descriptor.Generation);
+    }
+  }
+
+  private static bool CopyMatches(
+    DbNodeConfigCopy copy, NodeConfigArtifactInfo descriptor, byte[] ciphertext) =>
+    string.Equals(copy.AuthorityId, descriptor.AuthorityId, StringComparison.Ordinal) &&
+    string.Equals(copy.MembershipId, descriptor.MembershipId, StringComparison.Ordinal) &&
+    copy.SchemaVersion == descriptor.SchemaVersion &&
+    copy.Length == descriptor.Length &&
+    string.Equals(copy.Sha256, descriptor.Sha256, StringComparison.Ordinal) &&
+    copy.WrappedKey.AsSpan().SequenceEqual(descriptor.WrappedKey) &&
+    copy.Nonce.AsSpan().SequenceEqual(descriptor.Nonce) &&
+    copy.Ciphertext.AsSpan().SequenceEqual(ciphertext);
+
+  private static async Task AcquireApplyLockAsync(
+    VmsCfgDbContext db, string serverId, CancellationToken ct)
+  {
+    var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+    var transaction = (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
+    await using var command = new NpgsqlCommand(
+      "SELECT pg_advisory_xact_lock(hashtext('node_config_apply'), hashtext($1));",
+      connection, transaction);
+    command.Parameters.AddWithValue(serverId);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  private static async Task RequireActiveMembershipLockedAsync(
+    VmsCfgDbContext db, NodeConfigArtifactInfo descriptor, CancellationToken ct)
+  {
+    var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+    var transaction = (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
+    await using var command = new NpgsqlCommand("""
+      SELECT active FROM link_membership
+      WHERE authority_id = $1 AND member_id = $2 AND membership_id = $3
+      FOR SHARE;
+      """, connection, transaction);
+    command.Parameters.AddWithValue(descriptor.AuthorityId);
+    command.Parameters.AddWithValue(descriptor.ServerId);
+    command.Parameters.AddWithValue(descriptor.MembershipId);
+    var active = await command.ExecuteScalarAsync(ct);
+    if (active is null)
+      throw new NodeConfigApplyRejectedException(
+        "link membership is not current for this artifact");
+    if (active is not true)
+      throw new NodeConfigApplyRejectedException(
+        "link membership is not active; the artifact cannot be applied");
+  }
+
+  private static async Task LockStateRowAsync(VmsCfgDbContext db, CancellationToken ct)
+  {
+    var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+    var transaction = (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
+    await using var command = new NpgsqlCommand(
+      "SELECT id FROM node_config_state WHERE id = 1 FOR UPDATE;", connection, transaction);
+    if (await command.ExecuteScalarAsync(ct) is null)
+      throw new NodeConfigApplyRejectedException("node configuration state row is missing");
+  }
+
+  private static NodeConfigApplyState ToState(DbNodeConfigState state) => new(
+    state.Status, state.Detail, state.ActiveServerId, state.ActiveGeneration,
+    state.ActiveSha256, state.AppliedAt);
+
+  private static string Truncate(string message) =>
+    message.Length <= MaxDetailLength ? message : message[..MaxDetailLength];
+}
