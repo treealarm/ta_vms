@@ -8,7 +8,7 @@ namespace VmsCfg;
 /// revisions; a NotFound while fetching parts means the revision was pruned and restarts the
 /// Site assembly with a newer one.
 /// </summary>
-public sealed class GrpcMapExecutableSliceSource(VmsMapProto.MapService.MapServiceClient client)
+internal sealed class GrpcMapExecutableSliceSource(VmsMapProto.MapService.MapServiceClient client)
   : IMapExecutableSliceSource
 {
   public async Task<MapExecutableSliceInfo> GetSliceAsync(
