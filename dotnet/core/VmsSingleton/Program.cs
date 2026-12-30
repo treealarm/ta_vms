@@ -51,9 +51,12 @@ if (isNode)
     builder.Services.AddSingleton<ILinkMembership>(sp => new CfgLinkMembership(
       new FileLinkMembership(linkOptions.MembershipPath),
       sp.GetRequiredService<CfgService.CfgServiceClient>()));
-    // The applied slice generation is recorded on the Node when §2 applies one; until then the
-    // Node truthfully reports that it has applied generation 0.
-    builder.Services.AddSingleton<ILinkConfigGeneration>(_ => new StaticLinkConfigGeneration(0));
+    // Both the applied generation and the consumer confirmations come from this Node's local
+    // VmsCfg database, never from a static placeholder or the Site.
+    builder.Services.AddSingleton<ILinkConfigGeneration>(sp =>
+      new CfgLinkConfigGeneration(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<ILinkNodeConfigReportSource>(sp =>
+      new CfgLinkNodeConfigReportSource(sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<NodeLinkState>();
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
@@ -156,6 +159,8 @@ else
       sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<ILinkConfigGeneration>(sp =>
       new CfgLinkConfigGeneration(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<ILinkNodeConfigReportSink>(sp =>
+      new CfgLinkNodeConfigReportSink(sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());

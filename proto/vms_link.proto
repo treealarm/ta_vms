@@ -48,6 +48,7 @@ message SessionHello {
   string applied_hash = 9;
   uint32 connection_number = 10;
   repeated StreamCursor cursors = 11;
+  NodeConfigExecutionState node_config = 12;
 }
 
 message SessionWelcome {
@@ -74,4 +75,21 @@ message Heartbeat {
   uint64 applied_generation = 4;
   // Site -> Node: the Site's current declarative generation, refreshed periodically.
   uint64 authority_generation = 5;
+  // Node -> Site: apply state and consumer confirmations from the Node's local VmsCfg database.
+  // The Site persists the latest snapshot for its UI so lag and execution errors stay separate.
+  NodeConfigExecutionState node_config = 6;
+}
+
+message NodeConfigConsumerState {
+  string consumer_id = 1;
+  uint64 generation = 2;
+  string error = 3;
+}
+
+message NodeConfigExecutionState {
+  // unprovisioned, applied or corrupt.
+  string status = 1;
+  string detail = 2;
+  uint64 applied_generation = 3;
+  repeated NodeConfigConsumerState consumers = 4;
 }

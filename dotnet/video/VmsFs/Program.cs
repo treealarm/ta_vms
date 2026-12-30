@@ -19,7 +19,8 @@ var ownAppId = Environment.GetEnvironmentVariable("APP_ID");
 builder.Services.AddGrpc();
 builder.Services.AddDaprClient();
 builder.Services.AddDaprPubSubClient();
-builder.Services.AddHostedService<CameraConfigSubscriber>();
+var nodePairing = new VmsFsNodePairing();
+builder.Services.AddSingleton(nodePairing);
 builder.Services.AddSingleton<ClipRemover>();
 builder.Services.AddSingleton<ClipCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ClipCleaner>());
@@ -41,7 +42,52 @@ builder.Services.AddSingleton<CameraConfigCache>();
 builder.Services.AddSingleton<CameraSetupCache>();
 builder.Services.AddSingleton<StorageListCache>();
 builder.Services.AddSingleton<CameraStorageCache>();
-builder.Services.AddHostedService<CameraStorageSubscriber>();
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeConfigConsumerTracker(
+    ownAppId ?? "vmsfs",
+    async ct =>
+    {
+      var serverId = await nodePairing.GetServerIdAsync(ct);
+      if (string.IsNullOrWhiteSpace(serverId))
+        return 0;
+      return (await cfg.GetNodeConfigGenerationAsync(
+        new NodeConfigGenerationRequest { ServerId = serverId }, cancellationToken: ct)).Generation;
+    },
+    async (generation, error, ct) =>
+    {
+      var serverId = await nodePairing.GetServerIdAsync(ct);
+      if (string.IsNullOrWhiteSpace(serverId) || generation == 0)
+        return;
+      var response = await cfg.ReportNodeConfigConsumerAsync(
+        new ReportNodeConfigConsumerRequest
+        {
+          ServerId = serverId,
+          ConsumerId = ownAppId ?? "vmsfs",
+          Generation = generation,
+          Error = error,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
+    enabled: NodeConfigConsumerTracker.IsNodeProcess());
+});
+builder.Services.AddSingleton(sp => new VmsFsNodeConfigReconcile(
+  sp.GetRequiredService<CameraConfigCache>(),
+  sp.GetRequiredService<CameraSetupCache>(),
+  sp.GetRequiredService<StorageListCache>(),
+  sp.GetRequiredService<CameraStorageCache>(),
+  sp.GetRequiredService<NodeConfigConsumerTracker>()));
+builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
+  sp.GetRequiredService<DaprPublishSubscribeClient>(),
+  sp.GetRequiredService<VmsFsNodeConfigReconcile>(),
+  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>()));
+builder.Services.AddHostedService(sp => new CameraStorageSubscriber(
+  sp.GetRequiredService<DaprPublishSubscribeClient>(),
+  sp.GetRequiredService<VmsFsNodeConfigReconcile>(),
+  sp.GetRequiredService<ILogger<CameraStorageSubscriber>>()));
 builder.Services.AddSingleton(sp => new VmsDbMigrator(
   sp.GetRequiredService<NpgsqlDataSource>(),
   "VmsFs",
@@ -85,6 +131,7 @@ if (!string.IsNullOrWhiteSpace(ownAppId))
   _ = Task.Run(async () =>
   {
     var (ownServerId, onvifAppId, roiAppId) = await ResolveOwnNodeAsync(cfg, ownAppId);
+    nodePairing.Publish(ownServerId);
     Console.Error.WriteLine(
       $"VmsFs: fs '{ownAppId}' is paired with server '{ownServerId}', onvif '{onvifAppId}', " +
       $"roi '{(string.IsNullOrWhiteSpace(roiAppId) ? "" : roiAppId)}'");
@@ -98,6 +145,7 @@ if (!string.IsNullOrWhiteSpace(ownAppId))
 else
 {
   // No APP_ID means no pairing to resolve — a single FS instance owning everything.
+  nodePairing.Publish(null);
   app.Services.GetRequiredService<LivenessSweeper>().SetScope(null);
   // No node either for edge import: the ONVIF service it would ask is the one next to this node's
   // cameras, and without a pairing there is none.

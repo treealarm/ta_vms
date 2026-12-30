@@ -54,6 +54,9 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbNodeConfigCopy> NodeConfigCopies { get; set; }
   public DbSet<DbNodeConfigState> NodeConfigStates { get; set; }
   public DbSet<DbNodeConfigInvalidationJob> NodeConfigInvalidationJobs { get; set; }
+  public DbSet<DbNodeConfigConsumer> NodeConfigConsumers { get; set; }
+  public DbSet<DbNodeConfigReport> NodeConfigReports { get; set; }
+  public DbSet<DbNodeConfigReportConsumer> NodeConfigReportConsumers { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -538,6 +541,38 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.CompletedAt).HasColumnName("completed_at");
     });
 
+    modelBuilder.Entity<DbNodeConfigConsumer>(e =>
+    {
+      e.ToTable("node_config_consumer");
+      e.HasKey(x => x.ConsumerId);
+      e.Property(x => x.ConsumerId).HasColumnName("consumer_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeConfigReport>(e =>
+    {
+      e.ToTable("node_config_report");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Status).HasColumnName("status");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.AppliedGeneration).HasColumnName("applied_generation");
+      e.Property(x => x.ObservedAt).HasColumnName("observed_at");
+    });
+
+    modelBuilder.Entity<DbNodeConfigReportConsumer>(e =>
+    {
+      e.ToTable("node_config_report_consumer");
+      e.HasKey(x => new { x.ServerId, x.ConsumerId });
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.ConsumerId).HasColumnName("consumer_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
     modelBuilder.Entity<DbDevice>(e =>
     {
       e.ToTable("device");
@@ -719,6 +754,32 @@ public sealed class DbNodeConfigInvalidationJob
   public string LastError { get; set; } = string.Empty;
   public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
   public DateTime? CompletedAt { get; set; }
+}
+
+public sealed class DbNodeConfigConsumer
+{
+  public string ConsumerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeConfigReport
+{
+  public string ServerId { get; set; } = string.Empty;
+  public string Status { get; set; } = NodeConfigApplyStatuses.Unprovisioned;
+  public string Detail { get; set; } = string.Empty;
+  public long AppliedGeneration { get; set; }
+  public DateTime ObservedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeConfigReportConsumer
+{
+  public string ServerId { get; set; } = string.Empty;
+  public string ConsumerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class DbCameraStorage

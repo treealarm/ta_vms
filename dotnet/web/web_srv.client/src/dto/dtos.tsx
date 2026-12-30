@@ -313,6 +313,21 @@ export type DeploymentNodeDto = {
   active: boolean
   /** The node's default MediaMTX destination, or empty for none. */
   mediaMtxServerId?: string
+  /** Node configuration state reported over the link; empty before the first report. */
+  configStatus: string
+  configDetail: string
+  /** Site desired generation and the generation from the Node's last applied state report. */
+  configAuthorityGeneration: number
+  configAppliedGeneration: number
+  configConsumers: DeploymentNodeConsumerDto[]
+}
+
+export type DeploymentNodeConsumerDto = {
+  consumerId: string
+  generation: number
+  /** Execution problem reported by the consumer after a correct reconciliation, if any. */
+  error: string
+  updatedAt: string | null
 }
 
 export type BackupStateDto = {

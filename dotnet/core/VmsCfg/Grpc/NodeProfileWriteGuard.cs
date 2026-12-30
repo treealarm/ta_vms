@@ -17,6 +17,7 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     "RecordLinkSession",
     "RegisterIntegration",
     "Heartbeat",
+    "ReportNodeConfigConsumer",
   };
 
   private bool IsAllowed(string method)

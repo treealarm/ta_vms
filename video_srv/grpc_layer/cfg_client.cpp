@@ -206,6 +206,58 @@ bool cfg_client::get_camera(const std::string& camera_id, camera_entry& entry, s
   return true;
 }
 
+bool cfg_client::get_node_config_generation(std::uint64_t& generation)
+{
+  vms::cfg::NodeConfigGenerationRequest request;
+  vms::cfg::NodeConfigGeneration response;
+  request.set_server_id(m_server_id);
+
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->GetNodeConfigGeneration(&context, request, &response);
+  if (!status.ok())
+  {
+    logger::instance().debug(std::format(
+      "GetNodeConfigGeneration RPC via Dapr failed for app '{}': {}", m_app_id, status.error_message()));
+    return false;
+  }
+  generation = response.generation();
+  return true;
+}
+
+bool cfg_client::report_node_config_consumer(std::uint64_t generation, const std::string& error)
+{
+  vms::cfg::ReportNodeConfigConsumerRequest request;
+  vms::cfg::OperationStatus response;
+  request.set_server_id(m_server_id);
+  request.set_consumer_id(m_server_id);
+  request.set_generation(generation);
+  request.set_error(error);
+
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->ReportNodeConfigConsumer(&context, request, &response);
+  if (!status.ok())
+  {
+    logger::instance().warning(std::format(
+      "ReportNodeConfigConsumer RPC via Dapr failed for app '{}': {}", m_app_id, status.error_message()));
+    return false;
+  }
+  if (!response.success())
+  {
+    logger::instance().warning(std::format(
+      "ReportNodeConfigConsumer was refused for '{}': {}", m_server_id, response.message()));
+    return false;
+  }
+  return true;
+}
+
 bool cfg_client::get_own_node(std::string& fs_id, std::string& onvif_id)
 {
   vms::cfg::ListMediaServersRequest request;

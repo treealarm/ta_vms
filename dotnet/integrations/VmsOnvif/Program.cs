@@ -127,6 +127,29 @@ builder.Services.AddSingleton<OnvifFilterCache>();
 builder.Services.AddSingleton<CameraArmedCache>();
 builder.Services.AddSingleton<OnvifMetadataGateCache>();
 builder.Services.AddSingleton<ObservedTopicsStore>();
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeConfigConsumerTracker(
+    appId,
+    async ct => (await cfg.GetNodeConfigGenerationAsync(
+      new NodeConfigGenerationRequest { ServerId = ownServerId }, cancellationToken: ct)).Generation,
+    async (generation, error, ct) =>
+    {
+      var response = await cfg.ReportNodeConfigConsumerAsync(
+        new ReportNodeConfigConsumerRequest
+        {
+          ServerId = ownServerId,
+          ConsumerId = appId,
+          Generation = generation,
+          Error = error,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
+    enabled: NodeConfigConsumerTracker.IsNodeProcess());
+});
 builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<CfgService.CfgServiceClient>(),
   sp.GetRequiredService<ServerPairRegistry>(),
@@ -136,6 +159,7 @@ builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<VmsOnvif.Onvif.OnvifLiveEventForwarder>(),
   sp.GetRequiredService<AlarmEpisodeTracker>(),
   ownServerId,
+  sp.GetRequiredService<NodeConfigConsumerTracker>(),
   sp.GetRequiredService<IOnvifLogger>(),
   sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OnvifEventSubscriptionService>());

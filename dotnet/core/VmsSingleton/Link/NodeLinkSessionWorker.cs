@@ -34,7 +34,8 @@ public sealed class NodeLinkSessionWorker(
   ILinkConfigGeneration generation,
   NodeLinkState state,
   TimeProvider time,
-  ILogger<NodeLinkSessionWorker> logger) : BackgroundService
+  ILogger<NodeLinkSessionWorker> logger,
+  ILinkNodeConfigReportSource? reportSource = null) : BackgroundService
 {
   private uint _connectionNumber;
 
@@ -173,22 +174,23 @@ public sealed class NodeLinkSessionWorker(
         logger.LogWarning(
           ex, "Could not read applied config generation for '{ServerId}' at handshake", self.ServerId);
       }
-      await call.RequestStream.WriteAsync(new LinkFrame
+      var helloNodeConfig = await ReadNodeConfigReportAsync(self.ServerId, handshakeToken);
+      var hello = new SessionHello
       {
-        Hello = new SessionHello
-        {
-          AuthorityId = document.AuthorityId,
-          MemberId = self.ServerId,
-          MembershipId = self.MembershipId,
-          LinkId = self.LinkId,
-          ProtocolMin = SiteLinkControlService.ProtocolVersion,
-          ProtocolMax = SiteLinkControlService.ProtocolVersion,
-          Capabilities = { LinkRoutes.RequiredCapabilities },
-          AppliedGeneration = appliedGeneration,
-          AppliedHash = "",
-          ConnectionNumber = ++_connectionNumber,
-        },
-      }, handshakeToken);
+        AuthorityId = document.AuthorityId,
+        MemberId = self.ServerId,
+        MembershipId = self.MembershipId,
+        LinkId = self.LinkId,
+        ProtocolMin = SiteLinkControlService.ProtocolVersion,
+        ProtocolMax = SiteLinkControlService.ProtocolVersion,
+        Capabilities = { LinkRoutes.RequiredCapabilities },
+        AppliedGeneration = appliedGeneration,
+        AppliedHash = "",
+        ConnectionNumber = ++_connectionNumber,
+      };
+      if (helloNodeConfig is not null)
+        hello.NodeConfig = helloNodeConfig;
+      await call.RequestStream.WriteAsync(new LinkFrame { Hello = hello }, handshakeToken);
 
       if (!await call.ResponseStream.MoveNext(handshakeToken))
         throw new RpcException(new Status(StatusCode.Unavailable, "site closed control stream before welcome"));
@@ -316,15 +318,16 @@ public sealed class NodeLinkSessionWorker(
             logger.LogWarning(
               ex, "Could not refresh applied config generation for '{ServerId}'", self.ServerId);
           }
-          await call.RequestStream.WriteAsync(new LinkFrame
+          var heartbeat = new Heartbeat
           {
-            Heartbeat = new Heartbeat
-            {
-              Sequence = ++sequence,
-              SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
-              AppliedGeneration = currentApplied,
-            },
-          }, linkedCts.Token);
+            Sequence = ++sequence,
+            SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
+            AppliedGeneration = currentApplied,
+          };
+          var nodeConfig = await ReadNodeConfigReportAsync(self.ServerId, linkedCts.Token);
+          if (nodeConfig is not null)
+            heartbeat.NodeConfig = nodeConfig;
+          await call.RequestStream.WriteAsync(new LinkFrame { Heartbeat = heartbeat }, linkedCts.Token);
         }
       });
 
@@ -470,6 +473,31 @@ public sealed class NodeLinkSessionWorker(
     return string.Equals(binding, session.Binding, StringComparison.Ordinal)
       ? LinkCloseReason.None
       : LinkCloseReason.BindingChanged;
+  }
+
+  private async Task<NodeConfigExecutionState?> ReadNodeConfigReportAsync(
+    string serverId, CancellationToken ct)
+  {
+    if (reportSource is null)
+      return null;
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    timeout.CancelAfter(TimeSpan.FromSeconds(5));
+    try
+    {
+      var report = await reportSource.GetAsync(serverId, timeout.Token);
+      return report?.ToProto();
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      // Diagnostics are best effort: a failed local read must not break the control session.
+      logger.LogDebug(
+        ex, "Could not read node configuration state for '{ServerId}'", serverId);
+      return null;
+    }
   }
 
   private void RecordClockSkew(LinkSession session, Heartbeat heartbeat)

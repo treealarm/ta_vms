@@ -15,6 +15,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddVmsLogging();
 
 var cfgAppId = Require("DAPR_CFG_APP_ID");
+var appId = Require("APP_ID");
 var ownServerId = Require("OWN_SERVER_ID");
 if (string.IsNullOrWhiteSpace(ownServerId))
   throw new InvalidOperationException("Environment variable 'OWN_SERVER_ID' must not be empty");
@@ -37,6 +38,29 @@ builder.Services.AddSingleton(_ =>
 builder.Services.AddSingleton(_ =>
   new StorageService.StorageServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton<ServerPairRegistry>();
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeConfigConsumerTracker(
+    appId,
+    async ct => (await cfg.GetNodeConfigGenerationAsync(
+      new NodeConfigGenerationRequest { ServerId = ownServerId }, cancellationToken: ct)).Generation,
+    async (generation, error, ct) =>
+    {
+      var response = await cfg.ReportNodeConfigConsumerAsync(
+        new ReportNodeConfigConsumerRequest
+        {
+          ServerId = ownServerId,
+          ConsumerId = appId,
+          Generation = generation,
+          Error = error,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
+    enabled: NodeConfigConsumerTracker.IsNodeProcess());
+});
 builder.Services.AddSingleton<CameraStorageResolver>();
 builder.Services.AddSingleton<ICameraStorageLookup>(sp => sp.GetRequiredService<CameraStorageResolver>());
 builder.Services.AddSingleton<IStorageRootResolver>(sp => sp.GetRequiredService<CameraStorageResolver>());
@@ -139,19 +163,43 @@ await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 // and then again whenever a node joins or leaves: VmsCfg keeps the nodes, and a node enrolled after
 // this started would otherwise have no FS here until a restart. Read again every 30 s, as web_srv does.
 var registry = app.Services.GetRequiredService<ServerPairRegistry>();
+var consumerTracker = app.Services.GetRequiredService<NodeConfigConsumerTracker>();
 _ = Task.Run(async () =>
 {
   var loaded = false;
+  await consumerTracker.InitializeAsync(CancellationToken.None);
   while (true)
   {
-    try
+    // With workers the watch subscriber owns reconciliation and confirms its generation. With
+    // no workers there is no watch set to reconcile, so the pair refresh itself is the consumer's
+    // reconcile and confirms what the local VmsCfg applied.
+    if (workerAppIds.Length == 0)
     {
-      await registry.InitAsync();
-      loaded = true;
+      loaded = await consumerTracker.ReconcileAsync(async ct =>
+      {
+        try
+        {
+          await registry.InitAsync(ct);
+          return null;
+        }
+        catch (Exception ex)
+        {
+          Console.Error.WriteLine($"VmsAnalytics: reading the nodes from VmsCfg failed, retrying: {ex.Message}");
+          return ex.Message;
+        }
+      }, CancellationToken.None);
     }
-    catch (Exception ex)
+    else
     {
-      Console.Error.WriteLine($"VmsAnalytics: reading the nodes from VmsCfg failed, retrying: {ex.Message}");
+      try
+      {
+        await registry.InitAsync();
+        loaded = true;
+      }
+      catch (Exception ex)
+      {
+        Console.Error.WriteLine($"VmsAnalytics: reading the nodes from VmsCfg failed, retrying: {ex.Message}");
+      }
     }
     await Task.Delay(loaded ? 30_000 : 5_000);
   }

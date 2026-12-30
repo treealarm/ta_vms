@@ -32,6 +32,11 @@ const node = (serverId: string, active: boolean): DeploymentNodeDto => ({
   enrolledAt: ENROLLED_AT,
   status: 'unknown',
   active,
+  configStatus: '',
+  configDetail: '',
+  configAuthorityGeneration: 0,
+  configAppliedGeneration: 0,
+  configConsumers: [],
 })
 
 const backup = (): BackupStateDto => ({

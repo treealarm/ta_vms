@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -43,6 +44,10 @@ public:
     const dapr::proto::runtime::v1::TopicEventRequest* request,
     dapr::proto::runtime::v1::TopicEventResponse* response) override;
 
+  // New launch first reads the applied generation from the local VmsCfg database before the
+  // first reconcile. Only a Node process (TAVMS_ROLE=node) confirms a generation.
+  void initialize_generation();
+
   // Fetches the current camera config from VmsCfg and reconciles video_srv's in-memory
   // camera set against it (respecting `disabled`). Used both on pub/sub events and at
   // startup, so there is a single place that knows how to build a camera from config.
@@ -70,6 +75,16 @@ private:
     std::string& error);
   void remove_camera_locked(const std::string& camera_id, std::string_view why, int& removed);
 
+  // Runs one reconcile under a stable applied generation: reads the generation before and after,
+  // repeats when it moved, confirms on success and reports the last confirmed generation with the
+  // error on failure. Holds m_reconcile_mutex across the whole attempt.
+  void reconcile_with_generation(
+    std::string_view reason, const std::function<std::string()>& action);
+  std::string reload_cameras_core(std::string_view reason);
+  std::string update_cameras_core(
+    const std::vector<std::string>& camera_ids, std::string_view reason);
+  std::string resync_cameras_core(std::string_view reason);
+
   camera_manager& m_cameras;
   cfg_client&     m_cfg;
   std::string     m_pubsub_name;
@@ -79,6 +94,10 @@ private:
   std::mutex m_reconcile_mutex;
   // Last config_revision applied per camera; compared by resync_cameras.
   std::unordered_map<std::string, std::uint64_t> m_revisions;
+  // Last generation this process reconciled and confirmed (guarded by m_reconcile_mutex).
+  std::uint64_t m_confirmed_generation = 0;
+  // Generation observed at the start of the reconcile currently holding m_reconcile_mutex.
+  std::uint64_t m_reconcile_generation = 0;
 
   std::thread              m_resync_thread;
   std::mutex               m_resync_wait_mutex;

@@ -208,6 +208,22 @@ service CfgService {
   // Node it is the generation of the applied slice from node_config_state (0 when unprovisioned or
   // corrupt). It is not the device-config-version invalidation key.
   rpc GetNodeConfigGeneration(NodeConfigGenerationRequest) returns (NodeConfigGeneration);
+  // Node local runtime: a process confirms the applied configuration generation it has
+  // reconciled, or reports an execution error after a correct reconciliation. One reconciliation
+  // reads one generation; a report for an older generation is ignored and never lowers the
+  // confirmed one. On the Node the guard allows this narrow write; the Site refuses it.
+  rpc ReportNodeConfigConsumer(ReportNodeConfigConsumerRequest) returns (OperationStatus);
+  // Node local read: the applied copy state and consumer confirmations from the local database,
+  // recoverable even when the apply response was lost.
+  rpc GetNodeConfigApplyState(google.protobuf.Empty) returns (NodeConfigApplyState);
+  // Site runtime observation: the link transport records the Node's latest apply state and
+  // consumer confirmations so the Site UI can show lag and execution errors separately. Refused
+  // on a Node profile.
+  rpc ReportNodeConfigStatus(ReportNodeConfigStatusRequest) returns (OperationStatus);
+  // Node local admission for commands of a configuration generation: every required consumer
+  // group must have confirmed at least required_generation. Independent consumers are not checked.
+  rpc GetNodeConfigCommandAdmission(NodeConfigCommandAdmissionRequest)
+    returns (NodeConfigCommandAdmission);
   // Builds (or returns the already saved) immutable declarative artifact for one node, encrypted
   // for its active link membership. The same node/generation slot always returns the same byte
   // set; only ciphertext and key-material metadata are stored and transferred.
@@ -707,6 +723,13 @@ message DeploymentNode {
   // The node's default MediaMTX destination, or empty for no default. Cameras without an explicit
   // override inherit this choice; it is a node decision, not inferred from the server catalog.
   string media_mtx_server_id = 9;
+  // Site-observed Node configuration state from the last link report; config_status is empty when
+  // no report has arrived. The Site UI shows configuration lag and execution errors separately.
+  string config_status = 10;
+  string config_detail = 11;
+  uint64 config_authority_generation = 12;
+  uint64 config_applied_generation = 13;
+  repeated NodeConfigConsumerStatus config_consumers = 14;
 }
 
 message SetNodeMediaMtxServerRequest {
@@ -1810,6 +1833,57 @@ message NodeConfigGeneration {
   string server_id = 1;
   // 0 when no declaration change has yet been recorded for this node.
   uint64 generation = 2;
+}
+
+message ReportNodeConfigConsumerRequest {
+  string server_id = 1;
+  string consumer_id = 2;
+  // The generation whose configuration this consumer has reconciled.
+  uint64 generation = 3;
+  // Execution problem after a correct reconciliation (for example a camera is unreachable);
+  // empty when healthy. It does not lower the confirmed generation.
+  string error = 4;
+}
+
+message NodeConfigConsumerStatus {
+  string consumer_id = 1;
+  uint64 generation = 2;
+  string error = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+message NodeConfigApplyState {
+  // unprovisioned, applied or corrupt.
+  string status = 1;
+  string detail = 2;
+  string server_id = 3;
+  uint64 generation = 4;
+  string sha256 = 5;
+  google.protobuf.Timestamp applied_at = 6;
+  repeated NodeConfigConsumerStatus consumers = 7;
+}
+
+message ReportNodeConfigStatusRequest {
+  string server_id = 1;
+  string status = 2;
+  string detail = 3;
+  uint64 applied_generation = 4;
+  repeated NodeConfigConsumerStatus consumers = 5;
+}
+
+message NodeConfigCommandAdmissionRequest {
+  string server_id = 1;
+  uint64 required_generation = 2;
+  repeated string consumer_ids = 3;
+}
+
+message NodeConfigCommandAdmission {
+  bool allowed = 1;
+  uint64 applied_generation = 2;
+  // First required consumer whose confirmed generation is behind required_generation.
+  string blocked_by = 3;
+  uint64 confirmed_generation = 4;
+  string reason = 5;
 }
 
 message PrepareNodeConfigArtifactRequest {

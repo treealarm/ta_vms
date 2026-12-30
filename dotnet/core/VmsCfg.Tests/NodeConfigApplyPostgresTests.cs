@@ -998,6 +998,276 @@ public sealed class NodeConfigApplyPostgresTests
       "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
   }
 
+  [PostgresFact]
+  public async Task Consumer_confirmations_gate_dependent_groups_and_apply_report_is_recoverable()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    var first = await fixture.PrepareAsync();
+    var firstReport = await nodeFixture.ApplyAsync(first);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, firstReport.Outcome);
+    var consumers = new NodeConfigConsumerStorage(node.Factory);
+    var cfg = NodeConsumerCfg(nodeFixture, consumers);
+    var context = TestServerCallContext.Default;
+
+    // The apply report is recoverable from the database after a lost response; an idempotent retry
+    // returns AlreadyApplied without changing the state.
+    var state = await cfg.GetNodeConfigApplyState(new Empty(), context);
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal(NodeId, state.ServerId);
+    Assert.Equal((ulong)first.Descriptor.Generation, state.Generation);
+    Assert.Equal(first.Descriptor.Sha256, state.Sha256);
+    Assert.NotNull(state.AppliedAt);
+    Assert.Empty(state.Consumers);
+    var repeated = await nodeFixture.ApplyAsync(first);
+    Assert.Equal(NodeConfigApplyOutcome.AlreadyApplied, repeated.Outcome);
+    Assert.Equal((ulong)first.Descriptor.Generation,
+      (await cfg.GetNodeConfigApplyState(new Empty(), context)).Generation);
+
+    // A consumer confirms its reconciled generation; an execution error does not lower it.
+    Assert.True((await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vms",
+      Generation = (ulong)first.Descriptor.Generation,
+    }, context)).Success);
+    Assert.True((await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vms",
+      Generation = (ulong)first.Descriptor.Generation,
+      Error = "camera 'camera-1' is unavailable",
+    }, context)).Success);
+    state = await cfg.GetNodeConfigApplyState(new Empty(), context);
+    var firstConsumer = Assert.Single(state.Consumers);
+    Assert.Equal("vms", firstConsumer.ConsumerId);
+    Assert.Equal((ulong)first.Descriptor.Generation, firstConsumer.Generation);
+    Assert.Equal("camera 'camera-1' is unavailable", firstConsumer.Error);
+
+    // A new Site generation is applied. The consumer that stayed on the old generation keeps the
+    // old confirmation; a dependent command group is refused while an independent group runs.
+    await site.ExecAsync(
+      "UPDATE camera_setup SET name = 'renamed' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    var secondGeneration = (ulong)second.Descriptor.Generation;
+    Assert.True(secondGeneration > (ulong)first.Descriptor.Generation);
+    await nodeFixture.ApplyAsync(second);
+    await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vmsfs",
+      Generation = secondGeneration,
+    }, context);
+
+    var independent = await cfg.GetNodeConfigCommandAdmission(new NodeConfigCommandAdmissionRequest
+    {
+      ServerId = NodeId,
+      RequiredGeneration = secondGeneration,
+      ConsumerIds = { "vmsfs" },
+    }, context);
+    Assert.True(independent.Allowed);
+    Assert.Equal(secondGeneration, independent.AppliedGeneration);
+
+    var dependent = await cfg.GetNodeConfigCommandAdmission(new NodeConfigCommandAdmissionRequest
+    {
+      ServerId = NodeId,
+      RequiredGeneration = secondGeneration,
+      ConsumerIds = { "vms", "vmsfs" },
+    }, context);
+    Assert.False(dependent.Allowed);
+    Assert.Equal("vms", dependent.BlockedBy);
+    Assert.Equal((ulong)first.Descriptor.Generation, dependent.ConfirmedGeneration);
+    Assert.Equal(secondGeneration, dependent.AppliedGeneration);
+    Assert.Contains("vms", dependent.Reason, StringComparison.Ordinal);
+
+    // A consumer that failed during repeated invalidation reports its previous confirmed
+    // generation with the error; it is still behind. A new launch reads the generation from the
+    // database first and confirms it only after reconciling.
+    await site.ExecAsync(
+      "UPDATE camera_setup SET name = 'third' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var third = await fixture.PrepareAsync();
+    var thirdGeneration = (ulong)third.Descriptor.Generation;
+    Assert.True(thirdGeneration > secondGeneration);
+    await nodeFixture.ApplyAsync(third);
+    await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vmsfs",
+      Generation = thirdGeneration,
+    }, context);
+    await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vms",
+      Generation = (ulong)first.Descriptor.Generation,
+      Error = "reconcile failed while reinvalidating",
+    }, context);
+    var afterFailure = await cfg.GetNodeConfigCommandAdmission(new NodeConfigCommandAdmissionRequest
+    {
+      ServerId = NodeId,
+      RequiredGeneration = thirdGeneration,
+      ConsumerIds = { "vms", "vmsfs" },
+    }, context);
+    Assert.False(afterFailure.Allowed);
+    Assert.Equal("vms", afterFailure.BlockedBy);
+    Assert.Equal((ulong)first.Descriptor.Generation, afterFailure.ConfirmedGeneration);
+
+    Assert.Equal(thirdGeneration,
+      await nodeFixture.GenerationStorage().GetGenerationAsync(NodeId, CancellationToken.None));
+    await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vms",
+      Generation = thirdGeneration,
+    }, context);
+
+    // A late stale report from the old process cannot lower the confirmation or restore its error.
+    await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vms",
+      Generation = (ulong)first.Descriptor.Generation,
+      Error = "old process still failing",
+    }, context);
+    var admitted = await cfg.GetNodeConfigCommandAdmission(new NodeConfigCommandAdmissionRequest
+    {
+      ServerId = NodeId,
+      RequiredGeneration = thirdGeneration,
+      ConsumerIds = { "vms", "vmsfs" },
+    }, context);
+    Assert.True(admitted.Allowed);
+    Assert.Equal(thirdGeneration, admitted.ConfirmedGeneration);
+    state = await cfg.GetNodeConfigApplyState(new Empty(), context);
+    var current = state.Consumers.Single(c => c.ConsumerId == "vms");
+    Assert.Equal(thirdGeneration, current.Generation);
+    Assert.Equal(string.Empty, current.Error);
+
+    // A report above the applied generation, for another node, or for an unknown consumer group
+    // is refused; a command requiring an unconfirmed or future generation is blocked.
+    Assert.False((await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = NodeId,
+      ConsumerId = "vms",
+      Generation = thirdGeneration + 1,
+    }, context)).Success);
+    Assert.False((await cfg.ReportNodeConfigConsumer(new ReportNodeConfigConsumerRequest
+    {
+      ServerId = "another-node",
+      ConsumerId = "vms",
+      Generation = thirdGeneration,
+    }, context)).Success);
+    var unknown = await cfg.GetNodeConfigCommandAdmission(new NodeConfigCommandAdmissionRequest
+    {
+      ServerId = NodeId,
+      RequiredGeneration = thirdGeneration,
+      ConsumerIds = { "vms", "missing" },
+    }, context);
+    Assert.False(unknown.Allowed);
+    Assert.Equal("missing", unknown.BlockedBy);
+    var future = await cfg.GetNodeConfigCommandAdmission(new NodeConfigCommandAdmissionRequest
+    {
+      ServerId = NodeId,
+      RequiredGeneration = thirdGeneration + 1,
+    }, context);
+    Assert.False(future.Allowed);
+    Assert.Equal(thirdGeneration, future.AppliedGeneration);
+  }
+
+  [PostgresFact]
+  public async Task Site_records_the_latest_node_observation_and_exposes_it_in_the_node_list()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+
+    var reports = new NodeConfigReportStorage(site.Factory);
+    var generations = new NodeConfigGenerationStorage(site.Factory);
+    var nodes = new NodeRegistry(site.Factory, null!, NullLogger<NodeRegistry>.Instance);
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    var cfg = new CfgServiceImpl(
+      null!, nodes, null!, null!, null!, null!, null!, dapr,
+      new VmsCfgBusSettings("orderpubsub", "statestore"),
+      null!, null!, null!, null!, null!, null!, null!,
+      NullLogger<CfgServiceImpl>.Instance,
+      nodeGenerations: generations,
+      nodeReports: reports);
+    var context = TestServerCallContext.Default;
+
+    var authorityGeneration = await generations.GetGenerationAsync(NodeId, CancellationToken.None);
+    Assert.True(authorityGeneration > 0);
+    Assert.True((await cfg.ReportNodeConfigStatus(new ReportNodeConfigStatusRequest
+    {
+      ServerId = NodeId,
+      Status = NodeConfigApplyStatuses.Applied,
+      Detail = "last artifact was rejected",
+      AppliedGeneration = 4,
+      Consumers =
+      {
+        new NodeConfigConsumerStatus
+        {
+          ConsumerId = "vms",
+          Generation = 4,
+          Error = "camera 'camera-1' is unavailable",
+        },
+      },
+    }, context)).Success);
+
+    var listed = Assert.Single((await cfg.ListNodes(new Empty(), context)).Nodes);
+    Assert.Equal(authorityGeneration, listed.ConfigAuthorityGeneration);
+    Assert.Equal(NodeConfigApplyStatuses.Applied, listed.ConfigStatus);
+    Assert.Equal("last artifact was rejected", listed.ConfigDetail);
+    Assert.Equal(4UL, listed.ConfigAppliedGeneration);
+    var listedConsumer = Assert.Single(listed.ConfigConsumers);
+    Assert.Equal("vms", listedConsumer.ConsumerId);
+    Assert.Equal(4UL, listedConsumer.Generation);
+    Assert.Equal("camera 'camera-1' is unavailable", listedConsumer.Error);
+
+    // A new heartbeat report replaces the consumer snapshot: a lost consumer is removed, not kept.
+    Assert.True((await cfg.ReportNodeConfigStatus(new ReportNodeConfigStatusRequest
+    {
+      ServerId = NodeId,
+      Status = NodeConfigApplyStatuses.Applied,
+      AppliedGeneration = 5,
+      Consumers =
+      {
+        new NodeConfigConsumerStatus { ConsumerId = "vms", Generation = 5 },
+        new NodeConfigConsumerStatus { ConsumerId = "vmsfs", Generation = 4, Error = "disk busy" },
+      },
+    }, context)).Success);
+    var stored = (await reports.GetAsync([NodeId], CancellationToken.None))[NodeId];
+    Assert.Equal(5UL, stored.AppliedGeneration);
+    Assert.Equal(2, stored.Consumers.Count);
+    Assert.Equal(string.Empty, stored.Consumers.Single(c => c.ConsumerId == "vms").Error);
+    Assert.Equal("disk busy", stored.Consumers.Single(c => c.ConsumerId == "vmsfs").Error);
+
+    Assert.False((await reports.ReportAsync(
+      "unregistered-node", NodeConfigApplyStatuses.Applied, string.Empty, 1, [], CancellationToken.None)).Success);
+    Assert.False((await reports.ReportAsync(
+      NodeId, "unknown", string.Empty, 1, [], CancellationToken.None)).Success);
+  }
+
+  private static CfgServiceImpl NodeConsumerCfg(
+    NodeFixture nodeFixture, NodeConfigConsumerStorage consumers)
+  {
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    return new CfgServiceImpl(
+      null!, null!, null!, null!, null!, null!, null!, dapr,
+      new VmsCfgBusSettings("orderpubsub", "statestore"),
+      null!, null!, null!, null!, null!, null!, null!,
+      NullLogger<CfgServiceImpl>.Instance,
+      profile: DeploymentProfile.FromRole("node", null),
+      nodeConsumers: consumers,
+      nodeApply: nodeFixture.ApplyService());
+  }
+
   private sealed class RecordingPublisher : INodeConfigBusPublisher
   {
     public bool Fail { get; set; }
@@ -1143,6 +1413,8 @@ public sealed class NodeConfigApplyPostgresTests
 
     public Task<NodeConfigApplyState> GetStateAsync() =>
       Service().GetStateAsync(CancellationToken.None);
+
+    public NodeConfigApplyService ApplyService() => Service();
 
     public IntegrationRegistry LocalRegistry() => new(
       Db.Source, Db.Factory, NullLogger<IntegrationRegistry>.Instance,

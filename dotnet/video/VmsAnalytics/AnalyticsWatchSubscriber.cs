@@ -14,6 +14,7 @@ public sealed class AnalyticsWatchSubscriber(
   CameraStorageResolver storageResolver,
   CameraServerCache serverCache,
   AnalyticsNode node,
+  NodeConfigConsumerTracker consumerTracker,
   ILogger<AnalyticsWatchSubscriber> logger) : IHostedService, IDisposable
 {
   private const string AnalyticsWatchChangedTopic = "analytics-watch-changed";
@@ -41,6 +42,10 @@ public sealed class AnalyticsWatchSubscriber(
   {
     try
     {
+      // New launch reads the applied generation from the local VmsCfg database before the first
+      // reconcile; every reconcile then confirms or reports the generation it stayed on.
+      await consumerTracker.InitializeAsync(ct);
+
       // Startup: VmsCfg (or its sidecar) may not be up yet — retry quickly until the first
       // successful refresh instead of leaving the initial reconcile to the slow fallback tick
       // (same "retry in 5s" startup pattern as DbMigrator / ServerPairRegistry init).
@@ -145,20 +150,23 @@ public sealed class AnalyticsWatchSubscriber(
     return Task.FromResult(TopicResponseAction.Success);
   }
 
-  private async Task<bool> RefreshAndReconcileAsync(CancellationToken ct)
-  {
-    try
+  private Task<bool> RefreshAndReconcileAsync(CancellationToken ct) =>
+    consumerTracker.ReconcileAsync(async token =>
     {
-      var refreshed = await cache.RefreshAsync(ct);
-      await reconciler.ReconcileAsync(cache.Watches, ct);
-      return refreshed;
-    }
-    catch (Exception ex)
-    {
-      logger.LogWarning(ex, "AnalyticsWatchSubscriber refresh/reconcile failed");
-      return false;
-    }
-  }
+      try
+      {
+        var refreshed = await cache.RefreshAsync(token);
+        if (!refreshed)
+          return "VmsCfg unavailable while refreshing analytics watches";
+        await reconciler.ReconcileAsync(cache.Watches, token);
+        return null;
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(ex, "AnalyticsWatchSubscriber refresh/reconcile failed");
+        return ex.Message;
+      }
+    }, ct);
 
   public Task StopAsync(CancellationToken _)
   {

@@ -19,6 +19,9 @@ public sealed class NodeProfileWriteGuardTests
   private const string RecordLinkSession = "/vms.cfg.CfgService/RecordLinkSession";
   private const string RegisterIntegration = "/vms.cfg.CfgService/RegisterIntegration";
   private const string Heartbeat = "/vms.cfg.CfgService/Heartbeat";
+  private const string ReportNodeConfigConsumer = "/vms.cfg.CfgService/ReportNodeConfigConsumer";
+  private const string GetNodeConfigApplyState = "/vms.cfg.CfgService/GetNodeConfigApplyState";
+  private const string GetNodeConfigCommandAdmission = "/vms.cfg.CfgService/GetNodeConfigCommandAdmission";
 
   private static readonly DeploymentProfile NodeProfile = DeploymentProfile.FromRole("node", null);
   private static readonly DeploymentProfile SiteProfile = DeploymentProfile.FromRole("site", "standalone");
@@ -31,7 +34,7 @@ public sealed class NodeProfileWriteGuardTests
     {
       ListDevices, GetDevice, GetCamState, ListStorages, GetCameraStorages,
       ResolveIntegrationRoute, ActivateAlarmOverride, RecordLinkSession, RegisterIntegration,
-      Heartbeat,
+      Heartbeat, ReportNodeConfigConsumer, GetNodeConfigApplyState, GetNodeConfigCommandAdmission,
     };
     foreach (var method in allowed)
     {
@@ -56,6 +59,7 @@ public sealed class NodeProfileWriteGuardTests
       "/vms.cfg.CfgService/PrepareNodeConfigArtifact",
       "/vms.cfg.CfgService/InstallDemo",
       "/vms.cfg.CfgService/SetCamArmed",
+      "/vms.cfg.CfgService/ReportNodeConfigStatus",
       "/vms.cfg.StorageService/AddStorage",
       "/vms.cfg.StorageService/SetCameraStorages",
     };

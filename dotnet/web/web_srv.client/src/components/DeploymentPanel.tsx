@@ -11,6 +11,7 @@ import {
 } from '../store/deploymentSlice'
 import { loadMediaMtxServers } from '../store/mediaMtxSlice'
 import type { DeploymentNodeDto } from '../dto/dtos'
+import { nodeConfigExecutionErrors, nodeConfigLag } from '../utils/nodeConfigState'
 import DemoControl from './DemoControl'
 import DetailToolbar from './settings/DetailToolbar'
 import MasterDetailLayout from './settings/MasterDetailLayout'
@@ -44,6 +45,18 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
     || s.id === savedDefaultMtxId || s.id === defaultMediaMtxId)
   const selectedMtx = mtxServers.find((s) => s.id === defaultMediaMtxId)
   const dirty = defaultMediaMtxId !== savedDefaultMtxId
+
+  const lag = nodeConfigLag(node)
+  const configLag = lag.kind === 'unknown'
+    ? t('deployment.configLagUnknown')
+    : lag.kind === 'behind'
+      ? t('deployment.configLagBehind', { applied: lag.applied, authority: lag.authority })
+      : lag.kind === 'unconfirmed'
+        ? t('deployment.configLagUnconfirmed', { applied: lag.applied })
+        : lag.kind === 'consumersBehind'
+          ? t('deployment.configLagConsumers', { confirmed: lag.confirmed, applied: lag.applied })
+          : t('deployment.configLagSynced', { generation: lag.generation })
+  const executionErrors = nodeConfigExecutionErrors(node)
 
   const handleSaveDefault = async () => {
     const result = await dispatch(setNodeMediaMtxServer({
@@ -93,6 +106,27 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
               heartbeat was last seen. Until heartbeats carry a timestamp (plan 47g) freshness is
               honestly unknown, never a copy of the status. */}
           {row(t('deployment.freshness'), t('deployment.freshnessUnknown'))}
+          {row(t('deployment.configState'), node.configStatus || '—')}
+          {row(t('deployment.configLag'), configLag)}
+          {row(
+            t('deployment.executionErrors'),
+            executionErrors.length === 0 ? t('deployment.executionErrorsNone') : '',
+          )}
+          {executionErrors.length > 0 && (
+            <Alert severity="error">
+              <Typography variant="body2" sx={{ fontWeight: 500 }}>{t('deployment.executionErrors')}</Typography>
+              {executionErrors.map((consumer) => (
+                <Typography key={consumer.consumerId} variant="body2">
+                  {consumer.consumerId}: {consumer.error}
+                </Typography>
+              ))}
+            </Alert>
+          )}
+          {node.configDetail && (
+            <Alert severity={node.configStatus === 'corrupt' ? 'error' : 'warning'}>
+              {node.configDetail}
+            </Alert>
+          )}
           {row(t('deployment.active'), node.active ? t('deployment.yes') : t('deployment.no'))}
           {row(t('deployment.mediaMtx'), node.mediaMtx ? t('deployment.yes') : t('deployment.no'))}
           <TextField

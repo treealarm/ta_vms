@@ -38,4 +38,39 @@ public class NodeConfigGenerationStorage(
       .LongCountAsync(ct);
     return generation > 0 ? (ulong)generation : 0;
   }
+
+  /// <summary>Site desired generations for the deployment node list, one count per server id.</summary>
+  public async Task<IReadOnlyDictionary<string, ulong>> GetGenerationsAsync(
+    IReadOnlyCollection<string> serverIds, CancellationToken ct)
+  {
+    if (serverIds.Count == 0)
+      return new Dictionary<string, ulong>(StringComparer.Ordinal);
+    var ids = serverIds.Distinct(StringComparer.Ordinal).ToList();
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    if (_profile?.NodeProfile == true)
+    {
+      var state = await db.NodeConfigStates.AsNoTracking()
+        .SingleOrDefaultAsync(s => s.Id == 1, ct);
+      if (state is null
+          || state.Status != NodeConfigApplyStatuses.Applied
+          || state.ActiveServerId is null
+          || !ids.Contains(state.ActiveServerId, StringComparer.Ordinal)
+          || state.ActiveGeneration is null)
+        return new Dictionary<string, ulong>(StringComparer.Ordinal);
+      return new Dictionary<string, ulong>(StringComparer.Ordinal)
+      {
+        [state.ActiveServerId] = state.ActiveGeneration > 0 ? (ulong)state.ActiveGeneration : 0,
+      };
+    }
+
+    var rows = await db.NodeConfigGenerations.AsNoTracking()
+      .Where(x => ids.Contains(x.ServerId))
+      .GroupBy(x => x.ServerId)
+      .Select(g => new { ServerId = g.Key, Count = g.LongCount() })
+      .ToListAsync(ct);
+    return rows.ToDictionary(
+      r => r.ServerId,
+      r => r.Count > 0 ? (ulong)r.Count : 0,
+      StringComparer.Ordinal);
+  }
 }

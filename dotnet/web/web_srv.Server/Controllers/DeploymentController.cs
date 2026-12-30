@@ -117,7 +117,10 @@ public class DeploymentController(
       .ToDictionary(s => s.ServerId, s => s.Status, StringComparer.Ordinal);
     return Ok(nodes.Nodes.Select(n => new DeploymentNodeDto(
       n.ServerId, n.Name, n.Address, n.MediaMtx, n.Configured, n.EnrolledAt.ToDateTime(),
-      status.GetValueOrDefault(n.ServerId, "unknown"), n.Active, n.MediaMtxServerId)));
+      status.GetValueOrDefault(n.ServerId, "unknown"), n.Active, n.MediaMtxServerId,
+      n.ConfigStatus, n.ConfigDetail, n.ConfigAuthorityGeneration, n.ConfigAppliedGeneration,
+      n.ConfigConsumers.Select(c => new DeploymentNodeConsumerDto(
+        c.ConsumerId, c.Generation, c.Error, c.UpdatedAt?.ToDateTime())).ToList())));
   }
 
   [HttpPut("nodes/{serverId}/media-mtx")]
@@ -275,5 +278,9 @@ public record AppTokenResponseDto(string Token);
 public record EnrollmentDto(bool Open);
 public record DeploymentNodeDto(
   string ServerId, string Name, string Address, bool MediaMtx, bool Configured, DateTime EnrolledAt, string Status,
-  bool Active, string MediaMtxServerId);
+  bool Active, string MediaMtxServerId,
+  string ConfigStatus, string ConfigDetail, ulong ConfigAuthorityGeneration,
+  ulong ConfigAppliedGeneration, IReadOnlyList<DeploymentNodeConsumerDto> ConfigConsumers);
+public record DeploymentNodeConsumerDto(
+  string ConsumerId, ulong Generation, string Error, DateTime? UpdatedAt);
 public record NodeMediaMtxDto(string? MediaMtxServerId);

@@ -29,13 +29,21 @@ namespace VmsCfg
     MediaServerStatusReader? statusReader = null,
     LinkMembershipStorage? linkMembership = null,
     NodeConfigGenerationStorage? nodeGenerations = null,
-    NodeConfigArtifactService? artifacts = null) : CfgService.CfgServiceBase
+    NodeConfigArtifactService? artifacts = null,
+    DeploymentProfile? profile = null,
+    NodeConfigConsumerStorage? nodeConsumers = null,
+    NodeConfigReportStorage? nodeReports = null,
+    NodeConfigApplyService? nodeApply = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
     private readonly LinkMembershipStorage? _linkMembership = linkMembership;
     private readonly NodeConfigGenerationStorage? _nodeGenerations = nodeGenerations;
     private readonly NodeConfigArtifactService? _artifacts = artifacts;
+    private readonly DeploymentProfile? _profile = profile;
+    private readonly NodeConfigConsumerStorage? _nodeConsumers = nodeConsumers;
+    private readonly NodeConfigReportStorage? _nodeReports = nodeReports;
+    private readonly NodeConfigApplyService? _nodeApply = nodeApply;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -289,8 +297,29 @@ namespace VmsCfg
 
     public override async Task<ListNodesResponse> ListNodes(Empty request, ServerCallContext context)
     {
+      var records = await nodes.ListAsync(context.CancellationToken);
+      var ids = records.Select(n => n.ServerId).ToList();
+      var generations = _nodeGenerations is null
+        ? new Dictionary<string, ulong>(StringComparer.Ordinal)
+        : await _nodeGenerations.GetGenerationsAsync(ids, context.CancellationToken);
+      var reports = _nodeReports is null
+        ? new Dictionary<string, NodeConfigSiteReport>(StringComparer.Ordinal)
+        : await _nodeReports.GetAsync(ids, context.CancellationToken);
       var response = new ListNodesResponse();
-      response.Nodes.AddRange((await nodes.ListAsync(context.CancellationToken)).Select(ToProto));
+      foreach (var record in records)
+      {
+        var node = ToProto(record);
+        node.ConfigAuthorityGeneration = generations.TryGetValue(record.ServerId, out var generation) ? generation : 0UL;
+        if (reports.TryGetValue(record.ServerId, out var report))
+        {
+          node.ConfigStatus = report.Status;
+          node.ConfigDetail = report.Detail;
+          node.ConfigAppliedGeneration = report.AppliedGeneration;
+          foreach (var consumer in report.Consumers)
+            node.ConfigConsumers.Add(ToProto(consumer));
+        }
+        response.Nodes.Add(node);
+      }
       return response;
     }
 
@@ -1557,6 +1586,92 @@ namespace VmsCfg
         Generation = generation,
       };
     }
+
+    public override async Task<OperationStatus> ReportNodeConfigConsumer(
+      ReportNodeConfigConsumerRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "consumer confirmations are accepted only by a Node's local VmsCfg"));
+      if (_nodeConsumers is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config consumer storage is not configured on this VmsCfg"));
+      return await _nodeConsumers.ReportAsync(
+        request.ServerId, request.ConsumerId, request.Generation, request.Error,
+        context.CancellationToken);
+    }
+
+    public override async Task<Vms.Cfg.NodeConfigApplyState> GetNodeConfigApplyState(
+      Empty request, ServerCallContext context)
+    {
+      if (_nodeApply is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config apply service is not configured on this VmsCfg"));
+      if (_nodeConsumers is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config consumer storage is not configured on this VmsCfg"));
+      var state = await _nodeApply.InspectAsync(context.CancellationToken);
+      var consumers = await _nodeConsumers.GetAsync(context.CancellationToken);
+      var response = new Vms.Cfg.NodeConfigApplyState
+      {
+        Status = state.Status,
+        Detail = state.Detail,
+        ServerId = state.ActiveServerId ?? string.Empty,
+        Generation = state.ActiveGeneration is > 0 ? (ulong)state.ActiveGeneration.Value : 0,
+        Sha256 = state.ActiveSha256 ?? string.Empty,
+      };
+      if (state.AppliedAt is { } appliedAt)
+        response.AppliedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(appliedAt, DateTimeKind.Utc));
+      response.Consumers.AddRange(consumers.Select(ToProto));
+      return response;
+    }
+
+    public override async Task<OperationStatus> ReportNodeConfigStatus(
+      ReportNodeConfigStatusRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node configuration observations are recorded on the Site"));
+      if (_nodeReports is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config report storage is not configured on this VmsCfg"));
+      var consumers = request.Consumers
+        .Select(c => (c.ConsumerId, c.Generation, c.Error))
+        .ToList();
+      return await _nodeReports.ReportAsync(
+        request.ServerId, request.Status, request.Detail, request.AppliedGeneration, consumers,
+        context.CancellationToken);
+    }
+
+    public override async Task<NodeConfigCommandAdmission> GetNodeConfigCommandAdmission(
+      NodeConfigCommandAdmissionRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "command admission is evaluated by a Node's local VmsCfg"));
+      if (_nodeConsumers is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config consumer storage is not configured on this VmsCfg"));
+      var admission = await _nodeConsumers.CheckCommandAsync(
+        request.ServerId, request.RequiredGeneration, request.ConsumerIds,
+        context.CancellationToken);
+      return new NodeConfigCommandAdmission
+      {
+        Allowed = admission.Allowed,
+        AppliedGeneration = admission.AppliedGeneration,
+        BlockedBy = admission.BlockedBy,
+        ConfirmedGeneration = admission.ConfirmedGeneration,
+        Reason = admission.Reason,
+      };
+    }
+
+    private static NodeConfigConsumerStatus ToProto(NodeConfigConsumerConfirmation consumer) => new()
+    {
+      ConsumerId = consumer.ConsumerId,
+      Generation = consumer.Generation,
+      Error = consumer.Error,
+      UpdatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(consumer.UpdatedAt, DateTimeKind.Utc)),
+    };
 
     private NodeConfigArtifactService RequireArtifacts() =>
       _artifacts ?? throw new RpcException(new Status(

@@ -118,7 +118,7 @@
   копию хранить защищённо для восстановления; не переключаться на неё автоматически при запрете
   или отзыве. Нет валидной копии на старте — `unprovisioned`/`corrupt`, диагностика и восстановление,
   не «пустой успешный снимок».
-- [ ] После commit поднять локальные version keys и опубликовать адресные сигналы для устройств,
+- [x] После commit поднять локальные version keys и опубликовать адресные сигналы для устройств,
   storage, schedules, watches и состояния камер. Повторять незавершённое после сбоя; потребители
   сверяют поколение и перечитывают затронутое, не полагаются только на ревизию камеры. Серия
   чтений для одного reconcile должна видеть одно поколение либо повторяться при его смене.
@@ -586,6 +586,68 @@ apply перечитывает его в `AfterCommitAsync`); образ `treeal
 имеющегося базового образа с текущим бинарём из `video_srv/build`, так как опубликованный образ
 был собран до Dapr-токенов (в репозиторий не входит). Новых обращений к REST MediaMTX не
 добавлялось: `mediamtx_monitor` по-прежнему ходит только через `VmsUtils`.
+
+**2026-12-30, §2 пункт 3 — подтверждение поколения потребителями и UI Site (пункт закрыт).**
+Миграция `0027_node_config_consumer_report.sql` вводит локальную таблицу `node_config_consumer`
+на Node и снимок наблюдения Site `node_config_report` / `node_config_report_consumer`. В
+`vms_cfg.proto` добавлены `ReportNodeConfigConsumer` (монотонное подтверждение поколения
+потребителем и отдельная ошибка исполнения; отчёт старого поколения игнорируется и не затирает
+новый), `GetNodeConfigApplyState` (состояние применённой копии, SHA-256, время и подтверждения
+из БД — отчёт восстановим после потери ответа; повтор того же артефакта по-прежнему
+`AlreadyApplied`), `GetNodeConfigCommandAdmission` (зависимая группа команд допускается только
+после подтверждения всех её потребителей на требуемом поколении; независимые группы и камеры не
+блокируются) и `ReportNodeConfigStatus` (наблюдение Site; на Node отклоняется). В
+`NodeProfileWriteGuard` узкая запись `ReportNodeConfigConsumer` разрешена, `ReportNodeConfigStatus`
+на Node запрещена. Общий `NodeConfigConsumerTracker` в `VmsLog`: новый запуск сначала читает
+поколение из локальной БД через `GetNodeConfigGeneration`, каждый reconcile обрамлён чтениями
+поколения до/после (при смене — повтор), подтверждение уходит только после устойчивого reconcile,
+при сбое сообщается последнее подтверждённое поколение с ошибкой; на Site (`TAVMS_ROLE!=node`)
+службы продолжают reconcile без записей подтверждений. Подключены `video_srv` (C++:
+`initialize_generation`, обрамление полного/частичного/периодического reconcile, при смене
+применённого поколения `resync_cameras` перечитывает все камеры, не полагаясь только на
+`config_revision`), `VmsFs` (единая группа `vmsfs`: сброс всех кэшей считается reconcile), `VmsOnvif`
+(reconcile подписок/пар) и `VmsAnalytics` (reconcile watches, либо обновление пары, если
+analytics-worker не настроены). В `vms_link.proto` hello/heartbeat получили
+`NodeConfigExecutionState`; Node-сторона `ILinkConfigGeneration` в `VmsSingleton/Program.cs`
+переведена с фиктивного 0 на локальный VmsCfg, `NodeLinkSessionWorker` отправляет состояние и
+подтверждения, `SiteLinkControlService` сохраняет их через Site VmsCfg; `ReportNodeConfigStatus`
+заменяет снимок потребителей целиком. `DeploymentNode`/`DeploymentController`/DTO/UI
+`DeploymentPanel` отдельно показывают отставание конфигурации (желаемое поколение Site против
+применённого и минимального подтверждённого) и ошибки исполнения (включая «камера недоступна» при
+корректном снимке); тексты добавлены во все 5 языков, логика вынесена в `nodeConfigState.ts`.
+Проверено: `VmsCfg.Tests` 312/312 на чистой БД `ta_cfg_test_47d_item3_full` (новый
+`Consumer_confirmations_gate_dependent_groups_and_apply_report_is_recoverable` — восстановление
+отчёта после потери ответа, монотонность и игнор старого отчёта, зависимая группа заблокирована при
+старом поколении и падении при повторной инвалидации, новая попытка читает поколение из БД и
+подтверждает, независимая группа допущена; новый
+`Site_records_the_latest_node_observation_and_exposes_it_in_the_node_list` — снимок Site,
+`ListNodes`, замена снимка потребителей, отказ незарегистрированному узлу и неизвестному статусу),
+`VmsSingleton.Tests` 154/154 (новый `Node_config_state_and_consumer_confirmations_are_reported_over_the_link`
+— hello/heartbeat реального mTLS-потока передают состояние и ошибку, следующий heartbeat заменяет
+снимок), `VmsFs.Tests` 89 passed / 41 skipped (5 новых `NodeConfigConsumerTrackerTests`:
+чтение до reconcile, повтор при смене поколения, сохранение старого подтверждения при сбое и
+восстановление, отдельная ошибка исполнения, отключённый трекер на Site), `VmsOnvif.Tests`
+84/84, `VmsAnalytics.Tests` 139 passed / 55 skipped, `VmsBacnet.Tests` 56/56,
+`VmsIntegration.Contracts.Tests` 23/23, `web_srv.Tests` 198/198 (новый
+`Node_list_exposes_configuration_lag_and_execution_errors_separately`), web-клиент 451/451 и
+сборка. Сборка `vms` успешна (`-j 4`). Живой Compose-стенд Node (`pc-47d`, standalone, два
+контура и два локальных `vmscfg`): после применения настоящего артефакта Site драйвер в netns
+узла прочитал через живой gRPC `GetNodeConfigApplyState` — `status=applied generation=9`, все
+четыре потребителя подтвердили `vms=9, vmsanalytics=9, vmsfs=9, vmsonvif=9`; допуск команды для
+поколения 9 подтверждён (`allowed=True confirmed=9`), для будущего поколения 10 отклонён;
+прежние проверки контракта чтений и guard `CreateDevice` прошли. Живой Compose-стенд 47c/47d
+`installation-link-rpcs-compose-test.sh` (реальные рендеренные контуры, mTLS-сессия link,
+оба локальных `vmscfg`): добавлен тестовый провижининг Site-строки узла, применённого состояния
+Node и подтверждения потребителя с ошибкой; после установления сессии Site VmsCfg сохранил
+`node_config_report` (`applied|7`) и `node_config_report_consumer` (`7|camera unreachable`), все
+прежние проверки link RPC прошли. Оговорки: в узельном стенде артефакт применяется вне процесса,
+поэтому Node `vmscfg` перезапускается после apply для `ScheduleCache` (как в пункте 4); образы
+локально пересобраны из текущих исходников, `treealarm/vms` — наложением текущего бинарника на
+прежний рабочий образ (в репозиторий не входит); в link-стенде применённое состояние и копия
+артефакта на Node заданы тестовым провижинингом SQL (как членство до 47h), реальное применение
+проверено отдельным узельным стендом. Маршрутизация команд 47g будет вызывать
+`GetNodeConfigCommandAdmission` перед допуском команды новой конфигурации; в 47d реализован и
+проверен сам контракт допуска.
 
 ## Приёмка
 

@@ -6,6 +6,7 @@ using Grpc.Core;
 using OnvifLib;
 using Vms.Cfg;
 using Vms.Fs;
+using VmsLog;
 
 namespace VmsOnvif;
 
@@ -20,6 +21,7 @@ public sealed class OnvifEventSubscriptionService(
   VmsOnvif.Onvif.OnvifLiveEventForwarder liveEvents,
   AlarmEpisodeTracker episodes,
   string ownServerId,
+  NodeConfigConsumerTracker consumerTracker,
   IOnvifLogger onvifLogger,
   ILogger<OnvifEventSubscriptionService> logger) : BackgroundService
 {
@@ -68,6 +70,9 @@ public sealed class OnvifEventSubscriptionService(
 
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
   {
+    // New launch reads the applied generation from the local VmsCfg database before the first
+    // reconcile; confirmation is sent only after that reconcile finished under one generation.
+    await consumerTracker.InitializeAsync(stoppingToken);
     await RefreshAllCamerasAsync(stoppingToken);
     await Task.WhenAll(
       PeriodicRefreshAsync(stoppingToken),
@@ -104,11 +109,13 @@ public sealed class OnvifEventSubscriptionService(
     catch (OperationCanceledException) { }
   }
 
-  private async Task RefreshAllCamerasAsync(CancellationToken ct)
+  private Task<bool> RefreshAllCamerasAsync(CancellationToken ct) =>
+    consumerTracker.ReconcileAsync(ReconcileAllCamerasAsync, ct);
+
+  private async Task<string?> ReconcileAllCamerasAsync(CancellationToken ct)
   {
     try
     {
-      var opts = new CallOptions(deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct);
       // Scoped to this node. ONVIF reaches a camera over the same local subnet RTSP does, so another
       // node's cameras are not merely someone else's business — they have no route from here, and
       // subscribing to them would produce nothing but connection timeouts.
@@ -130,16 +137,24 @@ public sealed class OnvifEventSubscriptionService(
           "Camera {CameraId} is no longer assigned to this node — dropping its ONVIF subscription", cameraId);
         StopCameraSubscription(cameraId);
       }
+      return null;
     }
     catch (Exception ex)
     {
       logger.LogError(ex, "Failed to list cameras for ONVIF subscriptions");
+      return ex.Message;
     }
   }
 
   /// Re-reads one camera. Only the config-changed path needs this — the periodic sweep works off
   /// the list it has already fetched.
-  private async Task RefreshCameraAsync(string cameraId, CancellationToken ct, bool forceRestart = false)
+  private Task<bool> RefreshCameraAsync(
+    string cameraId, CancellationToken ct, bool forceRestart = false) =>
+    consumerTracker.ReconcileAsync(
+      token => ReconcileCameraAsync(cameraId, token, forceRestart), ct);
+
+  private async Task<string?> ReconcileCameraAsync(
+    string cameraId, CancellationToken ct, bool forceRestart)
   {
     try
     {
@@ -151,10 +166,12 @@ public sealed class OnvifEventSubscriptionService(
       var mine = device is not null
         && string.Equals(device.Setup.ServerId, ownServerId, StringComparison.OrdinalIgnoreCase);
       ApplyCameraSetup(cameraId, mine ? device!.Setup : null, forceRestart);
+      return null;
     }
     catch (Exception ex)
     {
       logger.LogError(ex, "Failed to refresh camera {CameraId} ONVIF subscription", cameraId);
+      return ex.Message;
     }
   }
 

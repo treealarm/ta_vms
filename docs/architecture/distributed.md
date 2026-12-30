@@ -885,3 +885,35 @@ starts (`video_srv`, `VmsOnvif`'s pair registry, `VmsFs`'s own-node resolver, `V
 pair refresh) retry while the Node is unprovisioned and proceed once a slice is applied, and the
 fact writes a Node may make (`ActivateAlarmOverride`, `RegisterIntegration`, `Heartbeat`,
 `RecordLinkSession`) change only runtime/observation columns.
+
+Consumer confirmations and Site reporting of the applied slice (plan 47d §2): migration `0027`
+adds `node_config_consumer` on the Node and `node_config_report` /
+`node_config_report_consumer` on the Site. After reconciling its part of the applied slice, a
+consumer reports the generation it stayed on and an optional execution error through
+`ReportNodeConfigConsumer` (a narrow Node runtime write in `NodeProfileWriteGuard`). The local
+`node_config_consumer` row is monotonic per `consumer_id`: an older-generation report is ignored
+and cannot lower the confirmation or replace a newer execution error. `NodeConfigConsumerTracker`
+(new process first reads the generation from the local VmsCfg database) brackets every reconcile
+with generation reads, repeats when the generation moved between them, confirms only after a
+stable reconcile and reports the last confirmed generation with the error when reconciliation
+fails. `video_srv` confirms its full/partial/periodic reconciles and treats a new applied
+generation as a reason to re-read every camera even when `config_revision` did not move; `VmsFs`
+treats the invalidation of all its configuration caches as its reconciliation group; `VmsOnvif`
+confirms its subscription/pair reconcile; `VmsAnalytics` confirms its watch reconcile (or its
+pair refresh when no analytics workers are configured). Confirmation tracking is active only in a
+`TAVMS_ROLE=node` process; on a Site the same services reconcile without confirmation writes.
+`GetNodeConfigApplyState` serves the applied copy state, SHA-256 and consumer confirmations from
+the local database, so the apply report survives a lost response; repeating the same artifact
+still returns `AlreadyApplied`. `GetNodeConfigCommandAdmission` admits a command for a required
+generation only after every named consumer group confirmed at least that generation, leaving
+other groups and cameras independent; plan 47g's command path uses this contract.
+
+The link heartbeat and hello carry the Node's apply state and consumer confirmations in
+`NodeConfigExecutionState`; the Node's `ILinkConfigGeneration` reads the local VmsCfg's applied
+generation rather than a static placeholder. Site `VmsSingleton` persists the latest snapshot
+through `ReportNodeConfigStatus` in the Site's VmsCfg, which refuses the call on a Node profile.
+`ListNodes` exposes the Site's desired generation and the last observed status, applied
+generation and consumer rows; the Deployment panel shows configuration lag (Site desired versus
+Node applied and confirmed generations) separately from execution errors (for example a consumer
+reporting an unreachable camera while its snapshot generation is confirmed). A heartbeat replaces
+the whole consumer snapshot and an unregistered node cannot be reported.

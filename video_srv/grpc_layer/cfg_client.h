@@ -62,6 +62,12 @@ public:
   /// This node's partners, as VmsCfg declares them in MEDIA_SERVER_PAIRS: the FS and the ONVIF
   /// service next to this media server. False (and logged) until VmsCfg lists this server with both.
   bool get_own_node(std::string& fs_id, std::string& onvif_id);
+  /// Applied configuration generation of this node from the local VmsCfg database (0 while the
+  /// node is unprovisioned). Used to bracket one reconcile and confirm its generation.
+  bool get_node_config_generation(std::uint64_t& generation);
+  /// Confirms the generation this process reconciled (or reports an execution error at the last
+  /// confirmed generation). One reconciliation reads one generation; the report is monotonic.
+  bool report_node_config_consumer(std::uint64_t generation, const std::string& error);
 private:
   std::string m_app_id;
   std::string m_server_id;

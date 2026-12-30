@@ -158,6 +158,42 @@ public sealed class LinkTransportTests
   }
 
   [Fact]
+  public async Task Node_config_state_and_consumer_confirmations_are_reported_over_the_link()
+  {
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 7;
+    world.NodeGeneration.Generation = 7;
+    world.NodeConfigReport.Report = new NodeConfigExecutionReport(
+      "applied", "last artifact was rejected", 7,
+      [
+        new NodeConfigConsumerConfirmation("vms", 6, "camera 'camera-1' is unavailable"),
+        new NodeConfigConsumerConfirmation("vmsfs", 7, string.Empty),
+      ]);
+    await world.StartBothAsync();
+
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteConfigReports.Reports.Any(r => r.ServerId == LinkTestData.MemberServerId)));
+    var first = world.SiteConfigReports.Reports
+      .Last(r => r.ServerId == LinkTestData.MemberServerId);
+    Assert.Equal("applied", first.Report.Status);
+    Assert.Equal("last artifact was rejected", first.Report.Detail);
+    Assert.Equal(7UL, first.Report.AppliedGeneration);
+    Assert.Equal(2, first.Report.Consumers.Count);
+    Assert.Equal(6UL, first.Report.Consumers.Single(c => c.ConsumerId == "vms").Generation);
+    Assert.Equal(
+      "camera 'camera-1' is unavailable",
+      first.Report.Consumers.Single(c => c.ConsumerId == "vms").Error);
+
+    // The confirmation advances on a later heartbeat and the whole snapshot replaces the old one.
+    world.NodeConfigReport.Report = new NodeConfigExecutionReport(
+      "applied", string.Empty, 7,
+      [new NodeConfigConsumerConfirmation("vms", 7, string.Empty)]);
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteConfigReports.Reports.Last(r => r.ServerId == LinkTestData.MemberServerId)
+        .Report is { Detail: "", Consumers: [{ ConsumerId: "vms", Generation: 7, Error: "" }] }));
+  }
+
+  [Fact]
   public async Task Linked_directory_listing_is_limited_to_the_storage_base()
   {
     await using var world = new LinkTestWorld();

@@ -135,6 +135,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public FakeFsInvokerFactory NodeInvokerFactory { get; } = new();
   public TestLinkConfigGeneration SiteGeneration { get; } = new();
   public TestLinkConfigGeneration NodeGeneration { get; } = new();
+  public TestNodeConfigReportSource NodeConfigReport { get; } = new();
+  public RecordingNodeConfigReportSink SiteConfigReports { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
@@ -252,7 +254,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public async Task StartSiteAsync(ILinkMembership? membership = null)
   {
     SiteHost = await LinkTestHost.StartSiteAsync(
-      SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership, SiteGeneration);
+      SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership, SiteGeneration,
+      SiteConfigReports);
   }
 
   public async Task StartNodeAsync(ILinkMembership? membership = null)
@@ -260,7 +263,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     NodeHost = await LinkTestHost.StartNodeAsync(
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
-      NodeInvokerFactory, NodeTime, membership, NodeGeneration);
+      NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport);
   }
 
   public async Task StartBothAsync()
@@ -345,7 +348,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
   public static async Task<LinkTestHost> StartSiteAsync(
     LinkOptions options, LinkTlsMaterial material, string membershipPath,
     TimeProvider? time = null, ILinkMembership? membership = null,
-    ILinkConfigGeneration? generation = null)
+    ILinkConfigGeneration? generation = null,
+    ILinkNodeConfigReportSink? reportSink = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -358,6 +362,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<ILinkMembership>(_ => membership ?? new FileLinkMembership(membershipPath));
     builder.Services.AddSingleton<ILinkConfigGeneration>(
       _ => generation ?? new StaticLinkConfigGeneration());
+    if (reportSink is not null)
+      builder.Services.AddSingleton(reportSink);
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
@@ -382,7 +388,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     LinkOptions options, LinkTlsMaterial material, string membershipPath,
     ILocalServiceResolver localServices, IServiceInvokerFactory invokers,
     TimeProvider? time = null, ILinkMembership? membership = null,
-    ILinkConfigGeneration? generation = null)
+    ILinkConfigGeneration? generation = null,
+    ILinkNodeConfigReportSource? reportSource = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -395,6 +402,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<ILinkMembership>(_ => membership ?? new FileLinkMembership(membershipPath));
     builder.Services.AddSingleton<ILinkConfigGeneration>(
       _ => generation ?? new StaticLinkConfigGeneration());
+    if (reportSource is not null)
+      builder.Services.AddSingleton(reportSource);
     builder.Services.AddSingleton<NodeLinkState>();
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
@@ -682,6 +691,37 @@ internal sealed class TestLinkConfigGeneration : ILinkConfigGeneration
 
   public Task<ulong> GetNodeGenerationAsync(string serverId, CancellationToken ct) =>
     Task.FromResult(Generation);
+}
+
+internal sealed class TestNodeConfigReportSource : ILinkNodeConfigReportSource
+{
+  private NodeConfigExecutionReport? _report;
+
+  public NodeConfigExecutionReport? Report
+  {
+    get { lock (this) return _report; }
+    set { lock (this) _report = value; }
+  }
+
+  public Task<NodeConfigExecutionReport?> GetAsync(string serverId, CancellationToken ct) =>
+    Task.FromResult(Report);
+}
+
+internal sealed class RecordingNodeConfigReportSink : ILinkNodeConfigReportSink
+{
+  private readonly object _gate = new();
+  private readonly List<(string ServerId, NodeConfigExecutionReport Report)> _reports = [];
+
+  public IReadOnlyList<(string ServerId, NodeConfigExecutionReport Report)> Reports
+  {
+    get { lock (_gate) return _reports.ToList(); }
+  }
+
+  public Task ReportAsync(string serverId, NodeConfigExecutionReport report, CancellationToken ct)
+  {
+    lock (_gate) _reports.Add((serverId, report));
+    return Task.CompletedTask;
+  }
 }
 
 internal sealed class BarrierMembership(ILinkMembership inner) : ILinkMembership

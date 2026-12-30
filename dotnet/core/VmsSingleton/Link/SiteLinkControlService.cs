@@ -19,7 +19,8 @@ public sealed class SiteLinkControlService(
   SiteLinkState state,
   SiteLinkService linkService,
   TimeProvider time,
-  ILogger<SiteLinkControlService> logger) : LinkControl.LinkControlBase
+  ILogger<SiteLinkControlService> logger,
+  ILinkNodeConfigReportSink? reportSink = null) : LinkControl.LinkControlBase
 {
   public const uint ProtocolVersion = 1;
 
@@ -163,6 +164,8 @@ public sealed class SiteLinkControlService(
     long[] latestAppliedGeneration = [(long)hello.AppliedGeneration];
     state.RecordGeneration(
       member.ServerId, session, hello.AppliedGeneration, authorityGeneration);
+    if (hello.NodeConfig is not null)
+      await ReportNodeConfigAsync(member.ServerId, hello.NodeConfig, handshakeToken);
     if (hello.AppliedGeneration < authorityGeneration)
     {
       logger.LogWarning(
@@ -215,6 +218,9 @@ public sealed class SiteLinkControlService(
           Volatile.Write(ref latestAppliedGeneration[0], (long)frame.Heartbeat.AppliedGeneration);
           state.RecordAppliedGeneration(
             member.ServerId, session, frame.Heartbeat.AppliedGeneration);
+          if (frame.Heartbeat.NodeConfig is not null)
+            await ReportNodeConfigAsync(
+              member.ServerId, frame.Heartbeat.NodeConfig, linkedCts.Token);
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "control stream closed"));
       });
@@ -338,6 +344,31 @@ public sealed class SiteLinkControlService(
       await AwaitTasks(readTask, writeTask, generationTask, monitorTask);
       state.Remove(member.ServerId, sessionId, closeReason);
       session.Close(closeReason);
+    }
+  }
+
+  private async Task ReportNodeConfigAsync(
+    string serverId, Vms.Link.NodeConfigExecutionState state, CancellationToken ct)
+  {
+    if (reportSink is null)
+      return;
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    timeout.CancelAfter(TimeSpan.FromSeconds(5));
+    try
+    {
+      await reportSink.ReportAsync(
+        serverId, NodeConfigExecutionReport.FromProto(state), timeout.Token);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      // The link session must not break because the Site's UI observation could not be stored;
+      // the next heartbeat sends the whole snapshot again.
+      logger.LogWarning(
+        ex, "Recording node configuration state for '{ServerId}' failed", serverId);
     }
   }
 
