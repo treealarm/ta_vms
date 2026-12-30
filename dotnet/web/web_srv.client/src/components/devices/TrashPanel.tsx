@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, CircularProgress, Divider, List, Stack, Typography,
+  Alert, Box, Button, Chip, CircularProgress, Divider, List, MenuItem, Select, Stack, Typography,
 } from '@mui/material'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import RestoreIcon from '@mui/icons-material/Restore'
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever'
 import { useTranslation } from 'react-i18next'
 import {
-  getDeviceHistory, listTrashedDevices, purgeDevice, restoreDevice, type DeviceHistoryDto,
+  confirmDevicePurgeCarrier, getDeviceHistory, listTrashedDevices, purgeDevice, restoreDevice,
+  type DeviceHistoryDto,
 } from '../../api/devicesApi'
 import { errorText } from '../../api/requestJson'
 import type { TrashedDeviceDto } from '../../dto/dtos'
@@ -42,6 +43,8 @@ export default function TrashPanel({ onRestored }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
   const [purging, setPurging] = useState(false)
+  const [carrierDispositions, setCarrierDispositions] = useState<Record<string, string>>({})
+  const [confirmingCarrier, setConfirmingCarrier] = useState(false)
   const [history, setHistory] = useState<DeviceHistoryDto | null>(null)
   const [historyVersion, setHistoryVersion] = useState(0)
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -149,6 +152,24 @@ export default function TrashPanel({ onRestored }: Props) {
     }
   }
 
+  const confirmCarrier = async (serverId: string) => {
+    if (!selected) return
+    setConfirmingCarrier(true)
+    setError(null)
+    try {
+      await confirmDevicePurgeCarrier(
+        selected.id, serverId, carrierDispositions[serverId] ?? 'archive_retained',
+      )
+      await reload()
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setConfirmingCarrier(false)
+    }
+  }
+
+  const carrierDispositionsList = ['archive_deleted', 'archive_retained', 'archive_transferred']
+
   const statusLabel = (status: string) => t(trashStatusKey(status))
 
   const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString() : '—'
@@ -235,6 +256,63 @@ export default function TrashPanel({ onRestored }: Props) {
           <Stack spacing={2}>
             {error && <Alert severity="error" onClose={() => setError(null)}>{error}</Alert>}
             {historyError && <Alert severity="error">{historyError}</Alert>}
+            {selected.status === 'deleting' && !selected.purgeReady && (
+              <Alert severity="info">
+                <Typography variant="subtitle2" gutterBottom>
+                  {t('devices.trash.purgeBarrier.title')}
+                </Typography>
+                <Stack spacing={0.5} sx={{ mb: 1 }}>
+                  {selected.purgeOwners.map((owner) => (
+                    <Typography
+                      key={`${owner.serverId}/${owner.executorId}`}
+                      variant="body2"
+                      color="text.secondary"
+                    >
+                      {`${owner.serverId} / ${owner.executorId} — ${
+                        owner.retired
+                          ? (owner.disposition
+                            ? t('devices.trash.purgeBarrier.confirmedBy', { user: owner.confirmedBy })
+                            : t('devices.trash.purgeBarrier.retired'))
+                          : (owner.confirmed
+                            ? t('devices.trash.purgeBarrier.confirmed')
+                            : t('devices.trash.purgeBarrier.waiting'))
+                      }`}
+                    </Typography>
+                  ))}
+                </Stack>
+                {Array.from(new Set(
+                  selected.purgeOwners
+                    .filter((owner) => owner.retired && !owner.disposition)
+                    .map((owner) => owner.serverId),
+                )).map((serverId) => (
+                  <Stack key={serverId} direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
+                    <Select
+                      size="small"
+                      value={carrierDispositions[serverId] ?? 'archive_retained'}
+                      onChange={(event) => setCarrierDispositions((previous) => ({
+                        ...previous,
+                        [serverId]: event.target.value,
+                      }))}
+                      inputProps={{ 'aria-label': t('devices.trash.purgeBarrier.disposition') }}
+                    >
+                      {carrierDispositionsList.map((value) => (
+                        <MenuItem key={value} value={value}>
+                          {t(`devices.trash.purgeBarrier.options.${value}`)}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      disabled={confirmingCarrier}
+                      onClick={() => void confirmCarrier(serverId)}
+                    >
+                      {t('devices.trash.purgeBarrier.confirm')}
+                    </Button>
+                  </Stack>
+                ))}
+              </Alert>
+            )}
             {historyLoading && <CircularProgress size={22} />}
 
             <Box>

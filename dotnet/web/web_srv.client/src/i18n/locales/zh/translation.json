@@ -2203,6 +2203,20 @@
       "purge": "永久删除",
       "purgeConfirmTitle": "永久删除“{{name}}”？",
       "purgeConfirmBody": "其日志和已关闭的报警将在后台清除，设备将从回收站中消失。设备及其历史将无法恢复。",
+      "purgeBarrier": {
+        "title": "等待历史所有者的停止确认",
+        "waiting": "等待中",
+        "confirmed": "已停止",
+        "retired": "该节点已永久离开部署",
+        "disposition": "存储介质去向",
+        "confirmedBy": "确认人：{{user}}",
+        "confirm": "确认存储介质去向",
+        "options": {
+          "archive_deleted": "归档已删除",
+          "archive_retained": "归档保留在系统外",
+          "archive_transferred": "归档已移交"
+        }
+      },
       "events": "日志",
       "noEvents": "没有剩余的日志记录。",
       "closedAlarms": "已关闭的报警",

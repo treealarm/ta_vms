@@ -2235,6 +2235,20 @@
       "purge": "Eliminar definitivamente",
       "purgeConfirmTitle": "¿Eliminar «{{name}}» definitivamente?",
       "purgeConfirmBody": "Su diario y sus alarmas cerradas se borrarán en segundo plano y el dispositivo desaparecerá de la papelera. El dispositivo y su historial no se podrán restaurar.",
+      "purgeBarrier": {
+        "title": "Esperando a que los propietarios del historial se detengan",
+        "waiting": "esperando",
+        "confirmed": "detenido",
+        "retired": "este nodo abandonó definitivamente el despliegue",
+        "disposition": "Destino del almacenamiento",
+        "confirmedBy": "confirmado por {{user}}",
+        "confirm": "Confirmar destino del almacenamiento",
+        "options": {
+          "archive_deleted": "Archivo eliminado",
+          "archive_retained": "Archivo conservado fuera del sistema",
+          "archive_transferred": "Archivo entregado"
+        }
+      },
       "events": "Diario",
       "noEvents": "No quedan entradas del diario.",
       "closedAlarms": "Alarmas cerradas",

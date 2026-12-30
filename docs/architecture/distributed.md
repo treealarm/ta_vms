@@ -965,3 +965,31 @@ camera's queued/in-flight/outbox ingest tail to drain and only then reports; Vms
 through the Node's `AdmitCameraAssignmentFact`, and its edge-job queue is cancelled or held back
 before confirming. The full metadata/ROI/log barrier and cross-owner deletion
 barriers remain for 47f/47i and plan 37.
+
+Device history purge barrier (plan 47d §3): permanent deletion stays in `deleting` until every
+known owner of the device's intervals and queues has stopped history writing. On the Site,
+`BeginDevicePurge` writes `device_purge_barrier` and `device_purge_owner` rows in the same
+transaction (migration `0029`): required owners are derived from `camera_assignment_interval` and
+the node pair (`server_id`, interval `fs_id`, `onvif_id`, `analytics_id`), carrying the highest
+revision each server owned. An active node confirms through its local VmsCfg and the link
+heartbeat (`DevicePurgeBarrierState`); an unreachable active node leaves the device deleting and
+the barrier incomplete. A node that permanently left the deployment (no active
+`media_server_node` row) cannot report: an administrator records `archive_deleted` /
+`archive_retained` / `archive_transferred` through `ConfirmDevicePurgeCarrier`, and only that
+disposition satisfies its owners. `CompleteDevicePurge` re-checks the barrier under its
+transaction; moving, trashing or removing a node never creates a barrier or starts a purge.
+
+The Node side keeps a durable tombstone (`node_device_purge_tombstone`, `node_device_purge_stop`).
+Its artifact carries `device_purges` for devices whose deleting barrier lists the node; the apply
+transaction writes the tombstone before local device rows disappear, hides the device from the
+local read contract, rejects a reissued old snapshot carrying the same device generation, and
+rejects delayed assignment facts for the purged camera. Only a genuinely new incarnation (a
+different device generation) lifts the barrier. Local services (`VmsFs`, `VmsOnvif`,
+`VmsAnalytics`, `video_srv`) stop their work, drain the camera ingest tail where applicable and
+report through `ReportDevicePurgeStop`; those confirmations travel to the Site over the link.
+`VmsSingleton`'s `DeviceHistoryPurgeService` waits for the Site barrier before asking the map and
+analytics owners to purge: `VmsMap` already sets a durable tombstone before deleting its subject
+and gates late events; `VmsAnalytics` writes `device_history_tombstone` before deleting and drops
+delayed detections until a new watch starts. Archive segments, the FS index and retention remain
+with the current recording policy (plans 37/49) — the purge deletes map and analytics history only.
+The trash UI lists the waiting owners and offers the carrier disposition for retired nodes.

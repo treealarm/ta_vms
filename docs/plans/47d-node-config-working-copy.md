@@ -166,7 +166,7 @@
   В 47d проверить на записи и имитациях остальных владельцев; реальный барьер повторить в 47f/47i.
   Отдельно проверять конфликт
   совместно используемого тома из `CameraStorage`. Удаление истории — отдельный барьер плана 37.
-- [ ] Для окончательной очистки истории сохранить `deleting` до подтверждения всех известных
+- [x] Для окончательной очистки истории сохранить `deleting` до подтверждения всех известных
   владельцев интервалов и очередей. `VmsSingleton` Site собирает подтверждения остановки записи
   истории, затем purge; каждый исполнитель ставит устойчивый tombstone до удаления, фильтрует
   отложенный хвост и не снимает барьер при получении старого снимка. Не считать недоступный
@@ -763,6 +763,52 @@ C++-тестом); реальный барьер остановки metadata/ROI
 не проверялась; она проверена отдельным C++ тестом на файловом источнике (сегмент закрыт,
 финальный ingest с ревизией 1, stale-команда отвергнута, edge-import заблокирован). Ветка не
 мержилась и не пушилась; `.vscode/settings.json` и `.claude/env-profiles` не тронуты.
+
+**2026-12-31, §3 пункт 2 — барьер окончательной очистки истории (пункт закрыт, проверка на
+фикстуре).** Миграция `0029_device_history_purge_barrier.sql` вводит Site-таблицы
+`device_purge_barrier`, `device_purge_owner` и `device_purge_carrier_disposition`, а также
+Node-таблицы `node_device_purge_tombstone` и `node_device_purge_stop`; миграция `0030` закрывает
+открытый интервал владения при удалении камеры (снимает конфликт уникальности открытого
+интервала при повторном создании с тем же id). `BeginDevicePurge` в той же транзакции собирает
+владельцев из всех `camera_assignment_interval` (плюс пара узла: `server_id`, `fs_id`,
+`onvif_id`, `analytics_id`) с максимальной ревизией владения и хранит устройство в `deleting`
+до подтверждений всех владельцев; `CompleteDevicePurge` повторно проверяет барьер. Активный
+узел подтверждает через локальный VmsCfg и heartbeat (`ReportNodeConfigStatus`), недоступный
+активный узел барьер не снимает; окончательно выбывший (нет активной строки
+`media_server_node`) требует административного `ConfirmDevicePurgeCarrier` с судьбой носителя
+(`archive_deleted`/`archive_retained`/`archive_transferred`), отказ для активного узла. Артефакт
+узла несёт `device_purges`; материализация до удаления локальных строк пишет durable tombstone,
+скрывает устройство в `ListDevices`/`GetDevice`/`GetCamera`/`ListAnalyticsWatches`, отвергает
+повторно выданный старый снимок с той же генерацией устройства и отложенные факты
+`AdmitCameraAssignmentFact`; снимает барьер только новая генерация устройства. Локальные RPC
+`ListDevicePurgeBarriers`/`ReportDevicePurgeStop`; исполнители `VmsFs`, `VmsOnvif`,
+`VmsAnalytics` (общий `NodeDevicePurgeStopReporter`) и `video_srv` (C++, с ожиданием хвоста
+ingest) подтверждают остановку. `VmsMap` уже ставит tombstone до удаления и фильтрует хвост;
+`VmsAnalytics` получает durable `device_history_tombstone` (миграция `0005`), ставит его до
+удаления батчей, отбрасывает отложенные детекции в `DetectionStreamConsumer` и снимает только
+при новом `StartWatch`. `DeviceHistoryPurgeService` в `VmsSingleton` не вызывает владельцев
+истории, пока `barrier_ready` ложно; purge затрагивает только карту и аналитику, не сегменты,
+индекс FS и retention. Перемещение, корзина и удаление узла барьер/purge не запускают. В web
+добавлены `POST /api/devices/{id}/purge-carrier`, поля барьера в корзине, показ ожидающих
+владельцев и выбор судьбы носителя в `TrashPanel` с переводами на 5 языков. Попутно исправлен
+существующий `MapLockTests`: блокировка публикации исполняемого среза перенесена в
+`MapLocks.AcquireNodeExecutableSliceAsync`. Проверено: `VmsCfg.Tests` 318/318 на свежей
+PostgreSQL-БД `ta_cfg_test_47d_purge` (новые `PurgeBarrierWaitsForEveryOwnerAndAcceptsRetiredNodeCarrierDisposition`,
+`RemovingANodeWithHistoryIntervalsDoesNotStartAPurge`,
+`Purge_barrier_reaches_every_interval_owner_and_fences_stale_snapshot_and_delayed_facts` —
+интервалы двух узлов после реального переноса, отказ `CompletePurge` без подтверждений,
+недоступный/неподтверждённый второй узел не считается очищенным, tombstone на старом узле,
+скрытие из чтения, отказ отложенного факта и старого снимка с той же генерацией, перенос
+подтверждений через `ReportNodeConfigStatus`, снятие барьера только новой генерацией
+устройства); `VmsSingleton.Tests` 155/155 (ожидание барьера до purge, передача `device_purges`
+в heartbeat); `VmsMap.Tests` 813/813 на свежей `ta_map_test_47d_purge`; `VmsFs.Tests`
+131/131 на свежей `ta_fs_test_47d_purge`; `VmsAnalytics.Tests` 196/196 на свежей
+`ta_analytics_test_47d_purge` (включая durable tombstone до удаления и после сбоя кропа) и
+141/55 без DSN; `VmsOnvif.Tests` 84/84; `web_srv.Tests` 200/200; web-клиент 451/451 и
+сборка `tsc -b && vite build`; полная сборка `dotnet/ta_vms.sln`; `vms` собран `-j 4`.
+Живой Compose-стенд в этой сессии не перезапускался: по плану контракт барьера проверен на
+фикстуре; реальная доставка истории и удаление кропов — 47g/47f. Ветка не мержилась и не
+пушилась; `.vscode/settings.json` и `.claude/env-profiles` не тронуты.
 
 ## Приёмка
 

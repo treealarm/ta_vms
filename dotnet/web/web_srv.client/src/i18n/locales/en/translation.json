@@ -2219,6 +2219,20 @@
       "purge": "Delete permanently",
       "purgeConfirmTitle": "Delete “{{name}}” permanently?",
       "purgeConfirmBody": "Its journal and closed alarms will be erased in the background, and the device will disappear from the trash. The device and its history cannot be restored.",
+      "purgeBarrier": {
+        "title": "Waiting for history owners to stop",
+        "waiting": "waiting",
+        "confirmed": "stopped",
+        "retired": "this node permanently left the deployment",
+        "disposition": "Storage fate",
+        "confirmedBy": "confirmed by {{user}}",
+        "confirm": "Confirm storage fate",
+        "options": {
+          "archive_deleted": "Archive deleted",
+          "archive_retained": "Archive retained outside the system",
+          "archive_transferred": "Archive handed over"
+        }
+      },
       "events": "Journal",
       "noEvents": "No journal entries left.",
       "closedAlarms": "Closed alarms",

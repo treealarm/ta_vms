@@ -35,6 +35,17 @@ namespace web_srv.Types.Dto
 
   // A device in the trash: its configuration and history are kept, but it is out of every catalog
   // and map. "deleting" means permanent removal is in progress and restore is no longer offered.
+  public record DevicePurgeOwnerDto
+  {
+    public string ServerId { get; init; } = string.Empty;
+    public string ExecutorId { get; init; } = string.Empty;
+    public bool Confirmed { get; init; }
+    public string Error { get; init; } = string.Empty;
+    public bool Retired { get; init; }
+    public string Disposition { get; init; } = string.Empty;
+    public string ConfirmedBy { get; init; } = string.Empty;
+  }
+
   public record TrashedDeviceDto
   {
     public string Id { get; init; } = string.Empty;
@@ -43,6 +54,14 @@ namespace web_srv.Types.Dto
     public string Name { get; init; } = string.Empty;
     public DateTime? TrashedAt { get; init; }
     public string Status { get; init; } = string.Empty;
+    public bool PurgeReady { get; init; }
+    public DevicePurgeOwnerDto[] PurgeOwners { get; init; } = [];
+  }
+
+  public record DevicePurgeCarrierRequest
+  {
+    public string ServerId { get; init; } = string.Empty;
+    public string Disposition { get; init; } = string.Empty;
   }
 
   public record TrashListDto

@@ -1924,6 +1924,16 @@ export type DeviceCreateRequest = {
   instanceAppId?: string
 }
 
+export type DevicePurgeOwnerDto = {
+  serverId: string
+  executorId: string
+  confirmed: boolean
+  error: string
+  retired: boolean
+  disposition: string
+  confirmedBy: string
+}
+
 export type TrashedDeviceDto = {
   id: string
   kind: string
@@ -1931,6 +1941,8 @@ export type TrashedDeviceDto = {
   name: string
   trashedAt?: string | null
   status: 'trashed' | 'deleting' | string
+  purgeReady: boolean
+  purgeOwners: DevicePurgeOwnerDto[]
 }
 
 export type TrashListDto = {

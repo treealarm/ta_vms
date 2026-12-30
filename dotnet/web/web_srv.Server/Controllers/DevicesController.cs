@@ -192,6 +192,27 @@ public class DevicesController(
     return NoContent();
   }
 
+  // A permanently retired node (no active registry row) cannot confirm that history writing
+  // stopped. An administrator records the fate of its storage so the purge barrier may release;
+  // VmsCfg refuses this for an active node, whose own confirmation is required.
+  [HttpPost("{id}/purge-carrier")]
+  public async Task<IActionResult> ConfirmPurgeCarrier(
+    string id, [FromBody] DevicePurgeCarrierRequest request, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(request.ServerId) || string.IsNullOrWhiteSpace(request.Disposition))
+      return BadRequest(new { error = "serverId and disposition are required" });
+    var status = await cfg.ConfirmDevicePurgeCarrierAsync(new ConfirmDevicePurgeCarrierRequest
+    {
+      DeviceId = id,
+      ServerId = request.ServerId,
+      Disposition = request.Disposition,
+      ConfirmedBy = User.Identity?.Name is { Length: > 0 } name ? name : "administrator",
+    }, Options(ct));
+    if (!status.Success)
+      return BadRequest(new { error = status.Message });
+    return NoContent();
+  }
+
   [HttpGet("{id}/history")]
   public async Task<IActionResult> History(
     string id,
@@ -231,6 +252,17 @@ public class DevicesController(
         Name = device.Name,
         TrashedAt = device.TrashedAt?.ToDateTime(),
         Status = device.Status,
+        PurgeReady = device.PurgeReady,
+        PurgeOwners = device.PurgeOwners.Select(owner => new DevicePurgeOwnerDto
+        {
+          ServerId = owner.ServerId,
+          ExecutorId = owner.ExecutorId,
+          Confirmed = owner.Confirmed,
+          Error = owner.Error,
+          Retired = owner.Retired,
+          Disposition = owner.Disposition,
+          ConfirmedBy = owner.ConfirmedBy,
+        }).ToArray(),
       }).ToArray(),
       NextPageToken = response.NextPageToken,
     });

@@ -2219,6 +2219,20 @@
       "purge": "Endgültig löschen",
       "purgeConfirmTitle": "„{{name}}“ endgültig löschen?",
       "purgeConfirmBody": "Sein Journal und seine geschlossenen Alarme werden im Hintergrund gelöscht und das Gerät verschwindet aus dem Papierkorb. Das Gerät und sein Verlauf können nicht wiederhergestellt werden.",
+      "purgeBarrier": {
+        "title": "Warten auf den Stopp der Verlaufseigentümer",
+        "waiting": "wartet",
+        "confirmed": "gestoppt",
+        "retired": "dieser Knoten hat die Installation endgültig verlassen",
+        "disposition": "Schicksal des Speichers",
+        "confirmedBy": "bestätigt von {{user}}",
+        "confirm": "Speicherschicksal bestätigen",
+        "options": {
+          "archive_deleted": "Archiv gelöscht",
+          "archive_retained": "Archiv außerhalb des Systems aufbewahrt",
+          "archive_transferred": "Archiv übergeben"
+        }
+      },
       "events": "Journal",
       "noEvents": "Keine Journaleinträge mehr vorhanden.",
       "closedAlarms": "Geschlossene Alarme",
