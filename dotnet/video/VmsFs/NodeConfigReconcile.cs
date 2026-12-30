@@ -30,7 +30,8 @@ public sealed class VmsFsNodeConfigReconcile(
   StorageListCache storageListCache,
   CameraStorageCache storageCache,
   NodeConfigConsumerTracker tracker,
-  NodeCameraAssignmentStopReporter? assignmentStops = null)
+  NodeCameraAssignmentStopReporter? assignmentStops = null,
+  NodeDevicePurgeStopReporter? devicePurgeStops = null)
 {
   public void InvalidateAll()
   {
@@ -49,8 +50,13 @@ public sealed class VmsFsNodeConfigReconcile(
     }, ct);
     if (!confirmed)
       InvalidateAll();
-    else if (assignmentStops is not null)
-      await assignmentStops.ConfirmPendingAsync(ct);
+    else
+    {
+      if (assignmentStops is not null)
+        await assignmentStops.ConfirmPendingAsync(ct);
+      if (devicePurgeStops is not null)
+        await devicePurgeStops.ConfirmPendingAsync(ct);
+    }
     return confirmed;
   }
 }

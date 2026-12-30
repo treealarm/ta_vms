@@ -78,13 +78,7 @@ public sealed class NodeExecutableSliceStore(VmsMapDbContext db)
     await using var tx = await db.Database.BeginTransactionAsync(ct);
     var connection = (NpgsqlConnection)db.Database.GetDbConnection();
     var transaction = (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
-    await using (var lockCmd = new NpgsqlCommand(
-      "SELECT pg_advisory_xact_lock(hashtext('node_executable_slice'), hashtext($1));",
-      connection, transaction))
-    {
-      lockCmd.Parameters.AddWithValue(serverId);
-      await lockCmd.ExecuteNonQueryAsync(ct);
-    }
+    await MapLocks.AcquireNodeExecutableSliceAsync(db, serverId, ct);
 
     var latest = await db.NodeExecutableSlices.AsNoTracking()
       .Where(s => s.server_id == serverId)

@@ -180,6 +180,34 @@ builder.Services.AddSingleton(sp =>
     },
     sp.GetRequiredService<ILogger<NodeCameraAssignmentStopReporter>>());
 });
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeDevicePurgeStopReporter(
+    appId,
+    async ct => (await cfg.ListDevicePurgeBarriersAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Barriers.Select(b => new NodeDevicePurgeBarrier(
+        b.DeviceId, b.Kind, b.ServerId, b.DeviceGeneration, b.AssignmentRevision,
+        b.RequiredExecutors.ToList(),
+        b.Executors.Select(e => new NodeDevicePurgeExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (barrier, ct) =>
+    {
+      var response = await cfg.ReportDevicePurgeStopAsync(
+        new ReportDevicePurgeStopRequest
+        {
+          ServerId = barrier.ServerId,
+          DeviceId = barrier.DeviceId,
+          ExecutorId = appId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeDevicePurgeStopReporter>>());
+});
 builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<CfgService.CfgServiceClient>(),
   sp.GetRequiredService<ServerPairRegistry>(),
@@ -192,7 +220,8 @@ builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<NodeConfigConsumerTracker>(),
   sp.GetRequiredService<IOnvifLogger>(),
   sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>(),
-  sp.GetRequiredService<NodeCameraAssignmentStopReporter>()));
+  sp.GetRequiredService<NodeCameraAssignmentStopReporter>(),
+  sp.GetRequiredService<NodeDevicePurgeStopReporter>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OnvifEventSubscriptionService>());
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<Dapr.Messaging.PublishSubscribe.DaprPublishSubscribeClient>(),

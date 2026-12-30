@@ -21,7 +21,8 @@ public sealed class DetectionStreamConsumer(
   CameraProcessingGate processingGate,
   WatchGenerationTracker generations,
   DetectionSaveService saves,
-  ILogger<DetectionStreamConsumer> logger) : BackgroundService
+  ILogger<DetectionStreamConsumer> logger,
+  DeviceHistoryTombstoneStore? tombstones = null) : BackgroundService
 {
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
   {
@@ -74,6 +75,11 @@ public sealed class DetectionStreamConsumer(
     // set; an operation already inside is counted so a purge can wait for it to finish.
     using var processing = processingGate.TryEnter(cameraId);
     if (processing is null)
+      return;
+
+    // A camera whose history is being purged has a durable tombstone: a delayed tail from its
+    // stopped watch or an old snapshot must not append new detections or crops.
+    if (tombstones is not null && await tombstones.IsTombstonedAsync(cameraId, ct))
       return;
 
     if (!cache.Watches.TryGetValue(cameraId, out var watch) || !watch.Enabled)

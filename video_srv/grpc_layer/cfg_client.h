@@ -79,6 +79,13 @@ public:
     const std::string& camera_id,
     std::uint64_t assignment_revision,
     const std::string& error);
+  /// Durable device history purge barriers active on this Node, read from its local VmsCfg.
+  bool list_device_purge_barriers(
+    std::vector<vms::cfg::DevicePurgeBarrierState>& barriers);
+  /// Confirms this process stopped its part of a device whose history is being purged.
+  bool report_device_purge_stop(
+    const std::string& device_id,
+    const std::string& error);
 private:
   std::string m_app_id;
   std::string m_server_id;

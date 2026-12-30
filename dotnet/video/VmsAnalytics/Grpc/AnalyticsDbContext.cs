@@ -21,6 +21,7 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
   public DbSet<DbDetectionEmbedding> DetectionEmbeddings { get; set; }
   public DbSet<DbObjectSession> ObjectSessions { get; set; }
   public DbSet<DbDetectionDelivery> DetectionDeliveries { get; set; }
+  public DbSet<DbDeviceHistoryTombstone> DeviceHistoryTombstones { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -90,6 +91,14 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
       e.HasIndex(x => x.LastSeen);
     });
 
+    modelBuilder.Entity<DbDeviceHistoryTombstone>(e =>
+    {
+      e.ToTable("device_history_tombstone");
+      e.HasKey(x => x.CameraId);
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.PurgedAt).HasColumnName("purged_at");
+    });
+
     modelBuilder.Entity<DbDetectionDelivery>(e =>
     {
       e.ToTable("detection_deliveries");
@@ -114,6 +123,12 @@ public sealed class AnalyticsDbContext(DbContextOptions<AnalyticsDbContext> opti
         .OnDelete(DeleteBehavior.Cascade);
     });
   }
+}
+
+public sealed class DbDeviceHistoryTombstone
+{
+  public string CameraId { get; set; } = string.Empty;
+  public DateTime PurgedAt { get; set; }
 }
 
 public sealed class DbObjectSession

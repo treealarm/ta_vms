@@ -86,6 +86,7 @@ private:
     const std::vector<std::string>& camera_ids, std::string_view reason);
   std::string resync_cameras_core(std::string_view reason);
   void apply_assignment_stops();
+  void apply_device_purge_barriers();
   std::unordered_set<std::string> m_blocked_assignment_cameras;
 
   camera_manager& m_cameras;

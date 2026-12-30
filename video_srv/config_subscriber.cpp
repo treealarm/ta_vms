@@ -299,6 +299,7 @@ void config_subscriber::reconcile_with_generation(
       return;
     }
     apply_assignment_stops();
+    apply_device_purge_barriers();
 
     std::uint64_t after = 0;
     if (!m_cfg.get_node_config_generation(after))
@@ -371,6 +372,61 @@ void config_subscriber::apply_assignment_stops()
       edge_import_manager::instance().unblock_camera(camera_id);
   }
   m_blocked_assignment_cameras = std::move(active);
+}
+
+void config_subscriber::apply_device_purge_barriers()
+{
+  if (!is_node_process())
+    return;
+  std::vector<vms::cfg::DevicePurgeBarrierState> barriers;
+  if (!m_cfg.list_device_purge_barriers(barriers))
+    return;
+  for (const auto& barrier : barriers)
+  {
+    bool required = false;
+    for (const auto& executor : barrier.required_executors())
+    {
+      if (executor == m_cfg.server_id())
+      {
+        required = true;
+        break;
+      }
+    }
+    if (!required)
+      continue;
+    bool confirmed = false;
+    for (const auto& executor : barrier.executors())
+    {
+      if (executor.executor_id() == m_cfg.server_id() && executor.error().empty())
+      {
+        confirmed = true;
+        break;
+      }
+    }
+    if (confirmed)
+      continue;
+    const std::string& device_id = barrier.device_id();
+    edge_import_manager::instance().block_camera(device_id);
+    edge_import_manager::instance().cancel_for_camera(device_id);
+    int removed = 0;
+    remove_camera_locked(device_id, "device history purge", removed);
+    // A delayed ingest tail of this camera must drain before the process confirms the stop;
+    // otherwise the Site could purge while a late clip fact is still on its way.
+    if (!fs_client::instance().wait_for_camera_ingest(
+          device_id, std::chrono::seconds(30)))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: ingest tail for purged device '{}' did not drain; stop not confirmed yet",
+        device_id));
+      continue;
+    }
+    if (m_cfg.report_device_purge_stop(device_id, std::string()))
+    {
+      logger::instance().info(std::format(
+        "config_subscriber: confirmed history purge stop for device '{}' kind {}",
+        device_id, barrier.kind()));
+    }
+  }
 }
 
 void config_subscriber::reload_cameras(std::string_view reason)

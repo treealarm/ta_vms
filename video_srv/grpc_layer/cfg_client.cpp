@@ -323,6 +323,64 @@ bool cfg_client::report_camera_assignment_stop(
   return true;
 }
 
+bool cfg_client::list_device_purge_barriers(
+  std::vector<vms::cfg::DevicePurgeBarrierState>& barriers)
+{
+  vms::cfg::DevicePurgeBarrierList response;
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->ListDevicePurgeBarriers(
+    &context, google::protobuf::Empty(), &response);
+  if (!status.ok())
+  {
+    logger::instance().debug(std::format(
+      "ListDevicePurgeBarriers RPC via Dapr failed for app '{}': {}",
+      m_app_id, status.error_message()));
+    return false;
+  }
+  barriers.clear();
+  barriers.reserve(static_cast<std::size_t>(response.barriers_size()));
+  for (const auto& barrier : response.barriers())
+    barriers.push_back(barrier);
+  return true;
+}
+
+bool cfg_client::report_device_purge_stop(
+  const std::string& device_id,
+  const std::string& error)
+{
+  vms::cfg::ReportDevicePurgeStopRequest request;
+  vms::cfg::OperationStatus response;
+  request.set_server_id(m_server_id);
+  request.set_device_id(device_id);
+  request.set_executor_id(m_server_id);
+  request.set_error(error);
+
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->ReportDevicePurgeStop(&context, request, &response);
+  if (!status.ok())
+  {
+    logger::instance().warning(std::format(
+      "ReportDevicePurgeStop RPC via Dapr failed for app '{}': {}",
+      m_app_id, status.error_message()));
+    return false;
+  }
+  if (!response.success())
+  {
+    logger::instance().warning(std::format(
+      "ReportDevicePurgeStop was refused for '{}': {}", m_server_id, response.message()));
+    return false;
+  }
+  return true;
+}
+
 bool cfg_client::get_own_node(std::string& fs_id, std::string& onvif_id)
 {
   vms::cfg::ListMediaServersRequest request;

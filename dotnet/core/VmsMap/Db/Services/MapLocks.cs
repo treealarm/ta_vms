@@ -117,6 +117,23 @@ namespace VmsMap.Db
         $"SELECT pg_advisory_xact_lock(hashtext({name}));", ct);
     }
 
+    /// <summary>
+    /// Serialises publishing one node's executable map slice: the revision check and the insert of
+    /// that revision must not interleave or two replicas would hand out different bytes under the
+    /// same number. A one-time-per-revision CAS guard, not one of the five map locks.
+    /// </summary>
+    public static async Task AcquireNodeExecutableSliceAsync(
+      VmsMapDbContext db, string serverId, CancellationToken ct = default)
+    {
+      if (!db.Database.IsRelational())
+        return;
+      RequireTransaction(db);
+
+      const string name = "node_executable_slice";
+      await db.Database.ExecuteSqlInterpolatedAsync(
+        $"SELECT pg_advisory_xact_lock(hashtext({name}), hashtext({serverId}));", ct);
+    }
+
     public static async Task AcquireDemoInstallAsync(VmsMapDbContext db, CancellationToken ct = default)
     {
       if (!db.Database.IsRelational())

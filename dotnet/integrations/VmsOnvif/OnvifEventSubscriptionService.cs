@@ -24,7 +24,8 @@ public sealed class OnvifEventSubscriptionService(
   NodeConfigConsumerTracker consumerTracker,
   IOnvifLogger onvifLogger,
   ILogger<OnvifEventSubscriptionService> logger,
-  NodeCameraAssignmentStopReporter? assignmentStops = null) : BackgroundService
+  NodeCameraAssignmentStopReporter? assignmentStops = null,
+  NodeDevicePurgeStopReporter? devicePurgeStops = null) : BackgroundService
 {
   private const int RingBufferSize = 250;
   private static readonly TimeSpan PeriodicRefreshInterval = TimeSpan.FromSeconds(30);
@@ -140,6 +141,8 @@ public sealed class OnvifEventSubscriptionService(
       }
       if (assignmentStops is not null)
         await assignmentStops.ConfirmPendingAsync(ct);
+      if (devicePurgeStops is not null)
+        await devicePurgeStops.ConfirmPendingAsync(ct);
       return null;
     }
     catch (Exception ex)
@@ -171,6 +174,8 @@ public sealed class OnvifEventSubscriptionService(
       ApplyCameraSetup(cameraId, mine ? device!.Setup : null, forceRestart);
       if (!mine && assignmentStops is not null)
         await assignmentStops.ConfirmPendingAsync(ct, [cameraId]);
+      if (!mine && devicePurgeStops is not null)
+        await devicePurgeStops.ConfirmPendingAsync(ct, [cameraId]);
       return null;
     }
     catch (Exception ex)

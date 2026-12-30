@@ -16,7 +16,8 @@ public sealed class AnalyticsWatchSubscriber(
   AnalyticsNode node,
   NodeConfigConsumerTracker consumerTracker,
   ILogger<AnalyticsWatchSubscriber> logger,
-  NodeCameraAssignmentStopReporter? assignmentStops = null) : IHostedService, IDisposable
+  NodeCameraAssignmentStopReporter? assignmentStops = null,
+  NodeDevicePurgeStopReporter? devicePurgeStops = null) : IHostedService, IDisposable
 {
   private const string AnalyticsWatchChangedTopic = "analytics-watch-changed";
   private const string CameraStateChangedTopic    = "camera-state-changed";
@@ -162,6 +163,8 @@ public sealed class AnalyticsWatchSubscriber(
         await reconciler.ReconcileAsync(cache.Watches, token);
         if (assignmentStops is not null)
           await assignmentStops.ConfirmPendingAsync(token);
+        if (devicePurgeStops is not null)
+          await devicePurgeStops.ConfirmPendingAsync(token);
         return null;
       }
       catch (Exception ex)

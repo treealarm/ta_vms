@@ -20,9 +20,12 @@ public sealed class DetectionHistoryPurger(
   AnalyticsNode node,
   ILogger<DetectionHistoryPurger> logger,
   IAnalyticsWatchStop? watchStop = null,
-  ICropFileCleanup? cropFiles = null)
+  ICropFileCleanup? cropFiles = null,
+  DeviceHistoryTombstoneStore? tombstones = null)
 {
   private readonly ICropFileCleanup _cropFiles = cropFiles ?? new CropFileCleanup();
+  private readonly DeviceHistoryTombstoneStore _tombstones =
+    tombstones ?? new DeviceHistoryTombstoneStore(dbFactory);
   private readonly string _ownServerId = node.OwnServerId;
 
   internal const int DefaultBatchSize = 500;
@@ -36,6 +39,10 @@ public sealed class DetectionHistoryPurger(
     string cameraId, int batchSize, CancellationToken ct)
   {
     batchSize = batchSize <= 0 ? DefaultBatchSize : Math.Min(batchSize, MaxBatchSize);
+
+    // The durable tombstone goes first: a delayed detection for this camera is dropped from the
+    // moment its history purge starts, even if a later crop deletion fails and is retried.
+    await _tombstones.MarkAsync(cameraId, ct);
 
     if (watchStop is not null)
     {

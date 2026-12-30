@@ -111,13 +111,49 @@ builder.Services.AddSingleton(sp =>
       return true;
     });
 });
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  var executorId = ownAppId ?? "vmsfs";
+  return new NodeDevicePurgeStopReporter(
+    executorId,
+    async ct => (await cfg.ListDevicePurgeBarriersAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Barriers.Select(b => new NodeDevicePurgeBarrier(
+        b.DeviceId, b.Kind, b.ServerId, b.DeviceGeneration, b.AssignmentRevision,
+        b.RequiredExecutors.ToList(),
+        b.Executors.Select(e => new NodeDevicePurgeExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (barrier, ct) =>
+    {
+      var response = await cfg.ReportDevicePurgeStopAsync(
+        new ReportDevicePurgeStopRequest
+        {
+          ServerId = barrier.ServerId,
+          DeviceId = barrier.DeviceId,
+          ExecutorId = executorId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeDevicePurgeStopReporter>>(),
+    async (deviceId, ct) =>
+    {
+      var jobs = sp.GetRequiredService<EdgeImportJobStore>();
+      await jobs.CancelForCameraAsync(deviceId, "device history purge", ct);
+      return true;
+    });
+});
 builder.Services.AddSingleton(sp => new VmsFsNodeConfigReconcile(
   sp.GetRequiredService<CameraConfigCache>(),
   sp.GetRequiredService<CameraSetupCache>(),
   sp.GetRequiredService<StorageListCache>(),
   sp.GetRequiredService<CameraStorageCache>(),
   sp.GetRequiredService<NodeConfigConsumerTracker>(),
-  sp.GetRequiredService<NodeCameraAssignmentStopReporter>()));
+  sp.GetRequiredService<NodeCameraAssignmentStopReporter>(),
+  sp.GetRequiredService<NodeDevicePurgeStopReporter>()));
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<DaprPublishSubscribeClient>(),
   sp.GetRequiredService<VmsFsNodeConfigReconcile>(),
