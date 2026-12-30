@@ -1027,6 +1027,14 @@ public sealed class SiteBackupService(
 
   private static async Task<bool> IsPausedOnConnectionAsync(NpgsqlConnection connection, CancellationToken ct)
   {
+    // A fresh database has no schema yet: a query that names maintenance_state fails at parse
+    // time, so the startup migration guard must check that the table exists first.
+    await using (var exists = new NpgsqlCommand(
+      "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'maintenance_state')",
+      connection))
+    {
+      if (await exists.ExecuteScalarAsync(ct) is not true) return false;
+    }
     await using var cmd = new NpgsqlCommand(
       "SELECT EXISTS(SELECT 1 FROM maintenance_state WHERE id = 1 AND active AND expires_at IS NOT NULL AND expires_at > now())",
       connection);
@@ -1051,16 +1059,7 @@ public sealed class SiteBackupService(
         lockCmd.Parameters.AddWithValue("key", BarrierLockKey);
         await lockCmd.ExecuteNonQueryAsync(ct);
       }
-      var paused = false;
-      await using (var check = new NpgsqlCommand("""
-        SELECT EXISTS (
-          SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'maintenance_state')
-          AND EXISTS (SELECT 1 FROM maintenance_state WHERE id = 1 AND active AND expires_at IS NOT NULL AND expires_at > now())
-        """, connection))
-      {
-        paused = await check.ExecuteScalarAsync(ct) is true;
-      }
-      if (paused)
+      if (await IsPausedOnConnectionAsync(connection, ct))
       {
         await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock_shared(@key)", connection))
         {

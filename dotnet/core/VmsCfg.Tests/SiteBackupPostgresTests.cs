@@ -175,6 +175,39 @@ public sealed class SiteBackupPostgresTests
   }
 
   [PostgresFact]
+  public async Task Startup_migration_guard_accepts_an_empty_database_without_maintenance_state()
+  {
+    PostgresFactAttribute.RequireDsn();
+    var database = "ta_maint_guard_" + Guid.NewGuid().ToString("N")[..12];
+    var adminBuilder = new NpgsqlConnectionStringBuilder(Dsn) { Database = "postgres", Pooling = false };
+    await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
+    {
+      await admin.OpenAsync();
+      await using var create = new NpgsqlCommand($"CREATE DATABASE {database};", admin);
+      await create.ExecuteNonQueryAsync();
+    }
+    try
+    {
+      var builder = new NpgsqlConnectionStringBuilder(Dsn) { Database = database, Pooling = false };
+      await using var source = new NpgsqlDataSourceBuilder(builder.ConnectionString).Build();
+      var migrations = 0;
+      await SiteBackupService.RunStartupMigrationAsync(source, _ =>
+      {
+        migrations++;
+        return Task.CompletedTask;
+      }, NullLogger.Instance, CancellationToken.None);
+      Assert.Equal(1, migrations);
+    }
+    finally
+    {
+      await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
+      await admin.OpenAsync();
+      await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS {database} WITH (FORCE);", admin);
+      await drop.ExecuteNonQueryAsync();
+    }
+  }
+
+  [PostgresFact]
   public async Task Backup_settings_validate_period_and_require_task_verified_executor_and_target()
   {
     await using var fixture = await OpenAsync();
