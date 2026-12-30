@@ -1,5 +1,6 @@
 using Grpc.Core;
 using Vms.Fs;
+using VmsLog;
 using System.Linq;
 
 namespace VmsFs;
@@ -20,7 +21,8 @@ public sealed partial class FsServiceImpl(
   ISourceVideoNotifier videoNotifier,
   SourceOutageStore outageStore,
   MetadataSampleStore metadataStore,
-  IRetentionEventNotifier retentionNotifier) : FsService.FsServiceBase
+  IRetentionEventNotifier retentionNotifier,
+  Vms.Cfg.CfgService.CfgServiceClient? cfgClient = null) : FsService.FsServiceBase
 {
   private readonly ClipStorage _storage = storage;
   private readonly StorageListCache _storageListCache = storageListCache;
@@ -44,6 +46,23 @@ public sealed partial class FsServiceImpl(
 
     try
     {
+      if (NodeConfigConsumerTracker.IsNodeProcess() && cfgClient is not null)
+      {
+        var admission = await cfgClient.AdmitCameraAssignmentFactAsync(
+          new Vms.Cfg.CameraAssignmentFactRequest
+          {
+            CameraId = request.Clip.CameraId,
+            AssignmentRevision = request.Clip.AssignmentRevision,
+          }, cancellationToken: context.CancellationToken);
+        if (!admission.Allowed)
+        {
+          return new OperationStatus
+          {
+            Status = OperationStatus.Types.Status.PermanentFailure,
+            Message = admission.Reason,
+          };
+        }
+      }
       var clipUid = await _storage.IngestAsync(request.Clip, context.CancellationToken, request.ForceRetained);
       // A finalized clip (end_ts set) has its full mfra written, so warm its fragment index now to
       // spare the first playback the parse. Best-effort: dropped if the warmer queue is full.

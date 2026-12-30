@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unordered_set>
 
 #include "edge_import/edge_import_worker.h"
 
@@ -58,6 +59,10 @@ public:
   /// Returns false when the job id is unknown or the job already finished.
   bool cancel(const std::string& job_id);
   [[nodiscard]] std::vector<edge_import_status> list(const std::string& camera_id) const;
+  /// Blocks new imports for a camera and cancels every running one (assignment move stop barrier).
+  void block_camera(const std::string& camera_id);
+  void unblock_camera(const std::string& camera_id);
+  void cancel_for_camera(const std::string& camera_id);
 
 private:
   edge_import_manager() = default;
@@ -82,4 +87,5 @@ private:
 
   mutable std::mutex m_mutex;
   std::deque<std::shared_ptr<job>> m_jobs;
+  std::unordered_set<std::string> m_blocked_cameras;
 };

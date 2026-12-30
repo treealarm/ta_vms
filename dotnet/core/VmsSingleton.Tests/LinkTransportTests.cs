@@ -168,6 +168,16 @@ public sealed class LinkTransportTests
       [
         new NodeConfigConsumerConfirmation("vms", 6, "camera 'camera-1' is unavailable"),
         new NodeConfigConsumerConfirmation("vmsfs", 7, string.Empty),
+      ],
+      [
+        new LinkAssignmentStop(
+          "44444444-4444-4444-4444-444444444444",
+          LinkTestData.AllowedCamera,
+          2,
+          LinkTestData.MemberServerId,
+          true,
+          ["vms", "vmsfs"],
+          [new LinkAssignmentExecutorStop("vms", string.Empty, null)]),
       ]);
     await world.StartBothAsync();
 
@@ -183,11 +193,16 @@ public sealed class LinkTransportTests
     Assert.Equal(
       "camera 'camera-1' is unavailable",
       first.Report.Consumers.Single(c => c.ConsumerId == "vms").Error);
+    var stop = Assert.Single(first.Report.AssignmentStops);
+    Assert.Equal(2UL, stop.AssignmentRevision);
+    Assert.True(stop.Complete);
+    Assert.Equal(["vms", "vmsfs"], stop.RequiredExecutors);
+    Assert.Equal("vms", Assert.Single(stop.Executors).ExecutorId);
 
     // The confirmation advances on a later heartbeat and the whole snapshot replaces the old one.
     world.NodeConfigReport.Report = new NodeConfigExecutionReport(
       "applied", string.Empty, 7,
-      [new NodeConfigConsumerConfirmation("vms", 7, string.Empty)]);
+      [new NodeConfigConsumerConfirmation("vms", 7, string.Empty)], []);
     Assert.True(await WaitUntilAsync(() =>
       world.SiteConfigReports.Reports.Last(r => r.ServerId == LinkTestData.MemberServerId)
         .Report is { Detail: "", Consumers: [{ ConsumerId: "vms", Generation: 7, Error: "" }] }));

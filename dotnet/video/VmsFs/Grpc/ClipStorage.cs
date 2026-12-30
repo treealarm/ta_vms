@@ -81,8 +81,8 @@ public sealed class ClipStorage(
     var endTs = clip.EndTs?.ToDateTime().ToUniversalTime();
 
     await using var cmd = dataSource.CreateCommand("""
-      INSERT INTO clips (clip_uid, file_path, camera_id, stream_name, storage_id, start_ts, end_ts, size_bytes, retained, origin)
-      VALUES ($1, $2, $3::uuid, $4, NULLIF($5, '')::uuid, $6, $7, $8, $9, $10)
+      INSERT INTO clips (clip_uid, file_path, camera_id, stream_name, storage_id, start_ts, end_ts, size_bytes, retained, origin, assignment_revision)
+      VALUES ($1, $2, $3::uuid, $4, NULLIF($5, '')::uuid, $6, $7, $8, $9, $10, $11)
       ON CONFLICT (file_path) DO UPDATE SET
         camera_id   = EXCLUDED.camera_id,
         stream_name = EXCLUDED.stream_name,
@@ -101,7 +101,8 @@ public sealed class ClipStorage(
         -- by the warmer.
         frag_index  = CASE WHEN EXCLUDED.end_ts IS NOT NULL THEN NULL ELSE clips.frag_index END,
         retained    = clips.retained OR EXCLUDED.retained,
-        origin      = EXCLUDED.origin
+        origin      = EXCLUDED.origin,
+        assignment_revision = EXCLUDED.assignment_revision
       RETURNING clip_uid::text;
       """);
 
@@ -116,6 +117,9 @@ public sealed class ClipStorage(
     cmd.Parameters.AddWithValue(NpgsqlDbType.Boolean, retained);
     cmd.Parameters.AddWithValue(NpgsqlDbType.Text,
       string.IsNullOrWhiteSpace(clip.Origin) ? "live" : clip.Origin);
+    cmd.Parameters.AddWithValue(NpgsqlDbType.Bigint,
+      clip.AssignmentRevision > 0 && clip.AssignmentRevision <= long.MaxValue
+        ? (long)clip.AssignmentRevision : 1L);
 
     var returnedUid = (string)(await cmd.ExecuteScalarAsync(ct))!;
     activityLog.Record(new FsActivityEntry(
@@ -1513,6 +1517,7 @@ public sealed class ClipStorage(
     ClipUid    = c.ClipUid.ToString(),
     StorageId  = c.StorageId ?? string.Empty,
     Origin     = c.Origin,
-    RoiState = ToRoiState(c.RoiState)
+    RoiState = ToRoiState(c.RoiState),
+    AssignmentRevision = (ulong)Math.Max(1, c.AssignmentRevision),
   };
 }

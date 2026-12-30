@@ -61,6 +61,36 @@ builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
     enabled: NodeConfigConsumerTracker.IsNodeProcess());
 });
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeCameraAssignmentStopReporter(
+    appId,
+    async ct => (await cfg.ListCameraAssignmentStopsAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Stops.Select(s => new NodeAssignmentStop(
+        s.MoveId, s.CameraId, s.AssignmentRevision, s.ServerId, s.Complete,
+        s.RequiredExecutors.ToList(),
+        s.Executors.Select(e => new NodeAssignmentExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (stop, ct) =>
+    {
+      var response = await cfg.ReportCameraAssignmentStopAsync(
+        new ReportCameraAssignmentStopRequest
+        {
+          ServerId = stop.ServerId,
+          MoveId = stop.MoveId,
+          CameraId = stop.CameraId,
+          AssignmentRevision = stop.AssignmentRevision,
+          ExecutorId = appId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeCameraAssignmentStopReporter>>());
+});
 builder.Services.AddSingleton<CameraStorageResolver>();
 builder.Services.AddSingleton<ICameraStorageLookup>(sp => sp.GetRequiredService<CameraStorageResolver>());
 builder.Services.AddSingleton<IStorageRootResolver>(sp => sp.GetRequiredService<CameraStorageResolver>());
@@ -164,6 +194,7 @@ await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 // this started would otherwise have no FS here until a restart. Read again every 30 s, as web_srv does.
 var registry = app.Services.GetRequiredService<ServerPairRegistry>();
 var consumerTracker = app.Services.GetRequiredService<NodeConfigConsumerTracker>();
+var assignmentStops = app.Services.GetService<NodeCameraAssignmentStopReporter>();
 _ = Task.Run(async () =>
 {
   var loaded = false;
@@ -180,6 +211,8 @@ _ = Task.Run(async () =>
         try
         {
           await registry.InitAsync(ct);
+          if (assignmentStops is not null)
+            await assignmentStops.ConfirmPendingAsync(ct);
           return null;
         }
         catch (Exception ex)

@@ -349,13 +349,17 @@ public class CameraStorage(
              camera_setup.has_telemetry,
              camera_setup.geo_from_device,
              camera_setup.store_tracks,
-             mtx.id::text AS effective_media_mtx_server_id
+             mtx.id::text AS effective_media_mtx_server_id,
+             camera_setup.assignment_revision
       FROM camera_setup
       LEFT JOIN onvif_event_subscription oes ON oes.camera_id = camera_setup.camera_id
       LEFT JOIN media_server_node n ON n.server_id = camera_setup.server_id
       LEFT JOIN media_mtx_server mtx ON mtx.id = COALESCE(camera_setup.media_mtx_server_id, n.media_mtx_server_id)
         AND (mtx.server_id IS NULL OR mtx.server_id = camera_setup.server_id)
-      WHERE camera_setup.camera_id = $1::uuid;
+      WHERE camera_setup.camera_id = $1::uuid
+        AND NOT EXISTS (
+          SELECT 1 FROM node_camera_assignment_fence f
+          WHERE f.camera_id = camera_setup.camera_id AND f.stop_move_id IS NOT NULL);
       """, connection))
     {
       cmd.Parameters.AddWithValue(cameraId);
@@ -983,6 +987,7 @@ public class CameraStorage(
     setup.StoreTracks = reader.GetBoolean(23);
     if (!reader.IsDBNull(24))
       setup.EffectiveMediaMtxServerId = reader.GetString(24);
+    setup.AssignmentRevision = (ulong)Math.Max(1, reader.GetInt64(25));
 
     return setup;
   }
@@ -1827,7 +1832,11 @@ public class CameraStorage(
     var activeCameras = db.Devices
       .Where(d => d.Kind == DeviceKinds.Camera && d.Status == DeviceStatuses.Active)
       .Select(d => d.Id);
-    var query = db.AnalyticsWatches.Where(w => activeCameras.Contains(w.CameraId));
+    var stoppedCameras = db.NodeCameraAssignmentFences
+      .Where(f => f.StopMoveId != null)
+      .Select(f => f.CameraId);
+    var query = db.AnalyticsWatches.Where(
+      w => activeCameras.Contains(w.CameraId) && !stoppedCameras.Contains(w.CameraId));
     if (!string.IsNullOrWhiteSpace(serverId))
     {
       // Node-scoped instance: only cameras whose media server is this node.

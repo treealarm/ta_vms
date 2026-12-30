@@ -63,6 +63,7 @@ public class LiveController(
       {
         CameraId = request.CameraId,
         WebRtc   = request.WebRtc,
+        AssignmentRevision = request.AssignmentRevision,
       }];
     }
 
@@ -82,6 +83,7 @@ public class LiveController(
         StreamName    = stream.StreamName,
         WebRtc        = stream.WebRtc,
         RecordingMode = recordingMode,
+        AssignmentRevision = request.AssignmentRevision,
       };
 
       if (recordingMode == RecordingMode.RecordingPrealarm && profile != null)
@@ -144,31 +146,55 @@ public class LiveController(
 
     var normalized = CameraManager.Normalize(request);
 
-    // Config is the source of truth — save first, regardless of media server availability.
     try
     {
-      await _manager.Add(normalized, ct);
+      if (string.Equals(current.ServerId, normalized.ServerId, StringComparison.Ordinal))
+      {
+        await _manager.SetSetup(normalized, ct);
+        return Ok(new ApiResponse(true, "ok"));
+      }
+
+      // Non-server fields are saved first on the current node; the node switch itself is a Site
+      // move operation that stops the old node, waits for durable confirmations and only then
+      // allows the new owner. The old media server is not commanded directly: the old node's
+      // configuration slice fences the camera and its executors report the stop.
+      await _manager.SetSetup(normalized with { ServerId = current.ServerId }, ct);
+      var move = await _manager.BeginCameraMove(cameraId, normalized.ServerId!, ct);
+      return Ok(new ApiResponse(true, $"{move.MoveId} {move.Phase}"));
     }
     catch (RpcException ex)
     {
       return Ok(new ApiResponse(false, $"Config service error: {MediaServerError(ex)}"));
     }
+  }
 
-    // Notify old media server to remove camera (best-effort — it may be offline).
-    var oldServerId = current.ServerId;
-    if (!string.IsNullOrWhiteSpace(oldServerId) && oldServerId != normalized.ServerId)
+  [HttpGet("cameras/{cameraId}/move")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> GetCameraMove(string cameraId, CancellationToken ct)
+  {
+    try
     {
-      try
-      {
-        await GetMediaClient(oldServerId).RemoveCameraAsync(
-          new SourceRequest { SourceId = cameraId }, BestEffortCallOptions(ct));
-      }
-      catch (RpcException) { /* best-effort */ }
+      var move = await _manager.GetCameraMove(cameraId, ct);
+      return move is null ? NotFound() : Ok(move);
     }
+    catch (RpcException ex)
+    {
+      return Ok(new ApiResponse(false, MediaServerError(ex)));
+    }
+  }
 
-    // Camera config on the new server is delivered via pub/sub (config_subscriber).
-
-    return Ok(new ApiResponse(true, "ok"));
+  [HttpPost("camera-moves/{moveId}/cancel")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> CancelCameraMove(string moveId, CancellationToken ct)
+  {
+    try
+    {
+      return Ok(await _manager.CancelCameraMove(moveId, ct));
+    }
+    catch (RpcException ex)
+    {
+      return Ok(new ApiResponse(false, MediaServerError(ex)));
+    }
   }
 
   [HttpDelete("cameras/{cameraId}")]
@@ -286,6 +312,7 @@ public class LiveController(
       state with
       {
         ServerId = targetServerId,
+        AssignmentRevision = curState?.AssignmentRevision ?? state.AssignmentRevision,
         ScheduleActive = curState?.ScheduleActive ?? false,
         MediaMtxServerId = state.MediaMtxServerId ?? curState?.MediaMtxServerId,
       });

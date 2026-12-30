@@ -27,9 +27,11 @@ bool camera_manager::configure_camera(
   const std::string& user,
   const std::string& pass,
   const std::vector<stream_config>& streams,
-  std::string& error)
+  std::string& error,
+  std::uint64_t assignment_revision)
 {
   std::scoped_lock lock(m_mutex);
+  m_assignment_revisions[camera_id] = assignment_revision;
 
   if (camera_id.empty())
   {
@@ -50,7 +52,7 @@ bool camera_manager::configure_camera(
     for (const auto& s : streams)
     {
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to add stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -95,7 +97,7 @@ bool camera_manager::configure_camera(
     {
       // New stream on an existing device.
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to add stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -123,7 +125,7 @@ bool camera_manager::configure_camera(
       std::string dummy;
       device->remove_stream(s.stream_name, dummy);
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to restart stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -263,6 +265,7 @@ bool camera_manager::set_camera_state(
   const std::string& stream_name,
   const recording_policy_spec& policy,
   std::optional<bool> web_rtc,
+  std::uint64_t assignment_revision,
   std::string& error)
 {
   std::scoped_lock lock(m_mutex);
@@ -272,6 +275,18 @@ bool camera_manager::set_camera_state(
   {
     error = "camera not found: " + camera_id;
     return false;
+  }
+  if (assignment_revision > 0)
+  {
+    const auto known = m_assignment_revisions.find(camera_id);
+    if (known != m_assignment_revisions.end() && known->second != 0
+        && known->second != assignment_revision)
+    {
+      error = std::format(
+        "stale assignment revision {} for camera '{}' (current {})",
+        assignment_revision, camera_id, known->second);
+      return false;
+    }
   }
 
   auto* stream = it->second->get_stream(stream_name);

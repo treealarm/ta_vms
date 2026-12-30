@@ -1519,39 +1519,28 @@ public class CameraConfigEventsPostgresTests
       new SourceRequest { SourceId = overrideA }, TestServerCallContext.Default);
     Assert.Equal(server2, inheritedAgain.Server.Id);
 
-    // Moving an inheriting camera to another node follows that node's default (none here) while
-    // naming both the old and the new container; an explicit override from the old node would be
-    // refused by VmsCfg.
+    // Moving an inheriting camera is a Site move operation, not an UpdateDevice write: the direct
+    // write is refused and changes nothing.
     fixture.ClearEvents();
-    await UpdateCameraAsync(fixture, inheritA, nodeB);
-    Assert.Equal(revInheritA + 4, await RevisionAsync(fixture, inheritA));
-    var movedEvent = Assert.Single(fixture.DeviceNotifier.Published);
-    Assert.Contains(inheritA, movedEvent.DeviceIds);
-    Assert.Equal([nodeA, nodeB], movedEvent.ContainerIds);
-    var movedResolution = await fixture.Cfg.GetCameraMediaMtxServer(
+    var directMove = await Assert.ThrowsAsync<RpcException>(() => UpdateCameraAsync(fixture, inheritA, nodeB));
+    Assert.Equal(StatusCode.FailedPrecondition, directMove.StatusCode);
+    Assert.Contains("BeginCameraMove", directMove.Status.Detail);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    var unchangedResolution = await fixture.Cfg.GetCameraMediaMtxServer(
       new SourceRequest { SourceId = inheritA }, TestServerCallContext.Default);
-    Assert.False(movedResolution.Found);
+    Assert.Equal(server2, unchangedResolution.Server.Id);
 
-    // Moving a camera whose explicit override is restricted to the old node is refused by VmsCfg
-    // with a stated FailedPrecondition; the camera stays on its node with its override intact.
+    // Moving a camera whose explicit override is restricted to the old node is refused by the
+    // move operation with a stated reason; the camera stays on its node with its override intact.
     var pinned = await CreateCameraAsync(fixture, nodeA);
     await SetExplicitMediaMtxAsync(fixture, pinned, server1);
-    var moveRefused = await Assert.ThrowsAsync<RpcException>(() =>
-      fixture.Cfg.UpdateDevice(new UpdateDeviceRequest
-      {
-        Id = pinned,
-        Name = "Hall",
-        Camera = new CameraSetup
-        {
-          CameraId = pinned,
-          ServerId = nodeB,
-          Name = "Hall",
-          MediaMtxServerId = server1,
-        },
-      }, TestServerCallContext.Default));
-    Assert.Equal(StatusCode.FailedPrecondition, moveRefused.StatusCode);
-    Assert.Contains(server1, moveRefused.Status.Detail);
-    Assert.Contains(nodeB, moveRefused.Status.Detail);
+    var moves = new CameraMoveService(
+      fixture.DbFactory, fixture.DeviceNotifier, NullLogger<CameraMoveService>.Instance);
+    var moveRefused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      moves.BeginAsync(pinned, nodeB, [], CancellationToken.None));
+    Assert.Contains(server1, moveRefused.Message);
+    Assert.Contains(nodeB, moveRefused.Message);
+    Assert.Equal(nodeA, await CameraServerAsync(fixture, pinned));
 
     // A server still referenced cannot be deleted until its references are cleared or replaced.
     fixture.ClearEvents();
@@ -1571,7 +1560,8 @@ public class CameraConfigEventsPostgresTests
     await command.ExecuteNonQueryAsync();
   }
 
-  private static async Task UpdateCameraAsync(Fixture fixture, string cameraId, string serverId)
+  private static async Task<UpdateDeviceResponse> UpdateCameraAsync(
+    Fixture fixture, string cameraId, string serverId)
   {
     var response = await fixture.Cfg.UpdateDevice(new UpdateDeviceRequest
     {
@@ -1586,6 +1576,15 @@ public class CameraConfigEventsPostgresTests
       },
     }, TestServerCallContext.Default);
     Assert.NotNull(response.Device);
+    return response;
+  }
+
+  private static async Task<string?> CameraServerAsync(Fixture fixture, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;");
+    command.Parameters.AddWithValue(cameraId);
+    return await command.ExecuteScalarAsync() as string;
   }
 
   private static async Task<long> GenerationAsync(Fixture fixture, string serverId)

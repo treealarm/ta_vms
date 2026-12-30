@@ -33,7 +33,9 @@ namespace VmsCfg
     DeploymentProfile? profile = null,
     NodeConfigConsumerStorage? nodeConsumers = null,
     NodeConfigReportStorage? nodeReports = null,
-    NodeConfigApplyService? nodeApply = null) : CfgService.CfgServiceBase
+    NodeConfigApplyService? nodeApply = null,
+    NodeCameraAssignmentService? nodeAssignments = null,
+    CameraMoveService? cameraMoves = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -44,6 +46,8 @@ namespace VmsCfg
     private readonly NodeConfigConsumerStorage? _nodeConsumers = nodeConsumers;
     private readonly NodeConfigReportStorage? _nodeReports = nodeReports;
     private readonly NodeConfigApplyService? _nodeApply = nodeApply;
+    private readonly NodeCameraAssignmentService? _nodeAssignments = nodeAssignments;
+    private readonly CameraMoveService? _cameraMoves = cameraMoves;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -1623,6 +1627,11 @@ namespace VmsCfg
       if (state.AppliedAt is { } appliedAt)
         response.AppliedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(appliedAt, DateTimeKind.Utc));
       response.Consumers.AddRange(consumers.Select(ToProto));
+      if (_nodeAssignments is not null)
+      {
+        var stops = await _nodeAssignments.ListAsync(state.ActiveServerId, context.CancellationToken);
+        response.AssignmentStops.AddRange(stops.Select(ToProto));
+      }
       return response;
     }
 
@@ -1638,10 +1647,146 @@ namespace VmsCfg
       var consumers = request.Consumers
         .Select(c => (c.ConsumerId, c.Generation, c.Error))
         .ToList();
-      return await _nodeReports.ReportAsync(
+      var response = await _nodeReports.ReportAsync(
         request.ServerId, request.Status, request.Detail, request.AppliedGeneration, consumers,
         context.CancellationToken);
+      if (response.Success && _cameraMoves is not null && request.AssignmentStops.Count > 0)
+      {
+        var stops = request.AssignmentStops.Select(s => new CameraAssignmentStopReport(
+          Guid.TryParse(s.MoveId, out var moveId) ? moveId : Guid.Empty,
+          s.CameraId,
+          s.AssignmentRevision > long.MaxValue ? 0 : (long)s.AssignmentRevision,
+          s.Complete,
+          s.Executors.Select(e => new CameraAssignmentExecutorStopReport(
+            e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList())).ToList();
+        await _cameraMoves.RecordNodeReportAsync(
+          request.ServerId, stops, context.CancellationToken);
+      }
+      return response;
     }
+
+    public override async Task<CameraMoveOperation> BeginCameraMove(
+      BeginCameraMoveRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera moves are owned by the Site's VmsCfg"));
+      var service = RequireCameraMoves();
+      try
+      {
+        return ToProto(await service.BeginAsync(
+          request.CameraId, request.ToServerId, request.StorageIds, context.CancellationToken));
+      }
+      catch (KeyNotFoundException ex)
+      {
+        throw new RpcException(new Status(StatusCode.NotFound, ex.Message));
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+    }
+
+    public override async Task<GetCameraMoveResponse> GetCameraMove(
+      GetCameraMoveRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera moves are owned by the Site's VmsCfg"));
+      var service = RequireCameraMoves();
+      Guid? moveId = null;
+      if (!string.IsNullOrWhiteSpace(request.MoveId))
+      {
+        if (!Guid.TryParse(request.MoveId, out var parsed))
+          throw new RpcException(new Status(StatusCode.InvalidArgument, "move_id must be a UUID"));
+        moveId = parsed;
+      }
+      if (moveId is null && string.IsNullOrWhiteSpace(request.CameraId))
+        throw new RpcException(new Status(
+          StatusCode.InvalidArgument, "move_id or camera_id is required"));
+      var snapshot = await service.GetAsync(
+        moveId, request.CameraId, context.CancellationToken);
+      var response = new GetCameraMoveResponse { Found = snapshot is not null };
+      if (snapshot is not null)
+        response.Move = ToProto(snapshot);
+      return response;
+    }
+
+    public override async Task<CameraMoveOperation> CancelCameraMove(
+      CancelCameraMoveRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera moves are owned by the Site's VmsCfg"));
+      var service = RequireCameraMoves();
+      if (!Guid.TryParse(request.MoveId, out var moveId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "move_id must be a UUID"));
+      try
+      {
+        return ToProto(await service.CancelAsync(moveId, context.CancellationToken));
+      }
+      catch (KeyNotFoundException ex)
+      {
+        throw new RpcException(new Status(StatusCode.NotFound, ex.Message));
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+    }
+
+    public override async Task<CameraAssignmentStopList> ListCameraAssignmentStops(
+      Empty request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera assignment stops are read by a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      var stops = await _nodeAssignments.ListAsync(null, context.CancellationToken);
+      var response = new CameraAssignmentStopList();
+      response.Stops.AddRange(stops.Select(ToProto));
+      return response;
+    }
+
+    public override async Task<OperationStatus> ReportCameraAssignmentStop(
+      ReportCameraAssignmentStopRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera assignment stops are accepted only by a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      if (!Guid.TryParse(request.MoveId, out var moveId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "move_id must be a UUID"));
+      if (request.AssignmentRevision > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "assignment_revision is out of range"));
+      return await _nodeAssignments.ReportAsync(
+        request.ServerId, moveId, request.CameraId, request.AssignmentRevision,
+        request.ExecutorId, request.Error, context.CancellationToken);
+    }
+
+    public override async Task<CameraAssignmentFactAdmission> AdmitCameraAssignmentFact(
+      CameraAssignmentFactRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "assignment fact admission is evaluated by a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      if (request.AssignmentRevision > long.MaxValue)
+        return new CameraAssignmentFactAdmission { Allowed = false, Reason = "assignment_revision is out of range" };
+      var (allowed, reason) = await _nodeAssignments.AdmitFactAsync(
+        request.ServerId, request.CameraId, request.AssignmentRevision, context.CancellationToken);
+      return new CameraAssignmentFactAdmission { Allowed = allowed, Reason = reason };
+    }
+
+    private CameraMoveService RequireCameraMoves() =>
+      _cameraMoves ?? throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, "camera move service is not configured on this VmsCfg"));
 
     public override async Task<NodeConfigCommandAdmission> GetNodeConfigCommandAdmission(
       NodeConfigCommandAdmissionRequest request, ServerCallContext context)
@@ -1663,6 +1808,68 @@ namespace VmsCfg
         ConfirmedGeneration = admission.ConfirmedGeneration,
         Reason = admission.Reason,
       };
+    }
+
+    private static CameraAssignmentStopState ToProto(NodeCameraAssignmentStopView stop)
+    {
+      var state = new CameraAssignmentStopState
+      {
+        MoveId = stop.MoveId.ToString("D"),
+        CameraId = stop.CameraId,
+        AssignmentRevision = stop.AssignmentRevision > 0 ? (ulong)stop.AssignmentRevision : 0,
+        ServerId = stop.ServerId,
+        Complete = stop.Complete,
+      };
+      state.RequiredExecutors.AddRange(stop.RequiredExecutors);
+      foreach (var executor in stop.Executors)
+      {
+        state.Executors.Add(new CameraAssignmentExecutorStopState
+        {
+          ExecutorId = executor.ExecutorId,
+          Error = executor.Error,
+          UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(executor.UpdatedAt, DateTimeKind.Utc)),
+        });
+      }
+      return state;
+    }
+
+    private static CameraMoveOperation ToProto(CameraMoveSnapshot move)
+    {
+      var response = new CameraMoveOperation
+      {
+        MoveId = move.MoveId.ToString("D"),
+        CameraId = move.CameraId,
+        FromServerId = move.FromServerId,
+        ToServerId = move.ToServerId,
+        AssignmentRevision = move.AssignmentRevision > 0 ? (ulong)move.AssignmentRevision : 0,
+        Phase = move.Phase,
+        Detail = move.Detail,
+        CreatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(move.CreatedAt, DateTimeKind.Utc)),
+        UpdatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(move.UpdatedAt, DateTimeKind.Utc)),
+      };
+      response.TargetStorageIds.AddRange(move.TargetStorageIds);
+      response.RequiredExecutors.AddRange(move.RequiredExecutors);
+      if (move.CompletedAt is { } completed)
+        response.CompletedAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(completed, DateTimeKind.Utc));
+      if (move.CancelledAt is { } cancelled)
+        response.CancelledAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(cancelled, DateTimeKind.Utc));
+      foreach (var confirmation in move.Confirmations)
+      {
+        response.Confirmations.Add(new CameraMoveStopConfirmation
+        {
+          ServerId = confirmation.ServerId,
+          ExecutorId = confirmation.ExecutorId,
+          AssignmentRevision = confirmation.AssignmentRevision > 0
+            ? (ulong)confirmation.AssignmentRevision : 0,
+          Error = confirmation.Error,
+          UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(confirmation.UpdatedAt, DateTimeKind.Utc)),
+        });
+      }
+      return response;
     }
 
     private static NodeConfigConsumerStatus ToProto(NodeConfigConsumerConfirmation consumer) => new()

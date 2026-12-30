@@ -150,6 +150,36 @@ builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
     enabled: NodeConfigConsumerTracker.IsNodeProcess());
 });
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeCameraAssignmentStopReporter(
+    appId,
+    async ct => (await cfg.ListCameraAssignmentStopsAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Stops.Select(s => new NodeAssignmentStop(
+        s.MoveId, s.CameraId, s.AssignmentRevision, s.ServerId, s.Complete,
+        s.RequiredExecutors.ToList(),
+        s.Executors.Select(e => new NodeAssignmentExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (stop, ct) =>
+    {
+      var response = await cfg.ReportCameraAssignmentStopAsync(
+        new ReportCameraAssignmentStopRequest
+        {
+          ServerId = stop.ServerId,
+          MoveId = stop.MoveId,
+          CameraId = stop.CameraId,
+          AssignmentRevision = stop.AssignmentRevision,
+          ExecutorId = appId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeCameraAssignmentStopReporter>>());
+});
 builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<CfgService.CfgServiceClient>(),
   sp.GetRequiredService<ServerPairRegistry>(),
@@ -161,7 +191,8 @@ builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   ownServerId,
   sp.GetRequiredService<NodeConfigConsumerTracker>(),
   sp.GetRequiredService<IOnvifLogger>(),
-  sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>()));
+  sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>(),
+  sp.GetRequiredService<NodeCameraAssignmentStopReporter>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OnvifEventSubscriptionService>());
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<Dapr.Messaging.PublishSubscribe.DaprPublishSubscribeClient>(),

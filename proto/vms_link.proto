@@ -86,10 +86,27 @@ message NodeConfigConsumerState {
   string error = 3;
 }
 
+message LinkCameraAssignmentExecutorStopState {
+  string executor_id = 1;
+  string error = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message LinkCameraAssignmentStopState {
+  string move_id = 1;
+  string camera_id = 2;
+  uint64 assignment_revision = 3;
+  string server_id = 4;
+  bool complete = 5;
+  repeated LinkCameraAssignmentExecutorStopState executors = 6;
+  repeated string required_executors = 7;
+}
+
 message NodeConfigExecutionState {
   // unprovisioned, applied or corrupt.
   string status = 1;
   string detail = 2;
   uint64 applied_generation = 3;
   repeated NodeConfigConsumerState consumers = 4;
+  repeated LinkCameraAssignmentStopState assignment_stops = 5;
 }

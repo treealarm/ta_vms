@@ -15,7 +15,8 @@ public sealed class AnalyticsWatchSubscriber(
   CameraServerCache serverCache,
   AnalyticsNode node,
   NodeConfigConsumerTracker consumerTracker,
-  ILogger<AnalyticsWatchSubscriber> logger) : IHostedService, IDisposable
+  ILogger<AnalyticsWatchSubscriber> logger,
+  NodeCameraAssignmentStopReporter? assignmentStops = null) : IHostedService, IDisposable
 {
   private const string AnalyticsWatchChangedTopic = "analytics-watch-changed";
   private const string CameraStateChangedTopic    = "camera-state-changed";
@@ -159,6 +160,8 @@ public sealed class AnalyticsWatchSubscriber(
         if (!refreshed)
           return "VmsCfg unavailable while refreshing analytics watches";
         await reconciler.ReconcileAsync(cache.Watches, token);
+        if (assignmentStops is not null)
+          await assignmentStops.ConfirmPendingAsync(token);
         return null;
       }
       catch (Exception ex)

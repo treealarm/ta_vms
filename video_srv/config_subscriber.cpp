@@ -1,6 +1,7 @@
 #include "../shared/cpp/dapr_auth.h"
 #include "config_subscriber.h"
 
+#include "edge_import/edge_import_manager.h"
 #include "grpc_layer/fs_client.h"
 #include "interfaces/web_rtc_utils.h"
 #include "vms_cfg.pb.h"
@@ -230,7 +231,9 @@ bool config_subscriber::configure_entry(
     });
   }
 
-  return m_cameras.configure_camera(c.camera_id(), user, pass, streams, error);
+  edge_import_manager::instance().unblock_camera(c.camera_id());
+  return m_cameras.configure_camera(
+    c.camera_id(), user, pass, streams, error, entry.assignment_revision);
 }
 
 void config_subscriber::remove_camera_locked(
@@ -295,6 +298,7 @@ void config_subscriber::reconcile_with_generation(
       m_cfg.report_node_config_consumer(m_confirmed_generation, error);
       return;
     }
+    apply_assignment_stops();
 
     std::uint64_t after = 0;
     if (!m_cfg.get_node_config_generation(after))
@@ -315,6 +319,58 @@ void config_subscriber::reconcile_with_generation(
 
   m_cfg.report_node_config_consumer(
     m_confirmed_generation, "configuration generation changed during reconciliation");
+}
+
+void config_subscriber::apply_assignment_stops()
+{
+  if (!is_node_process())
+    return;
+  std::vector<vms::cfg::CameraAssignmentStopState> stops;
+  if (!m_cfg.list_camera_assignment_stops(stops))
+    return;
+  std::unordered_set<std::string> active;
+  for (const auto& stop : stops)
+  {
+    bool required = false;
+    for (const auto& executor : stop.required_executors())
+    {
+      if (executor == m_cfg.server_id())
+      {
+        required = true;
+        break;
+      }
+    }
+    if (!required)
+      continue;
+    active.insert(stop.camera_id());
+    edge_import_manager::instance().block_camera(stop.camera_id());
+    edge_import_manager::instance().cancel_for_camera(stop.camera_id());
+    int removed = 0;
+    remove_camera_locked(stop.camera_id(), "assignment stopping", removed);
+    // The old revision's final clip facts must be admitted before this node confirms the stop;
+    // otherwise the Site could release the fence while the outbox still holds a tail.
+    if (!fs_client::instance().wait_for_camera_ingest(
+          stop.camera_id(), std::chrono::seconds(30)))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: ingest tail for camera '{}' did not drain; stop not confirmed yet",
+        stop.camera_id()));
+      continue;
+    }
+    if (m_cfg.report_camera_assignment_stop(
+          stop.move_id(), stop.camera_id(), stop.assignment_revision(), std::string()))
+    {
+      logger::instance().info(std::format(
+        "config_subscriber: confirmed assignment stop for camera '{}' move {} revision {}",
+        stop.camera_id(), stop.move_id(), stop.assignment_revision()));
+    }
+  }
+  for (const auto& camera_id : m_blocked_assignment_cameras)
+  {
+    if (!active.count(camera_id))
+      edge_import_manager::instance().unblock_camera(camera_id);
+  }
+  m_blocked_assignment_cameras = std::move(active);
 }
 
 void config_subscriber::reload_cameras(std::string_view reason)

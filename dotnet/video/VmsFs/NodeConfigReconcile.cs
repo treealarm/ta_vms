@@ -29,7 +29,8 @@ public sealed class VmsFsNodeConfigReconcile(
   CameraSetupCache setupCache,
   StorageListCache storageListCache,
   CameraStorageCache storageCache,
-  NodeConfigConsumerTracker tracker)
+  NodeConfigConsumerTracker tracker,
+  NodeCameraAssignmentStopReporter? assignmentStops = null)
 {
   public void InvalidateAll()
   {
@@ -48,6 +49,8 @@ public sealed class VmsFsNodeConfigReconcile(
     }, ct);
     if (!confirmed)
       InvalidateAll();
+    else if (assignmentStops is not null)
+      await assignmentStops.ConfirmPendingAsync(ct);
     return confirmed;
   }
 }

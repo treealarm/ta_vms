@@ -11,6 +11,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <grpcpp/grpcpp.h>
@@ -84,6 +85,8 @@ private:
   std::string update_cameras_core(
     const std::vector<std::string>& camera_ids, std::string_view reason);
   std::string resync_cameras_core(std::string_view reason);
+  void apply_assignment_stops();
+  std::unordered_set<std::string> m_blocked_assignment_cameras;
 
   camera_manager& m_cameras;
   cfg_client&     m_cfg;

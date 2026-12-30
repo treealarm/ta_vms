@@ -36,6 +36,9 @@ public sealed class DbClip
   [Column("size_bytes")]
   public long SizeBytes { get; set; }
 
+  [Column("assignment_revision")]
+  public long AssignmentRevision { get; set; } = 1;
+
   [Column("retained")]
   public bool Retained { get; set; } = true;
 

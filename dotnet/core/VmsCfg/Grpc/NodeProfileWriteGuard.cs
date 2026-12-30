@@ -18,6 +18,13 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     "RegisterIntegration",
     "Heartbeat",
     "ReportNodeConfigConsumer",
+    "ReportCameraAssignmentStop",
+    "AdmitCameraAssignmentFact",
+  };
+
+  private static readonly HashSet<string> NodeDeniedReads = new(StringComparer.Ordinal)
+  {
+    "GetCameraMove",
   };
 
   private bool IsAllowed(string method)
@@ -25,6 +32,8 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     if (!profile.NodeProfile)
       return true;
     var name = method[(method.LastIndexOf('/') + 1)..];
+    if (NodeDeniedReads.Contains(name))
+      return false;
     return name.StartsWith("List", StringComparison.Ordinal) ||
            name.StartsWith("Get", StringComparison.Ordinal) ||
            name.StartsWith("Resolve", StringComparison.Ordinal) ||

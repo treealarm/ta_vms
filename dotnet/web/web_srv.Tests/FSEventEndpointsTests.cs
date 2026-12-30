@@ -148,6 +148,13 @@ public sealed class FSEventEndpointsTests
       throw new InvalidOperationException("the full camera list must not be read for source visibility");
     }
 
+    public Task<CameraMoveDto> BeginCameraMove(string cameraId, string toServerId, CancellationToken ct = default) =>
+      throw new NotSupportedException();
+    public Task<CameraMoveDto?> GetCameraMove(string cameraId, CancellationToken ct = default) =>
+      throw new NotSupportedException();
+    public Task<CameraMoveDto> CancelCameraMove(string moveId, CancellationToken ct = default) =>
+      throw new NotSupportedException();
+
     public Task<CameraSetupDto?> Get(string id, CancellationToken ct = default)
     {
       return Task.FromResult(ServerByCamera.TryGetValue(id, out var serverId)

@@ -20,6 +20,10 @@ namespace web_srv
     Task<List<MediaServerNodeDto>> ListServers(CancellationToken ct = default);
     Task<bool> SetSetup(CameraSetupDto dto, CancellationToken ct = default);
     Task<CameraSetupDto?> Get(string id, CancellationToken ct = default);
+    /// <summary>Starts a Site-owned move operation; returns its id and phase.</summary>
+    Task<CameraMoveDto> BeginCameraMove(string cameraId, string toServerId, CancellationToken ct = default);
+    Task<CameraMoveDto?> GetCameraMove(string cameraId, CancellationToken ct = default);
+    Task<CameraMoveDto> CancelCameraMove(string moveId, CancellationToken ct = default);
 
     /// <summary>Armed flag, or null when VmsCfg could not answer — the caller leaves it unknown.</summary>
     Task<bool?> GetArmed(string cameraId, CancellationToken ct = default);

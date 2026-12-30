@@ -937,3 +937,31 @@ generation and consumer rows; the Deployment panel shows configuration lag (Site
 Node applied and confirmed generations) separately from execution errors (for example a consumer
 reporting an unreachable camera while its snapshot generation is confirmed). A heartbeat replaces
 the whole consumer snapshot and an unregistered node cannot be reported.
+
+Camera move operations and assignment fencing (plan 47d §3): moving a camera between nodes is a
+Site operation (`camera_move_operation`, migration `0028`), not a direct `UpdateDevice` write —
+the camera write paths refuse a server change with `BeginCameraMove`. Each camera carries a
+monotonic `camera_setup.assignment_revision`; a move validates the target node, a compatible
+target storage (chosen by the Site or named explicitly) and node-local PTZ/MediaMTX dependencies,
+allocates the next revision and enters `stopping_old`. The old Node's artifact then carries an
+`assignment_stop` at that revision and the camera stays declared but hidden from its read
+contract. Node-local `node_camera_assignment_fence` and `node_camera_assignment_stop` rows are
+durable across restarts: an old revision snapshot is rejected, while the immediately previous
+revision's facts are admitted only while the stop drains. Executors (`vms`, `vmsfs`, `vmsonvif`,
+`vmsanalytics`) reconcile the hidden camera, stop their work and report through
+`ReportCameraAssignmentStop`; the Node reports the aggregate over the link heartbeat. The Site
+switches `camera_setup.server_id`, target `camera_storage` rows and the new node generation only
+after every required executor's empty-error confirmation is stored; there is no timeout that
+releases the barrier. A newer camera declaration or a new move cancels an unfinished operation
+after inspecting its phase and advances the revision again so the old Node can resume safely.
+`camera_assignment_interval` keeps ownership by revision range (node, `fs_id`) without moving the
+physical archive; old storages, `fs_id`, policy snapshots and clips remain on the old Node. The
+control command and FS ingest fact carry the assignment revision, and clip rows persist it;
+ownership is fenced by revision rather than wall-clock timestamps, so a late edge import into an
+older time range is accepted under the current assignment. Web `ChangeCameraParent` starts the
+operation and the camera form shows the pending phase with a cancel action. The C++ runtime
+removes the stopped camera, closes its segment, cancels/blocks edge imports, waits for the
+camera's queued/in-flight/outbox ingest tail to drain and only then reports; VmsFs admits facts
+through the Node's `AdmitCameraAssignmentFact`, and its edge-job queue is cancelled or held back
+before confirming. The full metadata/ROI/log barrier and cross-owner deletion
+barriers remain for 47f/47i and plan 37.

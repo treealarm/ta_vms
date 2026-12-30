@@ -36,6 +36,7 @@ public:
     std::chrono::system_clock::time_point start_ts;
     std::optional<std::chrono::system_clock::time_point> end_ts;
     std::uint64_t size_bytes = 0;
+    std::uint64_t assignment_revision = 0;
   };
 
   struct storage_info
@@ -65,7 +66,8 @@ public:
     std::optional<std::chrono::system_clock::time_point> end_ts,
     std::uint64_t size_bytes,
     bool force_retained = false,
-    const std::string& origin = {});
+    const std::string& origin = {},
+    std::uint64_t assignment_revision = 0);
 
   struct liveness_entry
   {
@@ -90,6 +92,11 @@ public:
     std::string& clip_uid,
     std::string& error);
 
+  /// Waits until no queued, in-flight or outbox clip fact for the camera remains. Used before
+  /// confirming an assignment stop so the old revision's ingest tail is durable first.
+  bool wait_for_camera_ingest(
+    const std::string& camera_id, std::chrono::milliseconds timeout);
+
 private:
   fs_client();
   ~fs_client();
@@ -110,6 +117,7 @@ private:
   void worker_loop();
   ingest_outcome ingest_clip_sync(const vms::fs::IngestClipRequest& request);
   bool load_outbox_chunk_locked(std::size_t max_records);
+  bool outbox_has_camera_locked(const std::string& camera_id) const;
   bool append_outbox_locked(const vms::fs::IngestClipRequest& request) const;
   bool append_permanent_failure_locked(
     const vms::fs::IngestClipRequest& request,
@@ -134,6 +142,8 @@ private:
   mutable std::mutex m_file_mutex;
   std::condition_variable m_cv;
   std::queue<vms::fs::IngestClipRequest> m_queue;
+  std::unordered_map<std::string, int> m_queued_by_camera;
+  std::unordered_map<std::string, int> m_inflight_by_camera;
   std::thread m_worker;
   bool m_stopping = false;
 

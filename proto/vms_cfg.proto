@@ -224,6 +224,19 @@ service CfgService {
   // group must have confirmed at least required_generation. Independent consumers are not checked.
   rpc GetNodeConfigCommandAdmission(NodeConfigCommandAdmissionRequest)
     returns (NodeConfigCommandAdmission);
+  // Camera move operation on the Site: prepare target node/storages, stop old execution, wait for
+  // durable confirmations from every required executor, only then switch ownership and bump the
+  // monotonic assignment revision. No timer removes the stop barrier.
+  rpc BeginCameraMove(BeginCameraMoveRequest) returns (CameraMoveOperation);
+  rpc GetCameraMove(GetCameraMoveRequest) returns (GetCameraMoveResponse);
+  rpc CancelCameraMove(CancelCameraMoveRequest) returns (CameraMoveOperation);
+  // Node-local durable assignment stops and executor confirmations.
+  rpc ListCameraAssignmentStops(google.protobuf.Empty) returns (CameraAssignmentStopList);
+  rpc ReportCameraAssignmentStop(ReportCameraAssignmentStopRequest) returns (OperationStatus);
+  // Node-local fact admission: a fact may name only the camera's current assignment revision, or
+  // the immediately previous revision while its stop barrier is draining the old owner. Ownership
+  // is fenced by revision, never by wall-clock time.
+  rpc AdmitCameraAssignmentFact(CameraAssignmentFactRequest) returns (CameraAssignmentFactAdmission);
   // Builds (or returns the already saved) immutable declarative artifact for one node, encrypted
   // for its active link membership. The same node/generation slot always returns the same byte
   // set; only ciphertext and key-material metadata are stored and transferred.
@@ -449,6 +462,10 @@ message CameraSetup {
   // switch recording off by omitting it; absent means "no opinion" -- on for a new camera,
   // unchanged for an existing one.
   optional bool store_tracks = 29;
+  // Monotonic per-camera assignment revision, advanced when a move allocates the next ownership
+  // boundary. Commands and facts carry it so an old owner/revision cannot be revived by a stale
+  // snapshot. Read-only; an ordinary camera update never sets it.
+  uint64 assignment_revision = 31;
 }
 
 message RecordingProfileRequest {
@@ -1660,6 +1677,8 @@ message DeviceSummary {
   string container_id = 9;
   // The integration instance that owns this device; empty when unassigned.
   string instance_app_id = 10;
+  // Camera assignment revision (0 for non-camera or no value).
+  uint64 assignment_revision = 11;
 }
 
 message Device {
@@ -1861,6 +1880,7 @@ message NodeConfigApplyState {
   string sha256 = 5;
   google.protobuf.Timestamp applied_at = 6;
   repeated NodeConfigConsumerStatus consumers = 7;
+  repeated CameraAssignmentStopState assignment_stops = 8;
 }
 
 message ReportNodeConfigStatusRequest {
@@ -1869,6 +1889,7 @@ message ReportNodeConfigStatusRequest {
   string detail = 3;
   uint64 applied_generation = 4;
   repeated NodeConfigConsumerStatus consumers = 5;
+  repeated CameraAssignmentStopState assignment_stops = 6;
 }
 
 message NodeConfigCommandAdmissionRequest {
@@ -1884,6 +1905,94 @@ message NodeConfigCommandAdmission {
   string blocked_by = 3;
   uint64 confirmed_generation = 4;
   string reason = 5;
+}
+
+message CameraAssignmentExecutorStopState {
+  string executor_id = 1;
+  string error = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message CameraAssignmentStopState {
+  string move_id = 1;
+  string camera_id = 2;
+  uint64 assignment_revision = 3;
+  string server_id = 4;
+  bool complete = 5;
+  repeated CameraAssignmentExecutorStopState executors = 6;
+  repeated string required_executors = 7;
+}
+
+message CameraAssignmentStopList {
+  repeated CameraAssignmentStopState stops = 1;
+}
+
+message ReportCameraAssignmentStopRequest {
+  string server_id = 1;
+  string move_id = 2;
+  string camera_id = 3;
+  uint64 assignment_revision = 4;
+  string executor_id = 5;
+  string error = 6;
+}
+
+message CameraAssignmentFactRequest {
+  string server_id = 1;
+  string camera_id = 2;
+  uint64 assignment_revision = 3;
+}
+
+message CameraAssignmentFactAdmission {
+  bool allowed = 1;
+  string reason = 2;
+}
+
+message BeginCameraMoveRequest {
+  string camera_id = 1;
+  string to_server_id = 2;
+  // Optional target storages; empty lets the Site choose the target node's compatible enabled
+  // volume (preferring one already used by that node).
+  repeated string storage_ids = 3;
+}
+
+message GetCameraMoveRequest {
+  // Exactly one of move_id or camera_id names the operation to read.
+  string move_id = 1;
+  string camera_id = 2;
+}
+
+message CancelCameraMoveRequest {
+  string move_id = 1;
+}
+
+message CameraMoveStopConfirmation {
+  string server_id = 1;
+  string executor_id = 2;
+  uint64 assignment_revision = 3;
+  string error = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+
+message CameraMoveOperation {
+  string move_id = 1;
+  string camera_id = 2;
+  string from_server_id = 3;
+  string to_server_id = 4;
+  uint64 assignment_revision = 5;
+  repeated string target_storage_ids = 6;
+  repeated string required_executors = 7;
+  string phase = 8;
+  string detail = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+  google.protobuf.Timestamp completed_at = 12;
+  google.protobuf.Timestamp cancelled_at = 13;
+  repeated CameraMoveStopConfirmation confirmations = 14;
+}
+
+message GetCameraMoveResponse {
+  bool found = 1;
+  CameraMoveOperation move = 2;
 }
 
 message PrepareNodeConfigArtifactRequest {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -26,7 +27,8 @@ public:
     const std::string& user,
     const std::string& pass,
     const webrtc_publish_config& webrtc = {},
-    bool                         web_rtc_enabled = false);
+    bool                         web_rtc_enabled = false,
+    std::uint64_t                assignment_revision = 0);
 
   ~cam_stream();
 

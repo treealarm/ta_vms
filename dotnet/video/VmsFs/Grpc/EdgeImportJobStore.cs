@@ -216,6 +216,19 @@ public sealed class EdgeImportJobStore(NpgsqlDataSource dataSource)
     return await cmd.ExecuteNonQueryAsync(ct);
   }
 
+  /// <summary>Cancels every queued or running job of one camera before an assignment stop confirms.</summary>
+  public async Task<int> CancelForCameraAsync(string cameraId, string message, CancellationToken ct)
+  {
+    await using var cmd = dataSource.CreateCommand("""
+      UPDATE edge_import_jobs
+      SET state = 'cancelled', lease_until = NULL, message = $2, updated_ts = now()
+      WHERE camera_id = $1::uuid AND state IN ('queued', 'running');
+      """);
+    cmd.Parameters.AddWithValue(NpgsqlDbType.Uuid, Guid.Parse(cameraId));
+    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, message ?? string.Empty);
+    return await cmd.ExecuteNonQueryAsync(ct);
+  }
+
   /// <summary>
   /// Removes finished jobs that have aged out. Queued and running ones are never touched, however
   /// old: a job with no runner is recovered by its expired lease, not by being deleted.

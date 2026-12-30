@@ -22,7 +22,8 @@ bool cam_device::add_stream(
   const recording_policy_spec& policy,
   bool web_rtc,
   std::string& error,
-  const webrtc_publish_config& webrtc)
+  const webrtc_publish_config& webrtc,
+  std::uint64_t assignment_revision)
 {
   auto it = m_streams.find(stream_name);
   if (it != m_streams.end())
@@ -33,7 +34,7 @@ bool cam_device::add_stream(
 
   try
   {
-    auto stream = std::make_shared<cam_stream>(rtsp_url, m_camera_id, stream_name, profile_token, user, pass, webrtc, web_rtc);
+    auto stream = std::make_shared<cam_stream>(rtsp_url, m_camera_id, stream_name, profile_token, user, pass, webrtc, web_rtc, assignment_revision);
     stream->apply_recording_policy(policy);
 
     if (web_rtc)

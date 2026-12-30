@@ -36,6 +36,7 @@ grpc::Status camera_control_service::SetCameraState(
     request->stream_name(),
     policy,
     request->has_web_rtc() ? std::optional<bool>(request->web_rtc()) : std::nullopt,
+    request->assignment_revision(),
     error);
 
   response->set_success(success);
@@ -204,6 +205,7 @@ grpc::Status camera_control_service::StartEdgeImport(
   settings.export_chunk_duration = std::chrono::seconds(
     request->export_chunk_seconds() > 0 ? request->export_chunk_seconds()
                                         : request->segment_seconds());
+  settings.assignment_revision = request->assignment_revision();
 
   std::string error;
   const auto started = edge_import_manager::instance().start(std::move(settings), error);

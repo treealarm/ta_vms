@@ -57,6 +57,11 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbNodeConfigConsumer> NodeConfigConsumers { get; set; }
   public DbSet<DbNodeConfigReport> NodeConfigReports { get; set; }
   public DbSet<DbNodeConfigReportConsumer> NodeConfigReportConsumers { get; set; }
+  public DbSet<DbCameraAssignmentInterval> CameraAssignmentIntervals { get; set; }
+  public DbSet<DbCameraMoveOperation> CameraMoveOperations { get; set; }
+  public DbSet<DbCameraMoveStopConfirmation> CameraMoveStopConfirmations { get; set; }
+  public DbSet<DbNodeCameraAssignmentFence> NodeCameraAssignmentFences { get; set; }
+  public DbSet<DbNodeCameraAssignmentStop> NodeCameraAssignmentStops { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -280,6 +285,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.HasTelemetry).HasColumnName("has_telemetry");
       e.Property(x => x.GeoFromDevice).HasColumnName("geo_from_device");
       e.Property(x => x.StoreTracks).HasColumnName("store_tracks");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
     });
 
     modelBuilder.Entity<DbOnvifEventSubscription>(e =>
@@ -569,6 +575,75 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ServerId).HasColumnName("server_id");
       e.Property(x => x.ConsumerId).HasColumnName("consumer_id");
       e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+
+    modelBuilder.Entity<DbCameraAssignmentInterval>(e =>
+    {
+      e.ToTable("camera_assignment_interval");
+      e.HasKey(x => new { x.CameraId, x.FromRevision });
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.FsId).HasColumnName("fs_id");
+      e.Property(x => x.FromRevision).HasColumnName("from_revision");
+      e.Property(x => x.ToRevision).HasColumnName("to_revision");
+      e.Property(x => x.StartedAt).HasColumnName("started_at");
+      e.Property(x => x.EndedAt).HasColumnName("ended_at");
+    });
+
+    modelBuilder.Entity<DbCameraMoveOperation>(e =>
+    {
+      e.ToTable("camera_move_operation");
+      e.HasKey(x => x.MoveId);
+      e.Property(x => x.MoveId).HasColumnName("move_id");
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.FromServerId).HasColumnName("from_server_id");
+      e.Property(x => x.ToServerId).HasColumnName("to_server_id");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.TargetStorageIds).HasColumnName("target_storage_ids").HasColumnType("uuid[]");
+      e.Property(x => x.RequiredExecutors).HasColumnName("required_executors").HasColumnType("text[]");
+      e.Property(x => x.Phase).HasColumnName("phase");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+      e.Property(x => x.CompletedAt).HasColumnName("completed_at");
+      e.Property(x => x.CancelledAt).HasColumnName("cancelled_at");
+    });
+
+    modelBuilder.Entity<DbCameraMoveStopConfirmation>(e =>
+    {
+      e.ToTable("camera_move_stop_confirmation");
+      e.HasKey(x => new { x.MoveId, x.ServerId, x.ExecutorId });
+      e.Property(x => x.MoveId).HasColumnName("move_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeCameraAssignmentFence>(e =>
+    {
+      e.ToTable("node_camera_assignment_fence");
+      e.HasKey(x => x.CameraId);
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.Revision).HasColumnName("revision");
+      e.Property(x => x.StopMoveId).HasColumnName("stop_move_id");
+      e.Property(x => x.StopRevision).HasColumnName("stop_revision");
+      e.Property(x => x.RequiredExecutors).HasColumnName("required_executors").HasColumnType("text[]");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeCameraAssignmentStop>(e =>
+    {
+      e.ToTable("node_camera_assignment_stop");
+      e.HasKey(x => new { x.MoveId, x.ExecutorId });
+      e.Property(x => x.MoveId).HasColumnName("move_id");
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
       e.Property(x => x.Error).HasColumnName("error");
       e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
     });
@@ -911,6 +986,7 @@ public sealed class DbCameraSetup
   public bool HasTelemetry { get; set; }
   public bool GeoFromDevice { get; set; }
   public bool StoreTracks { get; set; } = true;
+  public long AssignmentRevision { get; set; } = 1;
 }
 
 /// Whether VmsOnvif keeps a pull-point subscription open for this camera, and how it polls.
@@ -1110,4 +1186,62 @@ public sealed class DbIntegrationInstancePlacement
 {
   public string AppId { get; set; } = string.Empty;
   public string DeploymentNode { get; set; } = string.Empty;
+}
+
+public sealed class DbCameraAssignmentInterval
+{
+  public string CameraId { get; set; } = string.Empty;
+  public string ServerId { get; set; } = string.Empty;
+  public string FsId { get; set; } = string.Empty;
+  public long FromRevision { get; set; }
+  public long? ToRevision { get; set; }
+  public DateTime StartedAt { get; set; }
+  public DateTime? EndedAt { get; set; }
+}
+
+public sealed class DbCameraMoveOperation
+{
+  public Guid MoveId { get; set; }
+  public string CameraId { get; set; } = string.Empty;
+  public string FromServerId { get; set; } = string.Empty;
+  public string ToServerId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public Guid[] TargetStorageIds { get; set; } = [];
+  public string[] RequiredExecutors { get; set; } = [];
+  public string Phase { get; set; } = "preparing";
+  public string Detail { get; set; } = string.Empty;
+  public DateTime CreatedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
+  public DateTime? CompletedAt { get; set; }
+  public DateTime? CancelledAt { get; set; }
+}
+
+public sealed class DbCameraMoveStopConfirmation
+{
+  public Guid MoveId { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+  public string ExecutorId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbNodeCameraAssignmentFence
+{
+  public string CameraId { get; set; } = string.Empty;
+  public long Revision { get; set; }
+  public Guid? StopMoveId { get; set; }
+  public long? StopRevision { get; set; }
+  public string[] RequiredExecutors { get; set; } = [];
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbNodeCameraAssignmentStop
+{
+  public Guid MoveId { get; set; }
+  public string CameraId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public string ExecutorId { get; set; } = string.Empty;
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
 }

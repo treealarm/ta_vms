@@ -171,6 +171,48 @@ public class CameraManager : ICameraManager
       : null;
   }
 
+  public async Task<CameraMoveDto> BeginCameraMove(
+    string cameraId, string toServerId, CancellationToken ct = default)
+  {
+    var move = await _cfgClient.BeginCameraMoveAsync(new BeginCameraMoveRequest
+    {
+      CameraId = cameraId,
+      ToServerId = toServerId,
+    }, CfgOptions(ct));
+    return ToDto(move);
+  }
+
+  public async Task<CameraMoveDto?> GetCameraMove(string cameraId, CancellationToken ct = default)
+  {
+    var response = await _cfgClient.GetCameraMoveAsync(new GetCameraMoveRequest
+    {
+      CameraId = cameraId,
+    }, CfgOptions(ct));
+    return response.Found && response.Move is not null ? ToDto(response.Move) : null;
+  }
+
+  public async Task<CameraMoveDto> CancelCameraMove(string moveId, CancellationToken ct = default)
+  {
+    var move = await _cfgClient.CancelCameraMoveAsync(
+      new CancelCameraMoveRequest { MoveId = moveId }, CfgOptions(ct));
+    return ToDto(move);
+  }
+
+  private static CameraMoveDto ToDto(CameraMoveOperation move) => new()
+  {
+    MoveId = move.MoveId,
+    CameraId = move.CameraId,
+    FromServerId = move.FromServerId,
+    ToServerId = move.ToServerId,
+    AssignmentRevision = move.AssignmentRevision,
+    TargetStorageIds = move.TargetStorageIds.ToList(),
+    RequiredExecutors = move.RequiredExecutors.ToList(),
+    Phase = move.Phase,
+    Detail = move.Detail,
+    CompletedAt = move.CompletedAt?.ToDateTime(),
+    CancelledAt = move.CancelledAt?.ToDateTime(),
+  };
+
   public static CameraSetupDto Normalize(CameraSetupDto dto) => dto;
 
   private static CameraSetupDto ToDto(CameraSetup setup, DeviceSummary summary)
@@ -235,6 +277,7 @@ public class CameraManager : ICameraManager
       GeoFromDevice = setup.GeoFromDevice,
       StoreTracks = setup.HasStoreTracks ? setup.StoreTracks : null,
       ServerId         = setup.ServerId,
+      AssignmentRevision = setup.AssignmentRevision,
       RecordingMode    = mode,
       Recording        = mode is "continuous" or "prealarm",
       WebRtc           = firstStream?.WebRtc ?? false,
@@ -373,6 +416,7 @@ public class CameraManager : ICameraManager
       HasTelemetry = dto.HasTelemetry,
       GeoFromDevice = dto.GeoFromDevice,
       ServerId         = dto.ServerId ?? string.Empty,
+      AssignmentRevision = dto.AssignmentRevision,
       Cred             = dto.Cred == null ? null : new Credentials { User = dto.Cred.User, Pass = dto.Cred.Pass },
       OnvifConn        = dto.OnvifConn == null ? null : new OnvifConnection { Ip = dto.OnvifConn.ip, Port = dto.OnvifConn.port, Xaddr = dto.OnvifConn.xaddr ?? string.Empty },
       MediaMtxServerId   = dto.MediaMtxServerId ?? string.Empty,

@@ -22,6 +22,7 @@ struct camera_entry
   bool enabled = true;
   std::string container_id;
   std::uint64_t config_revision = 0;
+  std::uint64_t assignment_revision = 0;
   // Set by get_camera: false when VmsCfg answered that the device does not exist. list_cameras
   // only ever returns found entries.
   bool found = false;
@@ -34,6 +35,7 @@ struct camera_summary
   bool enabled = true;
   std::string container_id;
   std::uint64_t config_revision = 0;
+  std::uint64_t assignment_revision = 0;
 };
 
 // The result of a full camera listing. GetDevice failures on individual cameras leave their ids
@@ -68,6 +70,15 @@ public:
   /// Confirms the generation this process reconciled (or reports an execution error at the last
   /// confirmed generation). One reconciliation reads one generation; the report is monotonic.
   bool report_node_config_consumer(std::uint64_t generation, const std::string& error);
+  /// Assignment stop barriers active on this Node, read from its local VmsCfg.
+  bool list_camera_assignment_stops(
+    std::vector<vms::cfg::CameraAssignmentStopState>& stops);
+  /// Confirms this process stopped its part of a camera for a Site move operation.
+  bool report_camera_assignment_stop(
+    const std::string& move_id,
+    const std::string& camera_id,
+    std::uint64_t assignment_revision,
+    const std::string& error);
 private:
   std::string m_app_id;
   std::string m_server_id;

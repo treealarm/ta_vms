@@ -187,7 +187,9 @@
     "serverRequired": "请为摄像机选择节点。",
     "trashCamera": "移到回收站",
     "trashConfirmTitle": "将摄像机“{{name}}”移到回收站？",
-    "trashConfirmBody": "它将从地图上消失，适配器停止轮询，录像停止并关闭当前片段。配置、已录制的档案、日志和已关闭的报警会保留。可在“管理 → 设备 → 回收站”中恢复。"
+    "trashConfirmBody": "它将从地图上消失，适配器停止轮询，录像停止并关闭当前片段。配置、已录制的档案、日志和已关闭的报警会保留。可在“管理 → 设备 → 回收站”中恢复。",
+    "movePending": "正在将摄像机从 {{from}} 移动到 {{to}}：等待旧节点停止录制和监听（{{phase}}，操作 {{id}}）。",
+    "moveCancel": "取消迁移"
   },
   "objectSettings": {
     "armingElsewhere": "布防是对象的设置，而非摄像机的设置：请在 管理 → 逻辑树 或地图上编辑。",

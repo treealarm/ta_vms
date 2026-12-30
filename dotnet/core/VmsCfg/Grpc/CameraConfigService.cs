@@ -71,6 +71,10 @@ public sealed class CameraConfigService(
       .Where(c => c.CameraId == request.CameraId)
       .Select(c => c.ServerId)
       .FirstOrDefaultAsync(ct);
+    if (existing is not null && !string.Equals(oldServer, request.ServerId, StringComparison.Ordinal))
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        "moving a camera between nodes is a Site move operation; use BeginCameraMove"));
 
     var stored = existing is null
       ? null

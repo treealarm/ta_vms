@@ -74,12 +74,50 @@ builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
     enabled: NodeConfigConsumerTracker.IsNodeProcess());
 });
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  var executorId = ownAppId ?? "vmsfs";
+  return new NodeCameraAssignmentStopReporter(
+    executorId,
+    async ct => (await cfg.ListCameraAssignmentStopsAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Stops.Select(s => new NodeAssignmentStop(
+        s.MoveId, s.CameraId, s.AssignmentRevision, s.ServerId, s.Complete,
+        s.RequiredExecutors.ToList(),
+        s.Executors.Select(e => new NodeAssignmentExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (stop, ct) =>
+    {
+      var response = await cfg.ReportCameraAssignmentStopAsync(
+        new ReportCameraAssignmentStopRequest
+        {
+          ServerId = stop.ServerId,
+          MoveId = stop.MoveId,
+          CameraId = stop.CameraId,
+          AssignmentRevision = stop.AssignmentRevision,
+          ExecutorId = executorId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeCameraAssignmentStopReporter>>(),
+    async (cameraId, ct) =>
+    {
+      var jobs = sp.GetRequiredService<EdgeImportJobStore>();
+      await jobs.CancelForCameraAsync(cameraId, "camera assignment stopping", ct);
+      return true;
+    });
+});
 builder.Services.AddSingleton(sp => new VmsFsNodeConfigReconcile(
   sp.GetRequiredService<CameraConfigCache>(),
   sp.GetRequiredService<CameraSetupCache>(),
   sp.GetRequiredService<StorageListCache>(),
   sp.GetRequiredService<CameraStorageCache>(),
-  sp.GetRequiredService<NodeConfigConsumerTracker>()));
+  sp.GetRequiredService<NodeConfigConsumerTracker>(),
+  sp.GetRequiredService<NodeCameraAssignmentStopReporter>()));
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<DaprPublishSubscribeClient>(),
   sp.GetRequiredService<VmsFsNodeConfigReconcile>(),

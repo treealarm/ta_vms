@@ -17,7 +17,8 @@ cam_stream::cam_stream(
   const std::string& user,
   const std::string& pass,
   const webrtc_publish_config& webrtc,
-  bool                         web_rtc_enabled)
+  bool                         web_rtc_enabled,
+  std::uint64_t                assignment_revision)
   : m_rtsp_url(rtsp_url)
   , m_camera_id(camera_id)
   , m_stream_name(stream_name)
@@ -61,7 +62,7 @@ cam_stream::cam_stream(
   // Recording on/off is controlled via add_sink/remove_sink in apply_recording_policy().
   // Built before the reader runs: the source-lost handler below reaches for it from the reader
   // thread, which must not race with this assignment.
-  m_writer = std::make_shared<segment_writer>(m_camera_id, m_stream_name);
+  m_writer = std::make_shared<segment_writer>(m_camera_id, m_stream_name, assignment_revision);
 
   // The reader knows it lost the source seconds before the liveness sweep asks. Closing the clip
   // at the transition is what keeps the footage that arrives after a reconnect out of a segment

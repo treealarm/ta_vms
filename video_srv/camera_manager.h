@@ -5,7 +5,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "cam_device.h"
@@ -69,7 +71,8 @@ public:
     const std::string& user,
     const std::string& pass,
     const std::vector<stream_config>& streams,
-    std::string& error);
+    std::string& error,
+    std::uint64_t assignment_revision = 0);
 
   // Add or fully replace a camera with a single unnamed stream (gRPC backward compat).
   bool add_camera(
@@ -92,6 +95,7 @@ public:
     const std::string& stream_name,
     const recording_policy_spec& policy,
     std::optional<bool> web_rtc,
+    std::uint64_t assignment_revision,
     std::string& error);
 
   std::optional<camera_info> get_camera_state(
@@ -122,4 +126,5 @@ public:
 private:
   mutable std::mutex m_mutex;
   std::map<std::string, std::shared_ptr<cam_device>> m_cameras;
+  std::unordered_map<std::string, std::uint64_t> m_assignment_revisions;
 };

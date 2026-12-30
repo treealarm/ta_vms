@@ -109,6 +109,8 @@ public record CameraSetupDto
   public required string CameraId { get; init; }
   public string Name { get; init; } = string.Empty;
   public string? ServerId { get; init; }
+  /// <summary>Monotonic camera assignment revision (read-only; moved by a Site move operation).</summary>
+  public ulong AssignmentRevision { get; init; }
   public bool Recording { get; init; }
   /// <summary>
   /// The camera's recording state: the strongest effective mode across its enabled streams that are
@@ -214,4 +216,20 @@ public record CameraSetupDto
   /// SSE streams already hold two of the six connections a browser allows per origin, and a second
   /// poll per camera was enough to exhaust the rest. Only GetCameraState fills it in.
   public bool? Armed             { get; init; }
+}
+
+/// <summary>A Site-owned camera move operation, with its monotonic assignment revision and phase.</summary>
+public record CameraMoveDto
+{
+  public string MoveId { get; init; } = string.Empty;
+  public string CameraId { get; init; } = string.Empty;
+  public string FromServerId { get; init; } = string.Empty;
+  public string ToServerId { get; init; } = string.Empty;
+  public ulong AssignmentRevision { get; init; }
+  public IReadOnlyList<string> TargetStorageIds { get; init; } = [];
+  public IReadOnlyList<string> RequiredExecutors { get; init; } = [];
+  public string Phase { get; init; } = string.Empty;
+  public string Detail { get; init; } = string.Empty;
+  public DateTime? CompletedAt { get; init; }
+  public DateTime? CancelledAt { get; init; }
 }

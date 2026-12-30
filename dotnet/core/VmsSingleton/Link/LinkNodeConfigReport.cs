@@ -7,12 +7,25 @@ namespace VmsSingleton.Link;
 /// <summary>One consumer's confirmation carried in the Node's link heartbeat.</summary>
 public sealed record NodeConfigConsumerConfirmation(string ConsumerId, ulong Generation, string Error);
 
-/// <summary>The Node's apply state and consumer confirmations as observed by the link transport.</summary>
+public sealed record LinkAssignmentExecutorStop(
+  string ExecutorId, string Error, DateTime? UpdatedAt);
+
+public sealed record LinkAssignmentStop(
+  string MoveId,
+  string CameraId,
+  ulong AssignmentRevision,
+  string ServerId,
+  bool Complete,
+  IReadOnlyList<string> RequiredExecutors,
+  IReadOnlyList<LinkAssignmentExecutorStop> Executors);
+
+/// <summary>The Node's apply state, consumer confirmations and assignment stops as observed by the link transport.</summary>
 public sealed record NodeConfigExecutionReport(
   string Status,
   string Detail,
   ulong AppliedGeneration,
-  IReadOnlyList<NodeConfigConsumerConfirmation> Consumers)
+  IReadOnlyList<NodeConfigConsumerConfirmation> Consumers,
+  IReadOnlyList<LinkAssignmentStop> AssignmentStops)
 {
   public NodeConfigExecutionState ToProto()
   {
@@ -31,6 +44,31 @@ public sealed record NodeConfigExecutionReport(
         Error = consumer.Error,
       });
     }
+    foreach (var stop in AssignmentStops)
+    {
+      var proto = new LinkCameraAssignmentStopState
+      {
+        MoveId = stop.MoveId,
+        CameraId = stop.CameraId,
+        AssignmentRevision = stop.AssignmentRevision,
+        ServerId = stop.ServerId,
+        Complete = stop.Complete,
+      };
+      proto.RequiredExecutors.AddRange(stop.RequiredExecutors);
+      foreach (var executor in stop.Executors)
+      {
+        var executorProto = new LinkCameraAssignmentExecutorStopState
+        {
+          ExecutorId = executor.ExecutorId,
+          Error = executor.Error,
+        };
+        if (executor.UpdatedAt is { } updated)
+          executorProto.UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(updated, DateTimeKind.Utc));
+        proto.Executors.Add(executorProto);
+      }
+      state.AssignmentStops.Add(proto);
+    }
     return state;
   }
 
@@ -38,6 +76,13 @@ public sealed record NodeConfigExecutionReport(
     new(state.Status, state.Detail, state.AppliedGeneration,
       state.Consumers
         .Select(c => new NodeConfigConsumerConfirmation(c.ConsumerId, c.Generation, c.Error))
+        .ToList(),
+      state.AssignmentStops
+        .Select(s => new LinkAssignmentStop(
+          s.MoveId, s.CameraId, s.AssignmentRevision, s.ServerId, s.Complete,
+          s.RequiredExecutors.ToList(),
+          s.Executors.Select(e => new LinkAssignmentExecutorStop(
+            e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
         .ToList());
 }
 
@@ -59,6 +104,13 @@ public sealed class CfgLinkNodeConfigReportSource(CfgService.CfgServiceClient cf
       state.Generation,
       state.Consumers
         .Select(c => new NodeConfigConsumerConfirmation(c.ConsumerId, c.Generation, c.Error))
+        .ToList(),
+      state.AssignmentStops
+        .Select(s => new LinkAssignmentStop(
+          s.MoveId, s.CameraId, s.AssignmentRevision, s.ServerId, s.Complete,
+          s.RequiredExecutors.ToList(),
+          s.Executors.Select(e => new LinkAssignmentExecutorStop(
+            e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
         .ToList());
   }
 }
@@ -90,6 +142,31 @@ public sealed class CfgLinkNodeConfigReportSink(CfgService.CfgServiceClient cfgC
         Generation = consumer.Generation,
         Error = consumer.Error,
       });
+    }
+    foreach (var stop in report.AssignmentStops)
+    {
+      var proto = new Vms.Cfg.CameraAssignmentStopState
+      {
+        MoveId = stop.MoveId,
+        CameraId = stop.CameraId,
+        AssignmentRevision = stop.AssignmentRevision,
+        ServerId = stop.ServerId,
+        Complete = stop.Complete,
+      };
+      proto.RequiredExecutors.AddRange(stop.RequiredExecutors);
+      foreach (var executor in stop.Executors)
+      {
+        var executorProto = new Vms.Cfg.CameraAssignmentExecutorStopState
+        {
+          ExecutorId = executor.ExecutorId,
+          Error = executor.Error,
+        };
+        if (executor.UpdatedAt is { } updated)
+          executorProto.UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(updated, DateTimeKind.Utc));
+        proto.Executors.Add(executorProto);
+      }
+      request.AssignmentStops.Add(proto);
     }
     var response = await cfgClient.ReportNodeConfigStatusAsync(request, cancellationToken: ct);
     if (!response.Success)

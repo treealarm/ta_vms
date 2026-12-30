@@ -30,6 +30,26 @@ public sealed record NodeConfigArtifactContent
   /// The immutable executable map slice reference and bytes, or null when no map source is
   /// configured (before plan 47e connects the real VmsMap assembly).
   [JsonPropertyName("map_slice")] public NodeConfigMapSlice? MapSlice { get; init; }
+  // Active move barriers: the old Node must stop these cameras at the named revision and keep
+  // them hidden until the operation switches or is cancelled by a newer declaration.
+  [JsonPropertyName("assignment_stops")] public IReadOnlyList<NodeConfigAssignmentStop> AssignmentStops { get; init; } = [];
+  // Durable revision fences for cameras that have left this Node's ownership. The Node never
+  // forgets the highest revision, so a reissued old snapshot cannot revive an old assignment.
+  [JsonPropertyName("assignment_fences")] public IReadOnlyList<NodeConfigAssignmentFence> AssignmentFences { get; init; } = [];
+}
+
+public sealed record NodeConfigAssignmentStop
+{
+  [JsonPropertyName("move_id")] public string MoveId { get; init; } = string.Empty;
+  [JsonPropertyName("camera_id")] public string CameraId { get; init; } = string.Empty;
+  [JsonPropertyName("assignment_revision")] public ulong AssignmentRevision { get; init; }
+  [JsonPropertyName("required_executors")] public IReadOnlyList<string> RequiredExecutors { get; init; } = [];
+}
+
+public sealed record NodeConfigAssignmentFence
+{
+  [JsonPropertyName("camera_id")] public string CameraId { get; init; } = string.Empty;
+  [JsonPropertyName("assignment_revision")] public ulong AssignmentRevision { get; init; }
 }
 
 public sealed record NodeConfigMapSlice
@@ -84,6 +104,7 @@ public sealed record NodeConfigCamera
 {
   [JsonPropertyName("camera_id")] public string CameraId { get; init; } = string.Empty;
   [JsonPropertyName("server_id")] public string ServerId { get; init; } = string.Empty;
+  [JsonPropertyName("assignment_revision")] public ulong AssignmentRevision { get; init; }
   [JsonPropertyName("name")] public string Name { get; init; } = string.Empty;
   [JsonPropertyName("cred_user")] public string? CredUser { get; init; }
   [JsonPropertyName("cred_pass")] public string? CredPass { get; init; }

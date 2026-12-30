@@ -350,6 +350,9 @@ internal static partial class NodeConfigValidator
           cameraDevice.Kind != "camera")
         throw new NodeConfigApplyRejectedException(
           $"camera '{camera.CameraId}' has no matching camera device");
+      if (camera.AssignmentRevision == 0 || camera.AssignmentRevision > long.MaxValue)
+        throw new NodeConfigApplyRejectedException(
+          $"camera '{camera.CameraId}' has an invalid assignment revision");
       RejectNul(camera.CredUser, $"camera '{camera.CameraId}' credential user");
       RejectNul(camera.CredPass, $"camera '{camera.CameraId}' credential password");
       RejectNul(camera.OnvifIp, $"camera '{camera.CameraId}' ONVIF address");
@@ -460,6 +463,55 @@ internal static partial class NodeConfigValidator
       if (!cameraIds.Contains(device.Id))
         throw new NodeConfigApplyRejectedException(
           $"camera device '{device.Id}' has no camera configuration in this slice");
+    }
+
+    var stopCameras = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var stop in content.AssignmentStops ?? [])
+    {
+      if (!Guid.TryParse(stop.MoveId, out _))
+        throw new NodeConfigApplyRejectedException("assignment stop move_id must be a UUID");
+      RequireUuid(stop.CameraId, "assignment stop camera id");
+      if (!stopCameras.Add(stop.CameraId))
+        throw new NodeConfigApplyRejectedException(
+          $"assignment stop for camera '{stop.CameraId}' is listed twice");
+      if (stop.AssignmentRevision == 0 || stop.AssignmentRevision > long.MaxValue)
+        throw new NodeConfigApplyRejectedException(
+          $"assignment stop for camera '{stop.CameraId}' has an invalid revision");
+      var camera = (content.Cameras ?? []).FirstOrDefault(
+        c => string.Equals(c.CameraId, stop.CameraId, StringComparison.Ordinal));
+      if (camera is null)
+        throw new NodeConfigApplyRejectedException(
+          $"assignment stop for camera '{stop.CameraId}' has no matching camera in this slice");
+      if (camera.AssignmentRevision != stop.AssignmentRevision)
+        throw new NodeConfigApplyRejectedException(
+          $"assignment stop for camera '{stop.CameraId}' revision {stop.AssignmentRevision} " +
+          $"does not match the camera revision {camera.AssignmentRevision}");
+      var required = (stop.RequiredExecutors ?? [])
+        .Select(id => (id ?? string.Empty).Trim())
+        .Where(id => id.Length > 0)
+        .Distinct(StringComparer.Ordinal)
+        .ToList();
+      if (required.Count == 0)
+        throw new NodeConfigApplyRejectedException(
+          $"assignment stop for camera '{stop.CameraId}' has no required executors");
+    }
+
+    var fencedCameras = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var fence in content.AssignmentFences ?? [])
+    {
+      RequireUuid(fence.CameraId, "assignment fence camera id");
+      if (!fencedCameras.Add(fence.CameraId))
+        throw new NodeConfigApplyRejectedException(
+          $"assignment fence for camera '{fence.CameraId}' is listed twice");
+      if (fence.AssignmentRevision == 0 || fence.AssignmentRevision > long.MaxValue)
+        throw new NodeConfigApplyRejectedException(
+          $"assignment fence for camera '{fence.CameraId}' has an invalid revision");
+      var camera = (content.Cameras ?? []).FirstOrDefault(
+        c => string.Equals(c.CameraId, fence.CameraId, StringComparison.Ordinal));
+      if (camera is not null && fence.AssignmentRevision > camera.AssignmentRevision)
+        throw new NodeConfigApplyRejectedException(
+          $"assignment fence for camera '{fence.CameraId}' revision {fence.AssignmentRevision} " +
+          $"is newer than the slice camera revision {camera.AssignmentRevision}");
     }
 
     var partKeys = new HashSet<(string CameraId, string Kind, string Token)>();

@@ -20,6 +20,8 @@ public sealed class NodeProfileWriteGuardTests
   private const string RegisterIntegration = "/vms.cfg.CfgService/RegisterIntegration";
   private const string Heartbeat = "/vms.cfg.CfgService/Heartbeat";
   private const string ReportNodeConfigConsumer = "/vms.cfg.CfgService/ReportNodeConfigConsumer";
+  private const string ReportCameraAssignmentStop = "/vms.cfg.CfgService/ReportCameraAssignmentStop";
+  private const string ListCameraAssignmentStops = "/vms.cfg.CfgService/ListCameraAssignmentStops";
   private const string GetNodeConfigApplyState = "/vms.cfg.CfgService/GetNodeConfigApplyState";
   private const string GetNodeConfigCommandAdmission = "/vms.cfg.CfgService/GetNodeConfigCommandAdmission";
 
@@ -35,6 +37,7 @@ public sealed class NodeProfileWriteGuardTests
       ListDevices, GetDevice, GetCamState, ListStorages, GetCameraStorages,
       ResolveIntegrationRoute, ActivateAlarmOverride, RecordLinkSession, RegisterIntegration,
       Heartbeat, ReportNodeConfigConsumer, GetNodeConfigApplyState, GetNodeConfigCommandAdmission,
+      ReportCameraAssignmentStop, ListCameraAssignmentStops,
     };
     foreach (var method in allowed)
     {
@@ -60,6 +63,9 @@ public sealed class NodeProfileWriteGuardTests
       "/vms.cfg.CfgService/InstallDemo",
       "/vms.cfg.CfgService/SetCamArmed",
       "/vms.cfg.CfgService/ReportNodeConfigStatus",
+      "/vms.cfg.CfgService/BeginCameraMove",
+      "/vms.cfg.CfgService/CancelCameraMove",
+      "/vms.cfg.CfgService/GetCameraMove",
       "/vms.cfg.StorageService/AddStorage",
       "/vms.cfg.StorageService/SetCameraStorages",
     };

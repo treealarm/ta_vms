@@ -16,6 +16,7 @@ internal static class NodeConfigMaterializer
     VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId, CancellationToken ct)
   {
     var tracker = await NodeConfigInvalidationTracker.CreateAsync(db, content, serverId, ct);
+    await NodeCameraAssignmentStorage.SyncAsync(db, content, serverId, ct);
     await SyncSharedAsync(db, content, serverId, tracker, ct);
     await SyncDevicesAsync(db, content, tracker, ct);
     await SyncCamerasAsync(db, content, serverId, tracker, ct);
@@ -924,6 +925,10 @@ internal static class NodeConfigMaterializer
     target.HasTelemetry = desired.HasTelemetry;
     target.GeoFromDevice = desired.GeoFromDevice;
     target.StoreTracks = desired.StoreTracks;
+    target.AssignmentRevision = desired.AssignmentRevision > long.MaxValue
+      ? throw new NodeConfigApplyRejectedException(
+        $"camera '{desired.CameraId}' assignment revision is out of range")
+      : (long)desired.AssignmentRevision;
   }
 
   private static void ApplyStream(DbCameraStream target, NodeConfigCameraStream desired)

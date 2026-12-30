@@ -23,7 +23,8 @@ public sealed class OnvifEventSubscriptionService(
   string ownServerId,
   NodeConfigConsumerTracker consumerTracker,
   IOnvifLogger onvifLogger,
-  ILogger<OnvifEventSubscriptionService> logger) : BackgroundService
+  ILogger<OnvifEventSubscriptionService> logger,
+  NodeCameraAssignmentStopReporter? assignmentStops = null) : BackgroundService
 {
   private const int RingBufferSize = 250;
   private static readonly TimeSpan PeriodicRefreshInterval = TimeSpan.FromSeconds(30);
@@ -137,6 +138,8 @@ public sealed class OnvifEventSubscriptionService(
           "Camera {CameraId} is no longer assigned to this node — dropping its ONVIF subscription", cameraId);
         StopCameraSubscription(cameraId);
       }
+      if (assignmentStops is not null)
+        await assignmentStops.ConfirmPendingAsync(ct);
       return null;
     }
     catch (Exception ex)
@@ -166,6 +169,8 @@ public sealed class OnvifEventSubscriptionService(
       var mine = device is not null
         && string.Equals(device.Setup.ServerId, ownServerId, StringComparison.OrdinalIgnoreCase);
       ApplyCameraSetup(cameraId, mine ? device!.Setup : null, forceRestart);
+      if (!mine && assignmentStops is not null)
+        await assignmentStops.ConfirmPendingAsync(ct, [cameraId]);
       return null;
     }
     catch (Exception ex)

@@ -1374,6 +1374,335 @@ public sealed class NodeConfigApplyPostgresTests
       NodeId, "unknown", string.Empty, 1, [], CancellationToken.None)).Success);
   }
 
+  private sealed class NoopDeviceConfigNotifier : IDeviceConfigNotifier
+  {
+    public List<(IReadOnlyList<string> CameraIds, IReadOnlyDictionary<string, string>? OldServers)> Moves { get; } = [];
+
+    public Task NotifyAsync(
+      string kind, string integration, IReadOnlyList<string> deviceIds,
+      IReadOnlyList<string> containerIds, CancellationToken ct) => Task.CompletedTask;
+
+    public Task NotifyCameraConfigAsync(
+      IReadOnlyList<string> cameraIds,
+      IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
+      CancellationToken ct)
+    {
+      Moves.Add((cameraIds, oldServerIdsByCamera));
+      return Task.CompletedTask;
+    }
+  }
+
+  [PostgresFact]
+  public async Task Camera_move_waits_for_every_executor_stop_and_fences_old_revision()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    using var targetRoot = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var oldNodeDb = await TempDatabase.CreateAsync();
+    await using var newNodeDb = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    const string targetNodeId = "node-apply-target";
+    var targetIdentity = new NodeConfigLocalIdentity(
+      targetNodeId, targetNodeId + "-fs", targetNodeId + "-onvif", targetNodeId + "-logger",
+      string.Empty, string.Empty);
+    var targetStorageId = Guid.NewGuid();
+    var targetLocalStorageId = Guid.NewGuid();
+
+    await site.ExecAsync("""
+      INSERT INTO media_server_node (
+        server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, active, configured)
+      VALUES ($1, $2, $3, $4, '', '', $1, true, false);
+      INSERT INTO link_membership (
+        authority_id, member_id, membership_id, link_id, active, next_session_number,
+        accepted_session_number, recipient_public_key)
+      VALUES ($5, $1, $6, $7, true, 1, 0, $8);
+      INSERT INTO storage (
+        storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
+      VALUES ($9::uuid, $10, 1000, false, $1, $11::uuid);
+      """, targetNodeId, targetIdentity.FsId, targetIdentity.OnvifId, targetIdentity.LoggerId,
+      AuthorityId, MembershipId, LinkId, publicKey, targetStorageId.ToString(), targetRoot.Path,
+      targetLocalStorageId.ToString());
+
+    var oldNode = await NodeFixture.CreateAsync(oldNodeDb, fixture.Identity, privateKey);
+    var newNode = await NodeFixture.CreateAsync(newNodeDb, targetIdentity, privateKey);
+
+    // PTZ master/slave bindings are node-local in the artifact; a camera bound to a master that
+    // stays behind cannot move alone. The fixture has one such binding; clear it for this move.
+    await site.ExecAsync(
+      "DELETE FROM ptz_slave_binding WHERE slave_camera_id = $1::uuid;", fixture.CameraId);
+    var moveNotifier = new NoopDeviceConfigNotifier();
+    var moves = new CameraMoveService(
+      site.Factory, moveNotifier, NullLogger<CameraMoveService>.Instance);
+    var reports = new NodeConfigReportStorage(site.Factory);
+    var generations = new NodeConfigGenerationStorage(site.Factory);
+    var siteCfg = new CfgServiceImpl(
+      null!, null!, null!, null!, null!, null!, null!, null!,
+      new VmsCfgBusSettings("orderpubsub", "statestore"),
+      null!, null!, null!, null!, null!, null!, null!,
+      NullLogger<CfgServiceImpl>.Instance,
+      nodeGenerations: generations,
+      nodeReports: reports,
+      cameraMoves: moves);
+    var context = TestServerCallContext.Default;
+
+    var directStorage = new CameraStorage(
+      site.Source, site.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    var directConfig = new CameraConfigService(
+      directStorage,
+      new NodeRegistry(site.Factory, directStorage, NullLogger<NodeRegistry>.Instance),
+      new StorageDb(site.Factory), site.Factory, new NoopDeviceConfigNotifier(),
+      NullLogger<CameraConfigService>.Instance);
+    var directMove = await Assert.ThrowsAsync<RpcException>(() => directConfig.ConfigureCameraAsync(
+      new CameraSetup { CameraId = fixture.CameraId, ServerId = targetNodeId, Name = "entrance" },
+      CancellationToken.None));
+    Assert.Contains("BeginCameraMove", directMove.Status.Detail);
+
+    var initial = await fixture.PrepareAsync();
+    var initialContent = await fixture.ContentAsync(initial, privateKey);
+    await oldNode.ApplyAsync(initial);
+    var oldAuthorityBefore = await site.CountAsync(
+      "SELECT count(*) FROM node_config_generation WHERE server_id = $1;", NodeId);
+
+    var started = await moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, started.Phase);
+    Assert.Equal(2L, started.AssignmentRevision);
+    Assert.Equal(targetStorageId.ToString(), Assert.Single(started.TargetStorageIds));
+    Assert.Equal(3, started.RequiredExecutors.Count);
+    Assert.Contains(NodeId, started.RequiredExecutors);
+    Assert.Contains(NodeId + "-fs", started.RequiredExecutors);
+    Assert.Contains(NodeId + "-onvif", started.RequiredExecutors);
+    var oldAuthorityDuringStop = await site.CountAsync(
+      "SELECT count(*) FROM node_config_generation WHERE server_id = $1;", NodeId);
+    Assert.True(oldAuthorityDuringStop > oldAuthorityBefore);
+    Assert.Equal(NodeId, await site.ScalarAsync(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(2L, await site.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    // The old Node receives the stop barrier: the camera is hidden from the read contract and
+    // every required executor must report before the Site may switch.
+    var stopArtifact = await fixture.PrepareAsync();
+    var stopContent = await fixture.ContentAsync(stopArtifact, privateKey);
+    var stop = Assert.Single(stopContent.AssignmentStops);
+    Assert.Equal(started.MoveId.ToString(), stop.MoveId);
+    Assert.Equal(2UL, stop.AssignmentRevision);
+    Assert.Equal(3, stop.RequiredExecutors.Count);
+    await oldNode.ApplyAsync(stopArtifact);
+    var fence = await oldNodeDb.SingleRowAsync(
+      "SELECT revision, stop_move_id::text, stop_revision FROM node_camera_assignment_fence WHERE camera_id = $1::uuid;",
+      fixture.CameraId);
+    Assert.Equal(2L, fence[0]);
+    Assert.Equal(started.MoveId.ToString(), fence[1]);
+    Assert.Equal(2L, fence[2]);
+    Assert.Null(await new DeviceRegistryStorage(oldNodeDb.Source, oldNodeDb.Factory)
+      .GetAsync(fixture.CameraId, CancellationToken.None));
+    var oldDevices = await new DeviceRegistryStorage(oldNodeDb.Source, oldNodeDb.Factory).ListAsync(
+      "camera", "onvif", NodeId, string.Empty, string.Empty, false, false, "id", 100, string.Empty,
+      CancellationToken.None);
+    Assert.DoesNotContain(oldDevices.Rows, row => row.Device.Id == fixture.CameraId);
+
+    // A reissued old snapshot at a newer generation is refused by the durable fence.
+    var staleGeneration = stopArtifact.Descriptor.Generation + 10;
+    var staleContent = initialContent with { Generation = staleGeneration };
+    var stalePlaintext = JsonSerializer.SerializeToUtf8Bytes(staleContent);
+    var staleSha = Convert.ToHexString(SHA256.HashData(stalePlaintext)).ToLowerInvariant();
+    var staleAd = NodeConfigArtifactCipher.AssociatedData(
+      initial.Descriptor.AuthorityId, initial.Descriptor.MembershipId, NodeId,
+      staleGeneration, initial.Descriptor.SchemaVersion, stalePlaintext.LongLength, staleSha);
+    var staleEnvelope = NodeConfigArtifactCipher.Encrypt(stalePlaintext, publicKey, staleAd);
+    var staleArtifact = new NodeConfigArtifactDownload(
+      new NodeConfigArtifactInfo(
+        initial.Descriptor.AuthorityId, initial.Descriptor.MembershipId, NodeId,
+        staleGeneration, initial.Descriptor.SchemaVersion, stalePlaintext.LongLength, staleSha,
+        staleEnvelope.WrappedKey, staleEnvelope.Nonce, staleEnvelope.Ciphertext.LongLength),
+      staleEnvelope.Ciphertext);
+    await AssertRejected(() => oldNode.ApplyAsync(staleArtifact), "assignment revision");
+
+    var nodeAssignments = new NodeCameraAssignmentService(oldNodeDb.Factory);
+    // Facts carry the assignment revision: the old assignment's tail (revision 1) is accepted
+    // while the stop drains, the new revision is not this node's.
+    Assert.True((await nodeAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, CancellationToken.None)).Allowed);
+    var notOwnedYet = await nodeAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 2, CancellationToken.None);
+    Assert.False(notOwnedYet.Allowed);
+    Assert.Contains("stopping", notOwnedYet.Reason);
+    var nodeStops = await nodeAssignments.ListAsync(NodeId, CancellationToken.None);
+    var nodeStop = Assert.Single(nodeStops);
+    Assert.False(nodeStop.Complete);
+    Assert.True((await nodeAssignments.ReportAsync(
+      NodeId, started.MoveId, fixture.CameraId, 2, NodeId, string.Empty, CancellationToken.None)).Success);
+    Assert.True((await nodeAssignments.ReportAsync(
+      NodeId, started.MoveId, fixture.CameraId, 2, NodeId + "-fs", string.Empty,
+      CancellationToken.None)).Success);
+    Assert.False((await nodeAssignments.ListAsync(NodeId, CancellationToken.None))[0].Complete);
+    Assert.True((await nodeAssignments.ReportAsync(
+      NodeId, started.MoveId, fixture.CameraId, 2, NodeId + "-onvif", string.Empty,
+      CancellationToken.None)).Success);
+    Assert.True((await nodeAssignments.ListAsync(NodeId, CancellationToken.None))[0].Complete);
+
+    // The Site does not switch with only part of the executors, even when the report says complete.
+    var partial = new CameraAssignmentStopState
+    {
+      MoveId = started.MoveId.ToString(),
+      CameraId = fixture.CameraId,
+      AssignmentRevision = 2,
+      ServerId = NodeId,
+      Complete = true,
+    };
+    partial.RequiredExecutors.AddRange(started.RequiredExecutors);
+    partial.Executors.Add(new CameraAssignmentExecutorStopState
+    {
+      ExecutorId = NodeId, Error = string.Empty,
+    });
+    partial.Executors.Add(new CameraAssignmentExecutorStopState
+    {
+      ExecutorId = NodeId + "-fs", Error = string.Empty,
+    });
+    Assert.True((await siteCfg.ReportNodeConfigStatus(new ReportNodeConfigStatusRequest
+    {
+      ServerId = NodeId,
+      Status = NodeConfigApplyStatuses.Applied,
+      AppliedGeneration = (ulong)stopArtifact.Descriptor.Generation,
+      AssignmentStops = { partial },
+    }, context)).Success);
+    var pending = (await moves.GetAsync(started.MoveId, null, CancellationToken.None))!;
+    Assert.Equal(CameraMovePhases.StoppingOld, pending.Phase);
+    Assert.Equal(NodeId, await site.ScalarAsync(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    // Heartbeat expiry is not a timer: the operation stays pending until the last executor confirms.
+    var complete = new CameraAssignmentStopState
+    {
+      MoveId = started.MoveId.ToString(),
+      CameraId = fixture.CameraId,
+      AssignmentRevision = 2,
+      ServerId = NodeId,
+      Complete = true,
+    };
+    complete.RequiredExecutors.AddRange(started.RequiredExecutors);
+    foreach (var executorId in started.RequiredExecutors)
+    {
+      complete.Executors.Add(new CameraAssignmentExecutorStopState
+      {
+        ExecutorId = executorId, Error = string.Empty,
+      });
+    }
+    Assert.True((await siteCfg.ReportNodeConfigStatus(new ReportNodeConfigStatusRequest
+    {
+      ServerId = NodeId,
+      Status = NodeConfigApplyStatuses.Applied,
+      AppliedGeneration = (ulong)stopArtifact.Descriptor.Generation,
+      AssignmentStops = { complete },
+    }, context)).Success);
+    var completed = (await moves.GetAsync(started.MoveId, null, CancellationToken.None))!;
+    Assert.Equal(CameraMovePhases.Completed, completed.Phase);
+    Assert.Contains(moveNotifier.Moves, call =>
+      call.CameraIds.Contains(fixture.CameraId)
+      && call.OldServers is not null
+      && call.OldServers.TryGetValue(fixture.CameraId, out var old) && old == NodeId);
+    var moved = await site.SingleRowAsync(
+      "SELECT server_id, assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;",
+      fixture.CameraId);
+    Assert.Equal(targetNodeId, moved[0]);
+    Assert.Equal(2L, moved[1]);
+    Assert.Equal(targetStorageId.ToString(), await site.ScalarAsync(
+      "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid;", fixture.CameraId));
+    // Read through the fixture helper to keep the assertions independent of raw reader details.
+    var intervalRows = new List<object?[]>();
+    await using (var command = site.Source.CreateCommand("""
+      SELECT server_id, fs_id, from_revision, to_revision
+      FROM camera_assignment_interval
+      WHERE camera_id = $1::uuid ORDER BY from_revision;
+      """))
+    {
+      command.Parameters.AddWithValue(fixture.CameraId);
+      await using var reader = await command.ExecuteReaderAsync();
+      while (await reader.ReadAsync())
+      {
+        intervalRows.Add([
+          reader.GetString(0), reader.GetString(1), reader.GetInt64(2),
+          reader.IsDBNull(3) ? null : reader.GetInt64(3),
+        ]);
+      }
+    }
+    Assert.Equal(2, intervalRows.Count);
+    Assert.Equal(NodeId, intervalRows[0][0]);
+    Assert.Equal(NodeId + "-fs", intervalRows[0][1]);
+    Assert.Equal(1L, intervalRows[0][2]);
+    Assert.Equal(2L, intervalRows[0][3]);
+    Assert.Equal(targetNodeId, intervalRows[1][0]);
+    Assert.Equal(targetNodeId + "-fs", intervalRows[1][1]);
+    Assert.Equal(2L, intervalRows[1][2]);
+    Assert.Null(intervalRows[1][3]);
+
+    // The old Node's next slice removes the camera but keeps its durable fence; the new Node's
+    // slice is the first one that contains the camera at the new revision.
+    var oldAfterSwitch = await fixture.PrepareAsync();
+    var oldAfterContent = await fixture.ContentAsync(oldAfterSwitch, privateKey);
+    Assert.DoesNotContain(oldAfterContent.Cameras, c => c.CameraId == fixture.CameraId);
+    Assert.Empty(oldAfterContent.AssignmentStops);
+    Assert.Contains(oldAfterContent.AssignmentFences,
+      f => f.CameraId == fixture.CameraId && f.AssignmentRevision == 2);
+    await oldNode.ApplyAsync(oldAfterSwitch);
+    Assert.Equal(0L, await oldNodeDb.CountAsync(
+      "SELECT count(*) FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    var fenced = await oldNodeDb.SingleRowAsync(
+      "SELECT revision, stop_move_id FROM node_camera_assignment_fence WHERE camera_id = $1::uuid;",
+      fixture.CameraId);
+    Assert.Equal(2L, fenced[0]);
+    Assert.Null(fenced[1]);
+    var oldRevisionAfterMove = await nodeAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, CancellationToken.None);
+    Assert.False(oldRevisionAfterMove.Allowed);
+    Assert.Contains("durable fence", oldRevisionAfterMove.Reason);
+    Assert.False((await nodeAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 2, CancellationToken.None)).Allowed);
+    await AssertRejected(() => oldNode.ApplyAsync(staleArtifact), "assignment revision");
+
+    var newArtifact = await site.ArtifactsForSite()
+      .PrepareDownloadAsync(targetNodeId, CancellationToken.None);
+    var newContent = await fixture.ContentAsync(newArtifact, privateKey);
+    var newCamera = Assert.Single(newContent.Cameras, c => c.CameraId == fixture.CameraId);
+    Assert.Equal(targetNodeId, newCamera.ServerId);
+    Assert.Equal(2UL, newCamera.AssignmentRevision);
+    var newReport = await newNode.ApplyAsync(newArtifact);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, newReport.Outcome);
+    Assert.Equal(targetNodeId, await newNodeDb.ScalarAsync(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(2L, await newNodeDb.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(targetLocalStorageId.ToString(), await newNodeDb.ScalarAsync(
+      "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    // Cancelling an unfinished move is a new declaration at a newer revision; the old node's
+    // stop is released only by that newer declaration.
+    var back = await moves.BeginAsync(fixture.CameraId, NodeId, null, CancellationToken.None);
+    Assert.Equal(3L, back.AssignmentRevision);
+    var cancelled = await moves.CancelAsync(back.MoveId, CancellationToken.None);
+    Assert.Equal(CameraMovePhases.Cancelled, cancelled.Phase);
+    var afterCancel = await site.SingleRowAsync(
+      "SELECT server_id, assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;",
+      fixture.CameraId);
+    Assert.Equal(targetNodeId, afterCancel[0]);
+    Assert.Equal(4L, afterCancel[1]);
+    var nextStart = await moves.BeginAsync(fixture.CameraId, NodeId, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, nextStart.Phase);
+    Assert.Equal(5L, nextStart.AssignmentRevision);
+
+    // A newer move declaration supersedes an unfinished one after inspecting its phase; the old
+    // operation is cancelled and the camera advances past its revision.
+    var replacement = await moves.BeginAsync(fixture.CameraId, NodeId, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, replacement.Phase);
+    Assert.Equal(7L, replacement.AssignmentRevision);
+    var superseded = (await moves.GetAsync(nextStart.MoveId, null, CancellationToken.None))!;
+    Assert.Equal(CameraMovePhases.Cancelled, superseded.Phase);
+    Assert.Equal(7L, await site.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+  }
+
   private static CfgServiceImpl NodeConsumerCfg(
     NodeFixture nodeFixture, NodeConfigConsumerStorage consumers)
   {

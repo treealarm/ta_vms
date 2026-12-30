@@ -21,6 +21,41 @@ public sealed class RetentionEventPolicyPostgresTests
   private const uint LongTimeoutSeconds = 600;
 
   [PostgresFact]
+  public async Task ClipFactPersistsAssignmentRevisionAndAllowsLateImportIntoAnOldRange()
+  {
+    await using var test = await CreateStorageAsync();
+    var cameraId = Guid.NewGuid().ToString();
+    var clipUid = Guid.NewGuid();
+    const uint revision = 7;
+    var oldStart = DateTime.UtcNow.AddDays(-3);
+
+    await test.Storage.IngestAsync(new Recording
+    {
+      ClipUid = clipUid.ToString(),
+      CameraId = cameraId,
+      StreamName = MainStream,
+      FilePath = "/var/lib/ta-vms/media_storage/late-edge-" + Guid.NewGuid().ToString("N") + ".mp4",
+      StartTs = Timestamp.FromDateTime(oldStart),
+      EndTs = Timestamp.FromDateTime(oldStart.AddMinutes(1)),
+      SizeBytes = 128,
+      Origin = "edge",
+      AssignmentRevision = revision,
+    }, default, forceRetained: true);
+
+    await using (var cmd = test.Source.CreateCommand(
+      "SELECT assignment_revision FROM clips WHERE clip_uid = $1"))
+    {
+      cmd.Parameters.AddWithValue(clipUid);
+      Assert.Equal((long)revision, (long)(await cmd.ExecuteScalarAsync())!);
+    }
+    var fetched = Assert.Single(await test.Storage.GetRecordingsByUidsAsync([clipUid], default));
+    Assert.Equal(revision, fetched.AssignmentRevision);
+    // The archive keeps the old timestamp; ownership is fenced by revision, not by the clock.
+    Assert.True((fetched.StartTs.ToDateTime().ToUniversalTime() - oldStart).Duration()
+      < TimeSpan.FromMilliseconds(1));
+  }
+
+  [PostgresFact]
   public async Task EventStoresStreamPolicyAndRenewalAndDuplicateKeepIt()
   {
     await using var test = await CreateStorageAsync();

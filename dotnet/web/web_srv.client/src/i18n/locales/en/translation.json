@@ -188,7 +188,9 @@
     "serverRequired": "Choose a node for this camera.",
     "trashCamera": "Move camera to trash",
     "trashConfirmTitle": "Move camera “{{name}}” to the trash?",
-    "trashConfirmBody": "It disappears from the map and adapters stop polling it; recording stops and the current segment is closed. Configuration, recorded archive, journal and closed alarms are kept. Restore it from Admin → Devices → Trash."
+    "trashConfirmBody": "It disappears from the map and adapters stop polling it; recording stops and the current segment is closed. Configuration, recorded archive, journal and closed alarms are kept. Restore it from Admin → Devices → Trash.",
+    "movePending": "Moving camera from {{from}} to {{to}}: waiting for the old node to stop recording and watches ({{phase}}, move {{id}}).",
+    "moveCancel": "Cancel move"
   },
   "objectSettings": {
     "armingElsewhere": "Arming is the object's setting, not the camera's: edit it in Admin → Logical tree or on the map.",

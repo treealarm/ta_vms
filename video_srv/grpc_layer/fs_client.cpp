@@ -60,6 +60,11 @@ std::string request_file_path(const vms::fs::IngestClipRequest& request)
 
   return request.clip().file_path();
 }
+
+std::string request_camera_id(const vms::fs::IngestClipRequest& request)
+{
+  return request.has_clip() ? request.clip().camera_id() : std::string{};
+}
 }
 
 void fs_client::set_fs_app_id(const std::string& id) { s_fs_app_id = id; }
@@ -107,7 +112,8 @@ void fs_client::enqueue_ingest_clip(
   std::optional<std::chrono::system_clock::time_point> end_ts,
   std::uint64_t size_bytes,
   bool force_retained,
-  const std::string& origin)
+  const std::string& origin,
+  std::uint64_t assignment_revision)
 {
   vms::fs::IngestClipRequest request;
   request.set_force_retained(force_retained);
@@ -129,6 +135,10 @@ void fs_client::enqueue_ingest_clip(
   {
     clip->set_size_bytes(size_bytes);
   }
+  if (assignment_revision > 0)
+  {
+    clip->set_assignment_revision(assignment_revision);
+  }
 
   {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -138,6 +148,8 @@ void fs_client::enqueue_ingest_clip(
       return;
     }
 
+    if (!camera_id.empty())
+      ++m_queued_by_camera[camera_id];
     m_queue.push(std::move(request));
   }
   m_cv.notify_one();
@@ -189,6 +201,50 @@ void fs_client::report_source_liveness(
   }
 }
 
+bool fs_client::outbox_has_camera_locked(const std::string& camera_id) const
+{
+  std::lock_guard<std::mutex> file_lock(m_file_mutex);
+  std::error_code ec;
+  if (!std::filesystem::exists(m_outbox_path, ec))
+    return false;
+  std::ifstream in(m_outbox_path, std::ios::binary);
+  if (!in.is_open())
+    return false;
+  std::string line;
+  while (std::getline(in, line))
+  {
+    if (line.empty())
+      continue;
+    vms::fs::IngestClipRequest request;
+    if (google::protobuf::util::JsonStringToMessage(line, &request).ok()
+        && request.has_clip()
+        && request.clip().camera_id() == camera_id)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool fs_client::wait_for_camera_ingest(
+  const std::string& camera_id, std::chrono::milliseconds timeout)
+{
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  std::unique_lock<std::mutex> lock(m_mutex);
+  while (true)
+  {
+    const auto queued = m_queued_by_camera.find(camera_id);
+    const auto inflight = m_inflight_by_camera.find(camera_id);
+    const bool busy = (queued != m_queued_by_camera.end() && queued->second > 0)
+      || (inflight != m_inflight_by_camera.end() && inflight->second > 0);
+    if (!busy && !outbox_has_camera_locked(camera_id))
+      return true;
+    if (std::chrono::steady_clock::now() >= deadline)
+      return false;
+    m_cv.wait_until(lock, deadline);
+  }
+}
+
 bool fs_client::ingest_clip(
   const recording& clip,
   std::string& clip_uid,
@@ -205,6 +261,10 @@ bool fs_client::ingest_clip(
     *meta->mutable_end_ts() = to_proto_ts(*clip.end_ts);
   }
   meta->set_size_bytes(clip.size_bytes);
+  if (clip.assignment_revision > 0)
+  {
+    meta->set_assignment_revision(clip.assignment_revision);
+  }
 
   const auto outcome = ingest_clip_sync(request);
   if (outcome.result != ingest_result::success)
@@ -223,6 +283,7 @@ void fs_client::worker_loop()
   {
     vms::fs::IngestClipRequest request;
     std::string file_path;
+    std::string camera_id;
     {
       std::unique_lock<std::mutex> lock(m_mutex);
       if (m_queue.empty())
@@ -238,6 +299,14 @@ void fs_client::worker_loop()
       request = std::move(m_queue.front());
       m_queue.pop();
       file_path = request_file_path(request);
+      camera_id = request_camera_id(request);
+      if (!camera_id.empty())
+      {
+        auto it = m_queued_by_camera.find(camera_id);
+        if (it != m_queued_by_camera.end() && --it->second <= 0)
+          m_queued_by_camera.erase(it);
+        ++m_inflight_by_camera[camera_id];
+      }
     }
 
     const auto outcome = ingest_clip_sync(request);
@@ -412,6 +481,9 @@ bool fs_client::load_outbox_chunk_locked(std::size_t max_records)
     {
       continue;
     }
+    const auto loaded_camera = request_camera_id(request);
+    if (!loaded_camera.empty())
+      ++m_queued_by_camera[loaded_camera];
     m_queue.push(std::move(request));
     ++loaded;
   }

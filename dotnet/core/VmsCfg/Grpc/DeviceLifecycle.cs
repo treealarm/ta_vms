@@ -187,6 +187,45 @@ public sealed class DeviceLifecycleService(
       ?? throw NotFound(request.Id);
     RequireStatus(current, DeviceStatuses.Active, "update");
 
+    if (string.Equals(descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+    {
+      await StorageLocks.AcquireCameraAsync(db, current.Id, ct);
+      var oldServer = await db.CameraSetups.AsNoTracking()
+        .Where(c => c.CameraId == current.Id)
+        .Select(c => c.ServerId)
+        .FirstOrDefaultAsync(ct) ?? string.Empty;
+      var requestedServer = request.ConfigCase == UpdateDeviceRequest.ConfigOneofCase.Camera
+        ? request.Camera?.ServerId ?? string.Empty
+        : oldServer;
+      if (!string.IsNullOrEmpty(requestedServer)
+          && !string.Equals(oldServer, requestedServer, StringComparison.Ordinal))
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "moving a camera between nodes is a Site move operation; use BeginCameraMove"));
+      var activeMoves = await db.CameraMoveOperations
+        .Where(m => m.CameraId == current.Id &&
+                    (m.Phase == CameraMovePhases.Preparing || m.Phase == CameraMovePhases.StoppingOld))
+        .ToListAsync(ct);
+      if (activeMoves.Count > 0)
+      {
+        var setup = await db.CameraSetups.SingleOrDefaultAsync(c => c.CameraId == current.Id, ct);
+        if (setup is not null)
+        {
+          var now = DateTime.UtcNow;
+          setup.AssignmentRevision = Math.Max(
+            setup.AssignmentRevision, activeMoves.Max(m => m.AssignmentRevision)) + 1;
+          foreach (var move in activeMoves)
+          {
+            move.Phase = CameraMovePhases.Cancelled;
+            move.Detail = "cancelled by a new camera declaration";
+            move.CancelledAt = now;
+            move.UpdatedAt = now;
+          }
+          await db.SaveChangesAsync(ct);
+        }
+      }
+    }
+
     // The read-modify-write caller (web_srv's partial PUT) read the config and is sending it back
     // whole; if anything moved in between, writing would silently drop that change.
     if (request.HasExpectedConfigRevision

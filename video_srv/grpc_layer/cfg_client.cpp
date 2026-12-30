@@ -108,6 +108,7 @@ bool cfg_client::list_cameras(camera_list& result)
         .enabled = summary.enabled(),
         .container_id = summary.container_id(),
         .config_revision = summary.config_revision(),
+        .assignment_revision = device_response.device().camera().assignment_revision(),
         .found = true,
       });
     }
@@ -159,6 +160,7 @@ bool cfg_client::list_camera_summaries(std::vector<camera_summary>& result)
         .enabled = summary.enabled(),
         .container_id = summary.container_id(),
         .config_revision = summary.config_revision(),
+        .assignment_revision = summary.assignment_revision(),
       });
     }
 
@@ -201,6 +203,7 @@ bool cfg_client::get_camera(const std::string& camera_id, camera_entry& entry, s
     .enabled = device.summary().enabled(),
     .container_id = device.summary().container_id(),
     .config_revision = device.summary().config_revision(),
+    .assignment_revision = device.camera().assignment_revision(),
     .found = true,
   };
   return true;
@@ -253,6 +256,68 @@ bool cfg_client::report_node_config_consumer(std::uint64_t generation, const std
   {
     logger::instance().warning(std::format(
       "ReportNodeConfigConsumer was refused for '{}': {}", m_server_id, response.message()));
+    return false;
+  }
+  return true;
+}
+
+bool cfg_client::list_camera_assignment_stops(
+  std::vector<vms::cfg::CameraAssignmentStopState>& stops)
+{
+  vms::cfg::CameraAssignmentStopList response;
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->ListCameraAssignmentStops(
+    &context, google::protobuf::Empty(), &response);
+  if (!status.ok())
+  {
+    logger::instance().debug(std::format(
+      "ListCameraAssignmentStops RPC via Dapr failed for app '{}': {}",
+      m_app_id, status.error_message()));
+    return false;
+  }
+  stops.clear();
+  stops.reserve(static_cast<std::size_t>(response.stops_size()));
+  for (const auto& stop : response.stops())
+    stops.push_back(stop);
+  return true;
+}
+
+bool cfg_client::report_camera_assignment_stop(
+  const std::string& move_id,
+  const std::string& camera_id,
+  std::uint64_t assignment_revision,
+  const std::string& error)
+{
+  vms::cfg::ReportCameraAssignmentStopRequest request;
+  vms::cfg::OperationStatus response;
+  request.set_server_id(m_server_id);
+  request.set_move_id(move_id);
+  request.set_camera_id(camera_id);
+  request.set_assignment_revision(assignment_revision);
+  request.set_executor_id(m_server_id);
+  request.set_error(error);
+
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->ReportCameraAssignmentStop(&context, request, &response);
+  if (!status.ok())
+  {
+    logger::instance().warning(std::format(
+      "ReportCameraAssignmentStop RPC via Dapr failed for app '{}': {}",
+      m_app_id, status.error_message()));
+    return false;
+  }
+  if (!response.success())
+  {
+    logger::instance().warning(std::format(
+      "ReportCameraAssignmentStop was refused for '{}': {}", m_server_id, response.message()));
     return false;
   }
   return true;

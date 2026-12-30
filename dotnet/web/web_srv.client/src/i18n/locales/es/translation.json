@@ -189,7 +189,9 @@
     "serverRequired": "Elija un nodo para esta cámara.",
     "trashCamera": "Mover a la papelera",
     "trashConfirmTitle": "¿Mover la cámara «{{name}}» a la papelera?",
-    "trashConfirmBody": "Desaparece del mapa, los adaptadores dejan de consultarla, la grabación se detiene y se cierra el segmento actual. La configuración, el archivo grabado, el diario y las alarmas cerradas se conservan. Restáurela en Administración → Dispositivos → Papelera."
+    "trashConfirmBody": "Desaparece del mapa, los adaptadores dejan de consultarla, la grabación se detiene y se cierra el segmento actual. La configuración, el archivo grabado, el diario y las alarmas cerradas se conservan. Restáurela en Administración → Dispositivos → Papelera.",
+    "movePending": "Moviendo la cámara de {{from}} a {{to}}: esperando a que el nodo antiguo detenga la grabación y los watches ({{phase}}, operación {{id}}).",
+    "moveCancel": "Cancelar movimiento"
   },
   "objectSettings": {
     "armingElsewhere": "El armado es un ajuste del objeto, no de la cámara: se edita en Admin → Árbol lógico o en el mapa.",

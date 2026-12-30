@@ -44,6 +44,8 @@ builder.Services.AddSingleton<LinkMembershipStorage>();
 builder.Services.AddSingleton<NodeConfigGenerationStorage>();
 builder.Services.AddSingleton<NodeConfigConsumerStorage>();
 builder.Services.AddSingleton<NodeConfigReportStorage>();
+builder.Services.AddSingleton<NodeCameraAssignmentService>();
+builder.Services.AddSingleton<CameraMoveService>();
 // The VmsMap executable slice client is optional until plan 47e connects the real map assembly
 // and every installation supplies DAPR_MAP_APP_ID to VmsCfg; without it the artifact has no map
 // section. When present, VmsMap answers both the descriptor and the parts and the periodic

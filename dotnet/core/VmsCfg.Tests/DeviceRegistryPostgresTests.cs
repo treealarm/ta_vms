@@ -307,7 +307,7 @@ public class DeviceRegistryPostgresTests
   }
 
   [Fact]
-  public async Task MovingACameraToAnotherNodeAddressesBothNodes()
+  public async Task MovingACameraThroughUpdateDeviceIsRefusedByTheSiteMoveOperation()
   {
     var f = await OpenAsync();
     if (f is null)
@@ -327,16 +327,76 @@ public class DeviceRegistryPostgresTests
     var newNode = await CreateServerAsync(fixture);
     fixture.DeviceEvents.Calls.Clear();
 
-    var moved = await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    var refused = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.UpdateAsync(
+      new UpdateDeviceRequest
+      {
+        Id = cameraId,
+        Camera = Camera(cameraId, serverId: newNode),
+      }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, refused.StatusCode);
+    Assert.Contains("BeginCameraMove", refused.Status.Detail);
+    await using (var command = fixture.Source.CreateCommand(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;"))
+    {
+      command.Parameters.AddWithValue(cameraId);
+      Assert.Equal(ServerId, await command.ExecuteScalarAsync() as string);
+    }
+    Assert.Empty(fixture.DeviceEvents.Calls);
+  }
+
+  [Fact]
+  public async Task ANewCameraDeclarationCancelsAnUnfinishedMove()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
     {
       Id = cameraId,
-      Camera = Camera(cameraId, serverId: newNode),
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
     }, default);
+    var newNode = await CreateServerAsync(fixture);
+    await using (var storage = fixture.Source.CreateCommand("""
+      INSERT INTO storage (storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
+      VALUES ($1::uuid, $2, 1000, false, $3, $4::uuid);
+      """))
+    {
+      storage.Parameters.AddWithValue(Guid.NewGuid().ToString());
+      storage.Parameters.AddWithValue("/tmp/move-target-" + Guid.NewGuid().ToString("N"));
+      storage.Parameters.AddWithValue(newNode);
+      storage.Parameters.AddWithValue(Guid.NewGuid().ToString());
+      await storage.ExecuteNonQueryAsync();
+    }
+    var moves = new CameraMoveService(
+      fixture.DbFactory, fixture.DeviceEvents, NullLogger<CameraMoveService>.Instance);
+    var move = await moves.BeginAsync(cameraId, newNode, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, move.Phase);
 
-    Assert.Equal(newNode, moved.Device.Summary.ContainerId);
-    // The old node is named too: otherwise it keeps its ONVIF subscription until the sweep.
-    var announced = Assert.Single(fixture.DeviceEvents.Calls);
-    Assert.Equal([ServerId, newNode], announced.Containers);
+    var renamed = await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    {
+      Id = cameraId,
+      Name = "Hall renamed",
+      Camera = Camera(cameraId, "Hall renamed"),
+    }, default);
+    Assert.Equal("Hall renamed", renamed.Device.Summary.Name);
+    var cancelled = (await moves.GetAsync(move.MoveId, null, CancellationToken.None))!;
+    Assert.Equal(CameraMovePhases.Cancelled, cancelled.Phase);
+    await using (var command = fixture.Source.CreateCommand("""
+      SELECT assignment_revision, server_id FROM camera_setup WHERE camera_id = $1::uuid;
+      """))
+    {
+      command.Parameters.AddWithValue(cameraId);
+      await using var reader = await command.ExecuteReaderAsync();
+      Assert.True(await reader.ReadAsync());
+      Assert.Equal(3L, reader.GetInt64(0));
+      Assert.Equal(ServerId, reader.GetString(1));
+    }
   }
 
   [Fact]

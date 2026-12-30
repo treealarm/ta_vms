@@ -714,6 +714,7 @@ public sealed class NodeConfigArtifactService(
       {
         CameraId = setup.CameraId,
         ServerId = setup.ServerId,
+        AssignmentRevision = (ulong)Math.Max(1, setup.AssignmentRevision),
         Name = setup.Name,
         CredUser = setup.CredUser,
         CredPass = setup.CredPass,
@@ -824,6 +825,24 @@ public sealed class NodeConfigArtifactService(
         },
       };
     }).ToList();
+
+    var activeStops = await db.CameraMoveOperations.AsNoTracking()
+      .Where(m => m.Phase == CameraMovePhases.StoppingOld && m.FromServerId == serverId)
+      .OrderBy(m => m.CameraId)
+      .ToListAsync(ct);
+    var closedIntervals = await db.CameraAssignmentIntervals.AsNoTracking()
+      .Where(i => i.ServerId == serverId && i.ToRevision != null)
+      .Select(i => new { i.CameraId, i.ToRevision })
+      .ToListAsync(ct);
+    var closedFences = closedIntervals
+      .GroupBy(i => i.CameraId, StringComparer.Ordinal)
+      .Select(g => new NodeConfigAssignmentFence
+      {
+        CameraId = g.Key,
+        AssignmentRevision = (ulong)g.Max(i => i.ToRevision ?? 0),
+      })
+      .OrderBy(f => f.CameraId, StringComparer.Ordinal)
+      .ToList();
 
     return new NodeConfigArtifactContent
     {
@@ -936,6 +955,14 @@ public sealed class NodeConfigArtifactService(
         DesiredState = i.DesiredState,
         ManagedBy = i.ManagedBy,
       }).ToList(),
+      AssignmentStops = activeStops.Select(m => new NodeConfigAssignmentStop
+      {
+        MoveId = m.MoveId.ToString("D"),
+        CameraId = m.CameraId,
+        AssignmentRevision = (ulong)Math.Max(0, m.AssignmentRevision),
+        RequiredExecutors = m.RequiredExecutors.ToList(),
+      }).ToList(),
+      AssignmentFences = closedFences,
     };
   }
 

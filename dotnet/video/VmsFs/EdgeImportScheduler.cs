@@ -493,6 +493,7 @@ public sealed class EdgeImportScheduler(
       SeekStartUnixMs = ToUnixMs(start + offset),
       SeekEndUnixMs = ToUnixMs(end + offset),
       ExportToFile = false,
+      AssignmentRevision = setup.AssignmentRevision,
     };
     if (setup.Cred is { } cred)
       request.Cred = new Vms.Control.Credentials
