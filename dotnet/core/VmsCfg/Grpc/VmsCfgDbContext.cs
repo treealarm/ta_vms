@@ -50,6 +50,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbNodeConfigGeneration> NodeConfigGenerations { get; set; }
   public DbSet<DbLinkMembership> LinkMemberships { get; set; }
   public DbSet<DbNodeConfigArtifact> NodeConfigArtifacts { get; set; }
+  public DbSet<DbNodeMapSliceReference> NodeMapSliceReferences { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -480,6 +481,15 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Ciphertext).HasColumnName("ciphertext");
     });
 
+    modelBuilder.Entity<DbNodeMapSliceReference>(e =>
+    {
+      e.ToTable("node_map_slice_reference");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Revision).HasColumnName("revision");
+      e.Property(x => x.InputVersions).HasColumnName("input_versions").HasColumnType("jsonb");
+    });
+
     modelBuilder.Entity<DbDevice>(e =>
     {
       e.ToTable("device");
@@ -608,6 +618,13 @@ public sealed class DbNodeConfigArtifact
   public byte[] WrappedKey { get; set; } = [];
   public byte[] Nonce { get; set; } = [];
   public byte[] Ciphertext { get; set; } = [];
+}
+
+public sealed class DbNodeMapSliceReference
+{
+  public string ServerId { get; set; } = string.Empty;
+  public long Revision { get; set; }
+  public string InputVersions { get; set; } = "[]";
 }
 
 public sealed class DbCameraStorage

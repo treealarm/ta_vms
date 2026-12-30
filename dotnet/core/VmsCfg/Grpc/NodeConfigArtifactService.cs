@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace VmsCfg;
@@ -35,18 +36,32 @@ public sealed record NodeConfigArtifactDownload(
 public sealed class NodeConfigArtifactService(
   IDbContextFactory<VmsCfgDbContext> dbFactory,
   NpgsqlDataSource dataSource,
-  ILogger<NodeConfigArtifactService> logger)
+  ILogger<NodeConfigArtifactService> logger,
+  IMapExecutableSliceSource? mapSlices = null,
+  MapSliceStagingBudget? stagingBudget = null)
 {
   public const int SchemaVersion = 1;
   public const int MaxChunkBytes = 1024 * 1024;
+  private const int MaxMapSliceAttempts = 32;
   private const string CameraKind = "camera";
   private const string ActiveStatus = "active";
+
+  private readonly MapSliceStagingBudget _stagingBudget = stagingBudget ?? new MapSliceStagingBudget();
 
   private static readonly JsonSerializerOptions JsonOptions = new()
   {
     WriteIndented = false,
     DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never,
   };
+
+  private static readonly JsonSerializerOptions MapInputJsonOptions = new()
+  {
+    PropertyNameCaseInsensitive = true,
+    PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+    WriteIndented = false,
+  };
+
+  public bool HasMapSource => mapSlices is not null;
 
   public Task<NodeConfigArtifactInfo> PrepareAsync(string serverId, CancellationToken ct) =>
     PrepareAsync(serverId, afterSnapshot: null, ct);
@@ -59,7 +74,16 @@ public sealed class NodeConfigArtifactService(
     serverId = serverId?.Trim() ?? string.Empty;
     if (serverId.Length == 0)
       throw new InvalidOperationException("server_id must not be empty");
+    if (mapSlices is null)
+      return await PrepareWithoutMapSliceAsync(serverId, afterSnapshot, ct);
+    return await PrepareWithMapSliceAsync(serverId, afterSnapshot, ct);
+  }
 
+  private async Task<NodeConfigArtifactInfo> PrepareWithoutMapSliceAsync(
+    string serverId,
+    Func<CancellationToken, Task>? afterSnapshot,
+    CancellationToken ct)
+  {
     NodeConfigArtifactContent content;
     DbLinkMembership membership;
 
@@ -73,30 +97,288 @@ public sealed class NodeConfigArtifactService(
       if (afterSnapshot is not null)
         await afterSnapshot(ct);
 
-      var memberships = await db.LinkMemberships.AsNoTracking()
-        .Where(m => m.MemberId == serverId && m.Active)
-        .OrderBy(m => m.AuthorityId).ThenBy(m => m.MembershipId)
-        .ToListAsync(ct);
-      if (memberships.Count == 0)
-        throw new InvalidOperationException($"Node '{serverId}' has no active link membership");
-      if (memberships.Count > 1)
-        throw new InvalidOperationException(
-          $"Node '{serverId}' has more than one active link membership; the artifact scope is ambiguous");
-      membership = memberships[0];
-      if (string.IsNullOrWhiteSpace(membership.RecipientPublicKey))
-        throw new InvalidOperationException(
-          $"Node '{serverId}' has no recipient public key in its active link membership");
-
-      var node = await db.MediaServerNodes.AsNoTracking()
-        .SingleOrDefaultAsync(n => n.ServerId == serverId, ct)
-        ?? throw new InvalidOperationException($"Node '{serverId}' is not registered in the Site");
-      if (!node.Active)
-        throw new InvalidOperationException($"Node '{serverId}' is not active");
-
+      (membership, var node) = await RequireActiveScopeAsync(db, serverId, ct);
       content = await BuildContentAsync(db, serverId, membership, node, generation, ct);
       await tx.CommitAsync(ct);
     }
+    return await EncryptAndSaveAsync(serverId, content, membership, ct);
+  }
 
+  /// <summary>
+  /// Plan 47d §1 map-slice assembly. Input versions are read from ta_cfg, the map slice is
+  /// requested and downloaded without any database transaction open, and the inputs are checked
+  /// again under the map-reference lock in a fresh snapshot before the reference is saved and the
+  /// artifact is materialized. A changed input or vanished revision restarts the whole loop.
+  /// </summary>
+  private async Task<NodeConfigArtifactInfo> PrepareWithMapSliceAsync(
+    string serverId,
+    Func<CancellationToken, Task>? afterSnapshot,
+    CancellationToken ct)
+  {
+    var hookCalled = false;
+    for (var attempt = 0; attempt < MaxMapSliceAttempts; attempt++)
+    {
+      IReadOnlyList<MapInputVersion> requestedInputs;
+      await using (var inputDb = await dbFactory.CreateDbContextAsync(ct))
+      {
+        requestedInputs = await NodeMapInputVersions.CollectAsync(inputDb, serverId, ct);
+        if (!hookCalled && afterSnapshot is not null)
+        {
+          hookCalled = true;
+          await afterSnapshot(ct);
+        }
+      }
+
+      MapExecutableSliceInfo info;
+      byte[] payload;
+      try
+      {
+        info = await mapSlices!.GetSliceAsync(serverId, requestedInputs, ct);
+        ValidateMapSliceInfo(serverId, info);
+        if (!MapSliceStagingBudget.ConfirmedMatchesCurrent(info.InputVersions, requestedInputs))
+          continue; // the map result was for an input state other than the one we read
+        payload = await DownloadMapSliceAsync(info, ct);
+      }
+      catch (MapSliceVersionMissingException)
+      {
+        // The immutable revision was pruned while parts were being fetched: start again from a
+        // fresh input read; the next descriptor names the newer revision.
+        continue;
+      }
+
+      NodeConfigArtifactContent content;
+      DbLinkMembership membership;
+      await using (var db = await dbFactory.CreateDbContextAsync(ct))
+      await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct))
+      {
+        // The generation/reference lock serializes assembly saves for this node while the
+        // repeatable-read snapshot gives the content one consistent state. No network read is
+        // performed inside this transaction.
+        await AcquireMapReferenceLockAsync(db, serverId, ct);
+        var currentInputs = await NodeMapInputVersions.CollectAsync(db, serverId, ct);
+        if (!MapSliceStagingBudget.SameVersions(requestedInputs, currentInputs) ||
+            !MapSliceStagingBudget.ConfirmedMatchesCurrent(info.InputVersions, currentInputs))
+        {
+          await tx.RollbackAsync(ct);
+          continue;
+        }
+
+        (membership, var node) = await RequireActiveScopeAsync(db, serverId, ct);
+        var reference = await db.NodeMapSliceReferences.AsNoTracking()
+          .SingleOrDefaultAsync(r => r.ServerId == serverId, ct);
+        var confirmedInputs = MapSliceStagingBudget.CanonicalJson(info.InputVersions);
+        var referenceChanged = reference is null ||
+          reference.Revision != (long)info.Revision ||
+          !MapSliceStagingBudget.SameVersions(ParseInputVersions(reference.InputVersions), info.InputVersions);
+        if (referenceChanged)
+          await SaveMapSliceReferenceAsync(db, serverId, info, confirmedInputs, ct);
+
+        var generation = await db.NodeConfigGenerations.AsNoTracking()
+          .LongCountAsync(g => g.ServerId == serverId, ct);
+        content = await BuildContentAsync(db, serverId, membership, node, generation, ct);
+        content = content with
+        {
+          MapSlice = new NodeConfigMapSlice
+          {
+            Revision = (long)info.Revision,
+            InputVersions = info.InputVersions
+              .OrderBy(v => v.Name, StringComparer.Ordinal)
+              .ThenBy(v => v.Version, StringComparer.Ordinal)
+              .Select(v => new NodeConfigMapInputVersion { Name = v.Name, Version = v.Version })
+              .ToList(),
+            Length = info.Length,
+            Sha256 = info.Sha256,
+            PayloadBase64 = Convert.ToBase64String(payload),
+          },
+        };
+        await tx.CommitAsync(ct);
+      }
+      return await EncryptAndSaveAsync(serverId, content, membership, ct);
+    }
+
+    throw new InvalidOperationException(
+      $"Node '{serverId}' map updates did not settle after {MaxMapSliceAttempts} attempts");
+  }
+
+  /// <summary>
+  /// Periodically compares the current map revision for one node with the stored reference and
+  /// saves a changed reference (raising the node generation in the same transaction). A missed
+  /// map-config signal is caught here; artifact issuance also checks revision before every build.
+  /// </summary>
+  public async Task<bool> RefreshMapSliceReferenceAsync(string serverId, CancellationToken ct)
+  {
+    if (mapSlices is null)
+      return false;
+    serverId = serverId?.Trim() ?? string.Empty;
+    if (serverId.Length == 0)
+      return false;
+
+    for (var attempt = 0; attempt < MaxMapSliceAttempts; attempt++)
+    {
+      IReadOnlyList<MapInputVersion> requestedInputs;
+      await using (var inputDb = await dbFactory.CreateDbContextAsync(ct))
+        requestedInputs = await NodeMapInputVersions.CollectAsync(inputDb, serverId, ct);
+
+      MapExecutableSliceInfo info;
+      try
+      {
+        info = await mapSlices.GetSliceAsync(serverId, requestedInputs, ct);
+      }
+      catch (MapSliceVersionMissingException)
+      {
+        continue;
+      }
+      ValidateMapSliceInfo(serverId, info);
+      if (!MapSliceStagingBudget.ConfirmedMatchesCurrent(info.InputVersions, requestedInputs))
+        continue;
+
+      await using var db = await dbFactory.CreateDbContextAsync(ct);
+      await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+      await AcquireMapReferenceLockAsync(db, serverId, ct);
+      var currentInputs = await NodeMapInputVersions.CollectAsync(db, serverId, ct);
+      if (!MapSliceStagingBudget.SameVersions(requestedInputs, currentInputs) ||
+          !MapSliceStagingBudget.ConfirmedMatchesCurrent(info.InputVersions, currentInputs))
+      {
+        await tx.RollbackAsync(ct);
+        continue;
+      }
+
+      var reference = await db.NodeMapSliceReferences.AsNoTracking()
+        .SingleOrDefaultAsync(r => r.ServerId == serverId, ct);
+      var changed = reference is null ||
+        reference.Revision != (long)info.Revision ||
+        !MapSliceStagingBudget.SameVersions(ParseInputVersions(reference.InputVersions), info.InputVersions);
+      if (!changed)
+      {
+        await tx.CommitAsync(ct);
+        return false;
+      }
+      await SaveMapSliceReferenceAsync(
+        db, serverId, info, MapSliceStagingBudget.CanonicalJson(info.InputVersions), ct);
+      await tx.CommitAsync(ct);
+      return true;
+    }
+    return false;
+  }
+
+  private async Task<byte[]> DownloadMapSliceAsync(MapExecutableSliceInfo info, CancellationToken ct)
+  {
+    if (info.Length <= 0 || info.Length > int.MaxValue)
+      throw new InvalidOperationException(
+        $"Map slice for '{info.ServerId}' revision {info.Revision} has an unsupported length {info.Length}");
+    using var reservation = _stagingBudget.Reserve(info.Length);
+    using var buffer = new MemoryStream((int)info.Length);
+    long offset = 0;
+    await foreach (var part in mapSlices!.FetchAsync(info.ServerId, info.Revision, ct)
+                     .WithCancellation(ct))
+    {
+      if (part.Data.Length > MaxChunkBytes)
+        throw new InvalidOperationException(
+          $"Map slice part for '{info.ServerId}' revision {info.Revision} exceeds {MaxChunkBytes} bytes");
+      if (part.Offset != offset || part.TotalLength != info.Length)
+        throw new InvalidOperationException(
+          $"Map slice part for '{info.ServerId}' revision {info.Revision} is out of order");
+      offset += part.Data.Length;
+      if (offset > info.Length)
+        throw new InvalidOperationException(
+          $"Map slice bytes for '{info.ServerId}' revision {info.Revision} exceed the declared length");
+      await buffer.WriteAsync(part.Data, ct);
+    }
+    if (offset != info.Length)
+      throw new InvalidOperationException(
+        $"Map slice bytes for '{info.ServerId}' revision {info.Revision} are truncated");
+    var payload = buffer.ToArray();
+    var sha256 = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+    if (!string.Equals(sha256, info.Sha256, StringComparison.OrdinalIgnoreCase))
+      throw new InvalidOperationException(
+        $"Map slice hash for '{info.ServerId}' revision {info.Revision} does not match its descriptor");
+    return payload;
+  }
+
+  private static void ValidateMapSliceInfo(string serverId, MapExecutableSliceInfo info)
+  {
+    if (!string.Equals(info.ServerId, serverId, StringComparison.Ordinal))
+      throw new InvalidOperationException("Map slice descriptor addresses another node");
+    if (info.Revision == 0 || info.Revision > long.MaxValue)
+      throw new InvalidOperationException("Map slice revision is out of range");
+    if (info.Length < 0)
+      throw new InvalidOperationException("Map slice length is negative");
+    if (info.Sha256.Length != 64 || info.Sha256.Any(c => !Uri.IsHexDigit(c)))
+      throw new InvalidOperationException("Map slice descriptor has an invalid sha256");
+  }
+
+  private static async Task<(DbLinkMembership Membership, DbMediaServerNode Node)> RequireActiveScopeAsync(
+    VmsCfgDbContext db, string serverId, CancellationToken ct)
+  {
+    var memberships = await db.LinkMemberships.AsNoTracking()
+      .Where(m => m.MemberId == serverId && m.Active)
+      .OrderBy(m => m.AuthorityId).ThenBy(m => m.MembershipId)
+      .ToListAsync(ct);
+    if (memberships.Count == 0)
+      throw new InvalidOperationException($"Node '{serverId}' has no active link membership");
+    if (memberships.Count > 1)
+      throw new InvalidOperationException(
+        $"Node '{serverId}' has more than one active link membership; the artifact scope is ambiguous");
+    var membership = memberships[0];
+    if (string.IsNullOrWhiteSpace(membership.RecipientPublicKey))
+      throw new InvalidOperationException(
+        $"Node '{serverId}' has no recipient public key in its active link membership");
+
+    var node = await db.MediaServerNodes.AsNoTracking()
+      .SingleOrDefaultAsync(n => n.ServerId == serverId, ct)
+      ?? throw new InvalidOperationException($"Node '{serverId}' is not registered in the Site");
+    if (!node.Active)
+      throw new InvalidOperationException($"Node '{serverId}' is not active");
+    return (membership, node);
+  }
+
+  private static async Task AcquireMapReferenceLockAsync(
+    VmsCfgDbContext db, string serverId, CancellationToken ct)
+  {
+    var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+    var transaction = (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
+    await using var command = new NpgsqlCommand(
+      "SELECT pg_advisory_xact_lock(hashtext('node_map_slice_reference'), hashtext($1));",
+      connection, transaction);
+    command.Parameters.AddWithValue(serverId);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  private static async Task SaveMapSliceReferenceAsync(
+    VmsCfgDbContext db,
+    string serverId,
+    MapExecutableSliceInfo info,
+    string canonicalInputVersions,
+    CancellationToken ct)
+  {
+    var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+    var transaction = (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
+    await using var command = new NpgsqlCommand("""
+      INSERT INTO node_map_slice_reference (server_id, revision, input_versions)
+      VALUES ($1, $2, $3::jsonb)
+      ON CONFLICT (server_id) DO UPDATE SET
+        revision = EXCLUDED.revision,
+        input_versions = EXCLUDED.input_versions;
+      """, connection, transaction);
+    command.Parameters.AddWithValue(serverId);
+    command.Parameters.AddWithValue((long)info.Revision);
+    command.Parameters.AddWithValue(canonicalInputVersions);
+    await command.ExecuteNonQueryAsync(ct);
+  }
+
+  private static IReadOnlyList<MapInputVersion> ParseInputVersions(string json)
+  {
+    if (string.IsNullOrWhiteSpace(json))
+      return [];
+    return JsonSerializer.Deserialize<List<MapInputVersion>>(json, MapInputJsonOptions) ?? [];
+  }
+
+  private async Task<NodeConfigArtifactInfo> EncryptAndSaveAsync(
+    string serverId,
+    NodeConfigArtifactContent content,
+    DbLinkMembership membership,
+    CancellationToken ct)
+  {
     var plaintext = JsonSerializer.SerializeToUtf8Bytes(content, JsonOptions);
     var sha256 = Convert.ToHexString(SHA256.HashData(plaintext)).ToLowerInvariant();
     var associatedData = NodeConfigArtifactCipher.AssociatedData(

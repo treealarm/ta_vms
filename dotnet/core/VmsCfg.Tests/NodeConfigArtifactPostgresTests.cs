@@ -450,6 +450,254 @@ public sealed class NodeConfigArtifactPostgresTests
     Assert.Contains("already exists with different content", conflict.Message);
   }
 
+  [PostgresFact]
+  public async Task Map_slice_retries_when_ta_cfg_inputs_change_during_the_network_read()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var node = "node-map-inputs";
+    var (publicKey, privateKey) = NewRsaKey();
+    await db.AddNodeAsync(node);
+    await db.AddMembershipAsync(node, "membership-map-inputs", publicKey);
+    var camera = Guid.NewGuid().ToString();
+    await db.AddCameraAsync(camera, node, "camera", "u", "p", null, null, null, null);
+
+    var payloads = new Dictionary<ulong, byte[]>
+    {
+      [1] = Encoding.UTF8.GetBytes("{\"map_revision\":1,\"rules\":\"old\"}"),
+      [2] = Encoding.UTF8.GetBytes("{\"map_revision\":2,\"rules\":\"new\"}"),
+    };
+    var seenInputs = new List<IReadOnlyList<MapInputVersion>>();
+    var source = new FakeMapSource
+    {
+      OnGet = async (serverId, inputs, ct) =>
+      {
+        seenInputs.Add(inputs);
+        var revision = (ulong)seenInputs.Count;
+        if (seenInputs.Count == 1)
+        {
+          // A declaration write commits while the map is answering; the old inputs must not be
+          // mixed with the new ta_cfg state.
+          await db.ExecAsync(
+            "UPDATE device SET config_revision = config_revision + 1 WHERE id = $1::uuid;", camera);
+        }
+        return Descriptor(serverId, revision, inputs, payloads[revision]);
+      },
+      OnFetch = (serverId, revision, ct) => Parts(payloads[revision], ct),
+    };
+    var service = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget());
+
+    var descriptor = await service.PrepareAsync(node, CancellationToken.None);
+    var json = await DecryptAndParseJsonAsync(service, descriptor, privateKey);
+    var mapSlice = json.GetProperty("map_slice");
+    Assert.Equal(2, seenInputs.Count);
+    var firstDevice = seenInputs[0].Single(v => v.Name == $"device:{camera}").Version;
+    var secondDevice = seenInputs[1].Single(v => v.Name == $"device:{camera}").Version;
+    Assert.Equal("1", firstDevice);
+    Assert.Equal("2", secondDevice);
+    Assert.Equal(2UL, mapSlice.GetProperty("revision").GetUInt64());
+    Assert.Equal(payloads[2], Convert.FromBase64String(mapSlice.GetProperty("payload_base64").GetString()!));
+    Assert.DoesNotContain("old", plaintextText(Encoding.UTF8.GetBytes(mapSlice.GetRawText())));
+    Assert.Equal(2L, await db.MapReferenceRevisionAsync(node));
+    Assert.Equal((long)descriptor.Generation, (long)await db.GenerationAsync(node));
+  }
+
+  [PostgresFact]
+  public async Task Map_slice_restarts_with_new_revision_when_the_old_one_disappears_mid_download()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var node = "node-map-missing";
+    var (publicKey, privateKey) = NewRsaKey();
+    await db.AddNodeAsync(node);
+    await db.AddMembershipAsync(node, "membership-map-missing", publicKey);
+    var camera = Guid.NewGuid().ToString();
+    await db.AddCameraAsync(camera, node, "camera", "u", "p", null, null, null, null);
+
+    var payloadOld = Encoding.UTF8.GetBytes("{\"slice\":\"vanished\"}");
+    var payloadNew = Encoding.UTF8.GetBytes("{\"slice\":\"replacement\"}");
+    var gets = 0;
+    var source = new FakeMapSource
+    {
+      OnGet = (serverId, inputs, ct) =>
+      {
+        gets++;
+        var revision = gets == 1 ? 5UL : 6UL;
+        return Task.FromResult(Descriptor(
+          serverId, revision, inputs, revision == 5 ? payloadOld : payloadNew));
+      },
+      OnFetch = (serverId, revision, ct) =>
+        MissingFetch(payloadOld, payloadNew, revision, ct),
+    };
+    var service = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget());
+
+    var descriptor = await service.PrepareAsync(node, CancellationToken.None);
+    var json = await DecryptAndParseJsonAsync(service, descriptor, privateKey);
+    Assert.Equal(2, gets);
+    Assert.Equal(6UL, json.GetProperty("map_slice").GetProperty("revision").GetUInt64());
+    Assert.Equal(payloadNew,
+      Convert.FromBase64String(json.GetProperty("map_slice").GetProperty("payload_base64").GetString()!));
+    Assert.Equal(6L, await db.MapReferenceRevisionAsync(node));
+  }
+
+  [PostgresFact]
+  public async Task Map_slice_reference_change_bumps_generation_and_revision_is_immutable()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var node = "node-map-revisions";
+    var (publicKey, privateKey) = NewRsaKey();
+    await db.AddNodeAsync(node);
+    await db.AddMembershipAsync(node, "membership-map-revisions", publicKey);
+    var camera = Guid.NewGuid().ToString();
+    await db.AddCameraAsync(camera, node, "camera", "u", "p", null, null, null, null);
+
+    var source = new FakeMapSource
+    {
+      Revision = 1,
+      Payload = Encoding.UTF8.GetBytes("{\"slice\":1}"),
+    };
+    var service = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget());
+
+    var first = await service.PrepareAsync(node, CancellationToken.None);
+    var generation1 = await db.GenerationAsync(node);
+    Assert.Equal((long)generation1, first.Generation);
+    Assert.Equal(1L, await db.MapReferenceRevisionAsync(node));
+    var json1 = await DecryptAndParseJsonAsync(service, first, privateKey);
+    Assert.Equal(1UL, json1.GetProperty("map_slice").GetProperty("revision").GetUInt64());
+
+    source.Revision = 2;
+    source.Payload = Encoding.UTF8.GetBytes("{\"slice\":2}");
+    var second = await service.PrepareAsync(node, CancellationToken.None);
+    var generation2 = await db.GenerationAsync(node);
+    Assert.True(generation2 > generation1);
+    Assert.Equal((long)generation2, second.Generation);
+    Assert.Equal(2L, await db.MapReferenceRevisionAsync(node));
+    var json2 = await DecryptAndParseJsonAsync(service, second, privateKey);
+    Assert.Equal(2UL, json2.GetProperty("map_slice").GetProperty("revision").GetUInt64());
+    Assert.Equal(source.Payload,
+      Convert.FromBase64String(json2.GetProperty("map_slice").GetProperty("payload_base64").GetString()!));
+
+    // Same map revision/inputs: the reference is not rewritten, the generation does not move and
+    // the CAS slot returns the already saved artifact bytes.
+    var repeated = await service.PrepareAsync(node, CancellationToken.None);
+    Assert.Equal(generation2, await db.GenerationAsync(node));
+    Assert.Equal(second.Sha256, repeated.Sha256);
+    Assert.Equal(second.Generation, repeated.Generation);
+
+    // Periodic revision comparison catches a missed map-config signal without waiting for the
+    // next artifact issuance, saves the new reference and raises the node generation.
+    source.Revision = 3;
+    source.Payload = Encoding.UTF8.GetBytes("{\"slice\":3}");
+    var refresh = new NodeMapSliceRefreshService(
+      service, db.Factory, NullLogger<NodeMapSliceRefreshService>.Instance, TimeSpan.FromSeconds(1));
+    Assert.Equal(1, await refresh.RefreshOnceAsync(CancellationToken.None));
+    var generation3 = await db.GenerationAsync(node);
+    Assert.True(generation3 > generation2);
+    Assert.Equal(3L, await db.MapReferenceRevisionAsync(node));
+
+    var third = await service.PrepareAsync(node, CancellationToken.None);
+    Assert.Equal((long)generation3, third.Generation);
+    var json3 = await DecryptAndParseJsonAsync(service, third, privateKey);
+    Assert.Equal(3UL, json3.GetProperty("map_slice").GetProperty("revision").GetUInt64());
+  }
+
+  [PostgresFact]
+  public async Task Map_slice_enforces_free_staging_budget_and_one_megabyte_parts()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var node = "node-map-budget";
+    var (publicKey, _) = NewRsaKey();
+    await db.AddNodeAsync(node);
+    await db.AddMembershipAsync(node, "membership-map-budget", publicKey);
+    var camera = Guid.NewGuid().ToString();
+    await db.AddCameraAsync(camera, node, "camera", "u", "p", null, null, null, null);
+
+    var payload = new byte[1024];
+    var source = new FakeMapSource { Revision = 1, Payload = payload };
+    var tooSmall = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget(payload.Length - 1));
+    var budgetRefused = await Assert.ThrowsAsync<MapSliceStagingBudgetExceededException>(() =>
+      tooSmall.PrepareAsync(node, CancellationToken.None));
+    Assert.Contains(payload.Length.ToString(), budgetRefused.Message);
+    Assert.Null(await db.MapReferenceRevisionAsync(node));
+
+    source.OnFetch = (serverId, revision, ct) => OversizedPart(ct);
+    var normalBudget = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget());
+    var oversized = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      normalBudget.PrepareAsync(node, CancellationToken.None));
+    Assert.Contains("exceeds", oversized.Message);
+    Assert.Null(await db.MapReferenceRevisionAsync(node));
+  }
+
+  private static MapExecutableSliceInfo Descriptor(
+    string serverId, ulong revision, IReadOnlyList<MapInputVersion> inputs, byte[] payload) =>
+    new(serverId, revision, inputs, payload.LongLength,
+      Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant());
+
+  private static async IAsyncEnumerable<MapExecutableSlicePart> Parts(
+    byte[] payload,
+    [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+  {
+    const int chunk = 1024 * 1024;
+    for (long offset = 0; offset < payload.LongLength; offset += chunk)
+    {
+      ct.ThrowIfCancellationRequested();
+      var count = (int)Math.Min(chunk, payload.LongLength - offset);
+      yield return new MapExecutableSlicePart(
+        offset, payload.LongLength, payload.AsSpan((int)offset, count).ToArray());
+      await Task.Yield();
+    }
+  }
+
+  private static async IAsyncEnumerable<MapExecutableSlicePart> MissingFetch(
+    byte[] oldPayload, byte[] newPayload, ulong revision,
+    [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+  {
+    if (revision == 5)
+    {
+      yield return new MapExecutableSlicePart(0, oldPayload.Length, oldPayload[..4]);
+      throw new MapSliceVersionMissingException("revision 5 was pruned");
+    }
+    await foreach (var part in Parts(newPayload, ct))
+      yield return part;
+  }
+
+  private static async IAsyncEnumerable<MapExecutableSlicePart> OversizedPart(
+    [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+  {
+    await Task.Yield();
+    yield return new MapExecutableSlicePart(0, 1024, new byte[1024 * 1024 + 1]);
+  }
+
+  private sealed class FakeMapSource : IMapExecutableSliceSource
+  {
+    public ulong Revision { get; set; } = 1;
+    public byte[] Payload { get; set; } = Encoding.UTF8.GetBytes("{}");
+    public Func<string, IReadOnlyList<MapInputVersion>, CancellationToken, Task<MapExecutableSliceInfo>>? OnGet { get; set; }
+    public Func<string, ulong, CancellationToken, IAsyncEnumerable<MapExecutableSlicePart>>? OnFetch { get; set; }
+
+    public Task<MapExecutableSliceInfo> GetSliceAsync(
+      string serverId, IReadOnlyList<MapInputVersion> inputVersions, CancellationToken ct) =>
+      OnGet is not null
+        ? OnGet(serverId, inputVersions, ct)
+        : Task.FromResult(Descriptor(serverId, Revision, inputVersions, Payload));
+
+    public IAsyncEnumerable<MapExecutableSlicePart> FetchAsync(
+      string serverId, ulong revision, CancellationToken ct) =>
+      OnFetch is not null ? OnFetch(serverId, revision, ct) : Parts(Payload, ct);
+  }
+
   private static (string PublicKey, string PrivateKey) NewRsaKey()
   {
     using var rsa = RSA.Create(2048);
@@ -778,6 +1026,13 @@ public sealed class NodeConfigArtifactPostgresTests
       (await ScalarAsync(
         "SELECT membership_id FROM link_membership WHERE member_id = $1 AND active ORDER BY membership_id LIMIT 1;",
         memberId)) as string ?? string.Empty;
+
+    public async Task<long?> MapReferenceRevisionAsync(string serverId)
+    {
+      var value = await ScalarAsync(
+        "SELECT revision FROM node_map_slice_reference WHERE server_id = $1;", serverId);
+      return value is null or DBNull ? null : Convert.ToInt64(value);
+    }
 
     public async Task<long> ArtifactCountAsync(string serverId, long generation)
     {

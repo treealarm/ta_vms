@@ -31,7 +31,23 @@ builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();
 builder.Services.AddSingleton<LinkMembershipStorage>();
 builder.Services.AddSingleton<NodeConfigGenerationStorage>();
-builder.Services.AddSingleton<NodeConfigArtifactService>();
+// The VmsMap executable slice client is optional until plan 47e connects the real map assembly
+// and every installation supplies DAPR_MAP_APP_ID to VmsCfg; without it the artifact has no map
+// section. When present, VmsMap answers both the descriptor and the parts and the periodic
+// refresh service catches missed map revision signals.
+var mapAppId = Environment.GetEnvironmentVariable("DAPR_MAP_APP_ID");
+IMapExecutableSliceSource? mapSliceSource = string.IsNullOrWhiteSpace(mapAppId)
+  ? null
+  : new GrpcMapExecutableSliceSource(
+      new Vms.Map.MapService.MapServiceClient(VmsLog.DaprInvocation.CreateInvoker(mapAppId!)));
+builder.Services.AddSingleton(sp => new NodeConfigArtifactService(
+  sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
+  sp.GetRequiredService<NpgsqlDataSource>(),
+  sp.GetRequiredService<ILogger<NodeConfigArtifactService>>(),
+  mapSliceSource,
+  sp.GetRequiredService<MapSliceStagingBudget>()));
+builder.Services.AddSingleton(new MapSliceStagingBudget());
+builder.Services.AddHostedService<NodeMapSliceRefreshService>();
 builder.Services.AddSingleton<CameraDeviceSettingsStorage>();
 builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();

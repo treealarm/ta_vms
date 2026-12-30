@@ -63,6 +63,7 @@ namespace VmsMap.Db
     // What the demo world owns; see Demo/DemoSeeder.
     public DbSet<DBDemoConfig> DemoConfigs { get; set; } = null!;
     public DbSet<DBDemoObject> DemoObjects { get; set; } = null!;
+    public DbSet<DBNodeExecutableSlice> NodeExecutableSlices { get; set; } = null!;
 
     public VmsMapDbContext(DbContextOptions<VmsMapDbContext> options) : base(options)
     {
@@ -100,6 +101,7 @@ namespace VmsMap.Db
       ConfigureLandmarks(modelBuilder);
       ConfigureGeoObservations(modelBuilder);
       ConfigureDemo(modelBuilder);
+      ConfigureNodeExecutableSlices(modelBuilder);
     }
 
     private void ConfigureDemo(ModelBuilder modelBuilder)
@@ -122,6 +124,22 @@ namespace VmsMap.Db
         entity.Property(e => e.demo_key).HasColumnName("demo_key");
         entity.Property(e => e.logical_key).HasColumnName("logical_key");
         entity.Property(e => e.object_id).HasColumnName("object_id");
+      });
+    }
+
+    private void ConfigureNodeExecutableSlices(ModelBuilder modelBuilder)
+    {
+      modelBuilder.Entity<DBNodeExecutableSlice>(entity =>
+      {
+        entity.ToTable("node_executable_slice");
+        entity.HasKey(e => new { e.server_id, e.revision });
+
+        entity.Property(e => e.server_id).HasColumnName("server_id");
+        entity.Property(e => e.revision).HasColumnName("revision");
+        entity.Property(e => e.input_versions).HasColumnName("input_versions").HasColumnType("jsonb");
+        entity.Property(e => e.sha256).HasColumnName("sha256");
+        entity.Property(e => e.length).HasColumnName("length");
+        entity.Property(e => e.payload).HasColumnName("payload");
       });
     }
 

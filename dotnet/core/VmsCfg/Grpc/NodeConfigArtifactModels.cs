@@ -27,6 +27,24 @@ public sealed record NodeConfigArtifactContent
   [JsonPropertyName("media_mtx_servers")] public IReadOnlyList<NodeConfigMediaMtxServer> MediaMtxServers { get; init; } = [];
   [JsonPropertyName("integration_manifests")] public IReadOnlyList<NodeConfigIntegrationManifest> IntegrationManifests { get; init; } = [];
   [JsonPropertyName("integration_instances")] public IReadOnlyList<NodeConfigIntegrationInstance> IntegrationInstances { get; init; } = [];
+  /// The immutable executable map slice reference and bytes, or null when no map source is
+  /// configured (before plan 47e connects the real VmsMap assembly).
+  [JsonPropertyName("map_slice")] public NodeConfigMapSlice? MapSlice { get; init; }
+}
+
+public sealed record NodeConfigMapSlice
+{
+  [JsonPropertyName("revision")] public long Revision { get; init; }
+  [JsonPropertyName("input_versions")] public IReadOnlyList<NodeConfigMapInputVersion> InputVersions { get; init; } = [];
+  [JsonPropertyName("length")] public long Length { get; init; }
+  [JsonPropertyName("sha256")] public string Sha256 { get; init; } = string.Empty;
+  [JsonPropertyName("payload_base64")] public string PayloadBase64 { get; init; } = string.Empty;
+}
+
+public sealed record NodeConfigMapInputVersion
+{
+  [JsonPropertyName("name")] public string Name { get; init; } = string.Empty;
+  [JsonPropertyName("version")] public string Version { get; init; } = string.Empty;
 }
 
 public sealed record NodeConfigNode

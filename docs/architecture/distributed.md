@@ -785,3 +785,21 @@ one immutable byte set via CAS; `PrepareNodeConfigArtifact` returns its descript
 plaintext) and `FetchNodeConfigArtifact` streams the ciphertext in at most 1 MiB chunks while the
 membership is active. Until plan 47h provisions real join keys, membership rows and recipient keys
 are written by test provisioning.
+
+Executable map slices for node rules (plan 47d §1, contract in `proto/vms_map.proto`) have a
+versioned VmsMap API: `GetNodeExecutableSlice` takes the node and VmsCfg input versions and returns
+an immutable `(revision, confirmed inputs, length, sha256)` descriptor; `FetchNodeExecutableSlice`
+streams that revision's bytes in at most 1 MiB chunks. VmsMap's `node_executable_slice` table
+(restricted to one saved byte set per `(server_id, revision)` through CAS, with older revisions
+pruned on publish) is owned by `NodeExecutableSliceService`; the real arming/rules assembler is
+connected in 47e, while 47d tests it with a revision fixture. The Site stores only the reference in
+`node_map_slice_reference` and raises the node's declarative generation in the same transaction
+when a new revision arrives. Artifact assembly reads VmsCfg input versions (device config
+revisions, effective camera armed flags and parts), asks VmsMap for a slice built for exactly
+those versions, downloads parts outside any database transaction under a reserved staging budget,
+then rechecks the inputs in a fresh repeatable-read snapshot under the map-reference lock before
+saving the reference and materializing/publishing the artifact through CAS. A changed input
+retries the build; a revision that disappears while being fetched restarts with the newer
+revision. A periodic revision comparison (`NodeMapSliceRefreshService`) catches missed map-config
+signals; `DAPR_MAP_APP_ID` is the optional VmsCfg source switch until 47e makes the map assembly
+and its installation wiring mandatory.
