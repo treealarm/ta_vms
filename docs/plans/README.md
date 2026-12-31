@@ -35,6 +35,7 @@ one.
 | [47a-role-profiles-and-installation-isolation.md](47a-role-profiles-and-installation-isolation.md) | Профили, манифест экземпляров, изоляция имён и ресурсов на одном хосте | крупный |
 | [47b-site-standalone-store.md](47b-site-standalone-store.md) | Site без Core, пустой реестр без фиктивного видеосервера, вход и восстановление магазина | крупный |
 | [47c-node-local-infrastructure.md](47c-node-local-infrastructure.md) | Локальный Dapr, модули связи в VmsSingleton и потоковые RPC внутри магазина | крупный |
+| [47d-review-and-remediation.md](47d-review-and-remediation.md) | Ревью 47d перед 47g: штатная доставка среза, защита архива, перенос и удаление. Читать по одной карточке | крупный |
 | [47g-node-outbound-journal-and-site-exchange.md](47g-node-outbound-journal-and-site-exchange.md) | Журналы владельцев, пределы доставки, адресные RPC, общий MediaMTX и изоляция сеансов | крупный |
 | [47e-node-local-schedules-and-alarms.md](47e-node-local-schedules-and-alarms.md) | Локальные расписания, override, тревоги оборудования и реакции на датчики | крупный |
 | [47f-node-local-analytics-alarm-path.md](47f-node-local-analytics-alarm-path.md) | Локальное удержание по детекции и архивный режим аналитики на Site | крупный |
