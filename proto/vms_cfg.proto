@@ -259,6 +259,12 @@ service CfgService {
   rpc PrepareNodeConfigArtifact(PrepareNodeConfigArtifactRequest) returns (NodeConfigArtifactDescriptor);
   // Streams the encrypted artifact bytes in chunks of at most 1 MiB for an active membership.
   rpc FetchNodeConfigArtifact(FetchNodeConfigArtifactRequest) returns (stream NodeConfigArtifactChunk);
+  // Node local only: the Node's local VmsSingleton streams the verified artifact descriptor and
+  // its ciphertext so this Node's VmsCfg applies the Site slice. Allowed only on a Node profile,
+  // only from the local VmsSingleton, and only while the link session that delivered the
+  // artifact is still the accepted membership session. Refused on a Site profile; the private
+  // key never leaves VmsCfg.
+  rpc ApplyNodeConfigArtifact(stream ApplyNodeConfigArtifactRequest) returns (NodeConfigApplyResult);
 }
 
 service StorageService {
@@ -2159,4 +2165,26 @@ message NodeConfigArtifactChunk {
   bytes data = 1;
   uint64 offset = 2;
   uint64 total_length = 3;
+}
+
+message ApplyNodeConfigArtifactRequest {
+  oneof body {
+    ApplyNodeConfigArtifactHeader header = 1;
+    NodeConfigArtifactChunk chunk = 2;
+  }
+}
+
+message ApplyNodeConfigArtifactHeader {
+  NodeConfigArtifactDescriptor artifact = 1;
+  // Link session number that delivered the artifact; must still be the accepted session of the
+  // active membership when the apply commits.
+  uint64 session_number = 2;
+}
+
+message NodeConfigApplyResult {
+  // applied, already_applied or stale.
+  string outcome = 1;
+  string server_id = 2;
+  uint64 generation = 3;
+  string sha256 = 4;
 }

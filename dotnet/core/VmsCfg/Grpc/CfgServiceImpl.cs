@@ -38,7 +38,8 @@ namespace VmsCfg
     CameraMoveService? cameraMoves = null,
     DevicePurgeBarrierService? devicePurges = null,
     NodeDevicePurgeService? nodeDevicePurges = null,
-    NodeBackupService? nodeBackup = null) : CfgService.CfgServiceBase
+    NodeBackupService? nodeBackup = null,
+    NodeLocalApplyCaller? localApplyCaller = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -54,6 +55,7 @@ namespace VmsCfg
     private readonly DevicePurgeBarrierService? _devicePurges = devicePurges;
     private readonly NodeDevicePurgeService? _nodeDevicePurges = nodeDevicePurges;
     private readonly NodeBackupService? _nodeBackup = nodeBackup;
+    private readonly NodeLocalApplyCaller? _localApplyCaller = localApplyCaller;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -2066,6 +2068,108 @@ namespace VmsCfg
           Offset = (ulong)offset,
           TotalLength = total,
         }, ct);
+      }
+    }
+
+    public override async Task<NodeConfigApplyResult> ApplyNodeConfigArtifact(
+      IAsyncStreamReader<ApplyNodeConfigArtifactRequest> requestStream, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node configuration is applied only by a Node's local VmsCfg"));
+      NodeLocalApplyCallerGuard.Ensure(_localApplyCaller, context);
+      if (_nodeApply is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config apply service is not configured on this VmsCfg"));
+
+      var ct = context.CancellationToken;
+      if (!await requestStream.MoveNext(ct))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "node config apply stream is empty"));
+      var first = requestStream.Current;
+      if (first.BodyCase != ApplyNodeConfigArtifactRequest.BodyOneofCase.Header ||
+          first.Header?.Artifact is null)
+        throw new RpcException(new Status(
+          StatusCode.InvalidArgument, "first node config apply frame must be the artifact header"));
+      var header = first.Header;
+      if (header.SessionNumber == 0 || header.SessionNumber > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "link session number is out of range"));
+      var descriptor = header.Artifact;
+      if (descriptor.CiphertextLength == 0 ||
+          descriptor.CiphertextLength > (ulong)NodeConfigApplyService.MaxArtifactCiphertextBytes ||
+          descriptor.CiphertextLength > int.MaxValue)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "artifact ciphertext length is outside the local apply limit"));
+      if (descriptor.Generation > long.MaxValue || descriptor.Length > long.MaxValue ||
+          descriptor.SchemaVersion > int.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "artifact descriptor is out of range"));
+
+      var ciphertext = new byte[(int)descriptor.CiphertextLength];
+      ulong received = 0;
+      while (await requestStream.MoveNext(ct))
+      {
+        var message = requestStream.Current;
+        if (message.BodyCase != ApplyNodeConfigArtifactRequest.BodyOneofCase.Chunk ||
+            message.Chunk is null)
+          throw new RpcException(new Status(
+            StatusCode.InvalidArgument, "node config apply stream carries a chunk after the header only"));
+        var chunk = message.Chunk;
+        if (chunk.Data.IsEmpty || chunk.Data.Length > NodeConfigArtifactService.MaxChunkBytes)
+          throw new RpcException(new Status(
+            StatusCode.InvalidArgument,
+            $"artifact chunk length {chunk.Data.Length} is outside 1..{NodeConfigArtifactService.MaxChunkBytes}"));
+        if (chunk.Offset != received)
+          throw new RpcException(new Status(
+            StatusCode.InvalidArgument, $"artifact chunk offset {chunk.Offset} does not follow {received}"));
+        if (chunk.TotalLength != descriptor.CiphertextLength)
+          throw new RpcException(new Status(
+            StatusCode.InvalidArgument, "artifact chunk total length does not match its descriptor"));
+        if (received + (ulong)chunk.Data.Length > descriptor.CiphertextLength)
+          throw new RpcException(new Status(
+            StatusCode.InvalidArgument, "artifact stream exceeds its declared ciphertext length"));
+        chunk.Data.Span.CopyTo(ciphertext.AsSpan((int)received, chunk.Data.Length));
+        received += (ulong)chunk.Data.Length;
+      }
+      if (received != descriptor.CiphertextLength)
+        throw new RpcException(new Status(
+          StatusCode.InvalidArgument,
+          $"artifact stream ended at {received} of {descriptor.CiphertextLength} bytes"));
+
+      var info = new NodeConfigArtifactInfo(
+        descriptor.AuthorityId, descriptor.MembershipId, descriptor.ServerId,
+        (long)descriptor.Generation, (int)descriptor.SchemaVersion, (long)descriptor.Length,
+        descriptor.Sha256, descriptor.WrappedKey.ToByteArray(), descriptor.Nonce.ToByteArray(),
+        (long)descriptor.CiphertextLength);
+      try
+      {
+        var report = await _nodeApply.ApplyAsync(
+          new NodeConfigArtifactDownload(info, ciphertext), header.SessionNumber, ct);
+        return new NodeConfigApplyResult
+        {
+          Outcome = report.Outcome switch
+          {
+            NodeConfigApplyOutcome.Applied => "applied",
+            NodeConfigApplyOutcome.AlreadyApplied => "already_applied",
+            NodeConfigApplyOutcome.Stale => "stale",
+            _ => report.Outcome.ToString().ToLowerInvariant(),
+          },
+          ServerId = report.ServerId,
+          Generation = report.Generation > 0 ? (ulong)report.Generation : 0,
+          Sha256 = report.Sha256,
+        };
+      }
+      catch (NodeConfigApplyRejectedException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(
+          ex, "Applying node configuration artifact for '{ServerId}' failed", info.ServerId);
+        throw new RpcException(new Status(StatusCode.Unavailable, "node configuration apply failed"));
       }
     }
 

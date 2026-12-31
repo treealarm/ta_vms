@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
+using Grpc.Net.Client;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -274,7 +275,9 @@ public sealed class LinkSessionLifecycleTests
 
     world.WriteMembership(world.BuildDocument(linkId: "link-east-2"));
     await WaitUntilAsync(() => oldSession.IsClosed, 3_000, "binding change did not close the session");
-    Assert.True(oldSession.CloseReason is LinkCloseReason.BindingChanged or LinkCloseReason.Replaced);
+    Assert.True(
+      oldSession.CloseReason is LinkCloseReason.BindingChanged or LinkCloseReason.Replaced,
+      $"session closed with {oldSession.CloseReason}");
     await world.WaitForSessionAsync();
     var newSession = world.SiteState!.Get(LinkTestData.MemberServerId)!;
     Assert.NotEqual(oldSession.SessionId, newSession.SessionId);
@@ -745,6 +748,243 @@ public sealed class LinkSessionLifecycleTests
     world.WriteMembership(world.BuildDocument(memberActive: true));
     await world.WaitForSessionAsync();
     Assert.NotNull(world.SiteState.Get(LinkTestData.MemberServerId));
+  }
+
+  [Fact]
+  public async Task Periodic_generation_check_recovers_a_lost_configuration_signal_and_applies()
+  {
+    const ulong generation = 1;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(64);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, generation, ciphertext);
+    await using var world = new LinkTestWorld(
+      generationCheckInterval: TimeSpan.FromMilliseconds(50));
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      TestNodeConfigArtifacts.Stream(TestNodeConfigArtifacts.Chunk(ciphertext), ct);
+    await world.StartBothAsync();
+    // No notification reaches the Node: only the Site's periodic generation check discovers the
+    // new desired generation and sends it in a heartbeat.
+    world.SiteGeneration.Generation = generation;
+
+    await WaitUntilAsync(() => world.NodeGeneration.Generation == generation);
+    var applied = Assert.Single(world.NodeConfigApplier.Applied);
+    Assert.Equal(ciphertext, applied.Ciphertext);
+    Assert.Equal(generation, world.NodeState!.GetStatus().AppliedGeneration);
+    Assert.Equal(generation, world.NodeState!.GetStatus().AuthorityGeneration);
+  }
+
+  [Fact]
+  public async Task Site_version_change_during_download_converges_to_the_latest_generation()
+  {
+    const ulong firstGeneration = 1;
+    const ulong secondGeneration = 2;
+    const int firstPartBytes = 32;
+    var firstCiphertext = TestNodeConfigArtifacts.Pattern(firstPartBytes * 2, seed: 1);
+    var secondCiphertext = TestNodeConfigArtifacts.Pattern(96, seed: 2);
+    var firstDescriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, firstGeneration, firstCiphertext);
+    var secondDescriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, secondGeneration, secondCiphertext);
+    var currentDescriptor = firstDescriptor;
+    var firstChunkSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseFirstStream = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    async IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> GatedFirstStream(
+      [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+      var firstPart = TestNodeConfigArtifacts.Chunk(firstCiphertext, firstPartBytes).First();
+      yield return firstPart;
+      firstChunkSent.TrySetResult();
+      await releaseFirstStream.Task.WaitAsync(ct);
+      foreach (var part in TestNodeConfigArtifacts.Chunk(firstCiphertext, firstPartBytes).Skip(1))
+      {
+        ct.ThrowIfCancellationRequested();
+        yield return part;
+      }
+    }
+
+    await using var world = new LinkTestWorld(
+      generationCheckInterval: TimeSpan.FromMilliseconds(50));
+    world.SiteGeneration.Generation = firstGeneration;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(Volatile.Read(ref currentDescriptor));
+    world.SiteArtifacts.FetchHandler = (_, _, _, generation, ct) =>
+      generation == firstGeneration
+        ? GatedFirstStream(ct)
+        : TestNodeConfigArtifacts.Stream(
+          TestNodeConfigArtifacts.Chunk(secondCiphertext, firstPartBytes), ct);
+    await world.StartBothAsync();
+    await firstChunkSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    // The Site moves to a newer generation while the older stream is still open; the in-flight
+    // descriptor stays frozen and the version that disappeared is followed by the newer one.
+    Volatile.Write(ref currentDescriptor, secondDescriptor);
+    world.SiteGeneration.Generation = secondGeneration;
+    await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId).AuthorityGeneration == secondGeneration);
+    releaseFirstStream.SetResult();
+
+    await WaitUntilAsync(() => world.NodeGeneration.Generation == secondGeneration, 8_000);
+    Assert.Equal(
+      [firstGeneration, secondGeneration],
+      world.NodeConfigApplier.Applied.Select(a => a.Descriptor.Generation).ToArray());
+    Assert.Equal(
+      [firstGeneration, secondGeneration],
+      world.SiteArtifacts.Fetches.Select(f => f.Generation).ToArray());
+    Assert.Equal(secondCiphertext, world.NodeConfigApplier.Applied.Last().Ciphertext);
+  }
+
+  [Fact]
+  public async Task Lost_apply_response_after_local_commit_is_recovered_from_the_local_generation()
+  {
+    const ulong generation = 1;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(64);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, generation, ciphertext);
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = generation;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      TestNodeConfigArtifacts.Stream(TestNodeConfigArtifacts.Chunk(ciphertext), ct);
+    world.NodeConfigApplier.Handler = (assembly, _, _) =>
+    {
+      // The local VmsCfg committed the generation, but the response to VmsSingleton was lost.
+      world.NodeGeneration.Generation = assembly.Descriptor.Generation;
+      throw new RpcException(new Status(StatusCode.Unavailable, "apply response lost"));
+    };
+    await world.StartBothAsync();
+
+    await WaitUntilAsync(() => world.NodeGeneration.Generation == generation);
+    await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId).AppliedGeneration == generation);
+    await Task.Delay(HeartbeatPauseMs);
+    Assert.Equal(1, world.NodeConfigApplier.Attempts);
+    Assert.Single(world.SiteArtifacts.Fetches);
+    Assert.Equal(generation, world.NodeState!.GetStatus().AppliedGeneration);
+  }
+
+  [Fact]
+  public async Task Node_restart_reports_the_applied_generation_and_fetches_only_a_newer_version()
+  {
+    const ulong firstGeneration = 1;
+    const ulong secondGeneration = 2;
+    var firstCiphertext = TestNodeConfigArtifacts.Pattern(64, seed: 1);
+    var secondCiphertext = TestNodeConfigArtifacts.Pattern(96, seed: 2);
+    var firstDescriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, firstGeneration, firstCiphertext);
+    var secondDescriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, secondGeneration, secondCiphertext);
+    var currentDescriptor = firstDescriptor;
+    await using var world = new LinkTestWorld(
+      generationCheckInterval: TimeSpan.FromMilliseconds(50));
+    world.SiteGeneration.Generation = firstGeneration;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(Volatile.Read(ref currentDescriptor));
+    world.SiteArtifacts.FetchHandler = (_, _, _, generation, ct) =>
+      TestNodeConfigArtifacts.Stream(
+        TestNodeConfigArtifacts.Chunk(
+          generation == firstGeneration ? firstCiphertext : secondCiphertext),
+        ct);
+    await world.StartBothAsync();
+    await WaitUntilAsync(() => world.NodeGeneration.Generation == firstGeneration);
+
+    await world.StopNodeAsync();
+    await WaitUntilAsync(() => !world.SiteState!.GetStatus(LinkTestData.MemberServerId).ControlSessionActive);
+    await world.StartNodeAsync();
+    await world.WaitForSessionAsync();
+    await Task.Delay(HeartbeatPauseMs);
+
+    // The local applied generation survived the restart, so the same version is neither fetched
+    // nor applied again.
+    Assert.Equal(1, world.NodeConfigApplier.Attempts);
+    Assert.Single(world.SiteArtifacts.Fetches);
+
+    Volatile.Write(ref currentDescriptor, secondDescriptor);
+    world.SiteGeneration.Generation = secondGeneration;
+    await WaitUntilAsync(() => world.NodeGeneration.Generation == secondGeneration, 8_000);
+    Assert.Equal(
+      [firstGeneration, secondGeneration],
+      world.SiteArtifacts.Fetches.Select(f => f.Generation).ToArray());
+    Assert.Equal(
+      [firstGeneration, secondGeneration],
+      world.NodeConfigApplier.Applied.Select(a => a.Descriptor.Generation).ToArray());
+  }
+
+  [Fact]
+  public async Task Local_applier_streams_the_descriptor_and_ciphertext_to_the_local_cfg_rpc()
+  {
+    const ulong generation = 3;
+    const ulong sessionNumber = 7;
+    const int tailBytes = 5;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(NodeConfigArtifactRules.MaxChunkBytes + tailBytes);
+    var descriptor = TestNodeConfigArtifacts.LinkDescriptor(
+      LinkTestData.MemberServerId, generation, ciphertext);
+    var assembly = new NodeConfigArtifactAssembly(descriptor, ciphertext);
+    var completed = new TaskCompletionSource<CapturedApply>(
+      TaskCreationOptions.RunContinuationsAsynchronously);
+    var port = LiveLinkWorld.FreePort();
+    var builder = WebApplication.CreateBuilder();
+    builder.Logging.ClearProviders();
+    builder.Services.AddGrpc();
+    builder.Services.AddSingleton(new CaptureApplyCfgService(completed));
+    builder.WebHost.ConfigureKestrel(kestrel =>
+      kestrel.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http2));
+    var app = builder.Build();
+    app.MapGrpcService<CaptureApplyCfgService>();
+    await app.StartAsync();
+    try
+    {
+      using var channel = GrpcChannel.ForAddress($"http://127.0.0.1:{port}");
+      var applier = new CfgLinkNodeConfigApplier(new Vms.Cfg.CfgService.CfgServiceClient(channel));
+      var result = await applier.ApplyAsync(assembly, sessionNumber, CancellationToken.None);
+      var captured = await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+      Assert.Equal("applied", result.Outcome);
+      Assert.Equal(LinkTestData.MemberServerId, result.ServerId);
+      Assert.Equal(generation, result.Generation);
+      Assert.Equal(descriptor.Sha256, captured.Header.Artifact.Sha256);
+      Assert.Equal(sessionNumber, captured.Header.SessionNumber);
+      Assert.Equal(2, captured.Chunks);
+      Assert.Equal(ciphertext, captured.Ciphertext);
+    }
+    finally
+    {
+      await app.StopAsync();
+      await app.DisposeAsync();
+    }
+  }
+
+  private sealed record CapturedApply(
+    Vms.Cfg.ApplyNodeConfigArtifactHeader Header, byte[] Ciphertext, int Chunks);
+
+  private sealed class CaptureApplyCfgService(TaskCompletionSource<CapturedApply> completed)
+    : Vms.Cfg.CfgService.CfgServiceBase
+  {
+    public override async Task<Vms.Cfg.NodeConfigApplyResult> ApplyNodeConfigArtifact(
+      IAsyncStreamReader<Vms.Cfg.ApplyNodeConfigArtifactRequest> requestStream,
+      ServerCallContext context)
+    {
+      Assert.True(await requestStream.MoveNext(context.CancellationToken));
+      var header = requestStream.Current.Header;
+      Assert.NotNull(header?.Artifact);
+      using var stream = new MemoryStream();
+      var chunks = 0;
+      while (await requestStream.MoveNext(context.CancellationToken))
+      {
+        var chunk = requestStream.Current.Chunk;
+        Assert.NotNull(chunk);
+        Assert.Equal((ulong)stream.Length, chunk.Offset);
+        Assert.Equal(header.Artifact.CiphertextLength, chunk.TotalLength);
+        stream.Write(chunk.Data.Span);
+        chunks++;
+      }
+      completed.TrySetResult(new CapturedApply(header, stream.ToArray(), chunks));
+      return new Vms.Cfg.NodeConfigApplyResult
+      {
+        Outcome = "applied",
+        ServerId = header.Artifact.ServerId,
+        Generation = header.Artifact.Generation,
+        Sha256 = header.Artifact.Sha256,
+      };
+    }
   }
 
   [Fact]

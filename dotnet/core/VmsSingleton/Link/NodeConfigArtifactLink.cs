@@ -30,6 +30,20 @@ public static class NodeConfigArtifactRules
     CiphertextLength = descriptor.CiphertextLength,
   };
 
+  public static Vms.Cfg.NodeConfigArtifactDescriptor ToCfg(LinkNodeConfigArtifactDescriptor descriptor) => new()
+  {
+    AuthorityId = descriptor.AuthorityId,
+    MembershipId = descriptor.MembershipId,
+    ServerId = descriptor.ServerId,
+    Generation = descriptor.Generation,
+    SchemaVersion = descriptor.SchemaVersion,
+    Length = descriptor.Length,
+    Sha256 = descriptor.Sha256,
+    WrappedKey = descriptor.WrappedKey,
+    Nonce = descriptor.Nonce,
+    CiphertextLength = descriptor.CiphertextLength,
+  };
+
   public static bool SameDescriptor(
     LinkNodeConfigArtifactDescriptor left, LinkNodeConfigArtifactDescriptor right) =>
     string.Equals(left.AuthorityId, right.AuthorityId, StringComparison.Ordinal) &&

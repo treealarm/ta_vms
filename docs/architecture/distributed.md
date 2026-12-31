@@ -858,6 +858,15 @@ slice loses its local declaration while archive tables and other databases are u
 `InspectAsync` reports `unprovisioned` for a fresh Node and `corrupt` when the active copy is
 missing or mismatched; old copies stay stored but are never selected automatically. A rejected
 artifact leaves the active copy in place and records the reason in `node_config_state.detail`.
+The Node's VmsSingleton downloads the artifact over its active mTLS link session into bounded
+staging and streams the frozen descriptor and ciphertext to the Node's local VmsCfg through the
+Node-only `ApplyNodeConfigArtifact` client-streaming RPC (`proto/vms_cfg.proto`). The RPC is
+allowed by `NodeProfileWriteGuard` only on a Node, checks that the caller is the local
+VmsSingleton on loopback and that the artifact's link session is still the membership's accepted
+session under the apply lock before commit. The private key stays in VmsCfg
+(`VMS_NODE_CONFIG_PRIVATE_KEY_FILE`); the paired public key is provisioned into the membership
+row by test provisioning until plan 47h adds join. A lost apply response is recovered by
+re-reading the local applied generation; the download itself is never reported as applied.
 
 Durable invalidation of the applied slice (plan 47d §2): the same apply transaction writes
 `node_config_invalidation_job` rows (migration `0026`) derived from the EF-tracked changes —

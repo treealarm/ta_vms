@@ -52,6 +52,9 @@ public sealed class NodeConfigApplyService(
 {
   public const int SchemaVersion = 1;
   public const string PrivateKeyFileEnv = "VMS_NODE_CONFIG_PRIVATE_KEY_FILE";
+  // Local apply receives only artifacts the Node already bounded before staging; this cap keeps
+  // a compromised caller from forcing an unbounded allocation in the local VmsCfg.
+  public const long MaxArtifactCiphertextBytes = 64L * 1024 * 1024;
   private const int MaxDetailLength = 2000;
 
   private static readonly JsonSerializerOptions ArtifactJsonOptions = new()
@@ -71,8 +74,27 @@ public sealed class NodeConfigApplyService(
   private readonly NodeConfigInvalidationDispatcher? _invalidationDispatcher = invalidationDispatcher;
   private readonly NodeConfigProcessExporter? _processExporter = processExporter;
 
-  public async Task<NodeConfigApplyReport> ApplyAsync(
-    NodeConfigArtifactDownload artifact, CancellationToken ct)
+  public Task<NodeConfigApplyReport> ApplyAsync(
+    NodeConfigArtifactDownload artifact, CancellationToken ct) =>
+    ApplyCoreAsync(artifact, sessionNumber: null, ct);
+
+  /// <summary>
+  /// Applies an artifact delivered by the local link session named by <paramref name="sessionNumber"/>.
+  /// Under the apply lock the membership must still be active and the session must still be the
+  /// accepted one, so a replaced or revoked session cannot commit. Zero is refused; the
+  /// cancellation-token overload is for direct callers that carry no link session (tests).
+  /// </summary>
+  public Task<NodeConfigApplyReport> ApplyAsync(
+    NodeConfigArtifactDownload artifact, ulong sessionNumber, CancellationToken ct) =>
+    ApplyCoreAsync(
+      artifact,
+      sessionNumber == 0
+        ? throw new NodeConfigApplyRejectedException("link session number is missing")
+        : sessionNumber,
+      ct);
+
+  private async Task<NodeConfigApplyReport> ApplyCoreAsync(
+    NodeConfigArtifactDownload artifact, ulong? sessionNumber, CancellationToken ct)
   {
     if (_profile is { NodeProfile: false })
       throw new InvalidOperationException(
@@ -128,7 +150,7 @@ public sealed class NodeConfigApplyService(
 
       await NodeConfigValidator.ValidateContentAsync(
         content, descriptor, identity, _storageProbe, ct);
-      return await ApplyVerifiedAsync(artifact, content, ct);
+      return await ApplyVerifiedAsync(artifact, content, sessionNumber, ct);
     }
     catch (NodeConfigApplyRejectedException ex)
     {
@@ -217,13 +239,14 @@ public sealed class NodeConfigApplyService(
   }
 
   private async Task<NodeConfigApplyReport> ApplyVerifiedAsync(
-    NodeConfigArtifactDownload artifact, NodeConfigArtifactContent content, CancellationToken ct)
+    NodeConfigArtifactDownload artifact, NodeConfigArtifactContent content,
+    ulong? sessionNumber, CancellationToken ct)
   {
     var descriptor = artifact.Descriptor;
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
     await AcquireApplyLockAsync(db, descriptor.ServerId, ct);
-    await RequireActiveMembershipLockedAsync(db, descriptor, ct);
+    await RequireActiveMembershipLockedAsync(db, descriptor, sessionNumber, ct);
     await LockStateRowAsync(db, ct);
 
     var state = await db.NodeConfigStates.SingleAsync(s => s.Id == 1, ct);
@@ -484,25 +507,35 @@ public sealed class NodeConfigApplyService(
   }
 
   private static async Task RequireActiveMembershipLockedAsync(
-    VmsCfgDbContext db, NodeConfigArtifactInfo descriptor, CancellationToken ct)
+    VmsCfgDbContext db, NodeConfigArtifactInfo descriptor, ulong? sessionNumber, CancellationToken ct)
   {
+    if (sessionNumber is { } value && value > long.MaxValue)
+      throw new NodeConfigApplyRejectedException("link session number is out of range");
     var connection = (NpgsqlConnection)db.Database.GetDbConnection();
     var transaction = (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
     await using var command = new NpgsqlCommand("""
-      SELECT active FROM link_membership
+      SELECT active, accepted_session_number FROM link_membership
       WHERE authority_id = $1 AND member_id = $2 AND membership_id = $3
       FOR SHARE;
       """, connection, transaction);
     command.Parameters.AddWithValue(descriptor.AuthorityId);
     command.Parameters.AddWithValue(descriptor.ServerId);
     command.Parameters.AddWithValue(descriptor.MembershipId);
-    var active = await command.ExecuteScalarAsync(ct);
-    if (active is null)
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    if (!await reader.ReadAsync(ct))
       throw new NodeConfigApplyRejectedException(
         "link membership is not current for this artifact");
-    if (active is not true)
+    var active = reader.GetBoolean(0);
+    if (!active)
       throw new NodeConfigApplyRejectedException(
         "link membership is not active; the artifact cannot be applied");
+    if (sessionNumber is { } expected)
+    {
+      var accepted = reader.GetInt64(1);
+      if (accepted != (long)expected)
+        throw new NodeConfigApplyRejectedException(
+          "link session is no longer current for this membership; the artifact cannot be applied");
+    }
   }
 
   private static async Task LockStateRowAsync(VmsCfgDbContext db, CancellationToken ct)

@@ -29,6 +29,14 @@ if (deploymentProfile.NodeProfile && string.IsNullOrWhiteSpace(nodeDataDirectory
   throw new InvalidOperationException(
     "Required environment variable 'TAVMS_DATA_DIR' is not set: a Node's local VmsCfg writes the protected process assignment export beneath it");
 builder.Services.AddSingleton(deploymentProfile);
+if (deploymentProfile.NodeProfile)
+{
+  var localSingletonAppId = Environment.GetEnvironmentVariable("DAPR_SINGLETON_APP_ID");
+  if (string.IsNullOrWhiteSpace(localSingletonAppId))
+    throw new InvalidOperationException(
+      "Required environment variable 'DAPR_SINGLETON_APP_ID' is not set: a Node's local VmsCfg accepts configuration apply only from its local VmsSingleton");
+  builder.Services.AddSingleton(new NodeLocalApplyCaller(localSingletonAppId.Trim()));
+}
 builder.Services.AddSingleton<DbMigrator>();
 builder.Services.AddSingleton<ScheduleDb>();
 builder.Services.AddSingleton<ScheduleCache>();

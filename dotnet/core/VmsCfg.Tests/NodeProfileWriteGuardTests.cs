@@ -24,6 +24,7 @@ public sealed class NodeProfileWriteGuardTests
   private const string ListCameraAssignmentStops = "/vms.cfg.CfgService/ListCameraAssignmentStops";
   private const string GetNodeConfigApplyState = "/vms.cfg.CfgService/GetNodeConfigApplyState";
   private const string GetNodeConfigCommandAdmission = "/vms.cfg.CfgService/GetNodeConfigCommandAdmission";
+  private const string ApplyNodeConfigArtifact = "/vms.cfg.CfgService/ApplyNodeConfigArtifact";
 
   private static readonly DeploymentProfile NodeProfile = DeploymentProfile.FromRole("node", null);
   private static readonly DeploymentProfile SiteProfile = DeploymentProfile.FromRole("site", "standalone");
@@ -80,6 +81,16 @@ public sealed class NodeProfileWriteGuardTests
   }
 
   [Fact]
+  public async Task Node_profile_allows_local_client_streaming_artifact_apply()
+  {
+    var guard = new NodeProfileWriteGuard(NodeProfile);
+    var response = await guard.ClientStreamingServerHandler(
+      new NoopStreamReader<string>(), new RoutedContext(ApplyNodeConfigArtifact),
+      (IAsyncStreamReader<string> _, ServerCallContext _) => Task.FromResult("applied"));
+    Assert.Equal("applied", response);
+  }
+
+  [Fact]
   public async Task Node_profile_refuses_streaming_artifact_fetch()
   {
     var guard = new NodeProfileWriteGuard(NodeProfile);
@@ -129,5 +140,11 @@ public sealed class NodeProfileWriteGuardTests
   {
     public WriteOptions? WriteOptions { get; set; }
     public Task WriteAsync(T message) => Task.CompletedTask;
+  }
+
+  private sealed class NoopStreamReader<T> : IAsyncStreamReader<T>
+  {
+    public T Current => default!;
+    public Task<bool> MoveNext(CancellationToken cancellationToken) => Task.FromResult(false);
   }
 }

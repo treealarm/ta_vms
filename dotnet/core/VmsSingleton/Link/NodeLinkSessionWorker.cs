@@ -36,7 +36,8 @@ public sealed class NodeLinkSessionWorker(
   TimeProvider time,
   ILogger<NodeLinkSessionWorker> logger,
   ILinkNodeConfigReportSource? reportSource = null,
-  NodeConfigArtifactReceiver? artifactReceiver = null) : BackgroundService
+  NodeConfigArtifactReceiver? artifactReceiver = null,
+  ILinkNodeConfigApplier? artifactApplier = null) : BackgroundService
 {
   private uint _connectionNumber;
 
@@ -277,51 +278,175 @@ public sealed class NodeLinkSessionWorker(
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, session.Token);
     long[] lastReceivedTick = [time.GetTimestamp()];
     long[] latestApplied = [(long)appliedGeneration];
+    long[] latestAuthority = [(long)welcome.AuthorityGeneration];
+    using var artifactWake = new SemaphoreSlim(0, 1);
     var revision = snapshot.Revision;
     Task? readTask = null;
     Task? writeTask = null;
     Task? artifactTask = null;
-    var artifactGate = new object();
     Task<LinkCloseReason>? monitorTask = null;
     var closeReason = LinkCloseReason.None;
 
-    void TryStartArtifactDownload(ulong authorityGeneration)
+    void WakeArtifact(ulong authorityGeneration)
     {
-      if (artifactReceiver is null || authorityGeneration == 0 || linkedCts.IsCancellationRequested)
+      if (authorityGeneration > 0)
+        Volatile.Write(ref latestAuthority[0], (long)authorityGeneration);
+      if (artifactReceiver is null || linkedCts.IsCancellationRequested)
         return;
-      var applied = (ulong)Volatile.Read(ref latestApplied[0]);
-      var staged = artifactReceiver.Staging.Latest?.Descriptor.Generation ?? 0;
-      if (authorityGeneration <= applied || authorityGeneration <= staged)
-        return;
-      lock (artifactGate)
+      try
       {
-        if (artifactTask is { IsCompleted: false })
-          return;
-        artifactTask = RunArtifactDownloadAsync();
+        artifactWake.Release();
       }
-
-      async Task RunArtifactDownloadAsync()
+      catch (SemaphoreFullException)
       {
-        try
-        {
-          await artifactReceiver.TryDownloadAsync(
-            client, self, document.AuthorityId, session, linkedCts.Token);
-        }
-        catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-          if (!linkedCts.IsCancellationRequested)
-            logger.LogWarning(
-              ex, "Node config artifact download task failed for '{ServerId}'", self.ServerId);
-        }
+        // Signals coalesce: the loop re-reads the latest generation when it wakes.
       }
     }
 
     try
     {
-      TryStartArtifactDownload(welcome.AuthorityGeneration);
+      if (artifactReceiver is not null)
+      {
+        artifactTask = Task.Run(async () =>
+        {
+          var checkInterval = options.GenerationCheckInterval > TimeSpan.Zero
+            ? options.GenerationCheckInterval
+            : TimeSpan.FromMinutes(1);
+          var retryAttempt = 0;
+          var immediate = true;
+          while (!linkedCts.IsCancellationRequested)
+          {
+            if (immediate)
+            {
+              immediate = false;
+            }
+            else
+            {
+              try
+              {
+                await artifactWake.WaitAsync(checkInterval, linkedCts.Token);
+              }
+              catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+              {
+                break;
+              }
+            }
+            if (linkedCts.IsCancellationRequested)
+              break;
+            var authority = (ulong)Volatile.Read(ref latestAuthority[0]);
+            if (authority == 0)
+              continue;
+            var applied = (ulong)Volatile.Read(ref latestApplied[0]);
+            if (authority <= applied)
+            {
+              retryAttempt = 0;
+              continue;
+            }
+            try
+            {
+              applied = await generation.GetNodeGenerationAsync(self.ServerId, linkedCts.Token);
+              Volatile.Write(ref latestApplied[0], (long)applied);
+              if (authority <= applied)
+              {
+                retryAttempt = 0;
+                continue;
+              }
+              var staged = artifactReceiver.Staging.Latest;
+              var stagedGeneration = staged?.Descriptor.Generation ?? 0;
+              if (staged is null || stagedGeneration <= applied || authority > stagedGeneration)
+              {
+                await artifactReceiver.TryDownloadAsync(
+                  client, self, document.AuthorityId, session, linkedCts.Token);
+                staged = artifactReceiver.Staging.Latest;
+                stagedGeneration = staged?.Descriptor.Generation ?? 0;
+                if (staged is null || stagedGeneration <= applied)
+                {
+                  retryAttempt++;
+                  var retryDelay = Backoff(retryAttempt, options.ReconnectMin, options.ReconnectMax);
+                  logger.LogWarning(
+                    "Node config artifact download for '{ServerId}' did not produce a newer assembly; retrying in {DelayMs} ms",
+                    self.ServerId, (int)retryDelay.TotalMilliseconds);
+                  if (!await DelayAsync(retryDelay, linkedCts.Token))
+                    break;
+                  continue;
+                }
+              }
+              if (artifactApplier is null)
+              {
+                // Transport-only configuration: the bytes stay staged and nothing claims they
+                // were applied.
+                retryAttempt = 0;
+                continue;
+              }
+              Exception? applyFailure = null;
+              try
+              {
+                await artifactApplier.ApplyAsync(staged, session.SessionNumber, linkedCts.Token);
+              }
+              catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+              {
+                break;
+              }
+              catch (Exception ex)
+              {
+                applyFailure = ex;
+              }
+              // The apply response may be lost after the local commit. Only the durable local
+              // generation proves application, and the heartbeat report reads that same value.
+              ulong refreshed;
+              try
+              {
+                refreshed = await generation.GetNodeGenerationAsync(self.ServerId, linkedCts.Token);
+              }
+              catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+              {
+                break;
+              }
+              catch (Exception)
+              {
+                refreshed = applied;
+              }
+              Volatile.Write(ref latestApplied[0], (long)refreshed);
+              state.RecordGeneration(session, refreshed, null);
+              if (refreshed >= stagedGeneration)
+              {
+                retryAttempt = 0;
+                if (applyFailure is not null)
+                {
+                  logger.LogInformation(
+                    applyFailure,
+                    "Node config apply response was lost after the local commit for '{ServerId}' generation {Generation}",
+                    self.ServerId, stagedGeneration);
+                }
+                if (refreshed < authority)
+                  immediate = true;
+                continue;
+              }
+              if (applyFailure is not null)
+                throw applyFailure;
+              throw new InvalidOperationException(
+                $"local VmsCfg did not record applied generation {stagedGeneration} for '{self.ServerId}'");
+            }
+            catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+            {
+              break;
+            }
+            catch (Exception ex)
+            {
+              if (linkedCts.IsCancellationRequested)
+                break;
+              retryAttempt++;
+              var delay = Backoff(retryAttempt, options.ReconnectMin, options.ReconnectMax);
+              logger.LogWarning(
+                ex,
+                "Node config download/apply for '{ServerId}' failed; retrying in {DelayMs} ms",
+                self.ServerId, (int)delay.TotalMilliseconds);
+              if (!await DelayAsync(delay, linkedCts.Token))
+                break;
+            }
+          }
+        });
+      }
 
       readTask = Task.Run(async () =>
       {
@@ -333,7 +458,7 @@ public sealed class NodeLinkSessionWorker(
           Volatile.Write(ref lastReceivedTick[0], time.GetTimestamp());
           RecordClockSkew(session, frame.Heartbeat);
           state.RecordGeneration(session, null, frame.Heartbeat.AuthorityGeneration);
-          TryStartArtifactDownload(frame.Heartbeat.AuthorityGeneration);
+          WakeArtifact(frame.Heartbeat.AuthorityGeneration);
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "site control stream closed"));
       });
@@ -428,9 +553,7 @@ public sealed class NodeLinkSessionWorker(
           }
         }
       }
-      Task? pendingArtifact;
-      lock (artifactGate) pendingArtifact = artifactTask;
-      await AwaitTasks(readTask, writeTask, monitorTask, pendingArtifact);
+      await AwaitTasks(readTask, writeTask, monitorTask, artifactTask);
       state.Clear(session.SessionId, closeReason);
       session.Close(closeReason);
     }

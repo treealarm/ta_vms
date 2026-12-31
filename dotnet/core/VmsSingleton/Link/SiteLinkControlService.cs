@@ -290,6 +290,8 @@ public sealed class SiteLinkControlService(
       if (completed == monitorTask)
       {
         closeReason = await monitorTask;
+        if (closeReason == LinkCloseReason.Closed)
+          closeReason = await RefineClosedReasonAsync(session);
         session.Close(closeReason);
         logger.LogWarning(
           "NodeLink session {SessionNumber} for '{ServerId}' closed: {Reason}",
@@ -331,21 +333,7 @@ public sealed class SiteLinkControlService(
             _ => LinkCloseReason.Expired,
           };
           if (closeReason == LinkCloseReason.Closed)
-          {
-            // The peer may close first right after the membership changed or was revoked;
-            // re-read the validated snapshot so the recorded reason is not a generic Closed.
-            try
-            {
-              var finalSnapshot = await membership.LoadSnapshotAsync(CancellationToken.None);
-              var membershipReason = ValidateMembershipChange(finalSnapshot.Document, session);
-              if (membershipReason != LinkCloseReason.None)
-                closeReason = membershipReason;
-            }
-            catch (Exception)
-            {
-              closeReason = LinkCloseReason.MembershipInvalid;
-            }
-          }
+            closeReason = await RefineClosedReasonAsync(session);
         }
       }
       await AwaitTasks(readTask, writeTask, generationTask, monitorTask);
@@ -554,6 +542,25 @@ public sealed class SiteLinkControlService(
     catch (OperationCanceledException) when (token.IsCancellationRequested)
     {
       return LinkCloseReason.Closed;
+    }
+  }
+
+  /// <summary>
+  /// The peer may close the stream right after the membership changed or was revoked, before
+  /// this side's monitor notices. Re-read the validated snapshot so the recorded reason is the
+  /// membership change rather than a generic Closed.
+  /// </summary>
+  private async Task<LinkCloseReason> RefineClosedReasonAsync(LinkSession session)
+  {
+    try
+    {
+      var finalSnapshot = await membership.LoadSnapshotAsync(CancellationToken.None);
+      var membershipReason = ValidateMembershipChange(finalSnapshot.Document, session);
+      return membershipReason != LinkCloseReason.None ? membershipReason : LinkCloseReason.Closed;
+    }
+    catch (Exception)
+    {
+      return LinkCloseReason.MembershipInvalid;
     }
   }
 

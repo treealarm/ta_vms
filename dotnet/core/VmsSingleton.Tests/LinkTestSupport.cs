@@ -138,6 +138,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public TestNodeConfigReportSource NodeConfigReport { get; } = new();
   public RecordingNodeConfigReportSink SiteConfigReports { get; } = new();
   public TestNodeConfigArtifactSource SiteArtifacts { get; } = new();
+  public TestNodeConfigApplier NodeConfigApplier { get; }
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
@@ -159,6 +160,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   {
     _generationCheckInterval = generationCheckInterval ?? TimeSpan.FromMinutes(1);
     _nodeStagingLimit = nodeStagingLimit;
+    NodeConfigApplier = new TestNodeConfigApplier(NodeGeneration);
     Scope = scope ?? new LinkMembershipScope
     {
       CameraIds = [LinkTestData.AllowedCamera],
@@ -268,7 +270,16 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
       NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport,
-      _nodeStagingLimit);
+      _nodeStagingLimit, NodeConfigApplier);
+  }
+
+  public async Task StopNodeAsync()
+  {
+    if (NodeHost is not null)
+    {
+      await NodeHost.DisposeAsync();
+      NodeHost = null;
+    }
   }
 
   public async Task StartBothAsync()
@@ -399,7 +410,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     TimeProvider? time = null, ILinkMembership? membership = null,
     ILinkConfigGeneration? generation = null,
     ILinkNodeConfigReportSource? reportSource = null,
-    long? stagingLimit = null)
+    long? stagingLimit = null,
+    ILinkNodeConfigApplier? applier = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -424,6 +436,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton(_ => new NodeConfigArtifactStaging(
       stagingLimit ?? NodeConfigArtifactRules.DefaultStagingLimitBytes));
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
+    if (applier is not null)
+      builder.Services.AddSingleton(applier);
     builder.Services.AddHostedService<NodeLinkSessionWorker>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {
@@ -1021,6 +1035,43 @@ internal sealed class GeneratedArchiveEnumerator(
 
 /// <summary>Fake Site local VmsCfg artifact API: records what the link resolved and serves
 /// scripted descriptors and chunk streams per server id.</summary>
+internal sealed class TestNodeConfigApplier(TestLinkConfigGeneration generation)
+  : ILinkNodeConfigApplier
+{
+  private readonly object _gate = new();
+  private readonly List<NodeConfigArtifactAssembly> _applied = [];
+  private int _attempts;
+
+  public int Attempts => Volatile.Read(ref _attempts);
+
+  public IReadOnlyList<NodeConfigArtifactAssembly> Applied
+  {
+    get { lock (_gate) return _applied.ToList(); }
+  }
+
+  public Func<NodeConfigArtifactAssembly, ulong, CancellationToken, Task<NodeConfigApplyResult>>? Handler
+  {
+    get;
+    set;
+  }
+
+  public async Task<NodeConfigApplyResult> ApplyAsync(
+    NodeConfigArtifactAssembly assembly, ulong sessionNumber, CancellationToken ct)
+  {
+    Interlocked.Increment(ref _attempts);
+    if (Handler is { } handler)
+      return await handler(assembly, sessionNumber, ct);
+    // The test double stands for the local VmsCfg: only a successful commit moves the local
+    // applied generation, never the download itself.
+    generation.Generation = assembly.Descriptor.Generation;
+    lock (_gate)
+      _applied.Add(assembly);
+    return new NodeConfigApplyResult(
+      "applied", assembly.Descriptor.ServerId, assembly.Descriptor.Generation,
+      assembly.Descriptor.Sha256);
+  }
+}
+
 internal sealed class TestNodeConfigArtifactSource : ILinkNodeConfigArtifactSource
 {
   private readonly object _gate = new();

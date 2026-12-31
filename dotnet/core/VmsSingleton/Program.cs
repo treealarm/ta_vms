@@ -76,6 +76,8 @@ if (isNode)
     builder.Services.AddSingleton<NodeLinkFsGateway>();
     builder.Services.AddSingleton<NodeConfigArtifactStaging>();
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
+    builder.Services.AddSingleton<ILinkNodeConfigApplier>(sp =>
+      new CfgLinkNodeConfigApplier(sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddHostedService<NodeLinkSessionWorker>();
   }
 }

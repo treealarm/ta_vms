@@ -26,6 +26,9 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     "BeginBackupPeriod",
     "CompleteNodeBackupPeriod",
     "ReportBackupExecutor",
+    // Local apply of the verified Site slice received over the link; CfgServiceImpl further
+    // requires the local VmsSingleton caller and a current membership session before commit.
+    "ApplyNodeConfigArtifact",
   };
 
   private static readonly HashSet<string> NodeDeniedReads = new(StringComparer.Ordinal)

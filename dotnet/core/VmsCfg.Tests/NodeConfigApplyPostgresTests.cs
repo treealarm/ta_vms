@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Dapr.Client;
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
@@ -31,6 +32,11 @@ public sealed class NodeConfigApplyPostgresTests
   private const string OnvifIntegration = "onvif";
   private const string AdapterIntegration = "adapter_a";
   private const string AdapterAppId = "adapter-a-1";
+  private const string LocalSingletonAppId = "vmssingleton";
+  private const string CallerAppIdHeader = "dapr-caller-app-id";
+  private const string LoopbackPeer = "ipv4:127.0.0.1:1";
+  private const string RemotePeer = "ipv4:10.0.0.5:1";
+  private const ulong SessionNumber = 1;
   private const string OnvifManifest = """
     {
       "integration": { "id": "onvif", "api_version": 1, "title_key": "integration.onvif" },
@@ -2122,14 +2128,15 @@ public sealed class NodeConfigApplyPostgresTests
     return (rsa.ExportSubjectPublicKeyInfoPem(), rsa.ExportPkcs8PrivateKeyPem());
   }
 
-  private sealed class TestServerCallContext : ServerCallContext
+  private sealed class TestServerCallContext(Metadata? headers = null, string peer = LoopbackPeer)
+    : ServerCallContext
   {
     public static TestServerCallContext Default { get; } = new();
     protected override string MethodCore => "test";
     protected override string HostCore => "localhost";
-    protected override string PeerCore => "ipv4:127.0.0.1:1";
+    protected override string PeerCore => peer;
     protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(1);
-    protected override Metadata RequestHeadersCore { get; } = [];
+    protected override Metadata RequestHeadersCore { get; } = headers ?? [];
     protected override CancellationToken CancellationTokenCore => default;
     protected override Metadata ResponseTrailersCore { get; } = [];
     protected override Status StatusCore { get; set; }
@@ -2138,6 +2145,97 @@ public sealed class NodeConfigApplyPostgresTests
     protected override ContextPropagationToken CreatePropagationTokenCore(
       ContextPropagationOptions? options) => throw new NotSupportedException();
     protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
+  }
+
+  private sealed class ListStreamReader<T>(IReadOnlyList<T> items) : IAsyncStreamReader<T>
+  {
+    private int _index = -1;
+
+    public T Current => items[_index];
+
+    public Task<bool> MoveNext(CancellationToken cancellationToken)
+    {
+      cancellationToken.ThrowIfCancellationRequested();
+      if (_index + 1 >= items.Count)
+        return Task.FromResult(false);
+      _index++;
+      return Task.FromResult(true);
+    }
+  }
+
+  private static Vms.Cfg.NodeConfigArtifactDescriptor ToCfgDescriptor(NodeConfigArtifactInfo d) => new()
+  {
+    AuthorityId = d.AuthorityId,
+    MembershipId = d.MembershipId,
+    ServerId = d.ServerId,
+    Generation = (ulong)d.Generation,
+    SchemaVersion = (uint)d.SchemaVersion,
+    Length = (ulong)d.Length,
+    Sha256 = d.Sha256,
+    WrappedKey = ByteString.CopyFrom(d.WrappedKey),
+    Nonce = ByteString.CopyFrom(d.Nonce),
+    CiphertextLength = (ulong)d.CiphertextLength,
+  };
+
+  private static IAsyncStreamReader<ApplyNodeConfigArtifactRequest> ApplyStream(
+    NodeConfigArtifactDownload artifact, ulong sessionNumber, int chunkSize)
+  {
+    var messages = new List<ApplyNodeConfigArtifactRequest>
+    {
+      new()
+      {
+        Header = new ApplyNodeConfigArtifactHeader
+        {
+          Artifact = ToCfgDescriptor(artifact.Descriptor),
+          SessionNumber = sessionNumber,
+        },
+      },
+    };
+    var ciphertext = artifact.Ciphertext;
+    for (var offset = 0; offset < ciphertext.Length; offset += chunkSize)
+    {
+      var count = Math.Min(chunkSize, ciphertext.Length - offset);
+      messages.Add(new ApplyNodeConfigArtifactRequest
+      {
+        Chunk = new NodeConfigArtifactChunk
+        {
+          Data = ByteString.CopyFrom(ciphertext, offset, count),
+          Offset = (ulong)offset,
+          TotalLength = (ulong)ciphertext.Length,
+        },
+      });
+    }
+    return new ListStreamReader<ApplyNodeConfigArtifactRequest>(messages);
+  }
+
+  private static Task<NodeConfigApplyResult> ApplyRpcAsync(
+    CfgServiceImpl service, NodeConfigArtifactDownload artifact, ulong sessionNumber,
+    string? caller = LocalSingletonAppId, string peer = LoopbackPeer,
+    int chunkSize = 256)
+  {
+    var headers = new Metadata();
+    if (caller is not null)
+      headers.Add(CallerAppIdHeader, caller);
+    return service.ApplyNodeConfigArtifact(
+      ApplyStream(artifact, sessionNumber, chunkSize),
+      new TestServerCallContext(headers, peer));
+  }
+
+  private static CfgServiceImpl NodeApplyCfg(
+    NodeFixture nodeFixture, NodeLocalApplyCaller? caller,
+    DeploymentProfile? profile = null)
+  {
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    return new CfgServiceImpl(
+      null!, null!, null!, null!, null!, null!, null!, dapr,
+      new VmsCfgBusSettings("orderpubsub", "statestore"),
+      null!, null!, null!, null!, null!, null!, null!,
+      NullLogger<CfgServiceImpl>.Instance,
+      profile: profile ?? DeploymentProfile.FromRole("node", null),
+      nodeGenerations: nodeFixture.GenerationStorage(),
+      nodeConsumers: new NodeConfigConsumerStorage(nodeFixture.Db.Factory),
+      nodeApply: nodeFixture.ApplyService(),
+      localApplyCaller: caller);
   }
 
   private sealed class TempDirectory : IDisposable
@@ -2255,6 +2353,207 @@ public sealed class NodeConfigApplyPostgresTests
       "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
   }
 
+  [PostgresFact]
+  public async Task Local_apply_rpc_requires_local_singleton_node_profile_and_current_session()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var artifact = await fixture.PrepareAsync();
+    var rpc = NodeApplyCfg(nodeFixture, new NodeLocalApplyCaller(LocalSingletonAppId));
+    var siteRpc = NodeApplyCfg(
+      nodeFixture, new NodeLocalApplyCaller(LocalSingletonAppId),
+      DeploymentProfile.FromRole("site", "standalone"));
+
+    var siteError = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(siteRpc, artifact, SessionNumber));
+    Assert.Equal(StatusCode.FailedPrecondition, siteError.StatusCode);
+
+    var missingCaller = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(rpc, artifact, SessionNumber, caller: null));
+    Assert.Equal(StatusCode.PermissionDenied, missingCaller.StatusCode);
+
+    var foreignCaller = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(rpc, artifact, SessionNumber, caller: "web-vms"));
+    Assert.Equal(StatusCode.PermissionDenied, foreignCaller.StatusCode);
+
+    var remoteCaller = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(rpc, artifact, SessionNumber, peer: RemotePeer));
+    Assert.Equal(StatusCode.PermissionDenied, remoteCaller.StatusCode);
+
+    var staleSession = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(rpc, artifact, SessionNumber + 1));
+    Assert.Equal(StatusCode.FailedPrecondition, staleSession.StatusCode);
+    Assert.Equal(0L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+    Assert.Equal(
+      0UL, await nodeFixture.GenerationStorage().GetGenerationAsync(NodeId, CancellationToken.None));
+
+    var applied = await ApplyRpcAsync(rpc, artifact, SessionNumber);
+    Assert.Equal("applied", applied.Outcome);
+    Assert.Equal(NodeId, applied.ServerId);
+    Assert.Equal(artifact.Descriptor.Generation, (long)applied.Generation);
+    Assert.Equal(artifact.Descriptor.Sha256, applied.Sha256);
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    var state = await rpc.GetNodeConfigApplyState(new Empty(), new TestServerCallContext());
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal(NodeId, state.ServerId);
+    Assert.Equal((ulong)artifact.Descriptor.Generation, state.Generation);
+
+    var replay = await ApplyRpcAsync(rpc, artifact, SessionNumber);
+    Assert.Equal("already_applied", replay.Outcome);
+    Assert.Equal(1L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
+  [PostgresFact]
+  public async Task Empty_node_receives_first_camera_then_profile_change_without_driver_and_keeps_old_slice_on_rejection()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var rpc = NodeApplyCfg(nodeFixture, new NodeLocalApplyCaller(LocalSingletonAppId));
+    Assert.Equal(
+      0UL, await nodeFixture.GenerationStorage().GetGenerationAsync(NodeId, CancellationToken.None));
+
+    var first = await fixture.PrepareAsync();
+    var firstResult = await ApplyRpcAsync(rpc, first, SessionNumber);
+    Assert.Equal("applied", firstResult.Outcome);
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    const int newSegmentSeconds = 30;
+    await site.ExecAsync(
+      "UPDATE recording_profile SET segment_seconds = $1 WHERE id = $2::uuid;",
+      newSegmentSeconds, fixture.ManualProfileId);
+    var second = await fixture.PrepareAsync();
+    Assert.True(second.Descriptor.Generation > first.Descriptor.Generation);
+    var secondResult = await ApplyRpcAsync(rpc, second, SessionNumber);
+    Assert.Equal("applied", secondResult.Outcome);
+    Assert.Equal(
+      (long)newSegmentSeconds,
+      Convert.ToInt64(await node.ScalarAsync(
+        "SELECT segment_seconds FROM recording_profile WHERE id = $1::uuid;", fixture.ManualProfileId)));
+
+    // A corrupted newer generation is rejected by the local apply RPC; the active pointer and the
+    // previously working slice stay untouched and the diagnostic detail records the refusal.
+    await site.ExecAsync(
+      "UPDATE camera_setup SET name = 'changed' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var third = await fixture.PrepareAsync();
+    Assert.True(third.Descriptor.Generation > second.Descriptor.Generation);
+    var corrupted = WithCiphertext(third, bytes => bytes[^1] ^= 0xff);
+    var rejected = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(rpc, corrupted, SessionNumber));
+    Assert.Equal(StatusCode.FailedPrecondition, rejected.StatusCode);
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(
+      (long)newSegmentSeconds,
+      Convert.ToInt64(await node.ScalarAsync(
+        "SELECT segment_seconds FROM recording_profile WHERE id = $1::uuid;", fixture.ManualProfileId)));
+    var state = await rpc.GetNodeConfigApplyState(new Empty(), new TestServerCallContext());
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal((ulong)second.Descriptor.Generation, state.Generation);
+    Assert.False(string.IsNullOrWhiteSpace(state.Detail));
+    Assert.Equal(2L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
+  [PostgresFact]
+  public async Task Local_apply_rpc_rechecks_session_and_membership_before_commit()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var rpc = NodeApplyCfg(nodeFixture, new NodeLocalApplyCaller(LocalSingletonAppId));
+    var first = await fixture.PrepareAsync();
+    Assert.Equal("applied", (await ApplyRpcAsync(rpc, first, SessionNumber)).Outcome);
+
+    await site.ExecAsync(
+      "UPDATE camera_setup SET name = 'second' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    // A newer link session was accepted while the artifact still carries the older session.
+    await node.ExecAsync(
+      "UPDATE link_membership SET accepted_session_number = 2 WHERE member_id = $1;", NodeId);
+    var staleSession = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(rpc, second, SessionNumber));
+    Assert.Equal(StatusCode.FailedPrecondition, staleSession.StatusCode);
+    Assert.Contains("session", staleSession.Status.Detail, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    var applied = await ApplyRpcAsync(rpc, second, SessionNumber + 1);
+    Assert.Equal("applied", applied.Outcome);
+    Assert.Equal("second", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    await site.ExecAsync(
+      "UPDATE camera_setup SET name = 'third' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var third = await fixture.PrepareAsync();
+    await node.ExecAsync("UPDATE link_membership SET active = false WHERE member_id = $1;", NodeId);
+    var revoked = await Assert.ThrowsAsync<RpcException>(() =>
+      ApplyRpcAsync(rpc, third, SessionNumber + 1));
+    Assert.Equal(StatusCode.FailedPrecondition, revoked.StatusCode);
+    Assert.Contains("not active", revoked.Status.Detail, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal("second", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    var state = await rpc.GetNodeConfigApplyState(new Empty(), new TestServerCallContext());
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal((ulong)second.Descriptor.Generation, state.Generation);
+  }
+
+  [PostgresFact]
+  public async Task Local_apply_rpc_is_idempotent_after_a_lost_response_and_across_restart()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var rpc = NodeApplyCfg(nodeFixture, new NodeLocalApplyCaller(LocalSingletonAppId));
+    var first = await fixture.PrepareAsync();
+    Assert.Equal("applied", (await ApplyRpcAsync(rpc, first, SessionNumber)).Outcome);
+
+    // The response was lost after commit: the retry presents the same artifact and the committed
+    // copy answers already_applied without creating a second copy.
+    var retried = await ApplyRpcAsync(rpc, first, SessionNumber);
+    Assert.Equal("already_applied", retried.Outcome);
+    Assert.Equal(1L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+
+    await using var reopened = NodeFixture.Reopen(node, fixture.Identity, privateKey);
+    var reopenedRpc = NodeApplyCfg(reopened, new NodeLocalApplyCaller(LocalSingletonAppId));
+    var state = await reopenedRpc.GetNodeConfigApplyState(new Empty(), new TestServerCallContext());
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal((ulong)first.Descriptor.Generation, state.Generation);
+    Assert.Equal(
+      (ulong)first.Descriptor.Generation,
+      await reopened.GenerationStorage().GetGenerationAsync(NodeId, CancellationToken.None));
+
+    await site.ExecAsync(
+      "UPDATE camera_setup SET name = 'after restart' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    await node.ExecAsync(
+      "UPDATE link_membership SET accepted_session_number = 2 WHERE member_id = $1;", NodeId);
+    var afterRestart = await ApplyRpcAsync(reopenedRpc, second, SessionNumber + 1);
+    Assert.Equal("applied", afterRestart.Outcome);
+    Assert.Equal("after restart", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(2L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
   private sealed class NodeFixture : IAsyncDisposable
   {
     private NodeFixture(TempDatabase db, NodeConfigLocalIdentity identity, string privateKey)
@@ -2279,6 +2578,10 @@ public sealed class NodeConfigApplyPostgresTests
         """, AuthorityId, identity.ServerId, MembershipId, LinkId);
       return new NodeFixture(db, identity, privateKey);
     }
+
+    public static NodeFixture Reopen(
+      TempDatabase db, NodeConfigLocalIdentity identity, string privateKey) =>
+      new(db, identity, privateKey);
 
     public Task<NodeConfigApplyReport> ApplyAsync(
       NodeConfigArtifactDownload artifact, NodeConfigInvalidationDispatcher? dispatcher = null,
