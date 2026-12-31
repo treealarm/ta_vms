@@ -205,7 +205,12 @@ public sealed class IntegrationRegistry(
         $"{stored.ApiVersion}, not {request.ApiVersion}");
     }
 
-    var storedCanonical = CanonicalizeStored(stored.Manifest, request.IntegrationId);
+    // The applied slice carries the Site's built-in placeholder manifest until a real adapter
+    // has registered there (47g); the placeholder differs from the adapter manifest only by its
+    // core-owned builtin marker. Accept the adapter's own manifest against that placeholder, and
+    // keep rejecting any other difference.
+    var storedCanonical = CanonicalizeStored(
+      stored.Manifest, request.IntegrationId, allowBuiltinPlaceholder: true);
     if (!string.Equals(storedCanonical, canonical, StringComparison.Ordinal))
     {
       throw FailedPrecondition(
@@ -1512,7 +1517,8 @@ public sealed class IntegrationRegistry(
     }
   }
 
-  private string CanonicalizeStored(string storedManifest, string integrationId)
+  private string CanonicalizeStored(
+    string storedManifest, string integrationId, bool allowBuiltinPlaceholder = false)
   {
     if (!ManifestParser.TryParse(storedManifest, out var stored, out var errors))
     {
@@ -1524,6 +1530,8 @@ public sealed class IntegrationRegistry(
         "update it through the manual manifest procedure");
     }
 
+    if (allowBuiltinPlaceholder && stored!.Integration.Builtin)
+      stored.Integration.Builtin = false;
     return ManifestParser.ToCanonicalJson(stored!);
   }
 

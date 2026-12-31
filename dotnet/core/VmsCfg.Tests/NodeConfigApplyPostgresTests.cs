@@ -1039,6 +1039,47 @@ public sealed class NodeConfigApplyPostgresTests
   }
 
   [PostgresFact]
+  public async Task Local_registration_accepts_the_adapter_manifest_against_the_builtin_placeholder()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var node = await TempDatabase.CreateAsync();
+    var registry = new IntegrationRegistry(
+      node.Source, node.Factory, NullLogger<IntegrationRegistry>.Instance,
+      DeploymentProfile.FromRole("node", null));
+    await node.ExecAsync("""
+      INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, name, active)
+      VALUES ('vms', 'vmsfs', 'vmsonvif', 'vmslogger', 'vms', true);
+      INSERT INTO integration_manifest (integration_id, api_version, manifest)
+      VALUES ($1, 1, $2::jsonb);
+      INSERT INTO integration_instance
+        (integration_id, app_id, display_name, desired_state, managed_by)
+      VALUES ($1, $3, 'Adapter A', 'running', 'builtin');
+      INSERT INTO integration_instance_placement (app_id, deployment_node)
+      VALUES ($3, 'vms');
+      """, AdapterIntegration, AdapterManifest.Replace(
+        "\"api_version\": 1,", "\"api_version\": 1, \"builtin\": true,"), AdapterAppId);
+    var request = new RegisterIntegrationRequest
+    {
+      IntegrationId = AdapterIntegration,
+      AppId = AdapterAppId,
+      ApiVersion = 1,
+      Version = "1.2.3",
+      ManifestJson = AdapterManifest,
+    };
+    var status = await registry.RegisterAsync(request, AdapterAppId, CancellationToken.None);
+    Assert.True(status.Success);
+    Assert.Equal("1.2.3", (await node.SingleRowAsync(
+      "SELECT version FROM integration_instance WHERE integration_id = $1 AND app_id = $2;",
+      AdapterIntegration, AdapterAppId))[0]);
+    var incompatible = request.Clone();
+    incompatible.ManifestJson =
+      AdapterManifest.Replace("deviceKind.sensor", "deviceKind.other");
+    var conflict = await Assert.ThrowsAsync<RpcException>(() =>
+      registry.RegisterAsync(incompatible, AdapterAppId, CancellationToken.None));
+    Assert.Equal(StatusCode.FailedPrecondition, conflict.StatusCode);
+  }
+
+  [PostgresFact]
   public async Task Apply_requires_current_active_membership_and_keeps_the_active_copy_on_rejection()
   {
     PostgresFactAttribute.RequireDsn();
@@ -1426,9 +1467,16 @@ public sealed class NodeConfigApplyPostgresTests
       INSERT INTO storage (
         storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
       VALUES ($9::uuid, $10, 1000, false, $1, $11::uuid);
+      INSERT INTO integration_instance (
+        integration_id, app_id, display_name, desired_state, managed_by)
+      VALUES ('onvif', $3, $1, 'running', 'builtin'),
+             ('onvif', $12, $13, 'running', 'builtin');
+      INSERT INTO integration_instance_placement (app_id, deployment_node)
+      VALUES ($3, $1), ($12, $13);
+      UPDATE device SET instance_app_id = $12 WHERE id = $14::uuid;
       """, targetNodeId, targetIdentity.FsId, targetIdentity.OnvifId, targetIdentity.LoggerId,
       AuthorityId, MembershipId, LinkId, publicKey, targetStorageId.ToString(), targetRoot.Path,
-      targetLocalStorageId.ToString());
+      targetLocalStorageId.ToString(), fixture.Identity.OnvifId, NodeId, fixture.CameraId);
 
     var oldNode = await NodeFixture.CreateAsync(oldNodeDb, fixture.Identity, privateKey);
     var newNode = await NodeFixture.CreateAsync(newNodeDb, targetIdentity, privateKey);
@@ -1615,6 +1663,8 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Equal(2L, moved[1]);
     Assert.Equal(targetStorageId.ToString(), await site.ScalarAsync(
       "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(targetIdentity.OnvifId, await site.ScalarAsync(
+      "SELECT instance_app_id FROM device WHERE id = $1::uuid;", fixture.CameraId));
     // Read through the fixture helper to keep the assertions independent of raw reader details.
     Assert.Equal(0L, await site.CountAsync(
       "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", fixture.CameraId));

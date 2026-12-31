@@ -408,6 +408,23 @@ public sealed class CameraMoveService(
       });
     }
     camera.ServerId = operation.ToServerId;
+    // The camera's device points at the old node's ONVIF adapter instance; on the target node the
+    // local adapter is the target node's own onvif_id. Move that observation with the camera, or
+    // the target's applied slice names an integration instance the node does not host.
+    var device = await db.Devices.SingleOrDefaultAsync(d => d.Id == operation.CameraId, ct);
+    if (device is not null && string.Equals(device.Kind, CameraKind, StringComparison.Ordinal))
+    {
+      var currentOnTarget = device.InstanceAppId is not null && await db
+        .IntegrationInstancePlacements.AsNoTracking()
+        .AnyAsync(p => p.AppId == device.InstanceAppId
+          && p.DeploymentNode == operation.ToServerId, ct);
+      if (!currentOnTarget && !string.IsNullOrWhiteSpace(targetNode.OnvifId)
+          && await db.IntegrationInstances.AsNoTracking().AnyAsync(i =>
+            i.IntegrationId == device.Integration && i.AppId == targetNode.OnvifId, ct))
+      {
+        device.InstanceAppId = targetNode.OnvifId;
+      }
+    }
     // The move already allocated this revision while fencing the old owner; the database guard
     // recognizes the matching stopping operation and keeps it.
     camera.AssignmentRevision = operation.AssignmentRevision;
