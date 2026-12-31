@@ -22,6 +22,8 @@ builder.Services.AddDaprPubSubClient();
 var nodePairing = new VmsFsNodePairing();
 builder.Services.AddSingleton(nodePairing);
 builder.Services.AddSingleton<ClipRemover>();
+builder.Services.AddSingleton<StorageReconciliation>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageReconciliation>());
 builder.Services.AddSingleton<ClipCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ClipCleaner>());
 builder.Services.AddSingleton<StorageSpaceCleaner>();
