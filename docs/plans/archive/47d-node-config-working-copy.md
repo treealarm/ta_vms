@@ -1,10 +1,17 @@
 # 47d — Рабочая копия Site → Node
 
-[Контракт 47](47-autonomous-nodes.md) · **Зависимости:** 47b, 47c. Проверяем на доверенной
+**Закрыт 2026-12-31.** Ветка `autonomous-nodes/47d-node-config-working-copy` влита в `master`
+(`ta_vms` merge `829615cb`, `../ta_install` merge `62925e5`); все пункты §1–§3 и «Приёмка»
+отмечены после живых проверок на Compose-стенде Site + два Node. Найденные на стенде исправления
+(`IntegrationRegistry`, `CameraMoveService`, `video_srv`), свёрнутые в `0000_init.sql` миграции и
+журнал закоммичены в `master` (`d09f92dc`, `9fe01131`, `6ff0df3e`, `0ef4cb5e`), перенос в архив —
+отдельным коммитом; не запушены.
+
+[Контракт 47](../47-autonomous-nodes.md) · **Зависимости:** 47b, 47c. Проверяем на доверенной
 тестовой паре постоянную запись, смену среза и перезапуск. Тикер и тревоги — 47e; обладание
 копией не даёт Node полномочий автора. Ни резервного Core, ни загрузки конфигурации соседей.
 
-Приёмка 47abc закрыта 2026-12-30 с отложенными Windows-сценариями и ограничениями (автономный Kubernetes-режим не реализован, строгое сравнение метрик legacy не получено): [архив 47abc](archive/47abc-review-and-remediation.md#7-что-ещё-доказать-до-перехода-к-47d).
+Приёмка 47abc закрыта 2026-12-30 с отложенными Windows-сценариями и ограничениями (автономный Kubernetes-режим не реализован, строгое сравнение метрик legacy не получено): [архив 47abc](47abc-review-and-remediation.md#7-что-ещё-доказать-до-перехода-к-47d).
 Первый сквозной тест: одна тестовая пара, один том, камера с заданным URL и постоянной записью,
 без MediaMTX. Провести её через экспорт §1 и применение §2, отключить Site, перезапустить Node
 и прочитать новый клип. Затем расширять состав среза; не подменять экспорт ручным заполнением БД Node.
@@ -34,7 +41,7 @@
   разрешать индексированными обратными ссылками. `device-config-version` — ключ инвалидации,
   не числовое поколение. Проверять отставание при handshake и раз в минуту даже без сигнала.
 
-  В [транспорте 47c](../../dotnet/core/VmsSingleton/Link/) различить две записи: Site резервирует
+  В [транспорте 47c](../../../dotnet/core/VmsSingleton/Link/) различить две записи: Site резервирует
   номер через `ILinkMembership.NextSessionNumberAsync` до `SiteLinkState.TryPublish` и отправки
   welcome; Node после проверки welcome сохраняет новый максимум до `NodeLinkState.TrySet`.
   Оба шага — через API своего `VmsCfg` с проверкой текущего членства. Счётчик `FileLinkMembership`
@@ -95,9 +102,9 @@
 `InstallationPlanner` (ключ `cfg` пока только у Site) и `ServiceMaterializer`. В standalone проверить
 два локальных `vmscfg` с разными БД, пользователями и Dapr-контурами. Режим процесса брать из
 `TAVMS_ROLE`, не из `DeploymentProfile.Roles`: у Site в standalone в списке есть и `node`.
-В [DbMigrator.SeedAsync](../../dotnet/core/VmsCfg/Grpc/DbMigrator.cs) `NewSiteProfile == false`
+В [DbMigrator.SeedAsync](../../../dotnet/core/VmsCfg/Grpc/DbMigrator.cs) `NewSiteProfile == false`
 сейчас ведёт Node по пути старого seed. Проверить также записи при старте в
-[Program.cs](../../dotnet/core/VmsCfg/Program.cs) и `0013_site_identity.sql`: автоматически
+[Program.cs](../../../dotnet/core/VmsCfg/Program.cs) и `0013_site_identity.sql`: автоматически
 созданный в локальной БД UUID не удостоверяет родителя. Дважды запустить пустой Node без Site:
 нет самоназначения, фиктивных камер, томов и MediaMTX; Site по-прежнему принимает правки.
 
@@ -130,9 +137,9 @@
   поколении после commit и отдельно упал при повторной инвалидации.
 - [x] Переключить `DAPR_CFG_APP_ID` на локальный `VmsCfg`; сохранить `ListDevices/GetDevice`,
   `ListMediaServers`, `GetCamState`, `StorageService` и чтение расписаний. Проверить блокирующие
-  старты [video_srv](../../video_srv/main.cpp), `VmsOnvif.ServerPairRegistry.InitAsync`,
+  старты [video_srv](../../../video_srv/main.cpp), `VmsOnvif.ServerPairRegistry.InitAsync`,
   `VmsFs.ResolveOwnNodeAsync`, `CameraConfigCache`, `StorageListCache`, `VmsAnalytics` и
-  адаптеров по [инвентаризации](archive/autonomous-node-dependency-inventory.md).
+  адаптеров по [инвентаризации](autonomous-node-dependency-inventory.md).
   На Node обязательно проверять `APP_ID` именно FS против `fs_id` (не video `server_id`):
   `Program.cs` иначе пропускает настройку scope для liveness, edge и ROI. До 47f аналитику
   проверить по контракту чтений, не требовать работающую общую `ta_analytics`. Вызовы записи
@@ -191,7 +198,7 @@
   для аварийного offline restore оператор подтверждает физическую изоляцию прежнего исполнителя
   и актуальность назначений; иначе только чтение до сверки. Связь возобновлять по 47h.
 
-  Взять [формат 47b и журнал восстановления](../architecture/site-backup.md) с изменениями
+  Взять [формат 47b и журнал восстановления](../../architecture/site-backup.md) с изменениями
   47abc-07b/07c. В `../ta_install/tools/TaVms.Install` отделить потоковый `BackupBundle` от
   проверок `SiteBackupTask`: Node не подтверждает согласованность фиктивной паузой Site и не
   требует realm или БД карты. Проверять отметки своих владельцев; ключ расшифровки комплекта

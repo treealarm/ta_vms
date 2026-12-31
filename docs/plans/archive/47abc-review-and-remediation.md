@@ -39,7 +39,7 @@ Kubernetes-режим (не реализован) и строго равные �
 
 **Открыт 2026-12-29.** Проверены [контракт 47](../47-autonomous-nodes.md),
 [47a](../47a-role-profiles-and-installation-isolation.md), [47b](../47b-site-standalone-store.md),
-[47c](../47c-node-local-infrastructure.md), граница с [47d](../47d-node-config-working-copy.md) и
+[47c](../47c-node-local-infrastructure.md), граница с [47d](47d-node-config-working-copy.md) и
 [матрица отказов 47i](../47i-automated-disconnect-test.md#контрольные-сценарии-серии).
 
 **Вывод: код есть, ни один из трёх этапов не принят целиком.** Не начинать перенос данных и
