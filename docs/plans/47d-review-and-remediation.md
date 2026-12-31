@@ -10,10 +10,10 @@
 
 ## 01 · P0 · Дать Node получить свой срез через link (§1)
 
-- [ ] `L/NodeLinkSessionWorker.cs:263,295` лишь отмечает отставание. В `proto/vms_link.proto` нет передачи среза. На стенде `../plan47d-stand/driver/Program.cs:67–70,177–184` сам вызывает Prepare/Fetch и создаёт apply-сервис. **Не переносить драйвер и доступ к БД в link.**
-- [ ] В `proto/vms_link.proto` добавить типизированную выдачу дескриптора и потока частей Node → Site (запрос инициирует Node). В `L/SiteLinkControlService.cs`, `LinkWebHost.cs`, `LinkRoutes.cs` использовать действующую mTLS-сессию и её отмену. Сервер определяет адресата из членства, не из присланного `server_id`. Не открывать произвольный прокси к cfg.
-- [ ] Site вызывает локальные `PrepareNodeConfigArtifact`/`FetchNodeConfigArtifact` (`C/CfgServiceImpl.cs:2016–2070`). Зафиксировать дескриптор; не пересобирать байты между частями. На Node проверить область, лимит staging **до** выделения памяти, непрерывные offset, части ≤1 МиБ, итоговую `ciphertext_length`. При обрыве/смене сессии удалить неполную сборку; исчезла версия — заново с Prepare.
-- [ ] `VmsSingleton.Tests/LinkTransportTests` + `LinkScopeTests`: два разных участника, чужая область недоступна, несколько частей, разрыв, повтор, смена сессии. В этой ветке проверить приём байтов без изменения БД Node.
+- [x] `L/NodeLinkSessionWorker.cs:263,295` лишь отмечает отставание. В `proto/vms_link.proto` нет передачи среза. На стенде `../plan47d-stand/driver/Program.cs:67–70,177–184` сам вызывает Prepare/Fetch и создаёт apply-сервис. **Не переносить драйвер и доступ к БД в link.**
+- [x] В `proto/vms_link.proto` добавить типизированную выдачу дескриптора и потока частей Node → Site (запрос инициирует Node). В `L/SiteLinkControlService.cs`, `LinkWebHost.cs`, `LinkRoutes.cs` использовать действующую mTLS-сессию и её отмену. Сервер определяет адресата из членства, не из присланного `server_id`. Не открывать произвольный прокси к cfg.
+- [x] Site вызывает локальные `PrepareNodeConfigArtifact`/`FetchNodeConfigArtifact` (`C/CfgServiceImpl.cs:2016–2070`). Зафиксировать дескриптор; не пересобирать байты между частями. На Node проверить область, лимит staging **до** выделения памяти, непрерывные offset, части ≤1 МиБ, итоговую `ciphertext_length`. При обрыве/смене сессии удалить неполную сборку; исчезла версия — заново с Prepare.
+- [x] `VmsSingleton.Tests/LinkTransportTests` + `LinkScopeTests`: два разных участника, чужая область недоступна, несколько частей, разрыв, повтор, смена сессии. В этой ветке проверить приём байтов без изменения БД Node.
 
 ## 02 · P0 · Запустить применение без внешнего процесса (§1–2)
 
@@ -86,3 +86,4 @@
 ## Прогресс и проблемы
 
 2026-12-31 | ревью исходников | `NodeProfileWriteGuardTests` 4/4, `WritableDirectoryBrowserTests` 5/5 — существующие тесты не покрывают случаи 09 и 11 | новые регрессии и живой прогон ещё не выполнялись.
+01 | 98f3017e | VmsSingleton.Tests 172/172 (LinkTransportTests + LinkScopeTests 50/50); приём байтов в staging без записи БД Node | —
