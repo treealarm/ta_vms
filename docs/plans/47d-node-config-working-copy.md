@@ -890,12 +890,102 @@ Compose/systemd-прогон расписания Node-бэкапа и восс�
 окончательная сверка назначений с Site — 47h. Ветка не мержилась и не пушилась;
 `.vscode/settings.json` и `.claude/env-profiles` не тронуты.
 
+**2026-12-31, миграции сведены в `0000_init.sql`.** Все четыре БД (`VmsCfg`, `VmsMap`, `VmsFs`,
+`VmsAnalytics`) теперь создаются единственным baseline `0000_init.sql` как для новой БД; старые
+`0001…` удалены, устаревшие тесты миграций и backfill удалены, `SearchTestSchema`/perf-тест
+используют только 0000. Схемы после применения baseline сверены `pg_dump --schema-only` с
+эталоном после прежней цепочки миграций. Тесты: `VmsCfg.Tests` 318/318, `VmsMap.Tests` 813/813,
+`VmsFs.Tests` 132/132, `VmsAnalytics.Tests` 192/192, `VmsSingleton.Tests` 160/160,
+`web_srv.Tests` 202/202, `TaVmsHost.Tests` 233/233.
+
+**2026-12-31, живая приёмка 47d на Compose-стенде Site + два Node.**
+Стенд `/mnt/wdblue/tests/plan47d-stand`: образы собраны из текущих исходников, `ta-install`
+отрендерил standalone-профиль с контурами netns, локальными PostgreSQL/RabbitMQ и mTLS link
+fixture; Site `ta1`, Node `vms` (`ta2`), Node `vms-target` (`ta3`), OnvifSim в Docker (камера с
+URL, камера через ONVIF `GetStreamUri`, камера для переноса). По ходу живых проверок найдены и
+исправлены три дефекта: (1) `IntegrationRegistry` отвергал манифест адаптера против
+builtin-плейсхолдера Site-артефакта (`builtin:true`), из-за чего VmsOnvif на Node не
+регистрировался; теперь сравнение допускает отличие только по `builtin` у сохранённого
+builtin-плейсхолдера (`Local_registration_accepts_the_adapter_manifest_against_the_builtin_placeholder`);
+(2) `video_srv` проверял app token в `ListTopicSubscriptions`, куда Dapr его не присылает, и не
+подписывался ни на один topic (генерации не подтверждались); проверка оставлена в `OnTopicEvent`,
+а `camera-storage-changed` добавлен в подписки и сбрасывает кэш томов; (3) при переключении
+камеры `CameraMoveService` не переназначал `device.instance_app_id` на ONVIF-инстанс целевого узла,
+и целевой артефакт отвергался валидатором; теперь устройство переназначается, тест
+`Camera_move_waits_for_every_executor_stop_and_fences_old_revision` расширен. Все три исправления
+проверены на стенде и тестами.
+
+*Приёмка, пункт 1.* Холодный старт без Site: Site остановлен (порт 21000 CLOSED), сервисы Node
+пересозданы; все три камеры (URL, `GetStreamUri`, переносимая) писали клипы, ffprobe/ffmpeg —
+H.264 640x360, декодирование без ошибок; VmsAnalytics подтвердил поколение 30. После подключения:
+смена профиля камеры (генерация 34) пришла живым событием, сегменты стали ~10 с; смена тома
+на `media_storage2` (генерация 37) сразу переключила запись (сброс кэша по
+`camera-storage-changed`), обратная смена (генерация 40) вернула новые клипы на прежний том,
+старые файлы остались; отключение камеры (генерация 41) дало `remove_camera (disabled)` и
+закрытый финальный сегмент без новых записей при сохранённом архиве. Потеря ack: при
+остановленном VmsAnalytics генерация 42 применена, consumer `vmsanalytics` остался на 41,
+admission отказано (`blocked_by vmsanalytics`); после старта VmsAnalytics ack 42, допуск
+разрешён, запись возобновилась. Потеря сигнала камеры `GetStreamUri`: offline 12:43:13–12:43:35,
+watchdog закрыл сегмент 12:43:23, `source_outage link_lost` 12:43:12.967→12:43:41.169, после
+возврата новые сегменты. Прямые административные записи на Node (`CreateDevice`, `UpdateDevice`,
+`DeleteDevice`, `SetDeviceEnabled`, `PrepareNodeConfigArtifact`, `ReportNodeConfigStatus`,
+`SetNodeMediaMtxServer`) — `FailedPrecondition`; чтения `ListMediaServers`/`ListDevices` работают.
+
+*Приёмка, пункт 2.* Активная генерация 42. Обрыв передачи (3000 из 6703 байт) отвергнут по длине
+ciphertext; порча байта — по authentication tag; чужой артефакт (`vms-target`) — по адресату;
+равная генерация 42 с другим хешем (forge) — «generation 42 is already applied with different
+content»; активная копия 42 и detail сохранены, все consumer acks 42. Старый артефакт 42 после
+применения 44 — `Stale`, активна 44. Kill до commit (триггер `pg_sleep(12)` на
+`node_config_state` с убийством контейнера): активна 42, копии 44 нет, профиль потока старый,
+detail сохранён. Kill после commit (apply 46 с задержкой publish, контейнер убит после видимой
+фиксации `active_generation=46`): состояние applied 46, копии 46/44/42 сохранены, pending
+invalidation jobs для 46 доставлены фоновым worker VmsCfg (attempts=1, completed), consumer
+acks 46.
+
+*Приёмка, пункт 3.* Первый перенос при изолированном старом Node (остановлен `vmssingleton` ta2
+на 40 с): перенос остаётся в `stopping_old`, Site держит камеру на `vms` rev2 и томе 444, у
+целевого узла 0 клипов, старый Node продолжает писать rev2. После возврата link и применения
+stop-артефакта (генерация 48): fence rev2 с `stop_move_id`, камера скрыта в `ListDevices`,
+`video_srv` подтвердил `confirmed assignment stop` и закрыл сегмент, все четыре исполнителя
+подтвердили, после сессий Site переключил камеру. Из-за дефекта `instance_app_id` целевой
+артефакт сначала отвергся; после исправления выполнен обратный перенос на `vms` (rev3) и снова на
+`vms-target` (rev4): подтверждения всех четырёх исполнителей через link, `device.instance_app_id`
+стал `vmsonvif-target`, интервалы владения закрыты/открыты, целевой узел применил генерацию 19 и
+записал клипы с `storage_id=8888…`, `assignment_revision=4` (ffprobe 640x360 6.0 с, decode ok).
+Старый Node применил генерацию 60: камера удалена из `camera_setup`, durable fence rev4 без stop
+сохранился после пересоздания `vmscfg`/`vms`, новых rev4-клипов нет. Старые клипы через API
+исходного VmsFs: `fs-read` клипа `9b9eb04e-…` вернул 8005521 байт с sha `a5971c86…`, совпавшим
+с файлом на томе; `fs-recording` вернул `assignment_revision=1`, `storage_id=5555…`, путь и
+интервалы.
+
+*Приёмка, пункт 4.* Node-only корень из реального манифеста/конфигов/секретов `vms` (без Site);
+настоящий `ta-install backup --role node` дал комплект `node-vms-p-20261231-2.tvmb` 591K:
+`ownerKind=node`, `ownerId=vms`, согласованные отметки владельцев (`vmscfg` gen60/sha, `vmsfs`
+seq 3717..3717 tail 0, `volumes` digest), 56 частей, усечённые схемы `0000_init.sql`,
+`backup-recovery.key` в комплект не входит (горячий бэкап при работающей записи также прошёл).
+После остановки всех контейнеров стенда (Site 21000, RabbitMQ 21769, PostgreSQL стенда 21768
+закрыты) запущен отдельный контейнер `--network none` (в контейнере только `lo`/`tunl0`) со
+свежим чистым PostgreSQL и provisioned-расширениями (`pgcrypto`/`pg_trgm` в cfg, `vector` в
+analytics), а копия томов `ta2` смонтирована в те же пути томов. `ta-install restore --role node`
+в этом контейнере без сети: `ok=true, verified=true`, журнал `phase=verified`, все 4 БД `loaded`,
+`restore-gate=released`, `restore.pending` снят, хвост VmsFs повторён `3717..3717`, ingest-хвосты
+восстановлены. Инвентарь сверен: devices 2, cameras 2, storages 2, clips 23, source_outages 21,
+схема только `0000_init.sql`; `missingFiles=0`, `missingVolumes=0`, `unindexedFiles=1`
+(`2222…/20261231T130304.mp4`), `unclosedSegments=2` (`77d55a0f…` 13:02:59 и `6c6fef05…`
+13:03:01) — ровно три записи outbox-хвоста, оставшиеся при остановке писателей (хвост
+восстановлен с ожидаемым sha `86baeacc…`, 3 записи). Байты старого клипа `3333…` совпали с
+исходным томом по sha `a5971c86…`. Допуск к записи: после restore файл и строка
+`node_write_admission` в `read_only` (active gen60 sha `f35803f5…`); `restore-admit` без
+подтверждений и только с `--confirm-isolation` возвращает `read_only`, с обоими
+`--confirm-isolation --confirm-assignments` — `admitted` в файле и БД. После исправлений
+`VmsCfg.Tests` 319/319 полным прогоном на PostgreSQL стенда, `vms` пересобран.
+
 ## Приёмка
 
-- [ ] Камеры с заданным URL и с `GetStreamUri` записывают читаемые сегменты после холодного
+- [x] Камеры с заданным URL и с `GetStreamUri` записывают читаемые сегменты после холодного
   старта без Site. После подключения изменить профиль, назначение тома и отключить камеру, потерять
   сигнал и ack, убедиться в сходимости. Прямые административные записи на Node отвергнуты.
-- [ ] Оборвать передачу, повредить часть, прислать старую, чужую и равную с другим хешем, убить
+- [x] Оборвать передачу, повредить часть, прислать старую, чужую и равную с другим хешем, убить
   процесс до/после commit. Видна только целая версия, последний исправный снимок не потерян.
   Перенос с изолированным старым Node не создаёт второго писателя. После штатного переноса
   проверить старые клипы через API исходного FS (сквозная выдача с Site — 47g).
