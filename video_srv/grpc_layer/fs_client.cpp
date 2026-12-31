@@ -1,6 +1,7 @@
 #include "../../shared/cpp/dapr_auth.h"
 #include "fs_client.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <format>
@@ -79,6 +80,7 @@ fs_client::fs_client()
     throw std::runtime_error("fs_client: call set_fs_app_id() before first use");
   m_app_id = s_fs_app_id;
   std::lock_guard<std::mutex> lock(m_mutex);
+  load_outbox_entries_locked();
   load_outbox_chunk_locked(k_outbox_load_batch_size);
   m_worker = std::thread(&fs_client::worker_loop, this);
   m_cv.notify_one();
@@ -148,9 +150,23 @@ void fs_client::enqueue_ingest_clip(
       return;
     }
 
+    // A closed clip is persisted to the durable outbox before its first attempt: a kill while
+    // the RPC is in flight must not lose the clip. Open-segment notifications (size 0) are
+    // replaceable by the later close and stay in memory only.
+    std::optional<std::uint64_t> outbox_id;
+    if (request.has_clip() && request.clip().size_bytes() > 0)
+    {
+      outbox_id = append_outbox_locked(request);
+      if (!outbox_id.has_value())
+      {
+        logger::instance().warning(std::format(
+          "failed to persist close ingest for '{}' to the outbox; keeping it in memory only",
+          file_path));
+      }
+    }
     if (!camera_id.empty())
       ++m_queued_by_camera[camera_id];
-    m_queue.push(std::move(request));
+    m_queue.push_back(queue_item{ std::move(request), outbox_id });
   }
   m_cv.notify_one();
 }
@@ -281,9 +297,8 @@ void fs_client::worker_loop()
 {
   while (true)
   {
-    vms::fs::IngestClipRequest request;
+    queue_item item;
     std::string file_path;
-    std::string camera_id;
     {
       std::unique_lock<std::mutex> lock(m_mutex);
       if (m_queue.empty())
@@ -296,10 +311,10 @@ void fs_client::worker_loop()
         return;
       }
 
-      request = std::move(m_queue.front());
-      m_queue.pop();
-      file_path = request_file_path(request);
-      camera_id = request_camera_id(request);
+      item = std::move(m_queue.front());
+      m_queue.pop_front();
+      file_path = request_file_path(item.request);
+      const auto camera_id = request_camera_id(item.request);
       if (!camera_id.empty())
       {
         auto it = m_queued_by_camera.find(camera_id);
@@ -309,29 +324,81 @@ void fs_client::worker_loop()
       }
     }
 
-    const auto outcome = ingest_clip_sync(request);
-    if (outcome.result == ingest_result::retryable_failure)
+    const auto outcome = ingest_clip_sync(item.request);
+    bool scheduled_retry = false;
     {
       std::lock_guard<std::mutex> lock(m_mutex);
-      if (request.has_clip() && request.clip().size_bytes() > 0)
+      const auto camera_id = request_camera_id(item.request);
+      if (!camera_id.empty())
       {
-        if (!append_outbox_locked(request))
+        auto it = m_inflight_by_camera.find(camera_id);
+        if (it != m_inflight_by_camera.end() && --it->second <= 0)
+          m_inflight_by_camera.erase(it);
+      }
+
+      switch (outcome.result)
+      {
+      case ingest_result::success:
+        if (item.outbox_id.has_value())
+          remove_outbox_entry_locked(*item.outbox_id);
+        break;
+      case ingest_result::permanent_failure:
+        if (!append_permanent_failure_locked(item.request, outcome.reason))
         {
-          logger::instance().warning(std::format(
-            "drop retryable close ingest for '{}' because outbox append failed",
+          logger::instance().error(std::format(
+            "failed to write permanent ingest failure for '{}'",
             file_path));
         }
+        if (item.outbox_id.has_value())
+          remove_outbox_entry_locked(*item.outbox_id);
+        break;
+      case ingest_result::retryable_failure:
+        if (item.outbox_id.has_value())
+        {
+          // The record stays on disk (it was never removed) and in the queue for another try;
+          // a shutdown leaves it in the outbox for the next start.
+          if (!m_stopping)
+          {
+            if (!camera_id.empty())
+              ++m_queued_by_camera[camera_id];
+            m_queue.push_back(std::move(item));
+            scheduled_retry = true;
+          }
+        }
+        else if (item.request.has_clip() && item.request.clip().size_bytes() > 0)
+        {
+          const auto outbox_id = append_outbox_locked(item.request);
+          if (!outbox_id.has_value())
+          {
+            logger::instance().warning(std::format(
+              "drop retryable close ingest for '{}' because outbox append failed",
+              file_path));
+          }
+          else if (!m_stopping)
+          {
+            item.outbox_id = outbox_id;
+            if (!camera_id.empty())
+              ++m_queued_by_camera[camera_id];
+            m_queue.push_back(std::move(item));
+            scheduled_retry = true;
+          }
+        }
+        else
+        {
+          logger::instance().warning(std::format(
+            "drop retryable open-segment ingest for '{}' (it is not persisted until closed)",
+            file_path));
+        }
+        break;
       }
     }
-    else if (outcome.result == ingest_result::permanent_failure)
+    m_cv.notify_all();
+    if (scheduled_retry)
     {
-      std::lock_guard<std::mutex> lock(m_mutex);
-      if (!append_permanent_failure_locked(request, outcome.reason))
-      {
-        logger::instance().error(std::format(
-          "failed to write permanent ingest failure for '{}'",
-          file_path));
-      }
+      std::unique_lock<std::mutex> lock(m_mutex);
+      // Do not hammer VmsFs while it is unavailable; a fresh live segment wakes the worker
+      // immediately, a retry waits a short bounded pause.
+      m_cv.wait_for(lock, std::chrono::milliseconds(500), [this] { return m_stopping; });
     }
   }
 }
@@ -402,107 +469,102 @@ fs_client::ingest_outcome fs_client::ingest_clip_sync(const vms::fs::IngestClipR
   }
 }
 
-bool fs_client::load_outbox_chunk_locked(std::size_t max_records)
+bool fs_client::load_outbox_entries_locked()
 {
-  std::lock_guard<std::mutex> file_lock(m_file_mutex);
-  if (!std::filesystem::exists(m_outbox_path))
+  std::vector<outbox_entry> entries;
+  bool dropped_invalid = false;
   {
-    return false;
-  }
-
-  std::ifstream in(m_outbox_path, std::ios::binary);
-  if (!in.is_open())
-  {
-    return false;
-  }
-
-  in.seekg(0, std::ios::end);
-  const std::streamoff file_size = in.tellg();
-  if (file_size <= 0)
-  {
-    return false;
-  }
-
-  std::streamoff start_offset = file_size;
-  std::size_t lines_found = 0;
-  while (start_offset > 0 && lines_found < max_records)
-  {
-    --start_offset;
-    in.seekg(start_offset);
-    char ch = '\0';
-    in.get(ch);
-    if (ch == '\n' && start_offset < file_size - 1)
+    std::lock_guard<std::mutex> file_lock(m_file_mutex);
+    std::error_code ec;
+    if (!std::filesystem::exists(m_outbox_path, ec))
     {
-      ++lines_found;
+      m_outbox_entries.clear();
+      return true;
     }
-  }
-  if (start_offset > 0)
-  {
-    ++start_offset;
-  }
-
-  const std::streamsize chunk_size = static_cast<std::streamsize>(file_size - start_offset);
-  if (chunk_size <= 0)
-  {
-    return false;
-  }
-  std::string chunk(static_cast<std::size_t>(chunk_size), '\0');
-  in.seekg(start_offset);
-  in.read(chunk.data(), chunk_size);
-  if (!in && in.gcount() != chunk_size)
-  {
-    return false;
-  }
-  in.close();
-
-  std::size_t loaded = 0;
-  std::size_t pos = 0;
-  while (pos < chunk.size())
-  {
-    const std::size_t eol = chunk.find('\n', pos);
-    const std::size_t len = (eol == std::string::npos) ? (chunk.size() - pos) : (eol - pos);
-    std::string line = chunk.substr(pos, len);
-    pos = (eol == std::string::npos) ? chunk.size() : eol + 1;
-    if (line.empty())
-    {
-      continue;
-    }
-
-    vms::fs::IngestClipRequest request;
-    const auto parse_status = google::protobuf::util::JsonStringToMessage(line, &request);
-    if (!parse_status.ok() || !request.has_clip())
+    std::ifstream in(m_outbox_path, std::ios::binary);
+    if (!in.is_open())
     {
       logger::instance().warning(std::format(
-        "failed to parse fs outbox line, skipping: {}",
-        parse_status.ToString()));
-      continue;
+        "cannot open fs outbox '{}'; retries recorded in memory are not durable",
+        m_outbox_path.string()));
+      m_outbox_entries.clear();
+      return false;
     }
-    if (request.clip().size_bytes() == 0)
+
+    auto next_id = m_next_outbox_id;
+    std::string line;
+    while (std::getline(in, line))
     {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+      if (line.empty())
+        continue;
+      vms::fs::IngestClipRequest request;
+      const auto parse_status = google::protobuf::util::JsonStringToMessage(line, &request);
+      if (!parse_status.ok() || !request.has_clip())
+      {
+        logger::instance().warning(std::format(
+          "failed to parse fs outbox line, dropping: {}",
+          parse_status.ToString()));
+        dropped_invalid = true;
+        continue;
+      }
+      if (request.clip().size_bytes() == 0)
+      {
+        dropped_invalid = true;
+        continue;
+      }
+      entries.push_back(outbox_entry{ next_id++, line, false });
+    }
+    in.close();
+    m_next_outbox_id = next_id;
+  }
+
+  m_outbox_entries = std::move(entries);
+  if (dropped_invalid)
+  {
+    // Rewrite the outbox without lines that can never be replayed; valid unacknowledged records
+    // stay exactly as they were.
+    rewrite_outbox_locked();
+  }
+  return true;
+}
+
+bool fs_client::load_outbox_chunk_locked(std::size_t max_records)
+{
+  std::size_t loaded = 0;
+  for (auto& entry : m_outbox_entries)
+  {
+    if (loaded >= max_records)
+      break;
+    if (entry.enqueued)
+      continue;
+    vms::fs::IngestClipRequest request;
+    const auto parse_status = google::protobuf::util::JsonStringToMessage(entry.line, &request);
+    if (!parse_status.ok() || !request.has_clip() || request.clip().size_bytes() == 0)
+    {
+      entry.enqueued = true;
       continue;
     }
     const auto loaded_camera = request_camera_id(request);
     if (!loaded_camera.empty())
       ++m_queued_by_camera[loaded_camera];
-    m_queue.push(std::move(request));
+    entry.enqueued = true;
+    m_queue.push_back(queue_item{ std::move(request), entry.id });
     ++loaded;
   }
-
-  std::error_code ec;
-  std::filesystem::resize_file(m_outbox_path, static_cast<std::uintmax_t>(start_offset), ec);
-  if (ec)
-  {
-    logger::instance().warning(std::format(
-      "failed to truncate outbox file '{}': {}",
-      m_outbox_path.string(),
-      ec.message()));
-  }
-
   return loaded > 0;
 }
 
-bool fs_client::append_outbox_locked(const vms::fs::IngestClipRequest& request) const
+std::optional<std::uint64_t> fs_client::append_outbox_locked(const vms::fs::IngestClipRequest& request)
 {
+  std::string json;
+  const auto status = google::protobuf::util::MessageToJsonString(request, &json);
+  if (!status.ok())
+  {
+    return std::nullopt;
+  }
+
   std::lock_guard<std::mutex> file_lock(m_file_mutex);
   std::error_code ec;
   const auto dir = m_outbox_path.parent_path();
@@ -511,21 +573,81 @@ bool fs_client::append_outbox_locked(const vms::fs::IngestClipRequest& request) 
     std::filesystem::create_directories(dir, ec);
   }
 
-  std::ofstream out(m_outbox_path, std::ios::app);
+  std::ofstream out(m_outbox_path, std::ios::app | std::ios::binary);
   if (!out.is_open())
   {
-    return false;
-  }
-
-  std::string json;
-  const auto status = google::protobuf::util::MessageToJsonString(request, &json);
-  if (!status.ok())
-  {
-    return false;
+    return std::nullopt;
   }
 
   out << json << '\n';
-  return static_cast<bool>(out);
+  out.flush();
+  if (!out)
+  {
+    return std::nullopt;
+  }
+  const auto id = m_next_outbox_id++;
+  m_outbox_entries.push_back(outbox_entry{ id, std::move(json), true });
+  return id;
+}
+
+bool fs_client::remove_outbox_entry_locked(std::uint64_t id)
+{
+  const auto it = std::find_if(
+    m_outbox_entries.begin(), m_outbox_entries.end(),
+    [id](const outbox_entry& entry) { return entry.id == id; });
+  if (it == m_outbox_entries.end())
+  {
+    return false;
+  }
+  m_outbox_entries.erase(it);
+  return rewrite_outbox_locked();
+}
+
+bool fs_client::rewrite_outbox_locked() const
+{
+  std::lock_guard<std::mutex> file_lock(m_file_mutex);
+  std::error_code ec;
+  const auto dir = m_outbox_path.parent_path();
+  if (!dir.empty())
+  {
+    std::filesystem::create_directories(dir, ec);
+  }
+  const auto tmp = m_outbox_path.string()
+    + ".tmp." + std::to_string(static_cast<long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out.is_open())
+    {
+      return false;
+    }
+    for (const auto& entry : m_outbox_entries)
+    {
+      out << entry.line << '\n';
+    }
+    out.flush();
+    if (!out)
+    {
+      std::filesystem::remove(tmp, ec);
+      return false;
+    }
+  }
+  std::filesystem::rename(tmp, m_outbox_path, ec);
+  if (ec)
+  {
+    // Windows refuses to rename over an existing file; removing the old file first leaves a
+    // window in which a crash could lose the remaining retry records. The primary deployment
+    // target is POSIX (atomic rename) and this fallback is only for a best-effort Windows build.
+    std::error_code remove_ec;
+    std::filesystem::remove(m_outbox_path, remove_ec);
+    ec.clear();
+    std::filesystem::rename(tmp, m_outbox_path, ec);
+    if (ec)
+    {
+      std::filesystem::remove(tmp, remove_ec);
+      return false;
+    }
+  }
+  return true;
 }
 
 std::vector<fs_client::storage_info> fs_client::get_camera_storages(const std::string& camera_id)
