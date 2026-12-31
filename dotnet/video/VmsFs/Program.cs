@@ -39,6 +39,10 @@ builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton(_ =>
   new StorageService.StorageServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
+builder.Services.AddSingleton<INodeWriteGate>(sp => new LocalNodeWriteGate(
+  sp.GetRequiredService<CfgService.CfgServiceClient>(),
+  sp.GetRequiredService<ILogger<LocalNodeWriteGate>>(),
+  NodeConfigConsumerTracker.IsNodeProcess()));
 builder.Services.AddSingleton<ICameraPolicySnapshotStore, PostgresCameraPolicySnapshotStore>();
 builder.Services.AddSingleton<CameraConfigCache>();
 builder.Services.AddSingleton<CameraSetupCache>();

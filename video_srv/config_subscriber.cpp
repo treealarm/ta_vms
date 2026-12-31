@@ -285,15 +285,22 @@ void config_subscriber::reconcile_with_generation(
     return;
   }
 
+  if (auto blocked = write_gate_block(reason))
+  {
+    m_cfg.report_node_config_consumer(m_confirmed_generation, *blocked);
+    return;
+  }
+
   for (int attempt = 0; attempt < 3; ++attempt)
   {
     std::uint64_t before = 0;
     if (!m_cfg.get_node_config_generation(before))
     {
-      const std::string error = action();
-      if (!error.empty())
-        logger::instance().warning(std::format(
-          "config_subscriber: {} reconcile error: {}", reason, error));
+      const std::string error =
+        "could not read the applied configuration generation from local VmsCfg";
+      logger::instance().warning(std::format(
+        "config_subscriber: {} reconcile error: {}", reason, error));
+      m_cfg.report_node_config_consumer(m_confirmed_generation, error);
       return;
     }
 
@@ -441,25 +448,30 @@ void config_subscriber::reload_cameras(std::string_view reason)
   reconcile_with_generation(reason, [this, reason]() { return reload_cameras_core(reason); });
 }
 
-std::optional<std::string> config_subscriber::write_admission_block(std::string_view reason)
+std::optional<std::string> config_subscriber::write_gate_block(std::string_view reason)
 {
-  bool admitted = true;
-  if (!m_cfg.get_node_write_admission(admitted) || admitted)
+  const auto gate = m_cfg.check_node_write_gate();
+  if (gate.state == node_write_gate_state::allowed)
     return std::nullopt;
-  int removed = 0;
-  for (const auto& camera_info : m_cameras.list_cameras())
-    remove_camera_locked(camera_info.camera_id, "write admission is read-only after restore", removed);
-  m_revisions.clear();
+  if (gate.state == node_write_gate_state::denied)
+  {
+    int removed = 0;
+    for (const auto& camera_info : m_cameras.list_cameras())
+      remove_camera_locked(camera_info.camera_id, "node write admission is not granted", removed);
+    m_revisions.clear();
+    logger::instance().warning(std::format(
+      "config_subscriber: {}: {}; stopped {} camera(s)", reason, gate.reason, removed));
+    return gate.reason;
+  }
+  // The local VmsCfg RPC failed: this is not a refusal, so already running cameras continue,
+  // but no new camera is started and the generation is not confirmed until the next reconcile.
   logger::instance().warning(std::format(
-    "config_subscriber: {}: write admission is read-only after a restore; cameras are not started",
-    reason));
-  return std::string("write admission is read-only after restore");
+    "config_subscriber: {}: {}; keeping current cameras and retrying", reason, gate.reason));
+  return gate.reason;
 }
 
 std::string config_subscriber::reload_cameras_core(std::string_view reason)
 {
-  if (auto blocked = write_admission_block(reason))
-    return *blocked;
   camera_list loaded;
   if (!m_cfg.list_cameras(loaded))
   {
@@ -635,9 +647,6 @@ std::string config_subscriber::resync_cameras_core(std::string_view reason)
   // config_revision: not every declarative change is reflected in a camera revision.
   if (m_reconcile_generation != m_confirmed_generation)
     m_revisions.clear();
-
-  if (auto blocked = write_admission_block(reason))
-    return *blocked;
 
   std::vector<camera_summary> summaries;
   if (!m_cfg.list_camera_summaries(summaries))

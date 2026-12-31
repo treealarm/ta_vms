@@ -73,6 +73,8 @@ public sealed class NodeConfigApplyService(
   private readonly ScheduleCache? _scheduleCache = scheduleCache;
   private readonly NodeConfigInvalidationDispatcher? _invalidationDispatcher = invalidationDispatcher;
   private readonly NodeConfigProcessExporter? _processExporter = processExporter;
+  private readonly Lock _verifiedCopyGate = new();
+  private (long Generation, string Sha256)? _verifiedCopy;
 
   public Task<NodeConfigApplyReport> ApplyAsync(
     NodeConfigArtifactDownload artifact, CancellationToken ct) =>
@@ -110,30 +112,7 @@ public sealed class NodeConfigApplyService(
           "node write admission is read-only after a restore; the operator must confirm " +
           "physical isolation of the previous executor and current assignments " +
           "(ta-install restore-admit --confirm-isolation --confirm-assignments)");
-      var identity = ResolveLocalIdentity();
-      NodeConfigValidator.ValidateDescriptor(descriptor, identity, artifact.Ciphertext);
-      var privateKey = ResolvePrivateKey();
-      var associatedData = NodeConfigArtifactCipher.AssociatedData(
-        descriptor.AuthorityId, descriptor.MembershipId, descriptor.ServerId,
-        descriptor.Generation, descriptor.SchemaVersion, descriptor.Length, descriptor.Sha256);
-      byte[] plaintext;
-      try
-      {
-        plaintext = NodeConfigArtifactCipher.Decrypt(
-          descriptor.WrappedKey, descriptor.Nonce, artifact.Ciphertext, associatedData, privateKey);
-      }
-      catch (Exception ex) when (ex is CryptographicException or InvalidOperationException or ArgumentException)
-      {
-        throw new NodeConfigApplyRejectedException(
-          $"artifact cannot be decrypted for this node: {ex.Message}", ex);
-      }
-      if (plaintext.LongLength != descriptor.Length)
-        throw new NodeConfigApplyRejectedException(
-          $"decrypted artifact length {plaintext.LongLength} does not match descriptor {descriptor.Length}");
-      var actualHash = Convert.ToHexString(SHA256.HashData(plaintext)).ToLowerInvariant();
-      if (!string.Equals(actualHash, descriptor.Sha256, StringComparison.Ordinal))
-        throw new NodeConfigApplyRejectedException(
-          "decrypted artifact hash does not match its descriptor");
+      var plaintext = DecryptVerified(descriptor, artifact.Ciphertext, out var identity);
 
       NodeConfigArtifactContent content;
       try
@@ -160,24 +139,57 @@ public sealed class NodeConfigApplyService(
   }
 
   /// <summary>
-  /// Startup/read diagnostics: verifies that the active pointer still names an existing immutable
-  /// copy. A Node without a valid copy is unprovisioned or corrupt, never a successful empty
-  /// slice; an inactive older copy is kept but never selected automatically.
+  /// Shared artifact verification used by apply and startup inspection: descriptor validation,
+  /// decryption with this Node's private key and the plaintext length/SHA-256 check. No local
+  /// configuration tables are written, so a stored copy can be verified without materializing it.
+  /// </summary>
+  private byte[] DecryptVerified(
+    NodeConfigArtifactInfo descriptor, byte[] ciphertext, out NodeConfigLocalIdentity identity)
+  {
+    identity = ResolveLocalIdentity();
+    NodeConfigValidator.ValidateDescriptor(descriptor, identity, ciphertext);
+    var privateKey = ResolvePrivateKey();
+    var associatedData = NodeConfigArtifactCipher.AssociatedData(
+      descriptor.AuthorityId, descriptor.MembershipId, descriptor.ServerId,
+      descriptor.Generation, descriptor.SchemaVersion, descriptor.Length, descriptor.Sha256);
+    byte[] plaintext;
+    try
+    {
+      plaintext = NodeConfigArtifactCipher.Decrypt(
+        descriptor.WrappedKey, descriptor.Nonce, ciphertext, associatedData, privateKey);
+    }
+    catch (Exception ex) when (ex is CryptographicException or InvalidOperationException or ArgumentException)
+    {
+      throw new NodeConfigApplyRejectedException(
+        $"artifact cannot be decrypted for this node: {ex.Message}", ex);
+    }
+    if (plaintext.LongLength != descriptor.Length)
+      throw new NodeConfigApplyRejectedException(
+        $"decrypted artifact length {plaintext.LongLength} does not match descriptor {descriptor.Length}");
+    var actualHash = Convert.ToHexString(SHA256.HashData(plaintext)).ToLowerInvariant();
+    if (!string.Equals(actualHash, descriptor.Sha256, StringComparison.Ordinal))
+      throw new NodeConfigApplyRejectedException(
+        "decrypted artifact hash does not match its descriptor");
+    return plaintext;
+  }
+
+  /// <summary>
+  /// The Node's write admission is mandatory. A missing row (or an old schema without the table)
+  /// is not a permission to write; only an explicit "admitted" row allows artifact apply.
   /// </summary>
   private async Task<bool> IsWriteAdmissionReadOnlyAsync(CancellationToken ct)
   {
     await using var db = await _dbFactory.CreateDbContextAsync(ct);
-    if (!await db.Database.CanConnectAsync(ct)) return false;
+    if (!await db.Database.CanConnectAsync(ct)) return true;
     try
     {
       var state = await db.NodeWriteAdmissions.AsNoTracking()
         .Where(a => a.Id == 1).Select(a => a.State).SingleOrDefaultAsync(ct);
-      return string.Equals(state, "read_only", StringComparison.Ordinal);
+      return !string.Equals(state, "admitted", StringComparison.Ordinal);
     }
     catch (Exception ex) when (ex is InvalidOperationException or Npgsql.PostgresException)
     {
-      // Older schema without the admission table has not been restored: admitted by default.
-      return false;
+      return true;
     }
   }
 
@@ -208,12 +220,48 @@ public sealed class NodeConfigApplyService(
           problem = $"active configuration copy generation {generation} is missing";
         else if (!string.Equals(copy.Sha256, state.ActiveSha256, StringComparison.Ordinal))
           problem = $"active configuration copy generation {generation} does not match its recorded hash";
+        else
+        {
+          // The recorded SHA columns alone prove nothing about the stored bytes: verify the
+          // saved descriptor and decrypt the saved ciphertext exactly as apply did, without
+          // writing any materialized tables from a copy of unknown integrity. The verified
+          // generation is remembered for this process so periodic state/gate reads do not
+          // decrypt a large copy repeatedly; a restart verifies the bytes again.
+          bool verified;
+          lock (_verifiedCopyGate)
+          {
+            verified = _verifiedCopy is { } cached &&
+              cached.Generation == generation &&
+              string.Equals(cached.Sha256, copy.Sha256, StringComparison.Ordinal);
+          }
+          if (!verified)
+          {
+            try
+            {
+              var descriptor = new NodeConfigArtifactInfo(
+                copy.AuthorityId, copy.MembershipId, copy.ServerId, copy.Generation,
+                copy.SchemaVersion, copy.Length, copy.Sha256,
+                copy.WrappedKey, copy.Nonce, copy.Ciphertext.LongLength);
+              DecryptVerified(descriptor, copy.Ciphertext, out _);
+              lock (_verifiedCopyGate)
+                _verifiedCopy = (generation, copy.Sha256);
+            }
+            catch (NodeConfigApplyRejectedException ex)
+            {
+              problem = $"active configuration copy generation {generation} is corrupt: {ex.Message}";
+              lock (_verifiedCopyGate)
+                _verifiedCopy = null;
+            }
+          }
+        }
       }
       if (problem is not null)
       {
         state.Status = NodeConfigApplyStatuses.Corrupt;
         state.Detail = Truncate(problem);
         await db.SaveChangesAsync(ct);
+        lock (_verifiedCopyGate)
+          _verifiedCopy = null;
       }
     }
     else if (state.Status == NodeConfigApplyStatuses.Applied)
@@ -278,6 +326,7 @@ public sealed class NodeConfigApplyService(
         await db.SaveChangesAsync(ct);
       }
       await tx.CommitAsync(ct);
+      RememberVerifiedCopy(descriptor);
       await AfterCommitAsync();
       return new NodeConfigApplyReport(
         NodeConfigApplyOutcome.AlreadyApplied, descriptor.ServerId, descriptor.Generation,
@@ -349,6 +398,7 @@ public sealed class NodeConfigApplyService(
       .SetProperty(s => s.ActiveSha256, descriptor.Sha256)
       .SetProperty(s => s.AppliedAt, DateTime.UtcNow), ct);
     await tx.CommitAsync(ct);
+    RememberVerifiedCopy(descriptor);
     _logger.LogInformation(
       "Applied node configuration generation {Generation} for '{ServerId}' (sha256 {Sha256})",
       descriptor.Generation, descriptor.ServerId, descriptor.Sha256);
@@ -481,6 +531,12 @@ public sealed class NodeConfigApplyService(
         descriptor.ServerId, descriptor.Generation);
     }
     await SyncProcessExportAsync(CancellationToken.None);
+  }
+
+  private void RememberVerifiedCopy(NodeConfigArtifactInfo descriptor)
+  {
+    lock (_verifiedCopyGate)
+      _verifiedCopy = (descriptor.Generation, descriptor.Sha256);
   }
 
   private static bool CopyMatches(

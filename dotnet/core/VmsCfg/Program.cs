@@ -45,7 +45,10 @@ builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
 builder.Services.AddSingleton<IMaintenanceStatePublisher, DaprMaintenanceStatePublisher>();
 builder.Services.AddSingleton<SiteBackupService>();
-builder.Services.AddSingleton<NodeBackupService>();
+builder.Services.AddSingleton(sp => new NodeBackupService(
+  sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
+  sp.GetRequiredService<ILogger<NodeBackupService>>(),
+  deploymentProfile));
 builder.Services.AddHostedService<BackupBarrierMonitor>();
 builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();

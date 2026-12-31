@@ -72,7 +72,7 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
   {
     // Space eviction must not touch an archive before the startup reconciliation has compared
     // its index, files and volumes.
-    if (_reconciliation is not null && !_reconciliation.CanStartCleanup())
+    if (_reconciliation is not null && !await _reconciliation.CanStartCleanupAsync(ct))
       return;
     try
     {

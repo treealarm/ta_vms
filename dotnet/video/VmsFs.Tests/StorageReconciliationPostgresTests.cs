@@ -68,10 +68,10 @@ public sealed class StorageReconciliationPostgresTests
       var reconciliation = new StorageReconciliation(
         _ => Task.FromResult<IReadOnlyList<Storage>>(storages), factory,
         NullLogger<StorageReconciliation>.Instance);
-      Assert.False(reconciliation.AllowCleanup);
+      Assert.False(reconciliation.HasCompletedScan);
 
       var report = await reconciliation.RunOnceAsync(CancellationToken.None);
-      Assert.True(reconciliation.AllowCleanup);
+      Assert.True(reconciliation.HasCompletedScan);
       Assert.True(report.HasAnomalies);
 
       var missingVolume = Assert.Single(report.Volumes, v => v.StorageId == missingStorageId);

@@ -50,41 +50,73 @@ public sealed class StorageReconciliation : IHostedService
   private readonly Func<CancellationToken, Task<IReadOnlyList<Storage>>> _storageProvider;
   private readonly IDbContextFactory<ClipsDbContext> _dbFactory;
   private readonly ILogger<StorageReconciliation> _logger;
+  private readonly INodeWriteGate? _writeGate;
   private readonly CancellationTokenSource _cts = new();
   private volatile StorageReconciliationReport? _report;
   private int _warnedBlocked;
+  private readonly Lock _blockedWarnGate = new();
+  private DateTime _lastBlockedWarnAt = DateTime.MinValue;
 
   public StorageReconciliation(
     StorageListCache storageListCache,
     IDbContextFactory<ClipsDbContext> dbFactory,
-    ILogger<StorageReconciliation> logger)
-    : this(ct => storageListCache.GetAsync(ct), dbFactory, logger)
+    ILogger<StorageReconciliation> logger,
+    INodeWriteGate? writeGate = null)
+    : this(ct => storageListCache.GetAsync(ct), dbFactory, logger, writeGate)
   {
   }
 
   internal StorageReconciliation(
     Func<CancellationToken, Task<IReadOnlyList<Storage>>> storageProvider,
     IDbContextFactory<ClipsDbContext> dbFactory,
-    ILogger<StorageReconciliation> logger)
+    ILogger<StorageReconciliation> logger,
+    INodeWriteGate? writeGate = null)
   {
     _storageProvider = storageProvider;
     _dbFactory = dbFactory;
     _logger = logger;
+    _writeGate = writeGate;
   }
 
   /// <summary>True only after a complete startup scan succeeded; cleanup is blocked before that.</summary>
-  public bool AllowCleanup => _report is not null;
+  public bool HasCompletedScan => _report is not null;
 
   public StorageReconciliationReport? Report => _report;
 
-  /// <summary>Cleaning is allowed only while the scan has completed; callers warn once per wait.</summary>
-  public bool CanStartCleanup()
+  /// <summary>
+  /// Cleaning is allowed only after the startup scan completed and the Node's local VmsCfg
+  /// confirmed both an admitted write admission and a valid applied configuration copy. A refused
+  /// or unavailable check holds the pass; the next cleanup interval retries it.
+  /// </summary>
+  public async Task<bool> CanStartCleanupAsync(CancellationToken ct)
   {
-    if (AllowCleanup) return true;
-    if (Interlocked.Exchange(ref _warnedBlocked, 1) == 0)
-      _logger.LogWarning(
-        "VmsFs: archive cleanup is held until the startup storage reconciliation completes");
+    if (_report is null)
+    {
+      if (Interlocked.Exchange(ref _warnedBlocked, 1) == 0)
+        _logger.LogWarning(
+          "VmsFs: archive cleanup is held until the startup storage reconciliation completes");
+      return false;
+    }
+    if (_writeGate is null)
+      return true;
+    var blocked = await _writeGate.CheckAsync(ct);
+    if (blocked is null)
+      return true;
+    WarnBlocked(blocked);
     return false;
+  }
+
+  private void WarnBlocked(string reason)
+  {
+    lock (_blockedWarnGate)
+    {
+      var now = DateTime.UtcNow;
+      if (now - _lastBlockedWarnAt >= CleanupBlockedWarnInterval)
+      {
+        _lastBlockedWarnAt = now;
+        _logger.LogWarning("VmsFs: archive cleanup is held: {Reason}", reason);
+      }
+    }
   }
 
   public Task StartAsync(CancellationToken cancellationToken)

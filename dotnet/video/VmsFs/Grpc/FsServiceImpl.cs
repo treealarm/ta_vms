@@ -1,4 +1,5 @@
 using Grpc.Core;
+using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Fs;
 using VmsLog;
 using System.Linq;
@@ -22,7 +23,8 @@ public sealed partial class FsServiceImpl(
   SourceOutageStore outageStore,
   MetadataSampleStore metadataStore,
   IRetentionEventNotifier retentionNotifier,
-  Vms.Cfg.CfgService.CfgServiceClient? cfgClient = null) : FsService.FsServiceBase
+  Vms.Cfg.CfgService.CfgServiceClient? cfgClient = null,
+  INodeWriteGate? writeGate = null) : FsService.FsServiceBase
 {
   private readonly ClipStorage _storage = storage;
   private readonly StorageListCache _storageListCache = storageListCache;
@@ -46,22 +48,27 @@ public sealed partial class FsServiceImpl(
 
     try
     {
-      if (NodeConfigConsumerTracker.IsNodeProcess() && cfgClient is not null)
+      var gate = writeGate ?? (cfgClient is not null
+        ? new LocalNodeWriteGate(
+          cfgClient, NullLogger.Instance, NodeConfigConsumerTracker.IsNodeProcess())
+        : null);
+      if (gate is not null)
       {
-        var writeAdmission = await cfgClient.GetNodeWriteAdmissionAsync(
-          new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: context.CancellationToken);
-        if (string.Equals(writeAdmission.State, "read_only", StringComparison.Ordinal))
+        var blocked = await gate.CheckAsync(context.CancellationToken);
+        if (blocked is not null)
         {
-          // A verified offline restore stays read-only until the operator confirms executor
-          // isolation and assignment freshness. RetryableFailure keeps the clip in the ingest
-          // outbox instead of losing it while no writer is admitted.
+          // A restored Node or an unapplied configuration stays closed until both write
+          // admission and an applied copy are valid. RetryableFailure keeps the clip in the
+          // video_srv ingest outbox instead of losing it while no writer is admitted.
           return new OperationStatus
           {
             Status = OperationStatus.Types.Status.RetryableFailure,
-            Message = "node write admission is read-only after restore; " +
-                      "operator confirmation (restore-admit) is required before ingestion",
+            Message = blocked,
           };
         }
+      }
+      if (NodeConfigConsumerTracker.IsNodeProcess() && cfgClient is not null)
+      {
         var admission = await cfgClient.AdmitCameraAssignmentFactAsync(
           new Vms.Cfg.CameraAssignmentFactRequest
           {

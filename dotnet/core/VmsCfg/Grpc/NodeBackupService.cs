@@ -14,8 +14,11 @@ namespace VmsCfg;
 /// </summary>
 public sealed class NodeBackupService(
   IDbContextFactory<VmsCfgDbContext> dbFactory,
-  ILogger<NodeBackupService> logger)
+  ILogger<NodeBackupService> logger,
+  DeploymentProfile? profile = null)
 {
+  private bool RequiresExplicitAdmission => profile is { NodeProfile: true };
+
   public async Task<NodeBackupSettingsState> GetSettingsAsync(string serverId, CancellationToken ct)
   {
     var id = RequireServerId(serverId);
@@ -125,10 +128,16 @@ public sealed class NodeBackupService(
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     var row = await db.NodeWriteAdmissions.AsNoTracking().SingleOrDefaultAsync(a => a.Id == 1, ct);
+    // The admission row is mandatory on a Node. A missing row is not a permission to write:
+    // fail closed with a diagnostic rather than silently treating it as admitted.
+    var missingState = RequiresExplicitAdmission ? "read_only" : "admitted";
+    var missingDetail = RequiresExplicitAdmission
+      ? "node write admission row is missing; writes require explicit admission"
+      : string.Empty;
     var state = new NodeWriteAdmissionState
     {
-      State = row?.State ?? "admitted",
-      Detail = row?.Detail ?? string.Empty,
+      State = row?.State ?? missingState,
+      Detail = row?.Detail ?? missingDetail,
       RestoreAttemptId = row?.RestoreAttemptId ?? string.Empty,
       BundleOwnerId = row?.BundleOwnerId ?? string.Empty,
       BundlePeriodKey = row?.BundlePeriodKey ?? string.Empty,
@@ -145,7 +154,7 @@ public sealed class NodeBackupService(
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     var state = await db.NodeWriteAdmissions.AsNoTracking()
       .Where(a => a.Id == 1).Select(a => a.State).SingleOrDefaultAsync(ct);
-    return state ?? "admitted";
+    return state ?? (RequiresExplicitAdmission ? "read_only" : "admitted");
   }
 
   private static string RequireServerId(string serverId)

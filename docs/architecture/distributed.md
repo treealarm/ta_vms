@@ -960,12 +960,19 @@ and reports executor/target/last-run state over the link (`NodeConfigExecutionSt
 which the Deployment UI shows. Restore runs through `ta-install restore --role node` (auto-detected
 for Node-only manifests), replays the journal tail, verifies disks/clips/ingest tails and reports
 missing files, and keeps `restore.pending` plus a separate read-only write-admission state
-(`node_write_admission`) until `ta-install restore-admit --confirm-isolation --confirm-assignments`;
-while read-only, artifact apply is rejected, VmsFs ingestion answers retryable (outbox keeps the
-clip) and `video_srv` starts no cameras. `video_srv`'s ingest outbox now persists closed clips
-before the first attempt and retries the identical path until acknowledged; VmsFs performs a
-startup storage reconciliation (unindexed files, unclosed segments, missing volumes, outbox tail)
-and blocks clip cleanup until it completes.
+(`node_write_admission`) until `ta-install restore-admit --confirm-isolation --confirm-assignments`.
+A single Node gate requires an explicit `admitted` admission and a valid `applied` copy:
+`GetNodeConfigApplyState` verifies the stored copy's bytes (descriptor, decryption, length and
+SHA-256) without rematerializing it and reports damage as `corrupt`, a missing admission row on a
+Node is a refusal, and an unavailable local VmsCfg RPC holds writers without confirming a
+generation. While refused, artifact apply is rejected, VmsFs ingestion answers retryable (outbox
+keeps the clip), `EdgeImportScheduler` claims no work, and `video_srv`'s reload, addressed update
+and resync share one gate before configuring: a refusal stops running cameras, an unavailable RPC
+starts no new ones, and Site loss alone is not a refusal. `video_srv`'s ingest outbox persists
+closed clips before the first attempt and retries the identical path until acknowledged; VmsFs
+performs a startup storage reconciliation (unindexed files, unclosed segments, missing volumes,
+outbox tail) and blocks both clip cleaners until the scan completed and the Node write gate
+confirms an admitted, validly applied configuration.
 
 Camera move operations and assignment fencing (plan 47d §3): moving a camera between nodes is a
 Site operation (`camera_move_operation`, migration `0028`), not a direct `UpdateDevice` write —

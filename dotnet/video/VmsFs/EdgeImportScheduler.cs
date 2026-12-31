@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using VmsLog;
 using Dapr.Client;
 using Vms.Cfg;
@@ -31,7 +32,8 @@ public sealed class EdgeImportScheduler(
   EdgeImportJobStore jobs,
   CfgService.CfgServiceClient cfg,
   ClipStorage clips,
-  ILogger<EdgeImportScheduler> logger) : IHostedService, IDisposable
+  ILogger<EdgeImportScheduler> logger,
+  INodeWriteGate? writeGate = null) : IHostedService, IDisposable
 {
   private static TimeSpan EnvSeconds(string name, int fallback) =>
     TimeSpan.FromSeconds(
@@ -123,6 +125,7 @@ public sealed class EdgeImportScheduler(
   private OnvifService.OnvifServiceClient? _onvif;
   private bool _disabledLogged;
   private volatile bool _scopeReady;
+  private DateTime _gateBlockedWarnedAt = DateTime.MinValue;
 
   /// <summary>This node and the ONVIF service on it, both from the pairing in VmsCfg.</summary>
   public void SetScope(string? serverId, string? onvifAppId)
@@ -174,8 +177,22 @@ public sealed class EdgeImportScheduler(
     catch (OperationCanceledException) { }
   }
 
-  private async Task SweepAsync(CancellationToken ct)
+  internal async Task SweepAsync(CancellationToken ct)
   {
+    // Starting a camera-side import is a Node write: wait until the local VmsCfg reports both
+    // explicit write admission and a valid applied configuration copy. Queued jobs stay in the
+    // database untouched and resume after admission.
+    var gate = writeGate ?? new LocalNodeWriteGate(
+      cfg, NullLogger.Instance, NodeConfigConsumerTracker.IsNodeProcess());
+    if (await gate.CheckAsync(ct) is { } blocked)
+    {
+      if (DateTime.UtcNow - _gateBlockedWarnedAt >= TimeSpan.FromMinutes(1))
+      {
+        _gateBlockedWarnedAt = DateTime.UtcNow;
+        logger.LogWarning("Edge backfill: writes are held: {Reason}", blocked);
+      }
+      return;
+    }
     var enabledStreams = await EnabledStreamsAsync(ct);
 
     // Cleanup runs before any queued work and regardless of whether a queued job is found: a

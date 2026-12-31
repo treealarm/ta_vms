@@ -77,7 +77,7 @@ public sealed class ClipCleaner : IHostedService, IDisposable
   {
     // Deletion waits for the startup reconciliation to have compared the index, the files on
     // every volume and the ingest tail: nothing is cleaned from an unverified archive.
-    if (_reconciliation is not null && !_reconciliation.CanStartCleanup())
+    if (_reconciliation is not null && !await _reconciliation.CanStartCleanupAsync(ct))
       return;
     try
     {

@@ -47,6 +47,19 @@ struct camera_list
   std::vector<std::string> rpc_failed_ids;
 };
 
+enum class node_write_gate_state
+{
+  allowed,
+  denied,
+  unavailable,
+};
+
+struct node_write_gate_result
+{
+  node_write_gate_state state = node_write_gate_state::unavailable;
+  std::string reason;
+};
+
 class cfg_client
 {
 public:
@@ -67,10 +80,10 @@ public:
   /// Applied configuration generation of this node from the local VmsCfg database (0 while the
   /// node is unprovisioned). Used to bracket one reconcile and confirm its generation.
   bool get_node_config_generation(std::uint64_t& generation);
-  /// Local write admission from the Node's VmsCfg: a verified offline restore stays read-only
-  /// until the operator confirms executor isolation and assignment freshness. Returns false on
-  /// an RPC error (the caller then keeps its existing behaviour).
-  bool get_node_write_admission(bool& admitted);
+  /// Local write gate from the Node's VmsCfg: only an explicit admitted write admission and a
+  /// valid applied configuration copy allow writers to start. A refused state is denied; an
+  /// unreachable local VmsCfg is unavailable and must not be read as approval.
+  node_write_gate_result check_node_write_gate();
   /// Confirms the generation this process reconciled (or reports an execution error at the last
   /// confirmed generation). One reconciliation reads one generation; the report is monotonic.
   bool report_node_config_consumer(std::uint64_t generation, const std::string& error);

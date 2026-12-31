@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <format>
+#include <utility>
 
 #include <grpcpp/grpcpp.h>
 
@@ -231,22 +232,56 @@ bool cfg_client::get_node_config_generation(std::uint64_t& generation)
   return true;
 }
 
-bool cfg_client::get_node_write_admission(bool& admitted)
+node_write_gate_result cfg_client::check_node_write_gate()
 {
-  vms::cfg::NodeWriteAdmissionState response;
-  grpc::ClientContext context;
-  dapr_auth::add_api_token(context);
-  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
-  context.AddMetadata("dapr-app-id", m_app_id);
-  const grpc::Status status = m_stub->GetNodeWriteAdmission(&context, {}, &response);
-  if (!status.ok())
+  vms::cfg::NodeWriteAdmissionState admission;
   {
-    logger::instance().debug(std::format(
-      "GetNodeWriteAdmission RPC via Dapr failed for app '{}': {}", m_app_id, status.error_message()));
-    return false;
+    grpc::ClientContext context;
+    dapr_auth::add_api_token(context);
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+    context.AddMetadata("dapr-app-id", m_app_id);
+    const grpc::Status status = m_stub->GetNodeWriteAdmission(&context, {}, &admission);
+    if (!status.ok())
+    {
+      const std::string reason = std::format(
+        "local VmsCfg GetNodeWriteAdmission RPC failed: {}", status.error_message());
+      logger::instance().warning(std::format(
+        "GetNodeWriteAdmission RPC via Dapr failed for app '{}': {}", m_app_id, status.error_message()));
+      return {node_write_gate_state::unavailable, reason};
+    }
   }
-  admitted = response.state() != "read_only";
-  return true;
+  if (admission.state() != "admitted")
+  {
+    std::string reason = std::format("node write admission is '{}'", admission.state());
+    if (!admission.detail().empty())
+      reason += ": " + admission.detail();
+    return {node_write_gate_state::denied, std::move(reason)};
+  }
+
+  vms::cfg::NodeConfigApplyState apply_state;
+  {
+    grpc::ClientContext context;
+    dapr_auth::add_api_token(context);
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+    context.AddMetadata("dapr-app-id", m_app_id);
+    const grpc::Status status = m_stub->GetNodeConfigApplyState(&context, {}, &apply_state);
+    if (!status.ok())
+    {
+      const std::string reason = std::format(
+        "local VmsCfg GetNodeConfigApplyState RPC failed: {}", status.error_message());
+      logger::instance().warning(std::format(
+        "GetNodeConfigApplyState RPC via Dapr failed for app '{}': {}", m_app_id, status.error_message()));
+      return {node_write_gate_state::unavailable, reason};
+    }
+  }
+  if (apply_state.status() != "applied")
+  {
+    std::string reason = std::format("node configuration is '{}'", apply_state.status());
+    if (!apply_state.detail().empty())
+      reason += ": " + apply_state.detail();
+    return {node_write_gate_state::denied, std::move(reason)};
+  }
+  return {node_write_gate_state::allowed, {}};
 }
 
 bool cfg_client::report_node_config_consumer(std::uint64_t generation, const std::string& error)

@@ -310,10 +310,17 @@ instead of a barrier: a bundle without coordinated owner marks is refused by wri
   write-admission marker (`installations/<id>/node-write-admission.json`, audit copy) and the
   authoritative `node_write_admission` row (`read_only`) in the restored `cfg` database.
   `ta-install restore-admit --confirm-isolation --confirm-assignments` flips it to `admitted`;
-  without both confirmations it stays read-only. While read-only, local VmsCfg rejects artifact
-  apply (`NodeConfigApplyService`), VmsFs `IngestClip` answers `RetryableFailure` (the outbox keeps
-  the clip for retry), and `video_srv` reconciles to no running cameras; archive reads remain
-  available. Link resume/reconciliation is 47h.
+  without both confirmations it stays read-only. Every Node writer and cleaner uses the same gate:
+  only an explicit `admitted` row and a valid `applied` configuration copy allow work. Startup
+  inspection decrypts and hashes the stored copy bytes instead of trusting the recorded SHA fields
+  and reports a damaged copy as `corrupt`; a missing admission row is a refusal on a Node, not a
+  default `admitted`. While refused or when the local VmsCfg RPC is unavailable, local VmsCfg
+  rejects artifact apply (`NodeConfigApplyService`), VmsFs `IngestClip` answers `RetryableFailure`
+  (the outbox keeps the clip for retry), `EdgeImportScheduler` claims no work, and `video_srv` runs
+  no cameras: its reload, addressed update and resync share one gate before configuring anything,
+  an explicit refusal stops running cameras, and an unavailable local RPC starts no new ones and
+  confirms no generation. Loss of the Site is not a refusal; archive reads remain available. Link
+  resume/reconciliation is 47h.
 - **Local execution and Site GUI.** Each Node's VmsSingleton runs `NodeBackupScheduler` against its
   local VmsCfg without waiting for Site: it verifies the target through the local installer task
   (`verify-target --role node`), reports executor/target state via `ReportBackupExecutor`, claims
@@ -336,8 +343,10 @@ instead of a barrier: a bundle without coordinated owner marks is refused by wri
   `.fs_ingest_permanent_failures.jsonl` and leave the outbox. Open-segment notices stay in memory.
   VmsFs runs a startup storage reconciliation (`StorageReconciliation`) comparing the index, the
   files on every root, outbox tails and missing volumes/unclosed segments; `ClipCleaner` and
-  `StorageSpaceCleaner` refuse to delete until that scan completes, and anomalies are reported
-  rather than deleted or invented into the index.
+  `StorageSpaceCleaner` refuse to delete until that scan completes **and** the Node write gate
+  confirms an explicit `admitted` admission plus a valid `applied` configuration copy, holding the
+  pass and retrying later otherwise; anomalies are reported rather than deleted or invented into
+  the index.
 
 ## Status and limitations (2026-12-29)
 

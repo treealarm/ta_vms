@@ -2044,6 +2044,102 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Equal(newGeneration, revived!.Generation);
   }
 
+  [PostgresFact]
+  public async Task Startup_inspection_rechecks_saved_copy_bytes_after_corruption_and_recovers_with_a_new_apply()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    var first = await fixture.PrepareAsync();
+    Assert.Equal(NodeConfigApplyOutcome.Applied, (await nodeFixture.ApplyAsync(first)).Outcome);
+    var recordedSha = await node.ScalarAsync(
+      "SELECT active_sha256 FROM node_config_state WHERE id = 1;");
+    Assert.Equal(first.Descriptor.Sha256, recordedSha);
+
+    // Corruption of the saved ciphertext without touching either recorded SHA column: the
+    // recorded hash fields still agree, so only checking the copy's actual bytes can catch it.
+    await node.ExecAsync("""
+      UPDATE node_config_copy
+      SET ciphertext = set_byte(ciphertext, 0, (get_byte(ciphertext, 0) + 1) % 256)
+      WHERE server_id = $1 AND generation = $2;
+      """, NodeId, first.Descriptor.Generation);
+    Assert.Equal(first.Descriptor.Sha256, await node.ScalarAsync(
+      "SELECT sha256 FROM node_config_copy WHERE server_id = $1 AND generation = $2;",
+      NodeId, first.Descriptor.Generation));
+    Assert.Equal(recordedSha, await node.ScalarAsync(
+      "SELECT active_sha256 FROM node_config_state WHERE id = 1;"));
+
+    // Restart: startup inspection decrypts and verifies the stored copy bytes themselves.
+    var reopened = NodeFixture.Reopen(node, fixture.Identity, privateKey);
+    var corrupt = await reopened.InspectAsync();
+    Assert.Equal(NodeConfigApplyStatuses.Corrupt, corrupt.Status);
+    Assert.Equal(first.Descriptor.Generation, corrupt.ActiveGeneration);
+    Assert.Contains("corrupt", corrupt.Detail, StringComparison.OrdinalIgnoreCase);
+    var cfg = NodeConsumerCfg(reopened, new NodeConfigConsumerStorage(node.Factory));
+    var rpcState = await cfg.GetNodeConfigApplyState(new Empty(), TestServerCallContext.Default);
+    Assert.Equal(NodeConfigApplyStatuses.Corrupt, rpcState.Status);
+    Assert.False(string.IsNullOrWhiteSpace(rpcState.Detail));
+    Assert.Equal(0UL, await reopened.GenerationStorage().GetGenerationAsync(
+      NodeId, CancellationToken.None));
+    // Materialized tables are not an alternative permission while the active copy is corrupt.
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    // A later verified generation is applied normally and clears the corruption diagnostic.
+    await site.ExecAsync("UPDATE camera_setup SET name = 'recovered' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    var report = await reopened.ApplyAsync(second);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, report.Outcome);
+    var recovered = await reopened.InspectAsync();
+    Assert.Equal(NodeConfigApplyStatuses.Applied, recovered.Status);
+    Assert.Equal(second.Descriptor.Generation, recovered.ActiveGeneration);
+    Assert.Equal(string.Empty, recovered.Detail);
+    Assert.Equal("recovered", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+  }
+
+  [PostgresFact]
+  public async Task Missing_write_admission_row_does_not_admit_a_node()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var first = await fixture.PrepareAsync();
+    await nodeFixture.ApplyAsync(first);
+
+    await node.ExecAsync("DELETE FROM node_write_admission;");
+    var service = new NodeBackupService(
+      node.Factory, NullLogger<NodeBackupService>.Instance, DeploymentProfile.FromRole("node", null));
+    var admission = await service.GetWriteAdmissionAsync(CancellationToken.None);
+    Assert.Equal("read_only", admission.State);
+    Assert.Contains("missing", admission.Detail, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal("read_only", await service.GetWriteAdmissionStateStringAsync(CancellationToken.None));
+
+    await site.ExecAsync("UPDATE camera_setup SET name = 'next' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    await AssertRejected(() => nodeFixture.ApplyAsync(second), "write admission is read-only");
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    // An explicit admitted row is what lets the next generation apply.
+    await node.ExecAsync("INSERT INTO node_write_admission (id, state) VALUES (1, 'admitted');");
+    var restored = await service.GetWriteAdmissionAsync(CancellationToken.None);
+    Assert.Equal("admitted", restored.State);
+    var applied = await nodeFixture.ApplyAsync(second);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, applied.Outcome);
+    Assert.Equal("next", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+  }
+
   private static CfgServiceImpl NodeConsumerCfg(
     NodeFixture nodeFixture, NodeConfigConsumerStorage consumers)
   {
