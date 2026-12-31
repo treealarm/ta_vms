@@ -14,9 +14,9 @@ public sealed record UnindexedStorageFile(string StorageId, string FilePath, lon
 
 public sealed record UnclosedSegment(Guid ClipUid, string FilePath, DateTime StartTs);
 
-/// <summary>The video_srv -> VmsFs ingest retry tail found on a storage root at startup.</summary>
+/// <summary>The video_srv -> VmsFs ingest retry tails found at the Node storage base at startup.</summary>
 public sealed record OutboxTail(
-  string StorageId, string FilePath, int PendingRecords, long Bytes, int PermanentFailures);
+  string BasePath, string OutboxPath, int PendingRecords, long Bytes, int PermanentFailures);
 
 public sealed record StorageReconciliationReport(
   DateTime CompletedAtUtc,
@@ -51,6 +51,7 @@ public sealed class StorageReconciliation : IHostedService
   private readonly IDbContextFactory<ClipsDbContext> _dbFactory;
   private readonly ILogger<StorageReconciliation> _logger;
   private readonly INodeWriteGate? _writeGate;
+  private readonly string? _storageBasePath;
   private readonly CancellationTokenSource _cts = new();
   private volatile StorageReconciliationReport? _report;
   private int _warnedBlocked;
@@ -62,7 +63,8 @@ public sealed class StorageReconciliation : IHostedService
     IDbContextFactory<ClipsDbContext> dbFactory,
     ILogger<StorageReconciliation> logger,
     INodeWriteGate? writeGate = null)
-    : this(ct => storageListCache.GetAsync(ct), dbFactory, logger, writeGate)
+    : this(ct => storageListCache.GetAsync(ct), dbFactory, logger, writeGate,
+      Environment.GetEnvironmentVariable("VMS_STORAGE_BASE_PATH"))
   {
   }
 
@@ -70,12 +72,14 @@ public sealed class StorageReconciliation : IHostedService
     Func<CancellationToken, Task<IReadOnlyList<Storage>>> storageProvider,
     IDbContextFactory<ClipsDbContext> dbFactory,
     ILogger<StorageReconciliation> logger,
-    INodeWriteGate? writeGate = null)
+    INodeWriteGate? writeGate = null,
+    string? storageBasePath = null)
   {
     _storageProvider = storageProvider;
     _dbFactory = dbFactory;
     _logger = logger;
     _writeGate = writeGate;
+    _storageBasePath = string.IsNullOrWhiteSpace(storageBasePath) ? null : storageBasePath;
   }
 
   /// <summary>True only after a complete startup scan succeeded; cleanup is blocked before that.</summary>
@@ -168,9 +172,41 @@ public sealed class StorageReconciliation : IHostedService
       .Select(c => new { c.ClipUid, c.FilePath, c.StorageId, c.StartTs, c.EndTs })
       .ToListAsync(ct);
 
+    var outboxTails = new List<OutboxTail>();
+    if (_storageBasePath is null)
+    {
+      _logger.LogWarning(
+        "VmsFs: VMS_STORAGE_BASE_PATH is not configured; ingest retry tails were not inspected");
+    }
+    else
+    {
+      var basePath = Path.GetFullPath(_storageBasePath);
+      if (!Directory.Exists(basePath))
+      {
+        _logger.LogWarning(
+          "VmsFs: storage base '{BasePath}' is unavailable; ingest retry tails were not inspected",
+          basePath);
+      }
+      else
+      {
+        var outbox = Path.Combine(basePath, OutboxFileName);
+        var permanent = Path.Combine(basePath, PermanentFailuresFileName);
+        if (File.Exists(outbox) || File.Exists(permanent))
+        {
+          var pending = CountNonEmptyLines(outbox, out var bytes);
+          var permanentCount = CountNonEmptyLines(permanent, out _);
+          var tail = new OutboxTail(basePath, outbox, pending, bytes, permanentCount);
+          outboxTails.Add(tail);
+          if (tail.PendingRecords > 0)
+            _logger.LogWarning(
+              "VmsFs: storage base '{BasePath}' has {Count} pending ingest retry record(s) in '{File}'",
+              basePath, tail.PendingRecords, outbox);
+        }
+      }
+    }
+
     var volumes = new List<StorageVolumeState>();
     var unindexed = new List<UnindexedStorageFile>();
-    var outboxTails = new List<OutboxTail>();
     var roots = new Dictionary<string, Storage>(StringComparer.Ordinal);
     foreach (var storage in storages.OrderBy(s => s.StorageId, StringComparer.Ordinal))
     {
@@ -188,32 +224,19 @@ public sealed class StorageReconciliation : IHostedService
         _logger.LogWarning(
           "VmsFs: storage '{StorageId}' root '{Root}' is unavailable ({Error})",
           storage.StorageId, root, error);
-      if (!exists) continue;
-
-      var outbox = Path.Combine(root, OutboxFileName);
-      var permanent = Path.Combine(root, PermanentFailuresFileName);
-      if (File.Exists(outbox) || File.Exists(permanent))
-      {
-        var pending = CountNonEmptyLines(outbox, out var bytes);
-        var permanentCount = CountNonEmptyLines(permanent, out _);
-        var tail = new OutboxTail(
-          storage.StorageId, outbox, pending, bytes, permanentCount);
-        outboxTails.Add(tail);
-        if (tail.PendingRecords > 0)
-          _logger.LogWarning(
-            "VmsFs: storage '{StorageId}' has {Count} pending ingest retry record(s) in '{File}'",
-            storage.StorageId, tail.PendingRecords, outbox);
-      }
     }
 
-    var indexed = clips.Select(c => NormalizeRelative(c.FilePath)).ToHashSet(StringComparer.Ordinal);
+    var indexed = clips
+      .Where(c => !string.IsNullOrEmpty(c.StorageId))
+      .Select(c => (StorageId: c.StorageId!, Relative: NormalizeRelative(c.FilePath)))
+      .ToHashSet();
     foreach (var (storageId, storage) in roots)
     {
       var root = Path.GetFullPath(storage.RootPath);
       foreach (var file in EnumerateClipFiles(root))
       {
         var relative = NormalizeRelative(Path.GetRelativePath(root, file));
-        if (indexed.Contains(relative)) continue;
+        if (indexed.Contains((storageId, relative))) continue;
         long size;
         try { size = new FileInfo(file).Length; }
         catch (IOException) { size = -1; }

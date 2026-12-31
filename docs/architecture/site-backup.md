@@ -277,9 +277,11 @@ instead of a barrier: a bundle without coordinated owner marks is refused by wri
   infrastructure config), secrets (never `backup-recovery.key`; the key stays outside the bundle,
   `BACKUP_RECOVERY_KEY` is now generated for Node slots too), the applied configuration copy
   descriptor (`metadata/node-copy.json`; the immutable encrypted copy lives in the `cfg` dump),
-  volume bindings (`metadata/volumes.json`), and the ingest retry outbox/permanent-failure tails of
-  each storage root (`journal/fs-outbox/<storageId>.jsonl`,
-  `journal/fs-permanent-failures/<storageId>.jsonl`). Later branches add their owners.
+  volume bindings and the Node storage-base ingest-tail metadata (`metadata/volumes.json`), and
+  the ingest retry outbox/permanent-failure tails read once from the Node storage base
+  (`VMS_STORAGE_BASE_PATH`, where `video_srv` writes them), independent of the registered volume
+  list (`journal/fs-outbox.jsonl`, `journal/fs-permanent-failures.jsonl`). Later branches add their
+  owners.
 - **Owner marks and journal tails.** Every owner reports a durable mark before/at its snapshot and
   at the coordinated final point. The applied configuration copy and the storage-bindings digest
   must not move during the export (a new generation applied mid-backup aborts the backup, never
@@ -290,8 +292,12 @@ instead of a barrier: a bundle without coordinated owner marks is refused by wri
   `REPEATABLE READ` snapshot and writes the rows between snapshot and final marks to
   `journal/vmsfs-tail.jsonl`; a gap in the tail aborts the backup. `state` and `analytics` are
   replaceable runtime state and are marked `replaceable`. Volume roots must exist and be writable
-  at both points; outbox tails are copied from a stable snapshot (retried if `video_srv` appends
-  meanwhile). `--barrier-version` is refused with `--role node`; Node backups never use the Site
+  at both points. The Node ingest tails are copied from a stable snapshot before the final VmsFs
+  mark is read, then the journal is collected and the configuration generation and volume bindings
+  are checked again; a queued close accepted in that window is covered by the journal tail and may
+  overlap the copied outbox, which is harmless because replay uses the same path and creates no
+  second clip. An inconsistent read, changed mark or read error aborts the backup without stopping
+  recording. `--barrier-version` is refused with `--role node`; Node backups never use the Site
   pause.
 - **Restore.** `ta-install restore --root … --installation … --bundle … --recovery-key-file …`
   auto-detects a Node-only manifest or takes `--role node`. It verifies layout identity (profile,
@@ -299,9 +305,10 @@ instead of a barrier: a bundle without coordinated owner marks is refused by wri
   clean databases, compares the snapshot verification summary (config copy state, devices,
   cameras, clips/retention/outage/import counts) and schema versions, replays the VmsFs journal
   tail (idempotent upserts/deletes per table, journal rows inserted, mark advanced to the final
-  mark), restores outbox/permanent-failure tails beside their roots (refusing to overwrite a
-  different existing tail), then verifies disks, clip files (reporting missing files and missing
-  volumes, unindexed files and unclosed segments) and the restored ingest tails. Nothing is
+  mark), restores the outbox/permanent-failure tails once into the Node storage base (checking
+  each part hash and refusing to overwrite a different existing file), then verifies disks, clip
+  files (reporting missing files and missing volumes, unindexed files and unclosed segments,
+  matching each clip by `(storage_id, relative path)`) and the restored ingest tails. Nothing is
   cleaned or deleted during that verification. `restore.pending` blocks service start until the
   restore verifies; the journal is `installations/<id>/restore-journal.json` (per database/file
   statuses, missing files/volumes, no secrets).
@@ -341,8 +348,10 @@ instead of a barrier: a bundle without coordinated owner marks is refused by wri
   flight leaves the record, the next start retries the identical request (same clip path, no new
   clip identity) and only then rewrites the outbox without it. Permanent failures move to
   `.fs_ingest_permanent_failures.jsonl` and leave the outbox. Open-segment notices stay in memory.
-  VmsFs runs a startup storage reconciliation (`StorageReconciliation`) comparing the index, the
-  files on every root, outbox tails and missing volumes/unclosed segments; `ClipCleaner` and
+  Both files live once at the Node storage base, not on a storage volume root. VmsFs runs a
+  startup storage reconciliation (`StorageReconciliation`) comparing the index by
+  `(storage_id, relative path)`, the files on every root, the outbox/permanent-failure tails once
+  at the storage base and missing volumes/unclosed segments; `ClipCleaner` and
   `StorageSpaceCleaner` refuse to delete until that scan completes **and** the Node write gate
   confirms an explicit `admitted` admission plus a valid `applied` configuration copy, holding the
   pass and retrying later otherwise; anomalies are reported rather than deleted or invented into

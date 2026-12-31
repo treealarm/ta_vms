@@ -95,7 +95,8 @@ public sealed class NodeWriteAdmissionPostgresTests
         _ => Task.FromResult<IReadOnlyList<Storage>>([storage]),
         factory,
         NullLogger<StorageReconciliation>.Instance,
-        gate);
+        gate,
+        root);
       var activityLog = new FsActivityLog();
       var clips = new ClipStorage(factory, source, null!, null!, activityLog);
       var remover = new ClipRemover(clips, activityLog, NullLogger<ClipRemover>.Instance);

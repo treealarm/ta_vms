@@ -953,8 +953,10 @@ runs a local backup schedule driven by its own VmsCfg (no wait for Site, no main
 proving consistency through coordinated owner marks — the applied configuration copy and storage
 bindings (must not move during the export), the `ta_fs` transactional change journal (snapshot
 mark plus a tail part replayed on restore), replaceable `state`/`analytics`, volume roots and the
-`.fs_ingest_outbox.jsonl` retry tails. A gap or changed mark aborts the backup without stopping
-recording. The Site owns per-node desired settings (`node_backup_settings`), carried in the node
+`.fs_ingest_outbox.jsonl` / `.fs_ingest_permanent_failures.jsonl` tails read once at the Node
+storage base, independent of the volume list; the tails are captured before the final VmsFs mark
+and the journal then collected, with configuration generation and bindings checked again. A gap
+or changed mark aborts the backup without stopping recording. The Site owns per-node desired settings (`node_backup_settings`), carried in the node
 artifact and materialized locally; the Node verifies the target through the local installer task
 and reports executor/target/last-run state over the link (`NodeConfigExecutionState.node_backup`),
 which the Deployment UI shows. Restore runs through `ta-install restore --role node` (auto-detected
@@ -970,9 +972,10 @@ keeps the clip), `EdgeImportScheduler` claims no work, and `video_srv`'s reload,
 and resync share one gate before configuring: a refusal stops running cameras, an unavailable RPC
 starts no new ones, and Site loss alone is not a refusal. `video_srv`'s ingest outbox persists
 closed clips before the first attempt and retries the identical path until acknowledged; VmsFs
-performs a startup storage reconciliation (unindexed files, unclosed segments, missing volumes,
-outbox tail) and blocks both clip cleaners until the scan completed and the Node write gate
-confirms an admitted, validly applied configuration.
+performs a startup storage reconciliation (unindexed files matched by storage and relative path,
+unclosed segments, missing volumes, outbox/permanent-failure tails once at the Node storage base)
+and blocks both clip cleaners until the scan completed and the Node write gate confirms an
+admitted, validly applied configuration.
 
 Camera move operations and assignment fencing (plan 47d §3): moving a camera between nodes is a
 Site operation (`camera_move_operation`, migration `0028`), not a direct `UpdateDevice` write —
