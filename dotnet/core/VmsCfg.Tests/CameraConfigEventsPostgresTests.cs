@@ -36,6 +36,8 @@ public class CameraConfigEventsPostgresTests
     public required NpgsqlDataSource Source { get; init; }
     public required IDbContextFactory<VmsCfgDbContext> DbFactory { get; init; }
     public required CfgServiceImpl Cfg { get; init; }
+    public required CameraConfigService CameraConfig { get; init; }
+    public required Vms.Cfg.StorageService.StorageServiceBase StorageService { get; init; }
     public required RecordingDeviceConfigNotifier DeviceNotifier { get; init; }
     public required RecordingRuntimeConfigNotifier RuntimeNotifier { get; init; }
     public required CameraStorage Storage { get; init; }
@@ -139,19 +141,20 @@ public class CameraConfigEventsPostgresTests
       Task.CompletedTask;
   }
 
-  private static async Task<Fixture?> OpenAsync()
+  private static async Task<Fixture?> OpenAsync(string? dsn = null)
   {
-    if (string.IsNullOrWhiteSpace(Dsn))
+    var connectionString = dsn ?? Dsn;
+    if (string.IsNullOrWhiteSpace(connectionString))
       return null;
 
-    await using (var migrationSource = new NpgsqlDataSourceBuilder(Dsn).Build())
+    await using (var migrationSource = new NpgsqlDataSourceBuilder(connectionString).Build())
     {
       await new VmsDbMigrator(
         migrationSource, "VmsCfgTest", AppContext.BaseDirectory,
         "hashtext('ta_vms_schema_migrations')").MigrateAsync();
     }
 
-    var source = new NpgsqlDataSourceBuilder(Dsn).Build();
+    var source = new NpgsqlDataSourceBuilder(connectionString).Build();
     var options = new DbContextOptionsBuilder<VmsCfgDbContext>().UseNpgsql(source).Options;
     var factory = new PooledDbContextFactory<VmsCfgDbContext>(options);
 
@@ -185,6 +188,10 @@ public class CameraConfigEventsPostgresTests
       new NoPurgeNotifier(),
       NullLogger<DeviceLifecycleService>.Instance);
     var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PUBSUB_NAME")))
+      Environment.SetEnvironmentVariable("PUBSUB_NAME", PubSubName);
+    var storageService = new StorageServiceImpl(
+      storageDb, cameraConfig, dapr, NullLogger<StorageServiceImpl>.Instance);
     var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
 
     var cfg = new CfgServiceImpl(
@@ -211,6 +218,8 @@ public class CameraConfigEventsPostgresTests
       Source = source,
       DbFactory = factory,
       Cfg = cfg,
+      CameraConfig = cameraConfig,
+      StorageService = storageService,
       DeviceNotifier = deviceNotifier,
       RuntimeNotifier = runtimeNotifier,
       Storage = storage,
@@ -483,7 +492,7 @@ public class CameraConfigEventsPostgresTests
     Assert.True(removedBinding.Success);
     AssertSingleCameraEvent(fixture, cameraId, ServerA);
 
-    // The first MediaMTX assignment is a configuration write like any other; the second is not.
+    // Resolution is read-only and never picks a default from the catalog restriction alone.
     var mediaMtxId = Guid.NewGuid().ToString();
     await using (var cmd = fixture.Source.CreateCommand("""
       INSERT INTO media_mtx_server (id, name, host, server_id)
@@ -495,22 +504,52 @@ public class CameraConfigEventsPostgresTests
       cmd.Parameters.AddWithValue(ServerA);
       await cmd.ExecuteNonQueryAsync();
     }
-
     fixture.ClearEvents();
-    var assigned = await fixture.Cfg.GetOrAssignMediaMtxServer(
+    var beforeResolve = await RevisionAsync(fixture, cameraId);
+    var none = await fixture.Cfg.GetCameraMediaMtxServer(
       new SourceRequest { SourceId = cameraId }, TestServerCallContext.Default);
-    Assert.True(assigned.Found);
-    AssertSingleCameraEvent(fixture, cameraId, ServerA);
-
-    fixture.ClearEvents();
-    var again = await fixture.Cfg.GetOrAssignMediaMtxServer(
-      new SourceRequest { SourceId = cameraId }, TestServerCallContext.Default);
-    Assert.True(again.Found);
+    Assert.False(none.Found);
+    Assert.Equal(beforeResolve, await RevisionAsync(fixture, cameraId));
     Assert.Empty(fixture.DeviceNotifier.Published);
+
+    // Configuring this isolated node's default updates its inheriting camera and nothing else.
+    var node = "mtx-default-node-" + Guid.NewGuid().ToString("N")[..10];
+    await EnsureServerAsync(fixture.Source, node);
+    var inheritingCamera = await CreateCameraAsync(fixture, node);
+    var defaultId = Guid.NewGuid().ToString();
+    await using (var cmd = fixture.Source.CreateCommand("""
+      INSERT INTO media_mtx_server (id, name, host, server_id)
+      VALUES ($1::uuid, $2, 'localhost', $3);
+      """))
+    {
+      cmd.Parameters.AddWithValue(defaultId);
+      cmd.Parameters.AddWithValue("default-" + defaultId[..8]);
+      cmd.Parameters.AddWithValue(node);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    fixture.ClearEvents();
+    var setDefault = await fixture.Cfg.SetNodeMediaMtxServer(new SetNodeMediaMtxServerRequest
+    {
+      ServerId = node, MediaMtxServerId = defaultId,
+    }, TestServerCallContext.Default);
+    Assert.True(setDefault.Success);
+    AssertSingleCameraEvent(fixture, inheritingCamera, node);
+    fixture.ClearEvents();
+    var resolved = await fixture.Cfg.GetCameraMediaMtxServer(
+      new SourceRequest { SourceId = inheritingCamera }, TestServerCallContext.Default);
+    Assert.True(resolved.Found);
+    Assert.Equal(defaultId, resolved.Server.Id);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    await using (var check = fixture.Source.CreateCommand(
+      "SELECT media_mtx_server_id::text FROM camera_setup WHERE camera_id = $1::uuid;"))
+    {
+      check.Parameters.AddWithValue(inheritingCamera);
+      Assert.True(await check.ExecuteScalarAsync() is null or DBNull);
+    }
   }
 
   [Fact]
-  public async Task MediaMtxRowsAnnounceAllCamerasAndRaiseTheVersion()
+  public async Task UnusedMediaMtxRowsDoNotAnnounceCamerasOrWriteTheVersionKey()
   {
     var f = await OpenAsync();
     if (f is null)
@@ -529,23 +568,14 @@ public class CameraConfigEventsPostgresTests
       ApiPort = 9997,
     }, TestServerCallContext.Default);
     Assert.True(upsert.Success);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    Assert.Equal(0, fixture.DeviceNotifier.VersionWrites);
 
-    var published = Assert.Single(fixture.DeviceNotifier.Published);
-    Assert.Equal(CameraKind, published.Kind);
-    Assert.Equal(OnvifIntegration, published.Integration);
-    Assert.Empty(published.DeviceIds);
-    Assert.Empty(published.ContainerIds);
-    Assert.Equal(1, fixture.DeviceNotifier.VersionWrites);
-
-    fixture.ClearEvents();
     var removed = await fixture.Cfg.RemoveMediaMtxServer(
       new MediaMtxServerRequest { Id = mediaMtxId }, TestServerCallContext.Default);
     Assert.True(removed.Success);
-
-    var removedEvent = Assert.Single(fixture.DeviceNotifier.Published);
-    Assert.Empty(removedEvent.DeviceIds);
-    Assert.Empty(removedEvent.ContainerIds);
-    Assert.Equal(1, fixture.DeviceNotifier.VersionWrites);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    Assert.Equal(0, fixture.DeviceNotifier.VersionWrites);
   }
 
   [Fact]
@@ -988,9 +1018,25 @@ public class CameraConfigEventsPostgresTests
     Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
     Assert.Equal(otherRevision, await RevisionAsync(fixture, otherCamera));
 
+    var refusedRemoval = await fixture.Cfg.RemoveMediaMtxServer(
+      new MediaMtxServerRequest { Id = mediaMtxId }, TestServerCallContext.Default);
+    Assert.False(refusedRemoval.Success);
+    Assert.Contains(cameraId, refusedRemoval.Message);
+    Assert.Equal(revision, await RevisionAsync(fixture, cameraId));
+
+    // Clear the explicit override first; an unused server can then be removed without touching
+    // the camera's revision or announcing anything.
+    await using (var clear = fixture.Source.CreateCommand(
+      "UPDATE camera_setup SET media_mtx_server_id = NULL WHERE camera_id = $1::uuid;"))
+    {
+      clear.Parameters.AddWithValue(cameraId);
+      await clear.ExecuteNonQueryAsync();
+    }
+    fixture.ClearEvents();
     Assert.True((await fixture.Cfg.RemoveMediaMtxServer(
       new MediaMtxServerRequest { Id = mediaMtxId }, TestServerCallContext.Default)).Success);
-    Assert.Equal(++revision, await RevisionAsync(fixture, cameraId));
+    Assert.Equal(revision, await RevisionAsync(fixture, cameraId));
+    Assert.Empty(fixture.DeviceNotifier.Published);
   }
 
   [Fact]
@@ -1185,40 +1231,368 @@ public class CameraConfigEventsPostgresTests
   }
 
   [Fact]
-  public async Task ConcurrentFirstMediaMtxAssignmentsChooseOneServerAndAnnounceOnce()
+  public async Task FirstCameraCreationAssignsStorageAtomicallyWhenAVolumeIsReady()
+  {
+    var scratchDsn = await CreateScratchDsnAsync();
+    if (scratchDsn is null)
+      return;
+    try
+    {
+      var opened = await OpenAsync(scratchDsn);
+      await using var fixture = opened!;
+
+      var added = await fixture.StorageService.AddStorage(
+        new Storage { RootPath = "/data/media_storage", OwnerServerId = ServerA },
+        TestServerCallContext.Default);
+      Assert.True(added.Success);
+      fixture.ClearEvents();
+
+      var cameraId = NewCameraId();
+      var result = await fixture.CameraConfig.ConfigureCameraAsync(
+        new CameraSetup { CameraId = cameraId, ServerId = ServerA, Name = "camera-1" },
+        CancellationToken.None);
+      Assert.True(result.Success);
+
+      Assert.False(await HasPendingStorageAssignmentAsync(fixture, cameraId));
+      var storageId = await CameraStorageIdAsync(fixture, cameraId);
+      Assert.NotNull(storageId);
+
+      // The assignment committed with the creation, so the camera keeps its first revision and is
+      // announced once for its node. No MediaMTX server exists: the recording volume alone is the
+      // required link.
+      Assert.Equal(1, await RevisionAsync(fixture, cameraId));
+      AssertSingleCameraEvent(fixture, cameraId, ServerA);
+      await using var mtx = fixture.Source.CreateCommand("SELECT count(*) FROM media_mtx_server;");
+      Assert.Equal(0L, await mtx.ExecuteScalarAsync());
+    }
+    finally
+    {
+      await DropScratchDatabaseAsync(scratchDsn);
+    }
+  }
+
+  [Fact]
+  public async Task CameraWithoutReadyVolumeStaysPendingAndLostSignalConvergesAfterRestart()
+  {
+    var scratchDsn = await CreateScratchDsnAsync();
+    if (scratchDsn is null)
+      return;
+    try
+    {
+      var cameraId = NewCameraId();
+      var camera = new CameraSetup { CameraId = cameraId, ServerId = ServerA, Name = "camera-1" };
+
+      // First camera on a node with no volume: the camera and its durable default-storage request
+      // commit together.
+      {
+        var opened = await OpenAsync(scratchDsn);
+        await using var fixture = opened!;
+        var result = await fixture.CameraConfig.ConfigureCameraAsync(camera, CancellationToken.None);
+        Assert.True(result.Success);
+        Assert.Null(await CameraStorageIdAsync(fixture, cameraId));
+        Assert.True(await HasPendingStorageAssignmentAsync(fixture, cameraId));
+        Assert.Equal(1, await RevisionAsync(fixture, cameraId));
+        AssertSingleCameraEvent(fixture, cameraId, ServerA);
+      }
+
+      // Restart in the middle of the assignment: a fresh process still sees the durable request;
+      // with no compatible volume it stays pending and no revision moves.
+      {
+        var opened = await OpenAsync(scratchDsn);
+        await using var restarted = opened!;
+        restarted.ClearEvents();
+        var completed = await restarted.CameraConfig.CompletePendingStorageAssignmentsAsync(
+          null, CancellationToken.None);
+        Assert.Empty(completed);
+        Assert.True(await HasPendingStorageAssignmentAsync(restarted, cameraId));
+        Assert.Equal(1, await RevisionAsync(restarted, cameraId));
+        Assert.Empty(restarted.DeviceNotifier.Published);
+      }
+
+      // The volume arrives while the signal path is broken: the assignment and the revision bump
+      // still commit, and a consumer recovers the change from the new revision. Repeating the
+      // completion does not assign or bump a second time.
+      {
+        var opened = await OpenAsync(scratchDsn);
+        await using var fixture = opened!;
+        fixture.DeviceNotifier.FailPublish = true;
+        fixture.DeviceNotifier.FailVersion = true;
+        fixture.ClearEvents();
+
+        var added = await fixture.StorageService.AddStorage(
+          new Storage { RootPath = "/data/media_storage", OwnerServerId = ServerA },
+          TestServerCallContext.Default);
+        Assert.True(added.Success);
+
+        Assert.NotNull(await CameraStorageIdAsync(fixture, cameraId));
+        Assert.False(await HasPendingStorageAssignmentAsync(fixture, cameraId));
+        Assert.Equal(2, await RevisionAsync(fixture, cameraId));
+        Assert.Empty(fixture.DeviceNotifier.Published);
+        Assert.True(fixture.DeviceNotifier.PublishAttempts > 0);
+        Assert.True(fixture.DeviceNotifier.VersionAttempts > 0);
+
+        fixture.ClearEvents();
+        var repeated = await fixture.CameraConfig.CompletePendingStorageAssignmentsAsync(
+          null, CancellationToken.None);
+        Assert.Empty(repeated);
+        Assert.Equal(2, await RevisionAsync(fixture, cameraId));
+        Assert.Empty(fixture.DeviceNotifier.Published);
+      }
+    }
+    finally
+    {
+      await DropScratchDatabaseAsync(scratchDsn);
+    }
+  }
+
+  private static async Task<bool> HasPendingStorageAssignmentAsync(Fixture fixture, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT EXISTS (SELECT 1 FROM camera_storage_assignment_pending WHERE camera_id = $1::uuid);");
+    command.Parameters.AddWithValue(cameraId);
+    return (bool)(await command.ExecuteScalarAsync() ?? false);
+  }
+
+  private static async Task<string?> CameraStorageIdAsync(Fixture fixture, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT storage_id::text FROM camera_storage WHERE camera_id = $1::uuid ORDER BY priority LIMIT 1;");
+    command.Parameters.AddWithValue(cameraId);
+    var value = await command.ExecuteScalarAsync();
+    return value is null or DBNull ? null : (string)value;
+  }
+
+  private static async Task<string?> CreateScratchDsnAsync()
+  {
+    if (string.IsNullOrWhiteSpace(Dsn))
+      return null;
+
+    var builder = new NpgsqlConnectionStringBuilder(Dsn);
+    var database = "ta_cfg_47d_" + Guid.NewGuid().ToString("N");
+    await using (var connection = new NpgsqlConnection(WithDatabase(builder, "postgres")))
+    {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand($"CREATE DATABASE \"{database}\";", connection);
+      await command.ExecuteNonQueryAsync();
+    }
+    return WithDatabase(builder, database);
+  }
+
+  private static async Task DropScratchDatabaseAsync(string dsn)
+  {
+    var builder = new NpgsqlConnectionStringBuilder(dsn);
+    var database = builder.Database;
+    await using var connection = new NpgsqlConnection(WithDatabase(builder, "postgres"));
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand(
+      $"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);", connection);
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static string WithDatabase(NpgsqlConnectionStringBuilder builder, string database) =>
+    new NpgsqlConnectionStringBuilder(builder.ConnectionString)
+    {
+      Database = database,
+      Pooling = false,
+    }.ConnectionString;
+
+  [Fact]
+  public async Task MediaMtxDefaultAndServerChangesAffectOnlyEffectiveCamerasWithAddressedEvents()
   {
     var f = await OpenAsync();
     if (f is null)
       return;
     await using var fixture = f;
 
-    var cameraId = await CreateCameraAsync(fixture);
-    var mediaMtxId = Guid.NewGuid().ToString();
-    await using (var command = fixture.Source.CreateCommand("""
+    var nodeA = "mtx-node-a-" + Guid.NewGuid().ToString("N")[..10];
+    var nodeB = "mtx-node-b-" + Guid.NewGuid().ToString("N")[..10];
+    await EnsureServerAsync(fixture.Source, nodeA);
+    await EnsureServerAsync(fixture.Source, nodeB);
+    var server1 = Guid.NewGuid().ToString();
+    var server2 = Guid.NewGuid().ToString();
+    await using (var cmd = fixture.Source.CreateCommand("""
       INSERT INTO media_mtx_server (id, name, host, server_id)
-      VALUES ($1::uuid, $2, 'localhost', $3);
+      VALUES ($1::uuid, $2, 'one.example', $3);
       """))
     {
-      command.Parameters.AddWithValue(mediaMtxId);
-      command.Parameters.AddWithValue("mtx-" + mediaMtxId[..8]);
-      command.Parameters.AddWithValue(ServerA);
-      await command.ExecuteNonQueryAsync();
+      cmd.Parameters.AddWithValue(server1);
+      cmd.Parameters.AddWithValue("one-" + server1[..8]);
+      cmd.Parameters.AddWithValue(nodeA);
+      await cmd.ExecuteNonQueryAsync();
     }
+    await using (var cmd = fixture.Source.CreateCommand("""
+      INSERT INTO media_mtx_server (id, name, host, server_id)
+      VALUES ($1::uuid, $2, 'two.example', NULL);
+      """))
+    {
+      cmd.Parameters.AddWithValue(server2);
+      cmd.Parameters.AddWithValue("two-" + server2[..8]);
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    var inheritA = await CreateCameraAsync(fixture, nodeA);
+    var overrideA = await CreateCameraAsync(fixture, nodeA);
+    var inheritB = await CreateCameraAsync(fixture, nodeB);
+    var explicitB = await CreateCameraAsync(fixture, nodeB);
+    await SetExplicitMediaMtxAsync(fixture, overrideA, server2);
+    await SetExplicitMediaMtxAsync(fixture, explicitB, server2);
+    var revInheritA = await RevisionAsync(fixture, inheritA);
+    var revOverrideA = await RevisionAsync(fixture, overrideA);
+    var revInheritB = await RevisionAsync(fixture, inheritB);
+    var revExplicitB = await RevisionAsync(fixture, explicitB);
+    var genA = await GenerationAsync(fixture, nodeA);
+    var genB = await GenerationAsync(fixture, nodeB);
+
+    // Node default change: only the inheriting camera on that node changes; an independent
+    // override and other nodes stay untouched.
     fixture.ClearEvents();
-
-    var callers = Enumerable.Range(0, 8)
-      .Select(_ => fixture.Cfg.GetOrAssignMediaMtxServer(
-        new SourceRequest { SourceId = cameraId }, TestServerCallContext.Default))
-      .ToArray();
-    var responses = await Task.WhenAll(callers);
-
-    Assert.All(responses, response => Assert.True(response.Found));
-    var chosen = Assert.Single(responses.Select(response => response.Server.Id).Distinct());
+    Assert.True((await fixture.Cfg.SetNodeMediaMtxServer(new SetNodeMediaMtxServerRequest
+    {
+      ServerId = nodeA, MediaMtxServerId = server1,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(revInheritA + 1, await RevisionAsync(fixture, inheritA));
+    Assert.Equal(revOverrideA, await RevisionAsync(fixture, overrideA));
+    Assert.Equal(revInheritB, await RevisionAsync(fixture, inheritB));
+    Assert.Equal(revExplicitB, await RevisionAsync(fixture, explicitB));
     Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Contains(inheritA, fixture.DeviceNotifier.Published[0].DeviceIds);
+    Assert.DoesNotContain(overrideA, fixture.DeviceNotifier.Published[0].DeviceIds);
+    Assert.True(await GenerationAsync(fixture, nodeA) > genA);
+    Assert.Equal(genB, await GenerationAsync(fixture, nodeB));
+    Assert.Equal(1, fixture.DeviceNotifier.VersionWrites);
 
-    await using var check = fixture.Source.CreateCommand(
-      "SELECT media_mtx_server_id::text FROM camera_setup WHERE camera_id = $1::uuid;");
-    check.Parameters.AddWithValue(cameraId);
-    Assert.Equal(chosen, await check.ExecuteScalarAsync());
+    fixture.ClearEvents();
+    var resolvedInherit = await fixture.Cfg.GetCameraMediaMtxServer(
+      new SourceRequest { SourceId = inheritA }, TestServerCallContext.Default);
+    var resolvedOverride = await fixture.Cfg.GetCameraMediaMtxServer(
+      new SourceRequest { SourceId = overrideA }, TestServerCallContext.Default);
+    Assert.Equal(server1, resolvedInherit.Server.Id);
+    Assert.Equal(server2, resolvedOverride.Server.Id);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+
+    // Moving the default to the shared server affects the inheriting camera again; the camera
+    // with an independent override is still not re-announced.
+    Assert.True((await fixture.Cfg.SetNodeMediaMtxServer(new SetNodeMediaMtxServerRequest
+    {
+      ServerId = nodeA, MediaMtxServerId = server2,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(revInheritA + 2, await RevisionAsync(fixture, inheritA));
+    Assert.Equal(revOverrideA, await RevisionAsync(fixture, overrideA));
+    Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Contains(inheritA, fixture.DeviceNotifier.Published[0].DeviceIds);
+
+    // Changing the server's address/credentials moves every effective consumer: explicit
+    // overrides and cameras inheriting a node default that names it.
+    fixture.ClearEvents();
+    Assert.True((await fixture.Cfg.UpsertMediaMtxServer(new MediaMtxServer
+    {
+      Id = server2, Name = "two-" + server2[..8], Host = "two-new.example",
+      RtspPort = 8554, WebrtcPort = 8889, ApiPort = 9997,
+    }, TestServerCallContext.Default)).Success);
+    Assert.Equal(revInheritA + 3, await RevisionAsync(fixture, inheritA));
+    Assert.Equal(revOverrideA + 1, await RevisionAsync(fixture, overrideA));
+    Assert.Equal(revInheritB, await RevisionAsync(fixture, inheritB));
+    Assert.Equal(revExplicitB + 1, await RevisionAsync(fixture, explicitB));
+    var affectedIds = fixture.DeviceNotifier.Published.SelectMany(p => p.DeviceIds).ToList();
+    Assert.Contains(inheritA, affectedIds);
+    Assert.Contains(overrideA, affectedIds);
+    Assert.Contains(explicitB, affectedIds);
+    Assert.DoesNotContain(inheritB, affectedIds);
+    Assert.Contains(fixture.DeviceNotifier.Published, p => p.ContainerIds.SequenceEqual([nodeA]));
+    Assert.Contains(fixture.DeviceNotifier.Published, p => p.ContainerIds.SequenceEqual([nodeB]));
+    Assert.True(fixture.DeviceNotifier.VersionWrites >= 1);
+
+    // Returning a camera to inheritance is an ordinary camera write: revision moves, the
+    // explicit id is cleared, and the effective destination follows the node default.
+    fixture.ClearEvents();
+    await UpdateCameraAsync(fixture, overrideA, nodeA);
+    Assert.Equal(revOverrideA + 2, await RevisionAsync(fixture, overrideA));
+    Assert.Single(fixture.DeviceNotifier.Published);
+    Assert.Contains(overrideA, fixture.DeviceNotifier.Published[0].DeviceIds);
+    await using (var check = fixture.Source.CreateCommand(
+      "SELECT media_mtx_server_id::text FROM camera_setup WHERE camera_id = $1::uuid;"))
+    {
+      check.Parameters.AddWithValue(overrideA);
+      Assert.True(await check.ExecuteScalarAsync() is null or DBNull);
+    }
+    var inheritedAgain = await fixture.Cfg.GetCameraMediaMtxServer(
+      new SourceRequest { SourceId = overrideA }, TestServerCallContext.Default);
+    Assert.Equal(server2, inheritedAgain.Server.Id);
+
+    // Moving an inheriting camera is a Site move operation, not an UpdateDevice write: the direct
+    // write is refused and changes nothing.
+    fixture.ClearEvents();
+    var directMove = await Assert.ThrowsAsync<RpcException>(() => UpdateCameraAsync(fixture, inheritA, nodeB));
+    Assert.Equal(StatusCode.FailedPrecondition, directMove.StatusCode);
+    Assert.Contains("BeginCameraMove", directMove.Status.Detail);
+    Assert.Empty(fixture.DeviceNotifier.Published);
+    var unchangedResolution = await fixture.Cfg.GetCameraMediaMtxServer(
+      new SourceRequest { SourceId = inheritA }, TestServerCallContext.Default);
+    Assert.Equal(server2, unchangedResolution.Server.Id);
+
+    // Moving a camera whose explicit override is restricted to the old node is refused by the
+    // move operation with a stated reason; the camera stays on its node with its override intact.
+    var pinned = await CreateCameraAsync(fixture, nodeA);
+    await SetExplicitMediaMtxAsync(fixture, pinned, server1);
+    var moves = new CameraMoveService(
+      fixture.DbFactory, fixture.DeviceNotifier, NullLogger<CameraMoveService>.Instance);
+    var moveRefused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      moves.BeginAsync(pinned, nodeB, [], CancellationToken.None));
+    Assert.Contains(server1, moveRefused.Message);
+    Assert.Contains(nodeB, moveRefused.Message);
+    Assert.Equal(nodeA, await CameraServerAsync(fixture, pinned));
+
+    // A server still referenced cannot be deleted until its references are cleared or replaced.
+    fixture.ClearEvents();
+    var refused = await fixture.Cfg.RemoveMediaMtxServer(
+      new MediaMtxServerRequest { Id = server2 }, TestServerCallContext.Default);
+    Assert.False(refused.Success);
+    Assert.Contains("assigned to camera", refused.Message);
+    Assert.Empty(fixture.DeviceNotifier.Published);
   }
+
+  private static async Task SetExplicitMediaMtxAsync(Fixture fixture, string cameraId, string serverId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "UPDATE camera_setup SET media_mtx_server_id = $2::uuid WHERE camera_id = $1::uuid;");
+    command.Parameters.AddWithValue(cameraId);
+    command.Parameters.AddWithValue(serverId);
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<UpdateDeviceResponse> UpdateCameraAsync(
+    Fixture fixture, string cameraId, string serverId)
+  {
+    var response = await fixture.Cfg.UpdateDevice(new UpdateDeviceRequest
+    {
+      Id = cameraId,
+      Name = "Hall",
+      Camera = new CameraSetup
+      {
+        CameraId = cameraId,
+        ServerId = serverId,
+        Name = "Hall",
+        MediaMtxServerId = string.Empty,
+      },
+    }, TestServerCallContext.Default);
+    Assert.NotNull(response.Device);
+    return response;
+  }
+
+  private static async Task<string?> CameraServerAsync(Fixture fixture, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;");
+    command.Parameters.AddWithValue(cameraId);
+    return await command.ExecuteScalarAsync() as string;
+  }
+
+  private static async Task<long> GenerationAsync(Fixture fixture, string serverId)
+  {
+    await using var command = fixture.Source.CreateCommand(
+      "SELECT count(*) FROM node_config_generation WHERE server_id = $1;");
+    command.Parameters.AddWithValue(serverId);
+    return Convert.ToInt64(await command.ExecuteScalarAsync());
+  }
+
 }

@@ -21,6 +21,9 @@ service CfgService {
   // FAILED_PRECONDITION when this is not the core of a deployment over several machines.
   rpc EnrollNode(EnrollNodeRequest) returns (EnrollNodeResponse);
   rpc RemoveNode(RemoveNodeRequest) returns (OperationStatus);
+  // Sets or clears a video node's default MediaMTX destination. The server must be allowed on
+  // that node (shared or restricted to it); NULL/empty clears the choice.
+  rpc SetNodeMediaMtxServer(SetNodeMediaMtxServerRequest) returns (OperationStatus);
   // A Sentry token for an app id the deployment is about to run. Deployment tools (instances.sh,
   // TaVmsHost instances apply) ask for the sidecar of an instance definition, which no node package
   // was made for. The core signs it with the key a node's tokens are signed with; this service
@@ -41,6 +44,14 @@ service CfgService {
   // verifies the target from its own process identity and never enables a schedule without a
   // verified executor and target.
   rpc ReportBackupExecutor(BackupExecutorReport) returns (OperationStatus);
+  // Node local backup (plan 47d §3): the Site stores the desired schedule/target per node and
+  // the Node reports local verification/execution state over the link; a Node's VmsCfg accepts
+  // only the local runtime calls (executor report, period claim/completion, write admission).
+  rpc GetNodeBackupSettings(NodeBackupSettingsRequest) returns (NodeBackupSettingsState);
+  rpc UpdateNodeBackupSettings(UpdateNodeBackupSettingsRequest) returns (NodeBackupSettingsState);
+  rpc ReportNodeBackupStatus(ReportNodeBackupStatusRequest) returns (OperationStatus);
+  rpc CompleteNodeBackupPeriod(CompleteBackupPeriodRequest) returns (OperationStatus);
+  rpc GetNodeWriteAdmission(google.protobuf.Empty) returns (NodeWriteAdmissionState);
   rpc ListRecordingProfiles(ListRecordingProfilesRequest) returns (ListRecordingProfilesResponse);
   rpc UpsertRecordingProfile(RecordingProfile) returns (OperationStatus);
   rpc RemoveRecordingProfile(RecordingProfileRequest) returns (OperationStatus);
@@ -76,7 +87,9 @@ service CfgService {
   rpc ListMediaMtxServers(ListMediaMtxServersRequest) returns (ListMediaMtxServersResponse);
   rpc UpsertMediaMtxServer(MediaMtxServer) returns (OperationStatus);
   rpc RemoveMediaMtxServer(MediaMtxServerRequest) returns (OperationStatus);
-  rpc GetOrAssignMediaMtxServer(SourceRequest) returns (GetOrAssignMediaMtxServerResponse);
+  // Read-only effective MediaMTX destination for a camera: explicit camera override -> its node
+  // default -> none. Never writes an assignment and never substitutes an unavailable server.
+  rpc GetCameraMediaMtxServer(SourceRequest) returns (GetCameraMediaMtxServerResponse);
   rpc ListMonitors(ListMonitorsRequest) returns (ListMonitorsResponse);
   rpc UpsertMonitor(MonitorSetup) returns (MonitorSetup);
   rpc RemoveMonitor(RemoveMonitorRequest) returns (OperationStatus);
@@ -191,7 +204,61 @@ service CfgService {
   rpc ListDevicesPendingPurge(ListDevicesPendingPurgeRequest)
       returns (ListDevicesPendingPurgeResponse);
   rpc CompleteDevicePurge(CompleteDevicePurgeRequest) returns (OperationStatus);
+  // Site: an administrator records what happened to the storage/media of a permanently retired
+  // node (a node with no active registry row) so the history purge barrier of a deleting device
+  // can be satisfied without that node's confirmation. Refused for an active node.
+  rpc ConfirmDevicePurgeCarrier(ConfirmDevicePurgeCarrierRequest) returns (OperationStatus);
 
+  // Link membership and session numbering (47c/47d): the Site reserves a strictly higher session
+  // number for an active membership before it publishes the session and sends the welcome; the
+  // Node records the accepted maximum before it installs a welcome. Membership rows are written
+  // by test provisioning until plan 47h adds the product join protocol.
+  rpc ReserveLinkSession(LinkSessionReservationRequest) returns (LinkSessionReservation);
+  rpc RecordLinkSession(RecordLinkSessionRequest) returns (OperationStatus);
+  // Declarative configuration generation for one addressable node server_id (47d). On the Site
+  // this is the desired generation bumped in the same transaction as every affecting write; on a
+  // Node it is the generation of the applied slice from node_config_state (0 when unprovisioned or
+  // corrupt). It is not the device-config-version invalidation key.
+  rpc GetNodeConfigGeneration(NodeConfigGenerationRequest) returns (NodeConfigGeneration);
+  // Node local runtime: a process confirms the applied configuration generation it has
+  // reconciled, or reports an execution error after a correct reconciliation. One reconciliation
+  // reads one generation; a report for an older generation is ignored and never lowers the
+  // confirmed one. On the Node the guard allows this narrow write; the Site refuses it.
+  rpc ReportNodeConfigConsumer(ReportNodeConfigConsumerRequest) returns (OperationStatus);
+  // Node local read: the applied copy state and consumer confirmations from the local database,
+  // recoverable even when the apply response was lost.
+  rpc GetNodeConfigApplyState(google.protobuf.Empty) returns (NodeConfigApplyState);
+  // Site runtime observation: the link transport records the Node's latest apply state and
+  // consumer confirmations so the Site UI can show lag and execution errors separately. Refused
+  // on a Node profile.
+  rpc ReportNodeConfigStatus(ReportNodeConfigStatusRequest) returns (OperationStatus);
+  // Node local admission for commands of a configuration generation: every required consumer
+  // group must have confirmed at least required_generation. Independent consumers are not checked.
+  rpc GetNodeConfigCommandAdmission(NodeConfigCommandAdmissionRequest)
+    returns (NodeConfigCommandAdmission);
+  // Camera move operation on the Site: prepare target node/storages, stop old execution, wait for
+  // durable confirmations from every required executor, only then switch ownership and bump the
+  // monotonic assignment revision. No timer removes the stop barrier.
+  rpc BeginCameraMove(BeginCameraMoveRequest) returns (CameraMoveOperation);
+  rpc GetCameraMove(GetCameraMoveRequest) returns (GetCameraMoveResponse);
+  rpc CancelCameraMove(CancelCameraMoveRequest) returns (CameraMoveOperation);
+  // Node-local durable assignment stops and executor confirmations.
+  rpc ListCameraAssignmentStops(google.protobuf.Empty) returns (CameraAssignmentStopList);
+  rpc ReportCameraAssignmentStop(ReportCameraAssignmentStopRequest) returns (OperationStatus);
+  // Node-local fact admission: a fact may name only the camera's current assignment revision, or
+  // the immediately previous revision while its stop barrier is draining the old owner. Ownership
+  // is fenced by revision, never by wall-clock time.
+  rpc AdmitCameraAssignmentFact(CameraAssignmentFactRequest) returns (CameraAssignmentFactAdmission);
+  // Node-local durable device history purge barriers (tombstones) and executor stop confirmations.
+  // The Site waits for every known owner of a device's intervals and queues before it purges.
+  rpc ListDevicePurgeBarriers(google.protobuf.Empty) returns (DevicePurgeBarrierList);
+  rpc ReportDevicePurgeStop(ReportDevicePurgeStopRequest) returns (OperationStatus);
+  // Builds (or returns the already saved) immutable declarative artifact for one node, encrypted
+  // for its active link membership. The same node/generation slot always returns the same byte
+  // set; only ciphertext and key-material metadata are stored and transferred.
+  rpc PrepareNodeConfigArtifact(PrepareNodeConfigArtifactRequest) returns (NodeConfigArtifactDescriptor);
+  // Streams the encrypted artifact bytes in chunks of at most 1 MiB for an active membership.
+  rpc FetchNodeConfigArtifact(FetchNodeConfigArtifactRequest) returns (stream NodeConfigArtifactChunk);
 }
 
 service StorageService {
@@ -285,6 +352,10 @@ message CameraStream {
   // the snapshot carries a TTL in the state store, so expiry and absence are the same thing and no
   // consumer has to judge an age.
   optional StreamStats stats               = 11;
+  // Manual override command revision. It advances only when the manual override intent actually
+  // changes (including an explicit clear), never on a repeat or an unrelated stream edit; a
+  // local runtime clears its alarm lease only when it applies a newer revision.
+  uint64 override_revision                 = 12;
 }
 
 // Observed parameters of a running stream. A snapshot of the last known state, not configuration
@@ -311,6 +382,8 @@ message CameraSetup {
   optional Credentials cred = 5;
   optional OnvifConnection onvif_conn = 6;
   repeated CameraStream streams = 9;
+  // Explicit per-camera MediaMTX override. Absent/NULL means inherit the camera's node default;
+  // the read-only effective choice is carried separately in effective_media_mtx_server_id.
   optional string media_mtx_server_id = 10;
   bool onvif_events_enabled = 11;
   bool has_onvif_filters    = 12;
@@ -327,6 +400,9 @@ message CameraSetup {
   // Read-only mirror of the assigned media router's stun_url, so the browser can build its ICE
   // config from the camera alone. Unset = no router assigned; empty = no STUN (LAN only).
   optional string effective_webrtc_stun_url = 20;
+  // Read-only resolved destination: explicit override, otherwise the camera's node default,
+  // otherwise unset (no live destination). Never persisted back over the explicit override.
+  optional string effective_media_mtx_server_id = 30;
   // Which of this camera's streams to recover from the camera's own storage when its archive has a
   // gap; empty disables it. Camera-level because the card holds ONE archive: the camera records
   // either its main or its sub stream, chosen in the camera itself, and ONVIF does not say which.
@@ -402,6 +478,10 @@ message CameraSetup {
   // switch recording off by omitting it; absent means "no opinion" -- on for a new camera,
   // unchanged for an existing one.
   optional bool store_tracks = 29;
+  // Monotonic per-camera assignment revision, advanced when a move allocates the next ownership
+  // boundary. Commands and facts carry it so an old owner/revision cannot be revived by a stale
+  // snapshot. Read-only; an ordinary camera update never sets it.
+  uint64 assignment_revision = 31;
 }
 
 message RecordingProfileRequest {
@@ -516,6 +596,9 @@ message MediaServerNode {
   // on the node. Empty means this node has no analytics (its cameras produce no CV detections and
   // its ONVIF forwarding is off); callers skip it in fan-outs.
   string analytics_id = 7;
+  // The node's default MediaMTX destination, or empty. Cameras on this node without an explicit
+  // override inherit it.
+  string media_mtx_server_id = 8;
 }
 
 message ListMediaServersRequest {}
@@ -569,6 +652,64 @@ message BackupExecutorReport {
   string target_state = 4;
   string target_detail = 5;
   google.protobuf.Timestamp checked_at = 6;
+}
+
+message NodeBackupSettingsRequest {
+  string server_id = 1;
+}
+
+message NodeBackupSettingsState {
+  string server_id = 1;
+  bool enabled = 2;
+  int32 period_days = 3;
+  string target_path = 4;
+  // Last state reported by the Node over the link, when one has arrived.
+  NodeBackupExecutionState report = 5;
+}
+
+message UpdateNodeBackupSettingsRequest {
+  string server_id = 1;
+  bool enabled = 2;
+  int32 period_days = 3;
+  string target_path = 4;
+}
+
+message ReportNodeBackupStatusRequest {
+  string server_id = 1;
+  NodeBackupExecutionState state = 2;
+}
+
+message NodeBackupExecutionState {
+  bool enabled = 1;
+  int32 period_days = 2;
+  string target_path = 3;
+  string target_verified_path = 4;
+  google.protobuf.Timestamp target_verified_at = 5;
+  string executor_state = 6;
+  string executor_detail = 7;
+  string target_state = 8;
+  string target_detail = 9;
+  string last_period_key = 10;
+  string last_run_state = 11;
+  google.protobuf.Timestamp last_run_at = 12;
+  string last_bundle_path = 13;
+  string last_error = 14;
+  google.protobuf.Timestamp observed_at = 15;
+  // True only when the executor is ready and this exact target path was verified locally.
+  bool ready = 16;
+}
+
+message NodeWriteAdmissionState {
+  // admitted or read_only. A verified restore starts read_only until the operator confirms
+  // physical isolation of the previous executor and assignment freshness.
+  string state = 1;
+  string detail = 2;
+  google.protobuf.Timestamp updated_at = 3;
+  string restore_attempt_id = 4;
+  string bundle_owner_id = 5;
+  string bundle_period_key = 6;
+  uint64 active_generation = 7;
+  string active_sha256 = 8;
 }
 
 message UpdateBackupSettingsRequest {
@@ -670,6 +811,22 @@ message DeploymentNode {
   // The VmsAnalytics instance this node runs, or empty. Listed for every registered row, active or
   // historical, so a purge can tell "analytics never existed here" from "its owner is unavailable".
   string analytics_id = 8;
+  // The node's default MediaMTX destination, or empty for no default. Cameras without an explicit
+  // override inherit this choice; it is a node decision, not inferred from the server catalog.
+  string media_mtx_server_id = 9;
+  // Site-observed Node configuration state from the last link report; config_status is empty when
+  // no report has arrived. The Site UI shows configuration lag and execution errors separately.
+  string config_status = 10;
+  string config_detail = 11;
+  uint64 config_authority_generation = 12;
+  uint64 config_applied_generation = 13;
+  repeated NodeConfigConsumerStatus config_consumers = 14;
+}
+
+message SetNodeMediaMtxServerRequest {
+  string server_id = 1;
+  // Empty clears the node default.
+  string media_mtx_server_id = 2;
 }
 
 message ListNodesResponse {
@@ -728,6 +885,13 @@ message Storage {
   // How many cameras record here. Deleting the storage takes their assignments with it —
   // the foreign key cascades — so the operator is told the cost before paying it.
   uint32 camera_count   = 5;
+  // The addressable node server_id whose disk this storage is. A storage belongs to exactly one
+  // node; two nodes may use the same path on their own hosts. Empty only on legacy rows created
+  // before explicit ownership existed.
+  string owner_server_id = 6;
+  // The UUID the owning node uses for this volume (canonical path and physical limits live on
+  // the node). The Site keeps the mapping; it is assigned once and preserved across updates.
+  string local_storage_id = 7;
 }
 
 message CameraStorageAssignment {
@@ -770,10 +934,10 @@ message MediaMtxServer {
   // STUN server the browser uses when negotiating WHEP playback. Empty = no STUN at all,
   // i.e. host candidates only (LAN-only viewing, no public server round-trip).
   string stun_url    = 8;
-  // The media server node this MediaMTX serves. Empty means shared — it answers for any node,
-  // which is what a single-box installation wants. Cameras are only assigned a server that is
-  // either theirs or shared: the push travels from video_srv to MediaMTX, so a cross-node
-  // assignment would carry video over whatever link separates the two.
+  // The media server node this MediaMTX may serve. Empty means shared — it answers for any node,
+  // which is what a single-box installation wants. This is an allowed-node restriction only, not
+  // a default selector: a camera override or a node default must name a server allowed for its
+  // node, and the effective destination is explicit override -> node default -> none.
   string server_id   = 9;
   // RTSP publish account used by video_srv. Empty user means unauthenticated publish.
   string publish_user = 10;
@@ -804,7 +968,7 @@ message ListMediaMtxServersResponse {
   repeated MediaMtxServer servers = 1;
 }
 
-message GetOrAssignMediaMtxServerResponse {
+message GetCameraMediaMtxServerResponse {
   bool          found  = 1;
   MediaMtxServer server = 2;
 }
@@ -1587,6 +1751,8 @@ message DeviceSummary {
   string container_id = 9;
   // The integration instance that owns this device; empty when unassigned.
   string instance_app_id = 10;
+  // Camera assignment revision (0 for non-camera or no value).
+  uint64 assignment_revision = 11;
 }
 
 message Device {
@@ -1702,6 +1868,10 @@ message TrashedDevice {
   google.protobuf.Timestamp trashed_at = 5;
   // trashed | deleting
   string status = 6;
+  // Deleting only: true once every known owner of intervals and queues confirmed the stop, or a
+  // permanently retired node's carrier fate was confirmed by an administrator.
+  bool purge_ready = 7;
+  repeated DevicePurgeOwnerState purge_owners = 8;
 }
 
 message ListTrashedDevicesResponse {
@@ -1715,9 +1885,28 @@ message BeginDevicePurgeRequest {
 
 message ListDevicesPendingPurgeRequest {}
 
+// One required owner of a deleting device's history intervals or queues. confirmations are durable
+// records written from the node heartbeat; an unreachable active node leaves the device deleting.
+message DevicePurgeOwnerState {
+  string server_id = 1;
+  string executor_id = 2;
+  bool confirmed = 3;
+  string error = 4;
+  // True when the server has no active node registry row: it cannot report and needs an
+  // administrator's carrier disposition instead of executor confirmations.
+  bool retired = 5;
+  string disposition = 6;
+  string confirmed_by = 7;
+}
+
 message PendingPurgeDevice {
   string id = 1;
   string kind = 2;
+  // Purge may proceed only when every owner is confirmed or a retired server has a disposition.
+  bool barrier_ready = 3;
+  repeated DevicePurgeOwnerState owners = 4;
+  // The device generation whose history is being purged; a Node's tombstone fences it.
+  string device_generation = 5;
 }
 
 message ListDevicesPendingPurgeResponse {
@@ -1728,4 +1917,246 @@ message CompleteDevicePurgeRequest {
   string id = 1;
   // Optional cross-check: VmsCfg refuses a kind that does not match the stored row.
   string kind = 2;
+}
+
+message ConfirmDevicePurgeCarrierRequest {
+  string device_id = 1;
+  string server_id = 2;
+  // archive_deleted | archive_retained | archive_transferred
+  string disposition = 3;
+  string confirmed_by = 4;
+}
+
+message LinkSessionReservationRequest {
+  string authority_id = 1;
+  string member_id = 2;
+  string membership_id = 3;
+  string link_id = 4;
+}
+
+message LinkSessionReservation {
+  bool success = 1;
+  string message = 2;
+  // The reserved number: strictly higher than any number previously reserved for this membership.
+  uint64 session_number = 3;
+}
+
+message RecordLinkSessionRequest {
+  string authority_id = 1;
+  string member_id = 2;
+  string membership_id = 3;
+  string link_id = 4;
+  uint64 session_number = 5;
+}
+
+message NodeConfigGenerationRequest {
+  string server_id = 1;
+}
+
+message NodeConfigGeneration {
+  string server_id = 1;
+  // 0 when no declaration change has yet been recorded for this node.
+  uint64 generation = 2;
+}
+
+message ReportNodeConfigConsumerRequest {
+  string server_id = 1;
+  string consumer_id = 2;
+  // The generation whose configuration this consumer has reconciled.
+  uint64 generation = 3;
+  // Execution problem after a correct reconciliation (for example a camera is unreachable);
+  // empty when healthy. It does not lower the confirmed generation.
+  string error = 4;
+}
+
+message NodeConfigConsumerStatus {
+  string consumer_id = 1;
+  uint64 generation = 2;
+  string error = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+message NodeConfigApplyState {
+  // unprovisioned, applied or corrupt.
+  string status = 1;
+  string detail = 2;
+  string server_id = 3;
+  uint64 generation = 4;
+  string sha256 = 5;
+  google.protobuf.Timestamp applied_at = 6;
+  repeated NodeConfigConsumerStatus consumers = 7;
+  repeated CameraAssignmentStopState assignment_stops = 8;
+  repeated DevicePurgeBarrierState device_purges = 9;
+}
+
+message ReportNodeConfigStatusRequest {
+  string server_id = 1;
+  string status = 2;
+  string detail = 3;
+  uint64 applied_generation = 4;
+  repeated NodeConfigConsumerStatus consumers = 5;
+  repeated CameraAssignmentStopState assignment_stops = 6;
+  repeated DevicePurgeBarrierState device_purges = 7;
+}
+
+message NodeConfigCommandAdmissionRequest {
+  string server_id = 1;
+  uint64 required_generation = 2;
+  repeated string consumer_ids = 3;
+}
+
+message NodeConfigCommandAdmission {
+  bool allowed = 1;
+  uint64 applied_generation = 2;
+  // First required consumer whose confirmed generation is behind required_generation.
+  string blocked_by = 3;
+  uint64 confirmed_generation = 4;
+  string reason = 5;
+}
+
+message CameraAssignmentExecutorStopState {
+  string executor_id = 1;
+  string error = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message CameraAssignmentStopState {
+  string move_id = 1;
+  string camera_id = 2;
+  uint64 assignment_revision = 3;
+  string server_id = 4;
+  bool complete = 5;
+  repeated CameraAssignmentExecutorStopState executors = 6;
+  repeated string required_executors = 7;
+}
+
+message CameraAssignmentStopList {
+  repeated CameraAssignmentStopState stops = 1;
+}
+
+message ReportCameraAssignmentStopRequest {
+  string server_id = 1;
+  string move_id = 2;
+  string camera_id = 3;
+  uint64 assignment_revision = 4;
+  string executor_id = 5;
+  string error = 6;
+}
+
+message DevicePurgeExecutorStopState {
+  string executor_id = 1;
+  string error = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message DevicePurgeBarrierState {
+  string device_id = 1;
+  string kind = 2;
+  string server_id = 3;
+  string device_generation = 4;
+  uint64 assignment_revision = 5;
+  repeated string required_executors = 6;
+  repeated DevicePurgeExecutorStopState executors = 7;
+}
+
+message DevicePurgeBarrierList {
+  repeated DevicePurgeBarrierState barriers = 1;
+}
+
+message ReportDevicePurgeStopRequest {
+  string server_id = 1;
+  string device_id = 2;
+  string executor_id = 3;
+  string error = 4;
+}
+
+message CameraAssignmentFactRequest {
+  string server_id = 1;
+  string camera_id = 2;
+  uint64 assignment_revision = 3;
+}
+
+message CameraAssignmentFactAdmission {
+  bool allowed = 1;
+  string reason = 2;
+}
+
+message BeginCameraMoveRequest {
+  string camera_id = 1;
+  string to_server_id = 2;
+  // Optional target storages; empty lets the Site choose the target node's compatible enabled
+  // volume (preferring one already used by that node).
+  repeated string storage_ids = 3;
+}
+
+message GetCameraMoveRequest {
+  // Exactly one of move_id or camera_id names the operation to read.
+  string move_id = 1;
+  string camera_id = 2;
+}
+
+message CancelCameraMoveRequest {
+  string move_id = 1;
+}
+
+message CameraMoveStopConfirmation {
+  string server_id = 1;
+  string executor_id = 2;
+  uint64 assignment_revision = 3;
+  string error = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+
+message CameraMoveOperation {
+  string move_id = 1;
+  string camera_id = 2;
+  string from_server_id = 3;
+  string to_server_id = 4;
+  uint64 assignment_revision = 5;
+  repeated string target_storage_ids = 6;
+  repeated string required_executors = 7;
+  string phase = 8;
+  string detail = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+  google.protobuf.Timestamp completed_at = 12;
+  google.protobuf.Timestamp cancelled_at = 13;
+  repeated CameraMoveStopConfirmation confirmations = 14;
+}
+
+message GetCameraMoveResponse {
+  bool found = 1;
+  CameraMoveOperation move = 2;
+}
+
+message PrepareNodeConfigArtifactRequest {
+  string server_id = 1;
+}
+
+message NodeConfigArtifactDescriptor {
+  string authority_id = 1;
+  string membership_id = 2;
+  string server_id = 3;
+  uint64 generation = 4;
+  uint32 schema_version = 5;
+  // Plaintext JSON byte length and SHA-256; the plaintext itself never leaves the Site.
+  uint64 length = 6;
+  string sha256 = 7;
+  // RSA-OAEP-SHA256 wrapped AES-256-GCM key and 12-byte nonce; only the node's private key opens it.
+  bytes wrapped_key = 8;
+  bytes nonce = 9;
+  uint64 ciphertext_length = 10;
+}
+
+message FetchNodeConfigArtifactRequest {
+  string authority_id = 1;
+  string membership_id = 2;
+  string server_id = 3;
+  uint64 generation = 4;
+}
+
+message NodeConfigArtifactChunk {
+  bytes data = 1;
+  uint64 offset = 2;
+  uint64 total_length = 3;
 }

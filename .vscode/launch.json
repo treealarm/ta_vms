@@ -453,10 +453,6 @@
                     "value": "orderpubsub"
                 },
                 {
-                    "name": "VMS_WEBRTC_RTSP_BASE_URL",
-                    "value": "rtsp://localhost:8554"
-                },
-                {
                     "name": "VMS_SOURCE_LIVENESS_PERIOD_SECONDS",
                     "value": "15"
                 },
@@ -577,10 +573,6 @@
                 {
                     "name": "PUBSUB_NAME",
                     "value": "orderpubsub"
-                },
-                {
-                    "name": "VMS_WEBRTC_RTSP_BASE_URL",
-                    "value": "rtsp://localhost:8554"
                 },
                 {
                     "name": "VMS_SOURCE_LIVENESS_PERIOD_SECONDS",

@@ -21,7 +21,7 @@ public sealed class MaintenanceInterceptor(SiteBackupService backup) : Intercept
 
   private static bool IsReadOnly(string name) =>
     name == "ResolveIntegrationRoute" || name.StartsWith("List", StringComparison.Ordinal) ||
-    (name.StartsWith("Get", StringComparison.Ordinal) && name != "GetOrAssignMediaMtxServer");
+    name.StartsWith("Get", StringComparison.Ordinal);
 
   private bool IsGated(string method)
   {

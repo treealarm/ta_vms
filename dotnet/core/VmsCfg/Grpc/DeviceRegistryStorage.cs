@@ -31,7 +31,13 @@ public sealed class DeviceRegistryStorage(
 
     await using var db = await dbContextFactory.CreateDbContextAsync(ct);
     return await db.Devices.AsNoTracking()
-      .FirstOrDefaultAsync(d => d.Id == id && d.Status == DeviceStatuses.Active, ct);
+      .FirstOrDefaultAsync(
+        d => d.Id == id
+             && d.Status == DeviceStatuses.Active
+             && !db.NodeCameraAssignmentFences.Any(
+               f => f.CameraId == d.Id && f.StopMoveId != null)
+             && !db.NodeDevicePurgeTombstones.Any(t => t.DeviceId == d.Id),
+        ct);
   }
 
   /// <summary>The row in any status, for a mutation that decides eligibility under the lock.</summary>
@@ -114,6 +120,12 @@ public sealed class DeviceRegistryStorage(
              instance_app_id
       FROM device
       WHERE status = 'active'
+        AND NOT EXISTS (
+          SELECT 1 FROM node_camera_assignment_fence f
+          WHERE f.camera_id = device.id AND f.stop_move_id IS NOT NULL)
+        AND NOT EXISTS (
+          SELECT 1 FROM node_device_purge_tombstone t
+          WHERE t.device_id = device.id)
       """);
 
     await using var command = dataSource.CreateCommand();

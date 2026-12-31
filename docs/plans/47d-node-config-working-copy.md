@@ -11,13 +11,13 @@
 
 ## 1. Владение и экспорт на Site
 
-- [ ] Начать с `CameraStorage.BumpConfigRevisionsAsync`, `CameraConfigService.AfterCommitAsync`,
+- [x] Начать с `CameraStorage.BumpConfigRevisionsAsync`, `CameraConfigService.AfterCommitAsync`,
   `StorageDb`, `StorageServiceImpl`, `DeviceConfigNotifier` и `CameraConfigEventsPostgresTests`.
   Не вызывать notifier вместо транзакционной отметки. Назначение тома сейчас возможно после
   commit камеры. До готовности обязательных ссылок оставить `pending`, завершить назначение
   повторяемой операцией с поднятием поколения. Включить тест с первой камерой, потерянным
   сигналом и перезапуском посреди назначения. MediaMTX не обязательная ссылка для записи.
-- [ ] Том: Site хранит логический `storage_id`, владельца `server_id` и соответствие его
+- [x] Том: Site хранит логический `storage_id`, владельца `server_id` и соответствие его
   локальному UUID; Node — канонический путь и физические лимиты. Заменить глобальную уникальность
   `storage.root_path` на уникальность в области физического владельца, проверять пересечения
   на хосте по 47a. Два `/data/media_storage` на разных машинах допустимы. Не выдавать новый
@@ -26,7 +26,7 @@
   только в пределах локально разрешённой базы, подтверждает Node. Проверить `ListDirectories`,
   `AddStorage`, `SetCameraStorages`, `StorageOwnershipPostgresTests` и прежние пути очистки.
 
-- [ ] В Site `VmsCfg` добавить поколение на адресуемый `server_id`. В **той же транзакции**,
+- [x] В Site `VmsCfg` добавить поколение на адресуемый `server_id`. В **той же транзакции**,
   что запись декларации, пометить затронутые узлы и поднять их поколения, включая прежнего
   владельца при переносе. Здесь ввести в `VmsCfg` обеих сторон минимальные записи членства и номера сессии
   47c; заполнять только тестовым provisioning до 47h. Покрыть все пути записи, включая назначения storage/MediaMTX,
@@ -42,14 +42,14 @@
   обе стороны: номер не выдаётся повторно. В `LinkSessionLifecycleTests` проверить, что поздний
   ответ старого handshake не вытесняет новую сессию. Пропуск номера сессии допустим, в отличие
   от пропуска `seq` журнала 47g.
-- [ ] В одном согласованном чтении `ta_cfg` подготовить неизменяемый артефакт 47 для конкретного
+- [x] В одном согласованном чтении `ta_cfg` подготовить неизменяемый артефакт 47 для конкретного
   Node. Состав: его пара и назначения, устройства/части, ONVIF/RTSP и фильтры, профили потоков,
   записи и расписания с timezone, effective armed, тома и назначения, MediaMTX, watches, адаптеры,
   ссылки на разрешённые удалённые ресурсы. Не сериализовать вычисленные `schedule_active`,
   тревожный override, heartbeat, доступ ко всем БД и секреты соседей. Не использовать экспортные RPC с
   побочным auto-assign. Секреты только для адресата, шифрование при хранении и передаче.
   Передавать только необходимые узлу назначения MediaMTX и его собственные полномочия.
-- [ ] **Назначение MediaMTX.** Сохранить каталог Site и `media_mtx_server.server_id` как
+- [x] **Назначение MediaMTX.** Сохранить каталог Site и `media_mtx_server.server_id` как
   ограничение допустимых узлов (NULL — общий в этом Site), не использовать его как выбор
   по умолчанию. На записи видеоузла в `media_server_node` задать необязательную ссылку на
   MediaMTX. `camera_setup.media_mtx_server_id` — явное переопределение, NULL — наследование.
@@ -57,24 +57,24 @@
   означает отсутствие назначения, а **не** автоматическую замену недоступного сервера.
   При первом локальном join standalone предложить созданный сервер как default узла (до 47h —
   фикстура). Для старых камер сохранить заданные ID, в том числе ранее назначенные автоматически.
-- [ ] Вместо случайной записи при первом просмотре в `CameraStorage.GetOrAssignMediaMtxServerAsync`
+- [x] Вместо случайной записи при первом просмотре в `CameraStorage.GetOrAssignMediaMtxServerAsync`
   дать чистое разрешение назначения для `CfgServiceImpl`, `VmsUtils.MediaMtxServerCache.GetAsync`,
   `CameraManager`, `LiveController` и `WhepProxyService`. Не записывать результат наследования
   поверх NULL. В `proto/vms_cfg.proto` и DTO различить явное и эффективное значения. Каталог
   и доступность узлам — `MediaMtxServersPanel`, выбор для Node — `DeploymentPanel`, наследование
   и переопределение — `CameraSetupPanel`. Показывать итог и зависимость от внешней сети.
-- [ ] Проверять допустимость на сервере и при переносе камеры. Удаление используемой записи или
+- [x] Проверять допустимость на сервере и при переносе камеры. Удаление используемой записи или
   сужение области — только после явного снятия/замены ссылок, не через неявный `ON DELETE SET NULL`.
   При смене default обновить наследующие камеры, при изменении адреса или credentials — всех
   эффективных потребителей. Охватить ревизии, поколения, version keys и адресные уведомления;
   проверить смену default, независимый override, возврат к наследованию и перенос на другой Node.
-- [ ] Развести в `camera_stream` ручной `override_profile_id` (на Site без `alarm_override_until`)
+- [x] Развести в `camera_stream` ручной `override_profile_id` (на Site без `alarm_override_until`)
   и локальный тревожный срок. Передавать намерение `SetStreamOverride`/`ClearStreamOverride`
   с ревизией даже для явного снятия; только новая команда этого потока сбрасывает предыдущую
   тревожную аренду при применении. Не сбрасывать её на повторе или несвязанной правке. Сохранить
   встроенные профили и `recordable`. Проверить также `SetCameraContinuousRecording` и `SetStreamRecordingProfile`;
   в 47d — round-trip с фиктивным runtime, в 47e — гонки.
-- [ ] Для правил карты (47e) владелец `VmsMap` публикует версионированный **исполняемый** срез
+- [x] Для правил карты (47e) владелец `VmsMap` публикует версионированный **исполняемый** срез
   через свой API. Сохранять ссылку на неизменяемую ревизию и подтверждённые входные версии в
   сборке Site, не исходные настройки карты в `ta_cfg`. При изменении одной из зависимостей
   пересобрать, не выдавать половину пары «охрана + правила». Пропущенный сигнал ловить сверкой
@@ -101,7 +101,7 @@
 созданный в локальной БД UUID не удостоверяет родителя. Дважды запустить пустой Node без Site:
 нет самоназначения, фиктивных камер, томов и MediaMTX; Site по-прежнему принимает правки.
 
-- [ ] `VmsCfg` на Node — тот же бинарник, отдельная локальная `ta_cfg` и общие миграции.
+- [x] `VmsCfg` на Node — тот же бинарник, отдельная локальная `ta_cfg` и общие миграции.
   Хранить проверенный артефакт и материализовать его в существующие таблицы в одной локальной
   транзакции с меткой активного поколения и заданиями инвалидации. Не `TRUNCATE`: менять только
   декларативные поля, не затирать runtime и pending-операции. Отключить demo/seed, регистрацию
@@ -109,7 +109,7 @@
   наблюдения и узкий runtime API. Перенести `instances apply` на защищённый локальный экспорт
   проверенного назначения; смену процессов подтверждает установщик, не web. Не выполнять из
   снимка произвольный путь, команду или образ.
-- [ ] До commit проверить адресата, версию, длину, хеш, полноту ссылок, локальную пару, права на
+- [x] До commit проверить адресата, версию, длину, хеш, полноту ссылок, локальную пару, права на
   тома, timezone, секреты и наличие требуемых возможностей. Сериализовать применение и повторно
   проверить поколение и членство под блокировкой. Для активного указателя хранить ссылку
   на неизменяемые секреты, подготовленные до commit, не менять файлы по отдельности после него.
@@ -118,7 +118,7 @@
   копию хранить защищённо для восстановления; не переключаться на неё автоматически при запрете
   или отзыве. Нет валидной копии на старте — `unprovisioned`/`corrupt`, диагностика и восстановление,
   не «пустой успешный снимок».
-- [ ] После commit поднять локальные version keys и опубликовать адресные сигналы для устройств,
+- [x] После commit поднять локальные version keys и опубликовать адресные сигналы для устройств,
   storage, schedules, watches и состояния камер. Повторять незавершённое после сбоя; потребители
   сверяют поколение и перечитывают затронутое, не полагаются только на ревизию камеры. Серия
   чтений для одного reconcile должна видеть одно поколение либо повторяться при его смене.
@@ -128,7 +128,7 @@
   новый запуск сначала читает его из БД. До подтверждения зависимой группой не допускать команд
   новой конфигурации, не останавливая независимые камеры. Тест: процесс остался на старом
   поколении после commit и отдельно упал при повторной инвалидации.
-- [ ] Переключить `DAPR_CFG_APP_ID` на локальный `VmsCfg`; сохранить `ListDevices/GetDevice`,
+- [x] Переключить `DAPR_CFG_APP_ID` на локальный `VmsCfg`; сохранить `ListDevices/GetDevice`,
   `ListMediaServers`, `GetCamState`, `StorageService` и чтение расписаний. Проверить блокирующие
   старты [video_srv](../../video_srv/main.cpp), `VmsOnvif.ServerPairRegistry.InitAsync`,
   `VmsFs.ResolveOwnNodeAsync`, `CameraConfigCache`, `StorageListCache`, `VmsAnalytics` и
@@ -137,14 +137,14 @@
   `Program.cs` иначе пропускает настройку scope для liveness, edge и ROI. До 47f аналитику
   проверить по контракту чтений, не требовать работающую общую `ta_analytics`. Вызовы записи
   фактов не должны менять декларацию. REST назначенного MediaMTX — только через `VmsUtils` (47g).
-- [ ] Проверить `video_srv/config_subscriber.cpp`, `camera_manager.cpp`, `cam_stream.cpp` и
+- [x] Проверить `video_srv/config_subscriber.cpp`, `camera_manager.cpp`, `cam_stream.cpp` и
   `interfaces/web_rtc_utils.h`: сегодня пустой push URL может сохранять прежний адрес. Различать
   ошибку чтения и подтверждённое снятие назначения. Во втором случае остановить старый WebRTC
   push, не подставлять резервный адрес и не перезапускать запись или push аналитики. При смене
   адреса перестать публиковать на старый. Проверить недоступный MediaMTX и отсутствие назначения
   при холодном старте; даже без live должны появляться читаемые клипы.
 
-- [ ] Локальный `IntegrationRegistry.RegisterAsync`: проверить `dapr-caller-app-id`, назначение и
+- [x] Локальный `IntegrationRegistry.RegisterAsync`: проверить `dapr-caller-app-id`, назначение и
   совместимость manifest, принять наблюдение без auto-assign. Сохранить `GetIntegrationInstanceConfig`
   и выборку по своему `instance_app_id`; `IntegrationRegistrationService` не должен завершать
   адаптер из-за недоступного Site. Проверить с `IntegrationCallerTests`, запуск BACnet без сети,
@@ -152,7 +152,7 @@
 
 ## 3. Перенос камеры и восстановление
 
-- [ ] Перенос — операция Site с ID и фазами: подготовить совместимые назначения и том на новом
+- [x] Перенос — операция Site с ID и фазами: подготовить совместимые назначения и том на новом
   Node, снять исполнение на старом, дождаться устойчивого подтверждения **остановки** записи и
   watches, только затем разрешить новому. До этого `pending`, даже при истечении heartbeat.
   Отменять незавершённый перенос новой декларацией после сверки фаз. Не снимать блокировку
@@ -166,7 +166,7 @@
   В 47d проверить на записи и имитациях остальных владельцев; реальный барьер повторить в 47f/47i.
   Отдельно проверять конфликт
   совместно используемого тома из `CameraStorage`. Удаление истории — отдельный барьер плана 37.
-- [ ] Для окончательной очистки истории сохранить `deleting` до подтверждения всех известных
+- [x] Для окончательной очистки истории сохранить `deleting` до подтверждения всех известных
   владельцев интервалов и очередей. `VmsSingleton` Site собирает подтверждения остановки записи
   истории, затем purge; каждый исполнитель ставит устойчивый tombstone до удаления, фильтрует
   отложенный хвост и не снимает барьер при получении старого снимка. Не считать недоступный
@@ -174,7 +174,7 @@
   носителя. Само перемещение, корзина или detach не запускают purge.
   `DeviceHistoryPurgeService` удаляет историю карты и аналитики, **не** сегменты, индекс FS и
   retention (37/49). Здесь проверить контракт барьера на фикстуре; доставка и кропы — 47g/47f.
-- [ ] По формату 47b локально сохранять настройки, копию, ключи восстановления, `ta_fs`, runtime,
+- [x] По формату 47b локально сохранять настройки, копию, ключи восстановления, `ta_fs`, runtime,
   журналы, привязки томов и их контрольные отметки; последующие ветки добавляют свои источники.
   Локальное задание `VmsSingleton` Node не ждёт Site. В GUI Site задавать период и выбирать
   проверенную локальную цель узла, через CLI установки — восстановление без входа на Node.
@@ -198,6 +198,697 @@
   держать отдельно от него. Различать запрет старта при незавершённой загрузке (`restore.pending`)
   и допуск **к записи** после проверки копии: снятие маркера само по себе не подтверждает
   актуальность назначений и изоляцию прежнего исполнителя.
+
+## Прогресс и результаты
+
+**2026-12-30, ветка `autonomous-nodes/47d-node-config-working-copy`.**
+§1, пункт 1 (транзакционная отметка и назначение тома): назначение тома по умолчанию для новой
+камеры выполняется в её же транзакции, если совместимый том готов; иначе в транзакции остаётся
+durable-запрос `camera_storage_assignment_pending` (миграция `0016`), а повторяемая операция
+`StorageDb.CompletePendingStorageAssignmentsAsync` доводит назначение и поднимает
+`device.config_revision` одной транзакцией и удаляет запрос; её запускают создание камеры,
+`StorageServiceImpl.AddStorage` и старт `VmsCfg`. Назначение и снятие запроса — транзакционная
+отметка; `DeviceConfigNotifier` только адресно уведомляет после commit, потерянный сигнал
+ловится ревизией. `SetCameraStorages` поднимает ревизию и снимает pending в той же транзакции и
+объявляет `device-config-changed`. MediaMTX не требуется для назначения тома. Проверено:
+`VmsCfg.Tests` 267/267 на чистой PostgreSQL-БД (`ta_cfg_test_47d`), включая новые тесты
+`FirstCameraCreationAssignsStorageAtomicallyWhenAVolumeIsReady` и
+`CameraWithoutReadyVolumeStaysPendingAndLostSignalConvergesAfterRestart` (первая камера без
+тома, перезапуск посреди назначения, потерянный сигнал, идемпотентный повтор) в
+`CameraConfigEventsPostgresTests`; `StorageOwnershipPostgresTests` без изменений зелёные.
+Прежний прогон полного набора на загрязнённой `ta_cfg_test` падает на
+`DeviceRegistryPostgresTests.TrashingACameraKeepsItsConfigurationAndAnnouncesTheNode` из-за
+накопленных строк (первая страница `ListDevices`), к этому изменению не относится.
+
+**2026-12-30, §2 «Сначала развести запуск».** `DeploymentProfile` различает процесс Node по
+`TAVMS_ROLE` (`NodeProfile`), а не по `Roles` (у standalone Site в списке есть и `node`). На Node
+`DbMigrator.SeedAsync` ничего не импортирует и не сеёт; `Program.cs` не создаёт builtin-манифест,
+проекцию ONVIF и не доводит pending-назначение тома; demo-установка отключена (`DemoInstallService`
+и `InstallDemo`). `NodeRegistry.ConfiguredPairs` разрешает пустой `MEDIA_SERVER_PAIRS` для обоих
+manifest-профилей, а локальный `site_id` из миграции `0013` на Node не выдаётся за удостоверенного
+родителя (`GetDeployment` возвращает пустой `SiteId`, enrollment закрыт, legacy enroll/token/enrollment
+отклонены). В `../ta_install` `ServiceCatalog.NodeServices` получил локальный `vmscfg`, а
+`InstallationPlanner` — отдельную БД/роль `cfg` на слот Node: в standalone Site и Node имеют разные
+`ta_cfg_*`, роли, контуры и порты; golden-фикстуры плана и рендера пересобраны. Проверено:
+`VmsCfg.Tests` 269/269 (включая `An_empty_node_starts_twice_without_fabricating_rows_or_certifying_a_parent`
+— два старта пустого Node без Site: ни узлов, ни камер, ни томов, ни MediaMTX, ни manifest-строк;
+`SiteProfileTests`), `TaVmsHost.Tests` 221/221 (+2 пропущенных Postgres backup), `installation-plan-test.sh`
+— все проверки. Живой standalone с двумя `vmscfg` на systemd/Compose-стенде ещё не прогонялся.
+
+**2026-12-30, §1 пункт 3 — записи членства и номера сессии (часть; поколения узлов ещё нет).**
+Миграция `0017_link_membership_sessions.sql` вводит `link_membership` с `next_session_number`
+(Site) и `accepted_session_number` (Node); `LinkMembershipStorage` и RPC `ReserveLinkSession` /
+`RecordLinkSession` проверяют активную запись членства (authority/member/membership/link) и
+возвращают/записывают монотонный номер. В транспорте 47c `SiteLinkControlService` резервирует
+номер через `ILinkMembership.NextSessionNumberAsync` до `SiteLinkState.TryPublish` и welcome,
+`NodeLinkSessionWorker` сохраняет принятый максимум через `AcceptSessionNumberAsync` до
+`NodeLinkState.TrySet`; в рантайме это `CfgLinkMembership` (API своего VmsCfg, локальный `vmscfg`
+на Node). `FileLinkMembership` остаётся для in-process тестов. Проверено: `VmsCfg.Tests` 272/272
+(новый `LinkMembershipPostgresTests`: монотонность и отказ чужому/неактивному членству,
+сохранение максимума и номера после перезапуска, RPC), `VmsSingleton.Tests` 150/150 (включая live
+daprd-цепочку с фейковым VmsCfg и существующую проверку позднего старого handshake в
+`LinkSessionLifecycleTests`). Compose-скрипт связи `installation-link-rpcs-compose-test.sh`
+дополнен запуском локального `vmscfg` в обоих контурах и тестовым провижинингом строки
+членства; вживую он в этой сессии не перезапускался. Поколения адресуемых `server_id` и их
+подъём в транзакциях — следующие пункты §1.
+
+
+**2026-12-30, §1 пункт 2 — модель тома и подтверждение владельцем.** `storage` получил
+`owner_server_id` и `local_storage_id` (миграция `0018_storage_ownership.sql`): Site хранит
+логический `storage_id`, явного владельца и соответствие локальному UUID; глобальная
+уникальность `root_path` заменена уникальностью в области владельца (`lower(root_path)`) и
+проверкой пересечений по правилу 47a (равные или вложенные пути, нормализация разделителей и
+регистра) в `StorageDb`; два `/data/media_storage` на разных узлах допустимы. Существующие строки
+миграция привязывает к выведенному владельцу и сохраняет им `local_storage_id = storage_id`;
+новый локальный UUID существующему диску не выдаётся (проверка при изменении и тест),
+`owner_server_id` обязателен и не меняется; том остаётся за владельцем при уходе последней
+камеры и при удалении камеры не переназначается. Назначение по умолчанию выбирает только
+включённые тома владельца камеры; `SetCameraStorages` и перенос камеры проверяют владельца тома;
+удаление последнего тома защищено в области владельца. В `proto/vms_cfg.proto` и DTO добавлены
+поля, в форме Site — выбор узла-владельца и подтверждение корня: `VmsFs.ListDirectories` с
+`storage_base_only` ограничивает выбор локально разрешённой базой `VMS_STORAGE_BASE_PATH`
+(канонический путь, отказ путям вне базы и symlink-выходам), маршрут `ListDirectories` добавлен
+в allowlist 47c только с `storage_base_only`, а `StorageController` при создании/смене корня
+подтверждает его ответом Node и сохраняет канонический путь. Проверено: `VmsCfg.Tests`
+281/281 на чистой БД `ta_cfg_test_47d_fresh` (включая обновлённые и новые тесты
+`StorageOwnershipPostgresTests`: один корень на двух узлах, пересечения на одном хосте,
+сохранение локального UUID и тома после ухода камеры, запрет смены владельца; `VmsFs.Tests`
+81 passed, 41 skipped без Postgres-DSN, включая 5 новых `WritableDirectoryBrowserTests`),
+`VmsSingleton.Tests` 153/153 (включая link-тест `ListDirectories` только в пределах базы),
+`web_srv.Tests` — затронутый набор 6/6, web-клиент — 445/445 тестов и сборка. Реальные
+Compose/systemd-стенды для новой формы и инвентаря в этой сессии не перезапускались.
+Материализация локальных строк тома (канонический путь и лимиты на Node) — в §2.
+
+**2026-12-30, §1 пункт 3 — поколения узлов и проверка отставания (завершение вместе с
+записями членства).** Миграция `0019_node_config_generation.sql` вводит append-only
+`node_config_generation` и `bump_node_config_generation`; триггеры в транзакции записи декларации
+поднимают поколение всех затронутых адресуемых `server_id`: создание/изменение/перенос
+(новый и прежний владелец)/удаление камеры, потоки, общие профили записи и расписания (через
+индексы обратных ссылок `camera_stream(recording_profile_id/override_profile_id)`,
+`camera_schedule(schedule_id)`, `camera_storage(storage_id)`, `camera_setup(media_mtx_server_id)`,
+`device(integration, instance_app_id)`), назначения и каталог storage, назначения и строки
+MediaMTX, ONVIF/PTZ/device_settings, включение/отключение/корзина/удаление устройства,
+манифесты/экземпляры/размещения интеграций и применение `armed` (`camera_states`). Счётчик —
+число видимых строк, а не общая строка-счётчик, чтобы не инвертировать существующий порядок
+блокировок camera/storage при конкурентных записях (обнаруженный deadlock); откат убирает строки
+вместе с декларацией. `CfgService.GetNodeConfigGeneration` и `NodeConfigGenerationStorage`
+отдают текущее поколение; `device-config-version` остаётся ключом инвалидации. В `vms_link.proto`
+welcome несёт `authority_generation`, heartbeat — `applied_generation` и `authority_generation`;
+`SiteLinkControlService` проверяет отставание при handshake и раз в минуту
+(`LinkOptions.GenerationCheckInterval`, по умолчанию 60 с) даже без сигнала, `NodeLinkSessionWorker`
+сообщает применённое поколение в hello и heartbeat, оба состояния отражают
+`AppliedGeneration/AuthorityGeneration/GenerationLagging`. До применения среза §2 Node честно
+сообщает применённое поколение 0. Проверено: `VmsCfg.Tests` 281/281 (5 новых
+`NodeConfigGenerationPostgresTests`: транзакционность и откат, перенос/отключение/удаление,
+общие профили/расписания, storage/MediaMTX, интеграции и `armed`, RPC-чтение),
+`VmsSingleton.Tests` 153/153 (2 новых link-теста отставания на handshake и периодической
+проверке без сигнала). Живые Compose/systemd-стенды не перезапускались.
+
+**2026-12-30, §1 пункт 5 — модель назначения MediaMTX.** Миграция
+`0020_media_mtx_destination.sql` добавляет `media_server_node.media_mtx_server_id` (необязательный
+default узла) и сохраняет `media_mtx_server.server_id` только как ограничение допустимых узлов
+(NULL — общий сервер Site). Единственное правило выбора — явное переопределение
+`camera_setup.media_mtx_server_id` → default узла → отсутствие live-назначения — закреплено в
+`MediaMtxDestination` и не заменяет недоступный сервер автоматически; ограничение из `server_id`
+само по себе default не создаёт. `CameraStorage.SetupCameraAsync` проверяет существование и
+допустимость явного сервера для узла камеры, в том числе при переносе; `NodeRegistry` получил
+`SetMediaMtxServerAsync`/RPC `SetNodeMediaMtxServer` с той же проверкой, а его seed и первичный
+legacy-enroll задают узлу созданный локальный MediaMTX как default только при первом локальном
+join (после явной очистки повторный seed его не восстанавливает). `UpsertMediaMtxServer`
+проверяет известность узла ограничения и отказывает в сужении/переносе области, пока на сервер
+ссылаются камеры или default узла. Миграция сохраняет прежние `media_mtx_server_id` камер (в том
+числе назначенные автоматически), а для старых установок выводит default узла из его собственного
+сервера или единственного общего. Триггер поколений `media_mtx_server` теперь учитывает и узлы,
+у которых сервер выбран default (наследующие камеры). Проверено: `VmsCfg.Tests` — новые
+`MediaMtxDestinationPostgresTests` (3 теста: допустимость override и перенос, default/resolution
+без выбора по `server_id`, отказ сужения области до снятия ссылок) и
+`Standalone_seed_proposes_the_created_mediamtx_as_node_default_once`, а также прежние наборы
+`CameraConfigEventsPostgresTests`/`StorageOwnershipPostgresTests` 30/30. Старые
+`GetOrAssignMediaMtxServer`, вызывающие его сервисы и форма Site ещё не переведены на чистое
+разрешение без записи — это следующий пункт §1; удаление используемой записи по-прежнему идёт
+через прежний FK до его пункта.
+
+**2026-12-30, §1 пункт 4 — неизменяемый артефакт среза узла.** Миграция
+`0021_node_config_artifact.sql` добавляет `link_membership.recipient_public_key` и таблицу
+`node_config_artifact` (ключ `(authority_id, membership_id, server_id, generation)`, schema,
+length, sha256, wrapped_key, nonce, ciphertext). `NodeConfigArtifactService.PrepareAsync` читает
+`ta_cfg` в одном `REPEATABLE READ`-снимке (поколение и декларации из одного состояния), собирает
+канонический JSON только для адресуемого активного узла: его пара и назначения, активные
+устройства/части и `device_config`, камеры с ONVIF/RTSP, явным/эффективным MediaMTX, потоками,
+ручным оверрайдом, armed, ONVIF-фильтрами/подпиской, расписаниями с timezone и окнами,
+назначениями томов (только своих), watches, PTZ, профилями записи, своими томами, только
+необходимыми узлу destinations MediaMTX (только publish-учётки), манифестами/экземплярами
+адаптеров, размещённых на узле, и их устройствами. В артефакт не попадают вычисленный
+`schedule_active`, тревожный override (`alarm_override_until` и профиль активной тревоги; пока
+схема общая с ручным оверрайдом, сериализуется только ручной), heartbeat-поля
+(`version/last_seen_at`), секреты соседних узлов и чужие адаптеры; чужие тома/назначения не
+сериализуются. Секреты адресата (камеры, publish-учётки нужных MediaMTX, config его адаптеров)
+шифруются конвертом: случайный AES-256-GCM ключ, обёрнутый RSA-OAEP-SHA256 публичным ключом
+активной записи членства; AAD связывает authority/membership/server/generation/schema/length/sha,
+поэтому в БД и в ответе RPC лежит только шифртекст. Повторная сборка того же слота возвращает уже
+сохранённые байты (CAS `INSERT ... ON CONFLICT DO NOTHING`), а иной хеш для того же
+`(authority, membership, server, generation)` — ошибка целостности; `FetchNodeConfigArtifact`
+отдаёт шифртекст частями по 1 МиБ только пока запись членства активна. RPC
+`PrepareNodeConfigArtifact`, `FetchNodeConfigArtifact`; ключ получателя и записи членства до 47h
+заполняет тестовый provisioning. Проверено: `VmsCfg.Tests` — новые
+`NodeConfigArtifactPostgresTests` (5 тестов: состав/исключение runtime и чужих секретов,
+шифрование в БД, согласованность снимка при конкурентной записи и неизменяемость CAS, требования
+к активному членству/ключу и чанки RPC с расшифровкой только адресатом, отказ недопустимого
+MediaMTX и отсутствие вывода default из `server_id`, конфликт содержимого слота). Полный
+`VmsCfg.Tests` — 290/290 на чистой БД `ta_cfg_test_47d_artifacts`; также дополнен
+`NodeConfigGenerationPostgresTests` проверкой подъёма поколения узла при смене его default
+MediaMTX. Сценарии реальной передачи по 47c-ссылке и применения на Node — §2.
+
+**2026-12-30, §1 пункт 6 — чистое разрешение MediaMTX, ревизии, удаление и формы Site.**
+Случайная запись при первом просмотре удалена: `CameraStorage.ResolveMediaMtxServerAsync` и RPC
+`GetCameraMediaMtxServer` только читают правило «явное переопределение камеры → default узла →
+нет live» (с проверкой допустимости сервера для узла, без подмены недоступного), не меняя NULL
+камеры; на него переведены `CfgServiceImpl`, `VmsUtils.MediaMtxServerCache`, `CameraManager`,
+`WhepProxyService` и `LiveController` (последние больше не назначают MediaMTX при
+создании/переносе/смене состояния). В `CameraSetup`/`CameraSetupDto` различены явный
+`media_mtx_server_id` и эффективный `effective_media_mtx_server_id` (плюс STUN эффективного
+сервера); `MediaServerNode`/DTO отдают default узла. `CameraStorage.SetupCameraAsync` проверяет
+явный сервер при записи и переносе, а `CameraConfigService` отдаёт отказ как
+`FailedPrecondition`. Смена default узла (`NodeRegistry.SetMediaMtxServerAsync`, RPC
+`SetNodeMediaMtxServer`, `PUT /api/deployment/nodes/{id}/media-mtx`) в той же транзакции двигает
+`config_revision` только наследующих камер; независимое переопределение не затрагивается, возврат
+к наследованию — обычная запись камеры, перенос наследуемой камеры называет оба узла. Изменение
+строки MediaMTX двигает ревизии всех эффективных потребителей (явные override и наследующие
+default узла), адресные `device-config-changed` публикуются только затронутым камерам с их
+контейнерами и поднимают `device-config-version`; поколения узлов двигаются триггерами.
+Удаление используемого сервера отклоняется до снятия/замены ссылок камер и default узлов;
+`0022_media_mtx_references_restrict.sql` заменяет `ON DELETE SET NULL` на `RESTRICT` для обеих
+ссылок. В UI: `MediaMtxServersPanel` показывает область допустимых узлов и общую запись (не
+default), `DeploymentPanel` — выбор default узла с итогом и предупреждением о внешней сети,
+`CameraSetupPanel` — наследование/override, итоговый сервер и зависимость live от сети (все 5
+языков). Проверено: `VmsCfg.Tests` 292/292 на чистой БД `ta_cfg_test_47d_item6` (новые и
+обновлённые тесты `CameraConfigEventsPostgresTests` и `MediaMtxDestinationPostgresTests`:
+read-only разрешение, явное/эффективное чтение и STUN, смена default и независимый override,
+возврат к наследованию, перенос с отказом недопустимого override, изменение сервера только для
+эффективных потребителей, версии/поколения/адресные события, отказ удаления и FK RESTRICT),
+`VmsUtils.Tests` 4/4, `web_srv.Tests` 197/197, web-клиент 445/445 и сборка. Живые
+Compose/systemd-стенды не перезапускались.
+
+**2026-12-30, §1 пункт 7 — версионированный исполняемый срез правил карты.** В
+`proto/vms_map.proto` добавлен контракт `GetNodeExecutableSlice`/`FetchNodeExecutableSlice`:
+VmsMap владеет неизменяемой ревизией, подтверждёнными входными версиями, длиной и SHA-256, а
+байты отдаёт частями до 1 МиБ. На стороне VmsMap миграция `0008_node_executable_slice.sql`
+вводит `node_executable_slice` и `NodeExecutableSliceStore`/`NodeExecutableSliceService` с CAS
+на `(server_id, revision)`: проигравшая реплика возвращает уже сохранённый дескриптор, иной
+набор байтов для той же ревизии — ошибка целостности, публикация новой ревизии удаляет старые
+байты (проверено `NodeExecutableSlicePostgresTests`); реальную сборку через
+`EffectiveArmingResolver`/`NodeArmingService` подключает 47e, сейчас RPC честно отвечает
+`FailedPrecondition` без зарегистрированного ассемблера, а в 47d используется фикстура ревизий.
+На стороне VmsCfg миграция `0023_node_map_slice.sql` вводит `node_map_slice_reference`
+(`server_id`, `revision`, подтверждённые `input_versions jsonb`) и триггер, поднимающий
+`node_config_generation` узла в транзакции сохранения ссылки. `NodeMapInputVersions` собирает
+версии зависимостей из `ta_cfg` (ревизии устройств, effective armed камер, части); при сборке
+артефакта входы читаются из согласованного снимка, вызов VmsMap и скачивание частей идут без
+открытой транзакции БД, staging-бюджет резервируется на длину среза; затем в новом
+`REPEATABLE READ`-снимке под advisory-блокировкой ссылки входы повторно сверяются, при
+несовпадении сборка повторяется, а при исчезновении ревизии во время скачивания — начинается
+заново с новой. Ссылка сохраняется в той же транзакции и поднимает поколение; артефакт хранит
+`map_slice` (ревизия, входы, длина, sha256, payload base64) и публикуется через существующий
+CAS; повторная сборка той же ревизии возвращает те же байты. `NodeMapSliceRefreshService`
+периодически сверяет ревизии активных узлов и ловит пропущенный сигнал; проверка перед выдачей
+выполняется всегда при `PrepareAsync`. Проверено: `VmsCfg.Tests` 296/296 на чистой БД
+`ta_cfg_test_47d_final` — 4 новых теста `NodeConfigArtifactPostgresTests` (пересборка при
+изменении входов во время сетевого чтения, рестарт с новой ревизией при исчезновении старой,
+подъём поколения при сохранении новой ссылки и неизменяемость повторной сборки, staging-бюджет
+и лимит части 1 МиБ); `VmsMap.Tests` — 2 новых `NodeExecutableSlicePostgresTests`
+(CAS/конфликт/прунинг, фикстурный ассемблер) на `VMS_MAP_TEST_DSN`.
+Реальная сборка VmsMap и обязательная проводка `DAPR_MAP_APP_ID` в манифестные профили —
+47e; до этого VmsCfg использует источник среза, только если переменная задана.
+
+**2026-12-30, §1 пункт 7 (camera_stream) — ручной override и локальная тревожная аренда.**
+Миграция `0024_camera_stream_override_revision.sql` добавляет `camera_stream.override_revision`
+(старые строки с тревожным `alarm_override_until` освобождают `override_profile_id`, реальные
+ручные override получают ревизию 1). `override_profile_id` теперь только ручное намерение Site:
+`SetStreamOverrideAsync` меняет его и поднимает ревизию только при фактическом изменении,
+повторный Set той же записи — no-op без ревизии; `ClearStreamOverrideAsync` при наличии
+ручного override снимает его и поднимает ревизию (явное снятие тоже команда), повторный Clear
+ревизию не двигает. Ни Set, ни Clear не трогают `alarm_override_until`; Site-тревожный deadline
+(`ActivateAlarmOverride`/`ClearAlarmOverride`) больше не пишет и не стирает
+`override_profile_id`. `SetStreamRecordingProfile` и `SetCameraContinuousRecording` меняют
+только базовый профиль, сохраняя ручной override, ревизию, встроенные профили и `recordable`.
+В артефакт поток теперь передаёт `override_profile_id` и `override_revision` независимо от
+тревожного deadline (сам deadline по-прежнему не сериализуется); `camera_stream` proto получил
+`override_revision`, а `CameraStorage` при чтении для legacy-потребителей подставляет
+встроенный Continuous как эффективный override при активном локальном deadline без ручного.
+Проверено round-trip с фиктивным локальным runtime: повтор артефакта и несвязанная правка не
+сбрасывают тревожную аренду, новый Set ревизии и явный Clear сбрасывают, Site-тревожный deadline
+не перезаписывает ручной override; `VmsCfg.Tests` 297/297 на чистой БД
+`ta_cfg_test_47d_final2`. Гонки — 47e.
+
+**2026-12-30, §2 — применение проверенного артефакта на Node (часть пункта 1 и пункт 2).**
+Миграция `0025_node_config_apply.sql` добавляет `node_config_copy` (неизменяемые конверты
+артефакта с шифртекстом, ключом и nonce для восстановления) и единственную строку
+`node_config_state` (`unprovisioned` / `applied` / `corrupt`, активное поколение, sha, detail,
+applied_at). `NodeConfigApplyService` до любых записей проверяет адресата, схему, длину, хеш и
+размер шифртекста, расшифровывает артефакт ключом узла (`VMS_NODE_CONFIG_PRIVATE_KEY_FILE` до
+тестовой проводки 47h), затем проверяет содержимое: точные authority/membership/server/generation,
+локальную пару из `MEDIA_SERVER_PAIRS`, полноту ссылок профилей/расписаний/томов/MediaMTX/устройств/
+интеграций, timezone и окна расписаний, идентичность/пересечения/права корней томов
+(`INodeStorageAccessProbe`), правило MediaMTX «явный выбор → default узла → нет», секреты без NUL и
+длину/хеш среза карты. Применение сериализовано advisory-блокировкой по `server_id`, под ней
+повторно проверяются активность членства (`FOR SHARE`) и строка состояния (`FOR UPDATE`); старое
+поколение игнорируется, равное с теми же байтами — идемпотентный повтор, равное с другим набором
+байтов — ошибка целостности. В одной транзакции сохраняется неизменяемая копия, `NodeConfigMaterializer`
+материализует только декларативные поля существующих таблиц `ta_cfg`, переводится активный
+указатель и очищаются локальные строки триггеров поколения Site. Не затираются runtime/pending:
+`camera_stream.alarm_override_until` снимается только более новой ручной `override_revision`,
+`camera_storage_assignment_pending`, `alarm_override_expiry_pending`, `version`/`last_seen_at`
+адаптеров, `device.created_at`, read-учётки MediaMTX, `enrolled_at`/`configured` узла и записи
+членства. Камера, отсутствующая в полном срезе, теряет локальную декларацию; архив и другие БД не
+затрагиваются. `InspectAsync` на старте различает `unprovisioned`, `applied` и `corrupt` при
+пропавшей/несовпавшей активной копии, старые копии остаются защищённо сохранёнными и не
+подставляются автоматически; отклонённый артефакт сохраняет активную копию и пишет причину в
+`detail`. `NodeProfileWriteGuard` на Node пропускает чтения и узкий runtime API
+(`ActivateAlarmOverride`, `RecordLinkSession`, `RegisterIntegration`, `Heartbeat`) и отклоняет
+административные записи, регистрацию/резерв сессии и сборку артефактов Site. Проверено:
+`VmsCfg.Tests` 306/306 на чистой БД `ta_cfg_test_47d_apply_full`, включая 5 новых
+`NodeConfigApplyPostgresTests` (материализация на двух БД с сохранением runtime/pending и удалением
+камеры из полного среза, идемпотентность/старое поколение/конфликт того же поколения, отказы
+адресата/хеша/пары/timezone/ссылок/томов/секретов/карты и статус `corrupt`,
+неактивное/отсутствующее членство с сохранением активной копии, стартовая инспекция без подмены
+старой копией) и 4 новых `NodeProfileWriteGuardTests`. Остаётся в пункте 1: задания инвалидации в
+транзакции и перенос `instances apply` на защищённый локальный экспорт назначения.
+
+**2026-12-30, §2 — durable-задания инвалидации и сигналы после commit (часть пунктов 1 и 3).**
+Миграция `0026_node_config_invalidation.sql` добавляет `node_config_invalidation_job`
+(`version_key`/`pubsub`, поколение, payload, попытки, последняя ошибка, время завершения с
+частичным индексом незавершённых). `NodeConfigInvalidationTracker` наблюдает изменения EF перед
+каждой записью `NodeConfigMaterializer` и после материализации строит адресный план: локальные
+`device-config-version` и `schedule-version`, `device-config-changed` по группам
+`kind`/`integration` (включая удалённые id, смену manifest/instance и строки узла в
+`container_ids`), `storage-config-changed` и `camera-storage-changed`, `recording-schedule-changed`,
+`camera-runtime-changed` для камер, затронутых определением или назначением расписания,
+`analytics-watch-changed` и `camera-state-changed`; смена эффективного MediaMTX и профиля записи
+адресует зависящие камеры. План сохраняется в той же транзакции, что копия и активный указатель;
+отклонённый артефакт заданий не создаёт. После commit `NodeConfigApplyService` перечитывает
+`ScheduleCache` и вызывает `NodeConfigInvalidationDispatcher`: задания доставляются по порядку,
+отмечаются завершёнными только после ответа шины, при сбое остаются pending с ошибкой и
+повторяются фоновым `NodeConfigInvalidationWorker` (в том числе после перезапуска и потери
+ответа); session advisory lock не даёт немедленной доставке и воркеру отправить задание дважды.
+`GetNodeConfigGeneration` на Node теперь отдаёт применённое поколение из `node_config_state`
+(0 для `unprovisioned`/`corrupt`), а не счётчик триггеров Site, который материализация очищает;
+это же поколение уходит в hello/heartbeat link. Проверено: `VmsCfg.Tests` 307/307 на чистой БД
+`ta_cfg_test_47d_inv_full`, включая новый
+`Apply_records_durable_invalidation_jobs_and_delivers_addressed_signals` (сбой шины после commit
+оставляет pending и применённый снимок, новый диспетчер после «перезапуска» доставляет всё,
+повтор того же поколения заданий не добавляет, следующее поколение адресует только изменённое,
+поколение Node читается из состояния и не отдаётся при `corrupt`). Остаётся в §2: перенос
+`instances apply` на локальный экспорт, подтверждение поколения потребителями и UI Site,
+переключение `DAPR_CFG_APP_ID`, разбор пустого push URL в `video_srv`, `IntegrationRegistry` на
+Node.
+
+**2026-12-30, §2 — локальная регистрация интеграций на Node (пункт 6).**
+`IntegrationRegistry` получает необязательный `DeploymentProfile`: на Node после проверки
+`dapr-caller-app-id`, полей и разбора manifest `RegisterAsync` принимает только наблюдение
+размещённого на этом узле экземпляра из применённого среза. Под той же advisory-блокировкой
+`node_config_apply`, что и материализация, проверяются активный узел, локальный manifest (та же
+`api_version`, канонически тот же документ) и строка `integration_instance_placement` для этого
+узла; меняются только `version` и `last_seen_at`. Manifest и экземпляры не создаются, устройства
+не назначаются. Отсутствующий manifest или экземпляр/размещение отвечают `NotFound` (адаптер
+продолжает повторять регистрацию, пока узел не провизионирован или Site не разместил его), а
+несовместимый manifest — `FailedPrecondition`. `GetIntegrationInstanceConfig` и выборка
+`ListDevices` по своему `instance_app_id` читают применённые определения и назначения без
+изменений. В SDK регистрации транспортные ответы Dapr (`Unavailable`, `DeadlineExceeded`,
+`Unknown`, `Internal`, `Aborted`) и `NotFound` узла считаются повторяемыми, отмена при остановке
+хоста не выставляет аварийный код выхода; загрузчик конфигурации экземпляра использует тот же
+набор. Проверено: `VmsCfg.Tests` 309/309 на чистой БД `ta_cfg_test_47d_local_reg_full`, включая
+`Local_registration_records_an_observation_without_changing_the_applied_slice` (совпадение
+manifest обновляет только наблюдение, `managed_by`/`config`/`desired_state`/`display_name`
+сохраняются, лишнее устройство не назначается, выборка по `instance_app_id` возвращает только
+назначенное, `GetIntegrationInstanceConfig` читает локальное определение; несовместимый manifest
+и `ApiVersion = 2` отклоняются без изменения наблюдения, неизвестные интеграция и экземпляр —
+`NotFound` без создания строк) и проверку `dapr-caller-app-id` на Node в `IntegrationCallerTests`;
+`VmsIntegration.Contracts.Tests` 23/23 и `VmsBacnet.Tests` 56/56, включая запуск BACnet при
+недоступном реестре (`Unavailable`/`Internal`/`NotFound`): адаптер остаётся жив, повторяет
+регистрацию и отвечает на `Health`. Доставка наблюдений в Site остаётся за 47g.
+
+**2026-12-30, §2 — разбор пустого push URL в `video_srv` (пункт 5).**
+`config_subscriber` теперь берёт `effective_media_mtx_server_id` (явный override → default узла →
+отсутствие) вместо явного id. Отказ `ListMediaMtxServers` по-прежнему оставляет текущую
+конфигурацию нетронутой, а назначенный, но отсутствующий в успешно полученном списке сервер
+считается ошибкой чтения камеры (её текущая цель push сохраняется), не снятием назначения.
+Пустой эффективный id без явного override — подтверждённое отсутствие назначения:
+`webrtc_publish_config` получает пустую цель, `camera_manager` сравнивает конфигурацию целиком и
+передаёт смену в `cam_stream::update_webrtc_publish`. Пустой URL больше не подменяется прежним,
+`resolve_webrtc_rtsp_push_url` не читает `VMS_WEBRTC_RTSP_BASE_URL` и возвращает пустую строку без
+назначенной базы; `start_web_rtc` отказывает без цели. При смене адреса старый WebRTC-sink
+останавливается и публикация продолжается на новом; при подтверждённом снятии старый sink
+останавливается без резервного адреса, запись и analytics push не затрагиваются. Поток без
+назначения остаётся в камере для записи даже при включённом WebRTC-флаге (предупреждение в лог),
+и не попадает в опрос `mediamtx_monitor`. Мёртвая переменная убрана из `.vscode/launch.json` и
+тестовых стендов `plan48_e2e.py`/`plan48_stand.py`. Проверено: сборка `vms` успешна; временный
+C++-тест на файловом источнике прошёл все проверки (нет env-fallback, холодный старт без
+назначения не публикует и остаётся жив, отказ запуска WebRTC без назначения, назначение
+роутера без автозапуска, запуск, смена адреса и transcode с остановкой старого, подтверждённое
+снятие останавливает WebRTC, но сохраняет analytics push и поток камеры); отдельный временный
+тест с фейковым `FsService` записал без MediaMTX-назначения клип H.264 160x120 3.8 s (ffprobe и
+ffmpeg decode ok, `IngestClip` вызван). Живой Compose/systemd-стенд в этой сессии не
+перезапускался.
+
+**2026-12-30, §2 пункт 4 — локальный VmsCfg и контракт чтений (пункт закрыт).**
+В `../ta_install` `ServiceMaterializer.BuildServiceEnv` назначает `DAPR_CFG_APP_ID` каждому
+сервису по `vmscfg`-сервису его собственного экземпляра, поэтому общий legacy `.env` больше не
+может увести сервисы Node на чужой (Site-овский) VmsCfg; Kubernetes-секреты golden-фикстур
+пересобраны (в них появился `DAPR_CFG_APP_ID` у всех сервисов), проверка контракта без
+base defaults теперь ждёт `DAPR_MAP_APP_ID`. Для VmsFs вынесено чистое сопоставление
+`OwnNodePairing` (совпадение `APP_ID` = `fs_id` с `media_server_node.fs_id`, не с video
+`server_id`; после разрешения пишется строка `VmsFs: fs '…' is paired with server '…'`).
+Проверено: `TaVmsHost.Tests` 223/223 (+2 пропущенных Postgres backup), `installation-plan-test.sh`
+— все проверки, `VmsCfg.Tests` 310/310 на чистой БД `ta_cfg_test_47d_item4` (новый
+`Node_local_vmscfg_serves_the_applied_read_contract_without_fact_writes_changing_it`: на
+применённом Node-срезе через `CfgServiceImpl`/`StorageServiceImpl` читаются
+`ListMediaServers`, `ListDevices`/`GetDevice` с потоками/расписанием/наследованным MediaMTX,
+`GetCamState`/`GetCamStates`, `ListStorages`/`GetCameraStorages`,
+`ListRecordingSchedules`/`GetRecordingScheduleState`; `ActivateAlarmOverride` и
+`RegisterIntegration` меняют только runtime/observation-поля, декларация не двигается),
+`VmsFs.Tests` 84 passed / 41 skipped без Postgres-DSN (3 новых `OwnNodePairingTests`),
+`VmsAnalytics.Tests` 139 passed / 55 skipped (новый `NodeReadContractTests` — pair, container,
+storage, корень тома и node-scoped watches по контракту чтений), `VmsOnvif.Tests` 84/84 (новый
+тест повторного старта `ServerPairRegistry.InitAsync` до появления узла/FS в `ListMediaServers`),
+`VmsBacnet.Tests` 56/56, `VmsIntegration.Contracts.Tests` 23/23. Живой Compose-стенд (standalone
+`pc-47d`, два контура и два локальных `vmscfg`): Node `vmscfg` стартует `unprovisioned`; `vms`,
+`vmsfs`, `vmsonvif`, `vmsanalytics` остаются живыми и повторяют (video_srv ждёт в
+`list_cameras`/`get_own_node`, VmsOnvif — `Startup init failed, retrying`, VmsFs — `no server paired
+with fs_id`, VmsAnalytics — повтор чтения узлов); артефакт Site собирается настоящим
+`NodeConfigArtifactService` из `ta_cfg_site` и применяется настоящим `NodeConfigApplyService` в
+`ta_cfg_node` (драйвер в netns узла, проверка корня тома на примонтированном каталоге), после
+чего живой gRPC Node `vmscfg` отдаёт весь контракт чтений (включая `status=online` узла) и
+отклоняет `CreateDevice` как административную запись; в логах — `paired: fs 'vmsfs', onvif
+'vmsonvif'` и конфигурация камеры в video_srv, `VmsFs: fs 'vmsfs' is paired with server 'vms'`,
+восстановление `VmsOnvif` и `VmsAnalytics`. Оговорки стенда: применение шло вне процесса,
+поэтому Node `vmscfg` перезапущен после apply для перечитывания `ScheduleCache` (внутри процесса
+apply перечитывает его в `AfterCommitAsync`); образ `treealarm/vms` пересобран локально из
+имеющегося базового образа с текущим бинарём из `video_srv/build`, так как опубликованный образ
+был собран до Dapr-токенов (в репозиторий не входит). Новых обращений к REST MediaMTX не
+добавлялось: `mediamtx_monitor` по-прежнему ходит только через `VmsUtils`.
+
+**2026-12-30, §2 пункт 3 — подтверждение поколения потребителями и UI Site (пункт закрыт).**
+Миграция `0027_node_config_consumer_report.sql` вводит локальную таблицу `node_config_consumer`
+на Node и снимок наблюдения Site `node_config_report` / `node_config_report_consumer`. В
+`vms_cfg.proto` добавлены `ReportNodeConfigConsumer` (монотонное подтверждение поколения
+потребителем и отдельная ошибка исполнения; отчёт старого поколения игнорируется и не затирает
+новый), `GetNodeConfigApplyState` (состояние применённой копии, SHA-256, время и подтверждения
+из БД — отчёт восстановим после потери ответа; повтор того же артефакта по-прежнему
+`AlreadyApplied`), `GetNodeConfigCommandAdmission` (зависимая группа команд допускается только
+после подтверждения всех её потребителей на требуемом поколении; независимые группы и камеры не
+блокируются) и `ReportNodeConfigStatus` (наблюдение Site; на Node отклоняется). В
+`NodeProfileWriteGuard` узкая запись `ReportNodeConfigConsumer` разрешена, `ReportNodeConfigStatus`
+на Node запрещена. Общий `NodeConfigConsumerTracker` в `VmsLog`: новый запуск сначала читает
+поколение из локальной БД через `GetNodeConfigGeneration`, каждый reconcile обрамлён чтениями
+поколения до/после (при смене — повтор), подтверждение уходит только после устойчивого reconcile,
+при сбое сообщается последнее подтверждённое поколение с ошибкой; на Site (`TAVMS_ROLE!=node`)
+службы продолжают reconcile без записей подтверждений. Подключены `video_srv` (C++:
+`initialize_generation`, обрамление полного/частичного/периодического reconcile, при смене
+применённого поколения `resync_cameras` перечитывает все камеры, не полагаясь только на
+`config_revision`), `VmsFs` (единая группа `vmsfs`: сброс всех кэшей считается reconcile), `VmsOnvif`
+(reconcile подписок/пар) и `VmsAnalytics` (reconcile watches, либо обновление пары, если
+analytics-worker не настроены). В `vms_link.proto` hello/heartbeat получили
+`NodeConfigExecutionState`; Node-сторона `ILinkConfigGeneration` в `VmsSingleton/Program.cs`
+переведена с фиктивного 0 на локальный VmsCfg, `NodeLinkSessionWorker` отправляет состояние и
+подтверждения, `SiteLinkControlService` сохраняет их через Site VmsCfg; `ReportNodeConfigStatus`
+заменяет снимок потребителей целиком. `DeploymentNode`/`DeploymentController`/DTO/UI
+`DeploymentPanel` отдельно показывают отставание конфигурации (желаемое поколение Site против
+применённого и минимального подтверждённого) и ошибки исполнения (включая «камера недоступна» при
+корректном снимке); тексты добавлены во все 5 языков, логика вынесена в `nodeConfigState.ts`.
+Проверено: `VmsCfg.Tests` 312/312 на чистой БД `ta_cfg_test_47d_item3_full` (новый
+`Consumer_confirmations_gate_dependent_groups_and_apply_report_is_recoverable` — восстановление
+отчёта после потери ответа, монотонность и игнор старого отчёта, зависимая группа заблокирована при
+старом поколении и падении при повторной инвалидации, новая попытка читает поколение из БД и
+подтверждает, независимая группа допущена; новый
+`Site_records_the_latest_node_observation_and_exposes_it_in_the_node_list` — снимок Site,
+`ListNodes`, замена снимка потребителей, отказ незарегистрированному узлу и неизвестному статусу),
+`VmsSingleton.Tests` 154/154 (новый `Node_config_state_and_consumer_confirmations_are_reported_over_the_link`
+— hello/heartbeat реального mTLS-потока передают состояние и ошибку, следующий heartbeat заменяет
+снимок), `VmsFs.Tests` 89 passed / 41 skipped (5 новых `NodeConfigConsumerTrackerTests`:
+чтение до reconcile, повтор при смене поколения, сохранение старого подтверждения при сбое и
+восстановление, отдельная ошибка исполнения, отключённый трекер на Site), `VmsOnvif.Tests`
+84/84, `VmsAnalytics.Tests` 139 passed / 55 skipped, `VmsBacnet.Tests` 56/56,
+`VmsIntegration.Contracts.Tests` 23/23, `web_srv.Tests` 198/198 (новый
+`Node_list_exposes_configuration_lag_and_execution_errors_separately`), web-клиент 451/451 и
+сборка. Сборка `vms` успешна (`-j 4`). Живой Compose-стенд Node (`pc-47d`, standalone, два
+контура и два локальных `vmscfg`): после применения настоящего артефакта Site драйвер в netns
+узла прочитал через живой gRPC `GetNodeConfigApplyState` — `status=applied generation=9`, все
+четыре потребителя подтвердили `vms=9, vmsanalytics=9, vmsfs=9, vmsonvif=9`; допуск команды для
+поколения 9 подтверждён (`allowed=True confirmed=9`), для будущего поколения 10 отклонён;
+прежние проверки контракта чтений и guard `CreateDevice` прошли. Живой Compose-стенд 47c/47d
+`installation-link-rpcs-compose-test.sh` (реальные рендеренные контуры, mTLS-сессия link,
+оба локальных `vmscfg`): добавлен тестовый провижининг Site-строки узла, применённого состояния
+Node и подтверждения потребителя с ошибкой; после установления сессии Site VmsCfg сохранил
+`node_config_report` (`applied|7`) и `node_config_report_consumer` (`7|camera unreachable`), все
+прежние проверки link RPC прошли. Оговорки: в узельном стенде артефакт применяется вне процесса,
+поэтому Node `vmscfg` перезапускается после apply для `ScheduleCache` (как в пункте 4); образы
+локально пересобраны из текущих исходников, `treealarm/vms` — наложением текущего бинарника на
+прежний рабочий образ (в репозиторий не входит); в link-стенде применённое состояние и копия
+артефакта на Node заданы тестовым провижинингом SQL (как членство до 47h), реальное применение
+проверено отдельным узельным стендом. Маршрутизация команд 47g будет вызывать
+`GetNodeConfigCommandAdmission` перед допуском команды новой конфигурации; в 47d реализован и
+проверен сам контракт допуска.
+
+**2026-12-30, §2 — защищённый локальный экспорт назначения для `instances apply` (пункт 1 закрыт).**
+`NodeConfigProcessExporter` в Node `VmsCfg` пишет защищённый экспорт проверенного назначения для
+установщика в `<TAVMS_DATA_DIR>/node-config/process-assignment.json` (каталог `0700`, файл `0600`
+на Unix, атомарная запись через временный файл с fsync и rename). Экспорт строится только из
+активной применённой копии при `status=applied` и совпавшем SHA-256; состояние, активная копия и
+материализованные экземпляры читаются в одной `RepeatableRead`-транзакции, а конкурентные
+обновления после commit и инспекции сериализуются семафором. В файл попадают только
+`formatVersion`, `serverId`, `generation`, `sha256` и `instances` с `integrationId`, `appId`,
+`desiredState` для `managed_by=defined` экземпляров, размещённых на узле (без `config`, путей,
+команд и образов). Экспорт обновляется после commit и идемпотентного повтора применения, на
+старте и при `InspectAsync`; у `unprovisioned`/`corrupt` узла файл удаляется, отклонённый
+артефакт оставляет прежний проверенный экспорт. `Program.cs` на Node требует `TAVMS_DATA_DIR`.
+В `../ta_install` `scripts/instances.sh` (`--assignment-file`, `TAVMS_NODE_ASSIGNMENT_FILE`,
+`TAVMS_DATA_DIR` или `data/`) и `TaVmsHost instances apply --assignment-file` на Node читают
+экспорт без web, Keycloak и административного токена: проверяются обычный файл без symlink,
+размер, owner-only `0600`, строгая схема без лишних исполняемых полей, `serverId` этой машины,
+шаблоны идентификаторов, допустимый `desiredState`, отсутствие дублей и SHA-256; образ,
+исполняемый файл, протокол и переменная порта выбираются только из локального доверенного
+`adapters.json`. При export-режиме отсутствующий заранее подготовленный токен sidecar отвергается
+вместо обращения к web; старый web-путь остаётся для standalone/core и legacy Node без экспорта
+до 47i. Для манифестного standalone Node профиля `TAVMS_INSTALLATION_PROFILE=standalone`
+установщик считает deployment node `vms`. Проверено: `VmsCfg.Tests` 313/313 на локальной
+PostgreSQL (новый `Verified_process_assignment_is_exported_protected_and_removed_when_corrupt` —
+удаление старого экспорта у `unprovisioned`, права `0600`/`0700`, только `defined` экземпляры,
+включая `stopped`, без `builtin`/`registered`, без конфигурации и исполняемых полей, сохранение
+экспорта после отклонённого артефакта, удаление при пропавшей активной копии и восстановление
+следующим проверенным поколением); `TaVmsHost.Tests` 228 passed / 2 skipped (5 новых проверок
+`InstancesTests`: чтение экспорта на Node, отказ при лишнем поле `image`, чужом `serverId`,
+правах шире `0600` и отсутствии экспорта у rendered Node); `instances-render-test.sh` — все
+проверки, включая рендер по экспорту без web и отказы; живой Compose-стенд Node (`pc-47d`,
+standalone, два локальных `vmscfg`): настоящий артефакт Site с определённым running, stopped и
+registered экземплярами применён (generation 12), реальный Node `vmscfg` после старта/инспекции
+записал экспорт `0600` в каталоге `0700` только с двумя `defined` экземплярами и без
+конфигурации, а реальный `scripts/instances.sh render --assignment-file` офлайн отрендерил
+адаптер по локальному `adapters.json` и исключил stopped/registered; прежние проверки контракта
+чтений, подтверждений потребителей и допуска команд прошли. Оговорка: живой стенд применяет
+артефакт вне процесса, поэтому экспорт записан стартом/инспекцией Node `vmscfg`; рендер
+адаптеров для нового манифестного systemd/compose-контура остаётся задачей перехода 47i.
+
+**2026-12-31, §3 пункт 1 — перенос камеры как операция Site (пункт закрыт с оговорками 47f/47i).**
+Миграция `0028_camera_move_operation.sql` вводит монотонную `camera_setup.assignment_revision`
+(защиту от отката и автоматическое повышение при прямом переносе), историю владения
+`camera_assignment_interval` (`server_id`, `fs_id`, `from_revision`, `to_revision`, бэкфилл и
+триггеры на смену узла/создание/удаление без каскадного удаления), `camera_move_operation`
+(идентификатор, камера, узлы, ревизия, подготовленные тома, обязательные исполнители, фазы
+`preparing`/`stopping_old`/`completed`/`cancelled`/`failed`) и
+`camera_move_stop_confirmation`. На Node добавлены durable `node_camera_assignment_fence` и
+`node_camera_assignment_stop`. `CameraMoveService` и RPC `BeginCameraMove`/`GetCameraMove`/
+`CancelCameraMove` проверяют активный целевой узел, совместимый включённый том его владельца
+(или явно переданный), допустимость явного MediaMTX и PTZ-связей на новом узле, выделяют
+следующую ревизию и сразу переводят операцию в `stopping_old`; переход на новый узел
+(`camera_setup.server_id`, `camera_storage`, новый интервал владения и поколения обоих узлов)
+выполняется только после сохранения подтверждений всех обязательных исполнителей с пустой
+ошибкой. Таймера снятия барьера нет; частичный отчёт даже с флагом `complete` не переключает
+камеру. Новая декларация (`UpdateDevice` или новый `BeginCameraMove`) отменяет незавершённую
+операцию после сверки фазы и повышает ревизию ещё раз, после чего старый узел может безопасно
+возобновить работу; `CancelCameraMove` делает то же явно. Артефакт узла передаёт
+`assignment_revision` камеры, активные `assignment_stops` с обязательными исполнителями и
+закрытые `assignment_fences`; `NodeConfigMaterializer` в транзакции применяет durable запрет,
+отклоняет повторно выданный старый снимок с меньшей ревизией, скрывает остановленную камеру из
+`ListDevices`/`GetDevice`/`ListAnalyticsWatches`/чтения камеры и сохраняет запрет после снятия
+камеры из среза. Локальные RPC `ListCameraAssignmentStops`/`ReportCameraAssignmentStop` и
+`AdmitCameraAssignmentFact` работают только на Node; запрет старой ревизии сохраняется после
+перезапуска, хвост предыдущей ревизии допускается только пока идёт остановка, а граница
+фактов — ревизия, не часы. `ReportNodeConfigStatus` принимает подтверждения остановок с
+heartbeat и передаёт их в Site-операцию; `NodeConfigExecutionState` и link-report расширены
+этими данными. В `video_srv` команда `CameraState`, edge-import и факты ingest несут
+`assignment_revision`, `camera_manager` отвергает команду старой ревизии, `segment_writer` и
+`edge_import_worker` передают ревизию в `Recording`, `config_subscriber` при активном stop
+снимает камеру (закрывая сегмент), блокирует и отменяет edge-import, ждёт слива очереди,
+in-flight и outbox ingest этой камеры (`wait_for_camera_ingest`, при таймауте не подтверждает
+остановку) и только затем подтверждает её;
+`edge_import_manager` получил блокировку камеры и отмену её заданий. `VmsFs` проверяет факты
+через `AdmitCameraAssignmentFact`, сохраняет ревизию в `clips` (миграция `0004`) и отменяет
+очередь edge-import камеры перед подтверждением; общий `NodeCameraAssignmentStopReporter` в
+`VmsLog` подтверждает остановку из `VmsFs`, `VmsOnvif` и `VmsAnalytics` после reconcile
+(включая ветку `VmsAnalytics` без analytics-worker). В web `PUT /api/live/cameras/{id}/parent`
+запускает операцию Site, прямой `UpdateDevice` со сменой узла отклоняется; добавлены
+`GET /api/live/cameras/{id}/move`, `POST /api/live/camera-moves/{id}/cancel`, поля
+`assignmentRevision`/`CameraMoveDto`, баннер ожидания и отмены в форме камеры и переводы на
+5 языков. Проверено: `VmsCfg.Tests` 315/315 на PostgreSQL: сквозной `Camera_move_waits_for_every_executor_stop_and_fences_old_revision`: подготовка тома,
+фаза `stopping_old`, скрытие камеры и durable fence на старом Node, отказ повторного старого
+снимка на новом поколении, допуск хвоста старой ревизии и запрет новой, частичное
+подтверждение не переключает, полное переключает сервер/том/интервалы, старый узел получает
+fence и удаление камеры, новый — камеру ревизии 2, отмена и новая декларация повышают
+ревизию; `ANewCameraDeclarationCancelsAnUnfinishedMove`, отказ прямого переноса и запрет
+несовместимого MediaMTX при операции; существующие тесты обновлены под операцию),
+`VmsSingleton.Tests` 154/154 (передача assignment stop в heartbeat/link report),
+`VmsFs.Tests` 89 passed / 41 skipped без DSN и 3 целевых PostgreSQL-теста на чистой БД (включая
+`ClipFactPersistsAssignmentRevisionAndAllowsLateImportIntoAnOldRange`), `VmsOnvif.Tests` 84/84,
+`VmsAnalytics.Tests` 139 passed / 55 skipped, `web_srv.Tests` 198/198, web-клиент 451/451 и
+сборка, полная сборка `dotnet/ta_vms.sln`; `vms` собран `-j 4`. Отдельный временный C++
+тест на файловом источнике подтвердил реальную остановку записи: команда старой ревизии
+отвергнута, текущая принята, edge-import для останавливаемой камеры не стартовал, удаление
+камеры закрыло сегмент и ingest финального клипа пришёл с ревизией назначения. Живой
+Compose-стенд Node (`pc-47d`, standalone, локальные образы из текущих исходников): после
+применения среза и подтверждений поколения 12 запущен перенос на целевой узел с томом
+(`MOVE_BEGIN ... revision=2 phase=stopping_old`), применён stop-срез на старом узле
+(generation 14), после чего реальные `vms`, `vmsfs`, `vmsonvif`, `vmsanalytics`
+перечитали срез, камера исчезла из контракта чтений, все четыре исполнителя подтвердили
+остановку через локальный VmsCfg (`STOPS_OK ... executors=[vms:ok,vmsanalytics:ok,vmsfs:ok,vmsonvif:ok]`),
+старые факты ревизии 1 допускались, новые ревизии 2 отвергались; только после отчёта Site
+переключил камеру на `vms-target` (ревизия 2, целевой том, закрытый старый и открытый новый
+интервалы), новый артефакт содержит камеру ревизии 2, а старый узел после следующего среза
+удалил камеру и сохранил fence ревизии 2 без активной остановки (`OLD_FENCED_OK`, `STAND_OK`).
+Оговорки: живой стенд применяет артефакт вне процесса и перезапускает сервисы для
+reconcile скрытой камеры (graceful-закрытие сегмента и слив ingest проверены отдельным
+C++-тестом); реальный барьер остановки metadata/ROI-хвостов и отмена уже запущенного
+внешнего edge-import pull остаются для 47f/47i, как и удаление истории по плану 37; `VmsFs`
+отменяет очередь edge-import БД, но активный внешний pull требует барьера следующих
+подпланов. Живой стенд перезапускал `video_srv`, поэтому реальная остановка записи на стенде
+не проверялась; она проверена отдельным C++ тестом на файловом источнике (сегмент закрыт,
+финальный ingest с ревизией 1, stale-команда отвергнута, edge-import заблокирован). Ветка не
+мержилась и не пушилась; `.vscode/settings.json` и `.claude/env-profiles` не тронуты.
+
+**2026-12-31, §3 пункт 2 — барьер окончательной очистки истории (пункт закрыт, проверка на
+фикстуре).** Миграция `0029_device_history_purge_barrier.sql` вводит Site-таблицы
+`device_purge_barrier`, `device_purge_owner` и `device_purge_carrier_disposition`, а также
+Node-таблицы `node_device_purge_tombstone` и `node_device_purge_stop`; миграция `0030` закрывает
+открытый интервал владения при удалении камеры (снимает конфликт уникальности открытого
+интервала при повторном создании с тем же id). `BeginDevicePurge` в той же транзакции собирает
+владельцев из всех `camera_assignment_interval` (плюс пара узла: `server_id`, `fs_id`,
+`onvif_id`, `analytics_id`) с максимальной ревизией владения и хранит устройство в `deleting`
+до подтверждений всех владельцев; `CompleteDevicePurge` повторно проверяет барьер. Активный
+узел подтверждает через локальный VmsCfg и heartbeat (`ReportNodeConfigStatus`), недоступный
+активный узел барьер не снимает; окончательно выбывший (нет активной строки
+`media_server_node`) требует административного `ConfirmDevicePurgeCarrier` с судьбой носителя
+(`archive_deleted`/`archive_retained`/`archive_transferred`), отказ для активного узла. Артефакт
+узла несёт `device_purges`; материализация до удаления локальных строк пишет durable tombstone,
+скрывает устройство в `ListDevices`/`GetDevice`/`GetCamera`/`ListAnalyticsWatches`, отвергает
+повторно выданный старый снимок с той же генерацией устройства и отложенные факты
+`AdmitCameraAssignmentFact`; снимает барьер только новая генерация устройства. Локальные RPC
+`ListDevicePurgeBarriers`/`ReportDevicePurgeStop`; исполнители `VmsFs`, `VmsOnvif`,
+`VmsAnalytics` (общий `NodeDevicePurgeStopReporter`) и `video_srv` (C++, с ожиданием хвоста
+ingest) подтверждают остановку. `VmsMap` уже ставит tombstone до удаления и фильтрует хвост;
+`VmsAnalytics` получает durable `device_history_tombstone` (миграция `0005`), ставит его до
+удаления батчей, отбрасывает отложенные детекции в `DetectionStreamConsumer` и снимает только
+при новом `StartWatch`. `DeviceHistoryPurgeService` в `VmsSingleton` не вызывает владельцев
+истории, пока `barrier_ready` ложно; purge затрагивает только карту и аналитику, не сегменты,
+индекс FS и retention. Перемещение, корзина и удаление узла барьер/purge не запускают. В web
+добавлены `POST /api/devices/{id}/purge-carrier`, поля барьера в корзине, показ ожидающих
+владельцев и выбор судьбы носителя в `TrashPanel` с переводами на 5 языков. Попутно исправлен
+существующий `MapLockTests`: блокировка публикации исполняемого среза перенесена в
+`MapLocks.AcquireNodeExecutableSliceAsync`. Проверено: `VmsCfg.Tests` 318/318 на свежей
+PostgreSQL-БД `ta_cfg_test_47d_purge` (новые `PurgeBarrierWaitsForEveryOwnerAndAcceptsRetiredNodeCarrierDisposition`,
+`RemovingANodeWithHistoryIntervalsDoesNotStartAPurge`,
+`Purge_barrier_reaches_every_interval_owner_and_fences_stale_snapshot_and_delayed_facts` —
+интервалы двух узлов после реального переноса, отказ `CompletePurge` без подтверждений,
+недоступный/неподтверждённый второй узел не считается очищенным, tombstone на старом узле,
+скрытие из чтения, отказ отложенного факта и старого снимка с той же генерацией, перенос
+подтверждений через `ReportNodeConfigStatus`, снятие барьера только новой генерацией
+устройства); `VmsSingleton.Tests` 155/155 (ожидание барьера до purge, передача `device_purges`
+в heartbeat); `VmsMap.Tests` 813/813 на свежей `ta_map_test_47d_purge`; `VmsFs.Tests`
+131/131 на свежей `ta_fs_test_47d_purge`; `VmsAnalytics.Tests` 196/196 на свежей
+`ta_analytics_test_47d_purge` (включая durable tombstone до удаления и после сбоя кропа) и
+141/55 без DSN; `VmsOnvif.Tests` 84/84; `web_srv.Tests` 200/200; web-клиент 451/451 и
+сборка `tsc -b && vite build`; полная сборка `dotnet/ta_vms.sln`; `vms` собран `-j 4`.
+Живой Compose-стенд в этой сессии не перезапускался: по плану контракт барьера проверен на
+фикстуре; реальная доставка истории и удаление кропов — 47g/47f. Ветка не мержилась и не
+пушилась; `.vscode/settings.json` и `.claude/env-profiles` не тронуты.
+
+**2026-12-31, §3 пункт 3 — локальный бэкап и восстановление Node (пункт закрыт, проверка на
+PostgreSQL и CLI).** В `../ta_install` потоковый формат v1 расширен для узла: `ownerKind=node`,
+`ownerId=server_id`, `siteId=""`, стабильное имя `node-<server_id>-<period>.tvmb`, отметки
+владельцев (`ownerMarks`, `ownersCoordinated`) вместо барьера Site; комплект без согласованных
+отметок отклоняется и писателем, и читателем, а Site-комплект по-прежнему требует барьер.
+`BackupTaskSupport` вынес общие части (ключ, БД, pg_dump/psql, настройки, схема), а
+`NodeBackupTask` сохраняет настройки, секреты (без `backup-recovery.key`; `BACKUP_RECOVERY_KEY`
+теперь генерируется и для Node-слотов), `db/<key>.sql` (`cfg`/`fs`/`state`/`analytics`),
+дескриптор применённой копии, привязки томов и их digest, хвосты `.fs_ingest_outbox.jsonl` и
+permanent failures с корней томов, `metadata/owner-marks.json`. Согласование среза: копия и
+привязки томов не должны меняться за время экспорта (иначе бэкап прерывается, запись не
+трогается); `ta_fs` получает транзакционный журнал изменений (миграция `0005`: `node_backup_mark`,
+`node_backup_journal`, триггеры на `clips`/`retention_events`/`source_outages`/`edge_import_jobs`),
+задача снимает snapshot-отметку в `REPEATABLE READ`-снимке и сохраняет хвост
+`journal/vmsfs-tail.jsonl` между snapshot- и final-отметкой (разрыв/неполнота прерывает бэкап);
+`state`/`analytics` помечены replaceable; журнал `ta_fs` подчищается после публикации и
+периодически (14 дней). Восстановление (`ta-install restore`, роль node определяется по
+манифесту или `--role node`) проверяет kind/owner/installation/layout (профиль, слот, БД,
+`serverId`, пара), загружает чистые БД, сверяет snapshot-сводку и версии схем, повторяет хвост
+журнала (идемпотентные upsert/delete и перенос журнальных строк, отметка доводится до final),
+возвращает хвосты outbox/permanent failures к корням (не перезаписывая другой существующий
+хвост), затем сверяет диски, клипы (отсутствующие файлы/тома, непроиндексированные файлы,
+незакрытые сегменты) и хвост ingest, пишет `restore-journal.json` без секретов и показывает
+`missingFiles` в JSON CLI; `restore.pending` снимается только после сверки. Снятие маркера не
+даёт допуск к записи: восстановление пишет отдельный `node-write-admission.json` и
+авторитетную строку `node_write_admission` (`read_only`) в восстановленной `cfg`; только
+`ta-install restore-admit --confirm-isolation --confirm-assignments` переводит её в `admitted`.
+В node-режиме `read_only` локальный `VmsCfg` отклоняет применение артефакта
+(`NodeConfigApplyService`), `VmsFs.IngestClip` отвечает `RetryableFailure` (клип остаётся в
+outbox), а `video_srv` при reconcile не запускает камеры (чтение архива доступно). Доставка
+уведомлений/команд и возобновление связи — 47h.
+В Site `VmsCfg` миграция `0031` добавляет `node_backup_settings` (период и проверенная цель узла,
+запись поднимает поколение узла), `node_backup_report` (наблюдение по link), `node_write_admission`;
+`NodeBackupService` отдаёт `GetNodeBackupSettings`/`UpdateNodeBackupSettings`/`ReportNodeBackupStatus`
+(включение разрешено только для цели, которую узел уже отчитал проверенной), артефакт несёт
+`backup_settings`, материализатор переносит их в локальную `backup_settings` и сбрасывает старую
+проверку при смене цели; в heartbeat `NodeConfigExecutionState` добавлен `node_backup`, который
+Node-источник собирает из локального `GetBackupSettings`/`GetBackupStatus`, а Site-sink сохраняет
+через `ReportNodeBackupStatus`. В Node-ветке `VmsSingleton` регистрируется `NodeBackupScheduler`:
+проверяет цель локальной задачей (`verify-target --role node`), отчитывается
+`ReportBackupExecutor`, захватывает период (`BeginBackupPeriod`), запускает `backup --role node`
+(без `--barrier-version`), фиксирует результат `CompleteNodeBackupPeriod` без барьерного флага и
+делает экспоненциальный backoff после отказа; `ProcessBackupTaskRunner`/спул/CLI понимают
+`--role node` и запрещают `--barrier-version` для узла. Systemd рендерит для Node-слотов тот же
+выделенный backup-пользователь/spool/units/права, что и для Site; Compose и Windows-упаковка
+локальной задачи остаются за 47i.
+Устойчивость ingest: `video_srv/grpc_layer/fs_client.cpp` пишет закрытый клип (`size_bytes > 0`)
+в `.fs_ingest_outbox.jsonl` до первой попытки `IngestClip` и держит запись на диске до успеха
+или постоянного отказа; kill в очереди или в полёте оставляет запись, новый запуск повторяет тот
+же запрос (тот же путь клипа, без нового UID) и удаляет запись из outbox только после ответа;
+постоянный отказ переносится в `.fs_ingest_permanent_failures.jsonl`; открытые сегменты в памяти.
+В `VmsFs` добавлена стартовая сверка `StorageReconciliation` (непроиндексированные файлы,
+незакрытые сегменты, отсутствующие файлы/тома/недоступные корни, хвост outbox/permanent failures),
+`ClipCleaner` и `StorageSpaceCleaner` не удаляют до её завершения; аномалии показываются, а не
+удаляются и не вписываются в индекс.
+Проверено: `../ta_install` `TaVmsHost.Tests` 233/233 на реальном PostgreSQL (новые
+`NodeBackupTaskTests`: экспорт с отметками владельцев и хвостом журнала, повтор периода без
+перезаписи, прерывание при смене конфигурации, отказ при пропавшем томе, восстановление с
+повтором хвоста и проверкой дисков/клипов/outbox, `missingFiles`, отказ по неверному ключу и
+обрезке, `restore.pending`, `read_only`→`admitted` только с двумя подтверждениями в файле и БД,
+CLI `verify-target --role node`/`restore-admit`, спул проверяет роль; systemd-фикстуры и планы
+пересобраны под backup-key узла и Node units). `ta_vms`: `VmsCfg.Tests` 320/320 на свежей
+`ta_cfg_test_47d_bk` (новые `Backup_settings_travel_in_the_artifact...`,
+`Read_only_write_admission_blocks_configuration_apply...`), `VmsSingleton.Tests` 160/160
+(`NodeBackupSchedulerTests` 5, link-тест несёт `node_backup`), `VmsFs.Tests` 133/133 на свежей
+`ta_fs_test_47d_bk` (включая стартовую сверку), `web_srv.Tests` 202/202 (новый `NodeBackupApiTests`),
+web-клиент 451/451, `tsc -b` и `vite build`; полная сборка `dotnet/ta_vms.sln`;
+`vms` собран `-j 4`; `scripts/tests/cpp-fs-outbox-test.sh` — все проверки (retryable + kill, успешный
+повтор того же запроса, kill в полёте, permanent failure). Оговорки: полный живой
+Compose/systemd-прогон расписания Node-бэкапа и восстановления в этой сессии не выполнялся
+(проверено на реальном PostgreSQL, реальном CLI `ta-install` и реальной файловой системе);
+доставка `node_backup` по живому link-сеансу проверена тестом транспорта с fake-sink, а не живым
+стендом; привязка `video_srv`/`VmsFs` к `read_only` проверена сборкой и модульно, не живым
+перезапуском после restore; цель в GUI задаётся вводом абсолютного пути с ожиданием отчёта
+узла о проверке (отдельного браузера каталогов узла для цели бэкапа нет); Compose/Windows-задача
+бэкапа и упаковка `ta-install` остаются 47i;
+старая копия не оживляет снятое назначение через read-only допуск и подтверждения оператора,
+окончательная сверка назначений с Site — 47h. Ветка не мержилась и не пушилась;
+`.vscode/settings.json` и `.claude/env-profiles` не тронуты.
 
 ## Приёмка
 

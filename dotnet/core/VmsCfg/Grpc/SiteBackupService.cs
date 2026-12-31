@@ -286,6 +286,10 @@ public sealed class SiteBackupService(
     return new OperationStatus { Success = true };
   }
 
+  internal static string NormalizeExecutorStateForReport(string? state) => NormalizeExecutorState(state);
+
+  internal static string NormalizeTargetStateForReport(string? state) => NormalizeTargetState(state);
+
   private static string NormalizeExecutorState(string? state) => (state ?? "").Trim().ToLowerInvariant() switch
   {
     BackupStates.ExecutorUnsupported => BackupStates.ExecutorUnsupported,
@@ -395,8 +399,22 @@ public sealed class SiteBackupService(
     return new BeginBackupPeriodResponse { Claimed = false, Reason = reason };
   }
 
-  public async Task<OperationStatus> CompletePeriodAsync(
-    string periodKey, string attemptId, bool success, string? bundlePath, string? error, CancellationToken ct)
+  public Task<OperationStatus> CompletePeriodAsync(
+    string periodKey, string attemptId, bool success, string? bundlePath, string? error, CancellationToken ct) =>
+    CompletePeriodCoreAsync(periodKey, attemptId, success, bundlePath, error, requireBarrier: true, ct);
+
+  /// <summary>
+  /// A Node has no Site maintenance pause: its backup task proves consistency through its owners'
+  /// marks before publishing the bundle, so a successful Node run is recorded without the Site
+  /// barrier flag (the local backup_runs row still carries barrier_confirmed = false).
+  /// </summary>
+  public Task<OperationStatus> CompleteNodePeriodAsync(
+    string periodKey, string attemptId, bool success, string? bundlePath, string? error, CancellationToken ct) =>
+    CompletePeriodCoreAsync(periodKey, attemptId, success, bundlePath, error, requireBarrier: false, ct);
+
+  private async Task<OperationStatus> CompletePeriodCoreAsync(
+    string periodKey, string attemptId, bool success, string? bundlePath, string? error,
+    bool requireBarrier, CancellationToken ct)
   {
     if (string.IsNullOrWhiteSpace(periodKey))
       throw new RpcException(new Status(StatusCode.InvalidArgument, "period_key must not be empty"));
@@ -409,7 +427,7 @@ public sealed class SiteBackupService(
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     var query = db.BackupRuns.Where(r =>
       r.PeriodKey == periodKey && r.State == DbBackupRun.Running && r.AttemptId == attempt);
-    if (success)
+    if (success && requireBarrier)
       query = query.Where(r => r.BarrierConfirmed);
     var updated = await query.ExecuteUpdateAsync(s => s
       .SetProperty(r => r.State, state)
@@ -432,7 +450,7 @@ public sealed class SiteBackupService(
           Success = false,
           Message = $"backup period '{periodKey}' belongs to attempt '{existing.AttemptId}', not '{attempt}'",
         };
-      if (existing.State == DbBackupRun.Running && success && !existing.BarrierConfirmed)
+      if (existing.State == DbBackupRun.Running && success && requireBarrier && !existing.BarrierConfirmed)
         return new OperationStatus
         {
           Success = false,

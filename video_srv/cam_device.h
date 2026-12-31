@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -22,7 +23,8 @@ public:
     const recording_policy_spec& policy,
     bool web_rtc,
     std::string& error,
-    const webrtc_publish_config& webrtc = {});
+    const webrtc_publish_config& webrtc = {},
+    std::uint64_t assignment_revision = 0);
 
   bool remove_stream(const std::string& stream_name, std::string& error);
 

@@ -143,6 +143,13 @@
     "server": "Knoten",
     "mediaMtxServer": "Medienserver",
     "mediaMtxHelper": "Stream-Relay-Server für WebRTC",
+    "mediaMtxInherit": "Vom Knotenstandard erben",
+    "mediaMtxShared": "gemeinsam",
+    "mediaMtxResultOverride": "Ergebnis: Überschreibung {{name}} ({{host}})",
+    "mediaMtxResultInherited": "Ergebnis: vom Knoten {{node}} geerbt — {{name}} ({{host}})",
+    "mediaMtxResultNone": "Ergebnis: kein Live-Ziel (Knoten {{node}} hat keinen Standard); die Aufnahme ist nicht betroffen",
+    "mediaMtxResultUnknown": "Ergebnis: der gewählte Server ist nicht im Katalog",
+    "mediaMtxNetworkNote": "Für die Live-Wiedergabe muss ein Netzwerkweg vom Browser zu diesem Server bestehen. Die Aufnahme hängt nicht von MediaMTX ab.",
     "autoAssign": "— automatisch zuweisen —",
     "ip": "IP",
     "port": "Port",
@@ -181,7 +188,9 @@
     "serverRequired": "Wählen Sie einen Knoten für die Kamera.",
     "trashCamera": "In den Papierkorb verschieben",
     "trashConfirmTitle": "Kamera „{{name}}“ in den Papierkorb verschieben?",
-    "trashConfirmBody": "Sie verschwindet von der Karte, Adapter fragen sie nicht mehr ab, die Aufnahme stoppt und das aktuelle Segment wird geschlossen. Konfiguration, aufgezeichnetes Archiv, Journal und geschlossene Alarme bleiben erhalten. Wiederherstellen unter Administration → Geräte → Papierkorb."
+    "trashConfirmBody": "Sie verschwindet von der Karte, Adapter fragen sie nicht mehr ab, die Aufnahme stoppt und das aktuelle Segment wird geschlossen. Konfiguration, aufgezeichnetes Archiv, Journal und geschlossene Alarme bleiben erhalten. Wiederherstellen unter Administration → Geräte → Papierkorb.",
+    "movePending": "Kamera wird von {{from}} nach {{to}} verschoben: warten auf das Stoppen von Aufzeichnung und Watches am alten Knoten ({{phase}}, Vorgang {{id}}).",
+    "moveCancel": "Verschieben abbrechen"
   },
   "objectSettings": {
     "armingElsewhere": "Die Scharfschaltung ist eine Einstellung des Objekts, nicht der Kamera: Bearbeiten Sie sie unter Admin → Logischer Baum oder auf der Karte.",
@@ -215,6 +224,9 @@
     "title": "Speicher",
     "storageId": "Speicher-ID",
     "rootPath": "Stammverzeichnis",
+    "ownerServer": "Knoten",
+    "ownerServerHint": "Der Knoten, dessen Datenträger dieser Speicher ist; sein Dateidienst bestätigt den Pfad",
+    "ownerRequired": "Wählen Sie den Knoten, dem dieser Speicher gehört",
     "reservedGb": "Reserviert (GB)",
     "required": "Speicher-ID und Stammverzeichnis sind erforderlich",
     "noStorages": "Kein Speicher konfiguriert",
@@ -420,9 +432,9 @@
     "stunUrlEmptyHelper": "Leer: kein STUN — Wiedergabe nur im LAN (am schnellsten im lokalen Netzwerk)",
     "stunUrlClear": "Leeren: kein STUN, nur LAN",
     "stunUrlInvalid": "Muss eine stun:- oder stuns:-URL sein, z. B. stun:stun.example.org:19302",
-    "nodeServerId": "Knoten (optional)",
+    "nodeServerId": "Zulässiger Knoten (optional)",
     "nodeServerIdShared": "Gemeinsam — beliebiger Knoten",
-    "nodeServerIdHelper": "Der Knoten, dessen Kameras dieser Medienserver bedient. Gemeinsame Server können Kameras beliebiger Knoten bedienen; eine Kamera erhält nie einen Server eines anderen Knotens, da ihr Video sonst die Verbindung zwischen ihnen überqueren würde.",
+    "nodeServerIdHelper": "Legt fest, welche Knoten diesen Server nutzen dürfen (gemeinsam = jeder Knoten). Das ist keine Standardauswahl: den Knotenstandard wählt man unter „Knoten“, die Kamerüberschreibung im Kameraformular. Solange eine Überschreibung oder ein Knotenstandard auf den Server zeigt, kann er nicht gelöscht werden.",
     "credentialsWarning": "Diese Zugangsdaten müssen mit authInternalUsers in dieser MediaMTX-Instanz übereinstimmen. Wird nur dieses Formular geändert, brechen Publizieren oder Live-Wiedergabe.",
     "publishUser": "Publish-Benutzer",
     "publishUserHelper": "RTSP-Publish-Konto, das von video_srv verwendet wird. Leer bedeutet unauthentifiziertes Publizieren.",
@@ -442,7 +454,7 @@
     "transcodeHevc": "HEVC nach H.264 transcodieren",
     "transcodeHevcHelper": "Aus: H.265-Kameras werden unverändert durchgereicht, und MediaMTX überträgt sie per WebRTC an Browser, die sie decodieren können — es wird nichts neu codiert. Einschalten, wo Betrachter das nicht abspielen können: Firefox hat kein HEVC in WebRTC, Chrome hängt von der Plattform ab, und ein Stream mit B-Frames wird unabhängig von der Browser-Unterstützung abgelehnt.",
     "confirmDeleteServer": "Server „{{name}}“ löschen?",
-    "confirmDeleteServerMessage": "Kameras, die darüber publizieren, erhalten einen anderen Server. Dies kann nicht rückgängig gemacht werden."
+    "confirmDeleteServerMessage": "Zuerst müssen Überschreibungen von Kameras und Knotenstandards geändert werden, die diesen Server noch nutzen. Ein Server ohne Referenzen kann gelöscht werden; das lässt sich nicht rückgängig machen."
   },
   "logs": {
     "title": "Protokolljournal",
@@ -1783,6 +1795,12 @@
     "nameHelper": "Kleinbuchstaben, Ziffern und „-“. Seine Dienste sind danach benannt: vms-<name>, vmsfs-<name>, …",
     "addressHelper": "Die eigene Adresse des Knotens, unter der die anderen Rechner ihn erreichen.",
     "nodeMediaMtx": "Ein MediaMTX auf dem Knoten, damit das Live-Video seiner Kameras dort bleibt",
+    "nodeDefaultMediaMtx": "Standard-MediaMTX",
+    "nodeDefaultMediaMtxNone": "— kein Standard (kein Live-Ziel) —",
+    "nodeDefaultMediaMtxNoneHelper": "Ohne Standard haben Kameras ohne Überschreibung kein Live-Ziel. Die Aufnahme läuft auch ohne MediaMTX weiter.",
+    "nodeDefaultMediaMtxResult": "Ergebnis: {{name}} ({{host}})",
+    "nodeDefaultMediaMtxShared": "gemeinsam",
+    "nodeDefaultMediaMtxNetwork": "Live-Wiedergabe braucht einen Netzwerkweg zu diesem Server; die Aufnahme funktioniert auch ohne. Ein neuer Standard aktualisiert erbende Kameras, aber nicht Kameras mit eigener Überschreibung.",
     "downloadPackage": "Paket herunterladen",
     "packageWarning": "Das Paket enthält die Passwörter des Kerns und lässt jeden Rechner als diesen Knoten beitreten. Übertragen Sie es wie ein Passwort und löschen Sie es, sobald der Knoten installiert ist.",
     "enrollmentOpen": "Neue Knoten treten ohne Passwort bei",
@@ -1813,6 +1831,15 @@
     "state": "Zustand",
     "freshness": "Aktualität",
     "freshnessUnknown": "unbekannt (noch kein Heartbeat)",
+    "configState": "Angewandte Konfiguration",
+    "configLag": "Konfigurationsrückstand",
+    "configLagUnknown": "unbekannt (noch kein Bericht vom Knoten)",
+    "configLagBehind": "zurück: angewandt {{applied}}, Knotengeneration {{authority}}",
+    "configLagUnconfirmed": "angewandt {{applied}}, noch keine Bestätigungen der Konsumenten",
+    "configLagConsumers": "Konsumenten zurück: bestätigt {{confirmed}}, angewandt {{applied}}",
+    "configLagSynced": "synchron (Generation {{generation}})",
+    "executionErrors": "Ausführungsfehler",
+    "executionErrorsNone": "keine",
     "loading": "Wird geladen…",
     "loadError": "Bereitstellungsdaten konnten nicht geladen werden: {{error}}",
     "inactive": "registriert, nicht aktiv",
@@ -1850,6 +1877,14 @@
       },
       "lastChecked": "Zuletzt geprüft",
       "executorHelper": "Die lokale Installationsaufgabe muss bereit sein und das Ziel geprüft haben, bevor der Zeitplan aktiviert werden kann."
+    },
+    "nodeBackup": {
+      "title": "Lokale Sicherung (Node-Aufgabe)",
+      "helper": "Zeitraum und Ziel werden von der eigenen Sicherungsaufgabe des Knotens geprüft und ausgeführt; der Knoten sichert auch weiter, wenn Site nicht erreichbar ist.",
+      "verifiedPath": "Geprüftes Ziel: {{path}}",
+      "targetPathHelper": "Absoluter Pfad auf dem Knoten; das Ziel muss vom Knoten geprüft sein, bevor der Zeitplan aktiviert werden kann.",
+      "bundlePath": "Letztes Paket: {{path}}",
+      "observedAt": "Gemeldet am"
     }
   },
   "integrations": {
@@ -2192,6 +2227,20 @@
       "purge": "Endgültig löschen",
       "purgeConfirmTitle": "„{{name}}“ endgültig löschen?",
       "purgeConfirmBody": "Sein Journal und seine geschlossenen Alarme werden im Hintergrund gelöscht und das Gerät verschwindet aus dem Papierkorb. Das Gerät und sein Verlauf können nicht wiederhergestellt werden.",
+      "purgeBarrier": {
+        "title": "Warten auf den Stopp der Verlaufseigentümer",
+        "waiting": "wartet",
+        "confirmed": "gestoppt",
+        "retired": "dieser Knoten hat die Installation endgültig verlassen",
+        "disposition": "Schicksal des Speichers",
+        "confirmedBy": "bestätigt von {{user}}",
+        "confirm": "Speicherschicksal bestätigen",
+        "options": {
+          "archive_deleted": "Archiv gelöscht",
+          "archive_retained": "Archiv außerhalb des Systems aufbewahrt",
+          "archive_transferred": "Archiv übergeben"
+        }
+      },
       "events": "Journal",
       "noEvents": "Keine Journaleinträge mehr vorhanden.",
       "closedAlarms": "Geschlossene Alarme",

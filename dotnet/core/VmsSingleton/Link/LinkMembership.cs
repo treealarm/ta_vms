@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Vms.Cfg;
 
 namespace VmsSingleton.Link;
 
@@ -104,15 +105,30 @@ public sealed record LinkMembershipDocument
 public sealed record LinkMembershipSnapshot(LinkMembershipDocument Document, string Revision);
 
 /// <summary>
-/// Membership and session state belong to VmsCfg's API in the final layout. Plan 47h adds the
-/// real join; in 47c this fixture reads a JSON file explicitly named by VMS_LINK_MEMBERSHIP_FILE
-/// and keeps session counters in memory. It is not a transport database and is never used unless
-/// the link is configured.
+/// Membership and session state belong to VmsCfg's API: the Site reserves a strictly higher
+/// session number before it publishes a session and sends its welcome, and the Node records the
+/// accepted maximum before installing a welcome. Plan 47h adds the real join; until then the
+/// membership document still comes from the test fixture named by VMS_LINK_MEMBERSHIP_FILE,
+/// while production reads and writes the durable session records through
+/// <see cref="CfgLinkMembership"/>. The in-memory <see cref="FileLinkMembership"/> implementation
+/// remains for in-process transport tests.
 /// </summary>
 public interface ILinkMembership
 {
   Task<LinkMembershipDocument> LoadAsync(CancellationToken ct);
-  Task<ulong> NextSessionNumberAsync(string memberId, string membershipId, CancellationToken ct);
+
+  /// <summary>Site: reserve the next session number for an active membership.</summary>
+  Task<ulong> NextSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId, CancellationToken ct);
+
+  /// <summary>
+  /// Node: record a welcome's session number as the accepted maximum for an active membership.
+  /// Throws when the membership is not current and active or the number is not newer than the
+  /// persisted maximum.
+  /// </summary>
+  Task AcceptSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId,
+    ulong sessionNumber, CancellationToken ct);
 
   async Task<LinkMembershipSnapshot> LoadSnapshotAsync(CancellationToken ct)
   {
@@ -153,6 +169,7 @@ public sealed class FileLinkMembership : ILinkMembership, IDisposable
   private readonly TimeSpan _pollInterval;
   private readonly object _gate = new();
   private readonly Dictionary<string, ulong> _sessionNumbers = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, ulong> _acceptedSessionNumbers = new(StringComparer.Ordinal);
   private readonly CancellationTokenSource _disposeCts = new();
   private readonly Task _watcher;
   private LinkMembershipSnapshot? _lastSnapshot;
@@ -215,7 +232,8 @@ public sealed class FileLinkMembership : ILinkMembership, IDisposable
     }
   }
 
-  public Task<ulong> NextSessionNumberAsync(string memberId, string membershipId, CancellationToken ct)
+  public Task<ulong> NextSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId, CancellationToken ct)
   {
     ct.ThrowIfCancellationRequested();
     lock (_gate)
@@ -225,6 +243,23 @@ public sealed class FileLinkMembership : ILinkMembership, IDisposable
       var next = current + 1;
       _sessionNumbers[key] = next;
       return Task.FromResult(next);
+    }
+  }
+
+  public Task AcceptSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId,
+    ulong sessionNumber, CancellationToken ct)
+  {
+    ct.ThrowIfCancellationRequested();
+    lock (_gate)
+    {
+      var key = $"{membershipId}\n{memberId}";
+      _acceptedSessionNumbers.TryGetValue(key, out var accepted);
+      if (sessionNumber == 0 || sessionNumber <= accepted)
+        throw new InvalidOperationException(
+          $"session number {sessionNumber} is not newer than the accepted maximum {accepted}");
+      _acceptedSessionNumbers[key] = sessionNumber;
+      return Task.CompletedTask;
     }
   }
 
@@ -330,5 +365,61 @@ public sealed class FileLinkMembership : ILinkMembership, IDisposable
     _disposeCts.Cancel();
     try { _watcher.Wait(TimeSpan.FromMilliseconds(200)); } catch (Exception) { }
     _disposeCts.Dispose();
+  }
+}
+
+/// <summary>
+/// Membership document from the test fixture, session numbering from the local VmsCfg API. The
+/// Site calls ReserveLinkSession before publishing a session; the Node calls RecordLinkSession
+/// before installing a welcome. Both RPCs verify the durable membership record belongs to an
+/// active membership matching the authority, member, membership and link ids.
+/// </summary>
+public sealed class CfgLinkMembership(
+  ILinkMembership documents,
+  CfgService.CfgServiceClient cfgClient) : ILinkMembership
+{
+  public Task<LinkMembershipDocument> LoadAsync(CancellationToken ct) => documents.LoadAsync(ct);
+
+  public Task<LinkMembershipSnapshot> LoadSnapshotAsync(CancellationToken ct) =>
+    documents.LoadSnapshotAsync(ct);
+
+  public Task<LinkMembershipSnapshot> WaitForChangeAsync(string knownRevision, CancellationToken ct) =>
+    documents.WaitForChangeAsync(knownRevision, ct);
+
+  public async Task<ulong> NextSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId, CancellationToken ct)
+  {
+    var response = await cfgClient.ReserveLinkSessionAsync(
+      new LinkSessionReservationRequest
+      {
+        AuthorityId = authorityId,
+        MemberId = memberId,
+        MembershipId = membershipId,
+        LinkId = linkId,
+      },
+      cancellationToken: ct);
+    if (!response.Success || response.SessionNumber == 0)
+      throw new InvalidOperationException(
+        $"link session number was not reserved: {response.Message}");
+    return response.SessionNumber;
+  }
+
+  public async Task AcceptSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId,
+    ulong sessionNumber, CancellationToken ct)
+  {
+    var response = await cfgClient.RecordLinkSessionAsync(
+      new RecordLinkSessionRequest
+      {
+        AuthorityId = authorityId,
+        MemberId = memberId,
+        MembershipId = membershipId,
+        LinkId = linkId,
+        SessionNumber = sessionNumber,
+      },
+      cancellationToken: ct);
+    if (!response.Success)
+      throw new InvalidOperationException(
+        $"link session number {sessionNumber} was not accepted: {response.Message}");
   }
 }

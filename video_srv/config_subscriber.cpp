@@ -1,11 +1,16 @@
 #include "../shared/cpp/dapr_auth.h"
 #include "config_subscriber.h"
 
+#include <optional>
+
+#include "edge_import/edge_import_manager.h"
 #include "grpc_layer/fs_client.h"
 #include "interfaces/web_rtc_utils.h"
 #include "vms_cfg.pb.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <format>
 #include <unordered_set>
 
@@ -49,6 +54,23 @@ bool parse_event(const dapr::proto::runtime::v1::TopicEventRequest* request,
     return false;
   }
   return true;
+}
+
+bool is_node_process()
+{
+  const char* role = std::getenv("TAVMS_ROLE");
+  if (!role)
+    return false;
+  std::string value(role);
+  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
+    value.pop_back();
+  std::size_t start = 0;
+  while (start < value.size() && std::isspace(static_cast<unsigned char>(value[start])))
+    ++start;
+  value = value.substr(start);
+  std::transform(value.begin(), value.end(), value.begin(),
+    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return value == "node";
 }
 
 }  // namespace
@@ -166,12 +188,33 @@ bool config_subscriber::configure_entry(
   const std::string user = c.has_cred() ? c.cred().user() : "";
   const std::string pass = c.has_cred() ? c.cred().pass() : "";
 
+  // VmsCfg resolves the destination as explicit override -> node default -> none and carries the
+  // answer in effective_media_mtx_server_id. An empty effective id with no explicit override is a
+  // confirmed absence of assignment: publish stays empty and nothing is published. A named server
+  // that is not in the successfully fetched server list is a read inconsistency, not a removal —
+  // fail the entry so the current push target is kept.
   webrtc_publish_config publish;
-  if (c.has_media_mtx_server_id() && !c.media_mtx_server_id().empty())
+  const bool has_effective = c.has_effective_media_mtx_server_id()
+    && !c.effective_media_mtx_server_id().empty();
+  const bool has_explicit = c.has_media_mtx_server_id()
+    && !c.media_mtx_server_id().empty();
+  if (has_effective)
   {
-    auto it = mtx_publish_by_id.find(c.media_mtx_server_id());
-    if (it != mtx_publish_by_id.end())
-      publish = it->second;
+    const auto& server_id = c.effective_media_mtx_server_id();
+    auto it = mtx_publish_by_id.find(server_id);
+    if (it == mtx_publish_by_id.end())
+    {
+      error = std::format("assigned MediaMTX server '{}' is not in the listed servers", server_id);
+      return false;
+    }
+    publish = it->second;
+  }
+  else if (has_explicit)
+  {
+    error = std::format(
+      "MediaMTX server '{}' could not be resolved from the listed servers",
+      c.media_mtx_server_id());
+    return false;
   }
 
   std::vector<camera_manager::stream_config> streams;
@@ -190,7 +233,9 @@ bool config_subscriber::configure_entry(
     });
   }
 
-  return m_cameras.configure_camera(c.camera_id(), user, pass, streams, error);
+  edge_import_manager::instance().unblock_camera(c.camera_id());
+  return m_cameras.configure_camera(
+    c.camera_id(), user, pass, streams, error, entry.assignment_revision);
 }
 
 void config_subscriber::remove_camera_locked(
@@ -205,16 +250,217 @@ void config_subscriber::remove_camera_locked(
   m_revisions.erase(camera_id);
 }
 
-void config_subscriber::reload_cameras(std::string_view reason)
+void config_subscriber::initialize_generation()
+{
+  if (!is_node_process())
+    return;
+  std::uint64_t generation = 0;
+  if (m_cfg.get_node_config_generation(generation))
+  {
+    logger::instance().info(std::format(
+      "config_subscriber: startup applied configuration generation {}", generation));
+  }
+  else
+  {
+    logger::instance().warning(
+      "config_subscriber: could not read the applied configuration generation at startup");
+  }
+}
+
+void config_subscriber::reconcile_with_generation(
+  std::string_view reason, const std::function<std::string()>& action)
 {
   std::lock_guard lock(m_reconcile_mutex);
+  if (!is_node_process())
+  {
+    const std::string error = action();
+    if (!error.empty())
+      logger::instance().warning(std::format(
+        "config_subscriber: {} reconcile error: {}", reason, error));
+    return;
+  }
 
+  for (int attempt = 0; attempt < 3; ++attempt)
+  {
+    std::uint64_t before = 0;
+    if (!m_cfg.get_node_config_generation(before))
+    {
+      const std::string error = action();
+      if (!error.empty())
+        logger::instance().warning(std::format(
+          "config_subscriber: {} reconcile error: {}", reason, error));
+      return;
+    }
+
+    m_reconcile_generation = before;
+    const std::string error = action();
+    if (!error.empty())
+    {
+      // Keep the previously confirmed generation: a failed reconcile must not look confirmed.
+      m_cfg.report_node_config_consumer(m_confirmed_generation, error);
+      return;
+    }
+    apply_assignment_stops();
+    apply_device_purge_barriers();
+
+    std::uint64_t after = 0;
+    if (!m_cfg.get_node_config_generation(after))
+      return;
+    if (after != before)
+    {
+      logger::instance().info(std::format(
+        "config_subscriber: generation moved {} -> {} during {}, repeating",
+        before, after, reason));
+      continue;
+    }
+
+    m_confirmed_generation = after;
+    if (after > 0)
+      m_cfg.report_node_config_consumer(after, "");
+    return;
+  }
+
+  m_cfg.report_node_config_consumer(
+    m_confirmed_generation, "configuration generation changed during reconciliation");
+}
+
+void config_subscriber::apply_assignment_stops()
+{
+  if (!is_node_process())
+    return;
+  std::vector<vms::cfg::CameraAssignmentStopState> stops;
+  if (!m_cfg.list_camera_assignment_stops(stops))
+    return;
+  std::unordered_set<std::string> active;
+  for (const auto& stop : stops)
+  {
+    bool required = false;
+    for (const auto& executor : stop.required_executors())
+    {
+      if (executor == m_cfg.server_id())
+      {
+        required = true;
+        break;
+      }
+    }
+    if (!required)
+      continue;
+    active.insert(stop.camera_id());
+    edge_import_manager::instance().block_camera(stop.camera_id());
+    edge_import_manager::instance().cancel_for_camera(stop.camera_id());
+    int removed = 0;
+    remove_camera_locked(stop.camera_id(), "assignment stopping", removed);
+    // The old revision's final clip facts must be admitted before this node confirms the stop;
+    // otherwise the Site could release the fence while the outbox still holds a tail.
+    if (!fs_client::instance().wait_for_camera_ingest(
+          stop.camera_id(), std::chrono::seconds(30)))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: ingest tail for camera '{}' did not drain; stop not confirmed yet",
+        stop.camera_id()));
+      continue;
+    }
+    if (m_cfg.report_camera_assignment_stop(
+          stop.move_id(), stop.camera_id(), stop.assignment_revision(), std::string()))
+    {
+      logger::instance().info(std::format(
+        "config_subscriber: confirmed assignment stop for camera '{}' move {} revision {}",
+        stop.camera_id(), stop.move_id(), stop.assignment_revision()));
+    }
+  }
+  for (const auto& camera_id : m_blocked_assignment_cameras)
+  {
+    if (!active.count(camera_id))
+      edge_import_manager::instance().unblock_camera(camera_id);
+  }
+  m_blocked_assignment_cameras = std::move(active);
+}
+
+void config_subscriber::apply_device_purge_barriers()
+{
+  if (!is_node_process())
+    return;
+  std::vector<vms::cfg::DevicePurgeBarrierState> barriers;
+  if (!m_cfg.list_device_purge_barriers(barriers))
+    return;
+  for (const auto& barrier : barriers)
+  {
+    bool required = false;
+    for (const auto& executor : barrier.required_executors())
+    {
+      if (executor == m_cfg.server_id())
+      {
+        required = true;
+        break;
+      }
+    }
+    if (!required)
+      continue;
+    bool confirmed = false;
+    for (const auto& executor : barrier.executors())
+    {
+      if (executor.executor_id() == m_cfg.server_id() && executor.error().empty())
+      {
+        confirmed = true;
+        break;
+      }
+    }
+    if (confirmed)
+      continue;
+    const std::string& device_id = barrier.device_id();
+    edge_import_manager::instance().block_camera(device_id);
+    edge_import_manager::instance().cancel_for_camera(device_id);
+    int removed = 0;
+    remove_camera_locked(device_id, "device history purge", removed);
+    // A delayed ingest tail of this camera must drain before the process confirms the stop;
+    // otherwise the Site could purge while a late clip fact is still on its way.
+    if (!fs_client::instance().wait_for_camera_ingest(
+          device_id, std::chrono::seconds(30)))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: ingest tail for purged device '{}' did not drain; stop not confirmed yet",
+        device_id));
+      continue;
+    }
+    if (m_cfg.report_device_purge_stop(device_id, std::string()))
+    {
+      logger::instance().info(std::format(
+        "config_subscriber: confirmed history purge stop for device '{}' kind {}",
+        device_id, barrier.kind()));
+    }
+  }
+}
+
+void config_subscriber::reload_cameras(std::string_view reason)
+{
+  reconcile_with_generation(reason, [this, reason]() { return reload_cameras_core(reason); });
+}
+
+std::optional<std::string> config_subscriber::write_admission_block(std::string_view reason)
+{
+  bool admitted = true;
+  if (!m_cfg.get_node_write_admission(admitted) || admitted)
+    return std::nullopt;
+  int removed = 0;
+  for (const auto& camera_info : m_cameras.list_cameras())
+    remove_camera_locked(camera_info.camera_id, "write admission is read-only after restore", removed);
+  m_revisions.clear();
+  logger::instance().warning(std::format(
+    "config_subscriber: {}: write admission is read-only after a restore; cameras are not started",
+    reason));
+  return std::string("write admission is read-only after restore");
+}
+
+std::string config_subscriber::reload_cameras_core(std::string_view reason)
+{
+  if (auto blocked = write_admission_block(reason))
+    return *blocked;
   camera_list loaded;
   if (!m_cfg.list_cameras(loaded))
   {
     logger::instance().warning(std::format(
       "config_subscriber: failed to list cameras from VmsCfg ({})", reason));
-    return;
+    return "failed to list cameras from VmsCfg";
   }
   const auto& cfg_list = loaded.entries;
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
@@ -272,13 +518,35 @@ void config_subscriber::reload_cameras(std::string_view reason)
   logger::instance().info(std::format(
     "config_subscriber: full reload ({}): {} camera(s) configured, {} removed, {} failed",
     reason, configured, removed, failed));
+
+  std::string result;
+  if (!mtx_publish_by_id)
+    result = "failed to list MediaMTX servers";
+  if (!loaded.rpc_failed_ids.empty())
+  {
+    if (!result.empty())
+      result += "; ";
+    result += std::format("GetDevice failed for {} camera(s)", loaded.rpc_failed_ids.size());
+  }
+  if (failed > 0)
+  {
+    if (!result.empty())
+      result += "; ";
+    result += std::format("{} camera(s) failed to configure", failed);
+  }
+  return result;
 }
 
 void config_subscriber::update_cameras(
   const std::vector<std::string>& camera_ids, std::string_view reason)
 {
-  std::lock_guard lock(m_reconcile_mutex);
+  reconcile_with_generation(
+    reason, [this, &camera_ids, reason]() { return update_cameras_core(camera_ids, reason); });
+}
 
+std::string config_subscriber::update_cameras_core(
+  const std::vector<std::string>& camera_ids, std::string_view reason)
+{
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
   if (!mtx_publish_by_id)
   {
@@ -338,18 +606,40 @@ void config_subscriber::update_cameras(
   logger::instance().info(std::format(
     "config_subscriber: {} event: {} camera(s) configured, {} removed, {} failed",
     reason, configured, removed, failed));
+
+  std::string result;
+  if (!mtx_publish_by_id)
+    result = "failed to list MediaMTX servers";
+  if (failed > 0)
+  {
+    if (!result.empty())
+      result += "; ";
+    result += std::format("{} camera(s) failed to configure", failed);
+  }
+  return result;
 }
 
 void config_subscriber::resync_cameras(std::string_view reason)
 {
-  std::lock_guard lock(m_reconcile_mutex);
+  reconcile_with_generation(reason, [this, reason]() { return resync_cameras_core(reason); });
+}
+
+std::string config_subscriber::resync_cameras_core(std::string_view reason)
+{
+  // A new applied generation is a reason to re-read every camera even when the Site kept its
+  // config_revision: not every declarative change is reflected in a camera revision.
+  if (m_reconcile_generation != m_confirmed_generation)
+    m_revisions.clear();
+
+  if (auto blocked = write_admission_block(reason))
+    return *blocked;
 
   std::vector<camera_summary> summaries;
   if (!m_cfg.list_camera_summaries(summaries))
   {
     logger::instance().warning(std::format(
       "config_subscriber: resync ({}) failed to list camera summaries", reason));
-    return;
+    return "failed to list camera summaries";
   }
 
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
@@ -452,6 +742,17 @@ void config_subscriber::resync_cameras(std::string_view reason)
     logger::instance().debug(std::format(
       "config_subscriber: resync ({}): no changes across {} camera(s)", reason, summaries.size()));
   }
+
+  std::string result;
+  if (!mtx_publish_by_id)
+    result = "failed to list MediaMTX servers";
+  if (failed > 0)
+  {
+    if (!result.empty())
+      result += "; ";
+    result += std::format("{} camera(s) failed to reconcile", failed);
+  }
+  return result;
 }
 
 void config_subscriber::start_periodic_resync()

@@ -19,6 +19,7 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
 
   private readonly ISpaceCleanerBackend _backend;
   private readonly ILogger<StorageSpaceCleaner> _logger;
+  private readonly StorageReconciliation? _reconciliation;
   private readonly Dictionary<string, DateTime> _storageWarnedAt = new();
   private readonly Dictionary<string, DateTime> _shortfallWarnedAt = new();
 
@@ -26,15 +27,19 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
     ClipStorage clips,
     StorageListCache storageListCache,
     ClipRemover remover,
-    ILogger<StorageSpaceCleaner> logger)
-    : this(new ClipSpaceCleanerBackend(clips, storageListCache, remover), logger)
+    ILogger<StorageSpaceCleaner> logger,
+    StorageReconciliation? reconciliation = null)
+    : this(new ClipSpaceCleanerBackend(clips, storageListCache, remover), logger, reconciliation)
   {
   }
 
-  internal StorageSpaceCleaner(ISpaceCleanerBackend backend, ILogger<StorageSpaceCleaner> logger)
+  internal StorageSpaceCleaner(
+    ISpaceCleanerBackend backend, ILogger<StorageSpaceCleaner> logger,
+    StorageReconciliation? reconciliation = null)
   {
     _backend = backend;
     _logger = logger;
+    _reconciliation = reconciliation;
   }
 
   private readonly CancellationTokenSource _cts = new();
@@ -65,6 +70,10 @@ public sealed class StorageSpaceCleaner : IHostedService, IDisposable
 
   internal async Task CleanupAsync(CancellationToken ct)
   {
+    // Space eviction must not touch an archive before the startup reconciliation has compared
+    // its index, files and volumes.
+    if (_reconciliation is not null && !_reconciliation.CanStartCleanup())
+      return;
     try
     {
       var storages = await _backend.GetStoragesAsync(ct);

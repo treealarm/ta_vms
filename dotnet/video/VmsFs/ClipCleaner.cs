@@ -22,6 +22,7 @@ public sealed class ClipCleaner : IHostedService, IDisposable
 
   private readonly IClipCleanerBackend _backend;
   private readonly ILogger<ClipCleaner> _logger;
+  private readonly StorageReconciliation? _reconciliation;
   private readonly Dictionary<string, DateTime> _storageNotFoundWarnedAt = new();
   private readonly Dictionary<string, DateTime> _configUnknownWarnedAt = new();
   private ClipCleanupCursor? _cursor;
@@ -34,15 +35,19 @@ public sealed class ClipCleaner : IHostedService, IDisposable
     CameraConfigCache configCache,
     StorageListCache storageListCache,
     ClipRemover remover,
-    ILogger<ClipCleaner> logger)
-    : this(new ClipCleanerBackend(storage, configCache, storageListCache, remover), logger)
+    ILogger<ClipCleaner> logger,
+    StorageReconciliation? reconciliation = null)
+    : this(new ClipCleanerBackend(storage, configCache, storageListCache, remover), logger, reconciliation)
   {
   }
 
-  internal ClipCleaner(IClipCleanerBackend backend, ILogger<ClipCleaner> logger)
+  internal ClipCleaner(
+    IClipCleanerBackend backend, ILogger<ClipCleaner> logger,
+    StorageReconciliation? reconciliation = null)
   {
     _backend = backend;
     _logger = logger;
+    _reconciliation = reconciliation;
   }
 
   public Task StartAsync(CancellationToken cancellationToken)
@@ -70,6 +75,10 @@ public sealed class ClipCleaner : IHostedService, IDisposable
 
   internal async Task CleanupAsync(CancellationToken ct)
   {
+    // Deletion waits for the startup reconciliation to have compared the index, the files on
+    // every volume and the ingest tail: nothing is cleaned from an unverified archive.
+    if (_reconciliation is not null && !_reconciliation.CanStartCleanup())
+      return;
     try
     {
       var candidates = await _backend.GetCandidatesAsync(

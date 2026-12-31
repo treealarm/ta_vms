@@ -13,6 +13,23 @@ public sealed class SiteProfileTests
   }
 
   [Fact]
+  public void ManifestNodeIsANodeProcessEvenOnAStandaloneInstallation()
+  {
+    var node = DeploymentProfile.FromRole("node", "standalone");
+
+    Assert.True(node.NodeProfile);
+    Assert.False(node.NewSiteProfile);
+    Assert.False(node.LegacyJoinAvailable);
+    Assert.Equal(["node"], node.Roles);
+
+    // A standalone Site lists both roles, but its process mode comes from TAVMS_ROLE, not Roles.
+    var site = DeploymentProfile.FromRole("site", "standalone");
+    Assert.False(site.NodeProfile);
+    Assert.True(site.NewSiteProfile);
+    Assert.Equal(["site", "node"], site.Roles);
+  }
+
+  [Fact]
   public void ManifestStandaloneSiteReportsBothRolesAndStillHasNoLegacyJoin()
   {
     var profile = DeploymentProfile.FromRole("site", "standalone");

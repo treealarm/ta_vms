@@ -264,14 +264,72 @@ public class DetectionHistoryPurgerTests
       Assert.False(await check.Detections.AnyAsync(d => d.Id == id));
   }
 
+  [Fact]
+  public async Task PurgeWritesADurableTombstoneBeforeDeletingAndANewIncarnationLiftsIt()
+  {
+    var db = new AnalyticsTestDb();
+    using var temp = new TempDirectory();
+    var roots = new FakeStorageRoots();
+    roots.Roots[StorageA] = temp.FullPath;
+    var relative = DetectionSeed.WriteCrop(temp.FullPath, CameraA, "tombstoned.jpg");
+    var id = await DetectionSeed.AddAsync(db, CameraA, StorageA, relative, withEmbedding: true);
+
+    var tombstones = new DeviceHistoryTombstoneStore(db);
+    var purger = CreatePurger(db, roots, new CameraProcessingGate(), tombstones: tombstones);
+    Assert.False(await tombstones.IsTombstonedAsync(CameraA, default));
+
+    Assert.False(await purger.PurgeBatchAsync(CameraA, BatchSize, default));
+
+    // The tombstone was written before the rows disappeared and is durable across a process
+    // restart (a fresh store reading the same database still sees it).
+    Assert.True(await tombstones.IsTombstonedAsync(CameraA, default));
+    var restarted = new DeviceHistoryTombstoneStore(db);
+    Assert.True(await restarted.IsTombstonedAsync(CameraA, default));
+    Assert.False(await restarted.IsTombstonedAsync(CameraB, default));
+    await using (var check = db.CreateDbContext())
+    {
+      Assert.False(await check.Detections.AnyAsync(d => d.Id == id));
+      Assert.True(await check.DeviceHistoryTombstones.AnyAsync(t => t.CameraId == CameraA));
+    }
+
+    // Only a genuinely new incarnation starting its watch again lifts the barrier.
+    await restarted.ClearAsync(CameraA, default);
+    Assert.False(await restarted.IsTombstonedAsync(CameraA, default));
+    Assert.False(await new DeviceHistoryTombstoneStore(db).IsTombstonedAsync(CameraA, default));
+  }
+
+  [Fact]
+  public async Task FailedPurgeStillLeavesTheDurableTombstone()
+  {
+    var db = new AnalyticsTestDb();
+    using var temp = new TempDirectory();
+    var roots = new FakeStorageRoots();
+    roots.Roots[StorageA] = temp.FullPath;
+    var relative = DetectionSeed.WriteCrop(temp.FullPath, CameraA, "retry.jpg");
+    var id = await DetectionSeed.AddAsync(db, CameraA, StorageA, relative, withEmbedding: true);
+    var files = new ControlledCropFileCleanup(new CropFileCleanup())
+    {
+      ShouldFail = path => path.EndsWith(relative, StringComparison.Ordinal),
+    };
+    var purger = CreatePurger(db, roots, new CameraProcessingGate(), cropFiles: files);
+
+    Assert.True(await purger.PurgeBatchAsync(CameraA, BatchSize, default));
+
+    var tombstones = new DeviceHistoryTombstoneStore(db);
+    Assert.True(await tombstones.IsTombstonedAsync(CameraA, default));
+    await using (var check = db.CreateDbContext())
+      Assert.True(await check.Detections.AnyAsync(d => d.Id == id));
+  }
+
   private static DetectionHistoryPurger CreatePurger(
     AnalyticsTestDb db,
     FakeStorageRoots roots,
     CameraProcessingGate gate,
     FakeWatchStop? watchStop = null,
-    ControlledCropFileCleanup? cropFiles = null) =>
+    ControlledCropFileCleanup? cropFiles = null,
+    DeviceHistoryTombstoneStore? tombstones = null) =>
     new(db, roots, gate, new AnalyticsNode(TestDetection.ServerId),
-      NullLogger<DetectionHistoryPurger>.Instance, watchStop, cropFiles)
+      NullLogger<DetectionHistoryPurger>.Instance, watchStop, cropFiles, tombstones)
     {
       ProcessingIdleTimeout = IdleTimeout,
     };

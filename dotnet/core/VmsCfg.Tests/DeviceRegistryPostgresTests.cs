@@ -17,6 +17,7 @@ namespace VmsCfg.Tests;
 public class DeviceRegistryPostgresTests
 {
   private const string ServerId = "d1-srv1";
+  private const string FsId = "d1-fs1";
   private const string OnvifAppId = "vmsonvif-d1-srv1";
   private const string IntegrationId = "d1test";
   private const string SensorKind = "d1_sensor";
@@ -307,7 +308,7 @@ public class DeviceRegistryPostgresTests
   }
 
   [Fact]
-  public async Task MovingACameraToAnotherNodeAddressesBothNodes()
+  public async Task MovingACameraThroughUpdateDeviceIsRefusedByTheSiteMoveOperation()
   {
     var f = await OpenAsync();
     if (f is null)
@@ -327,16 +328,76 @@ public class DeviceRegistryPostgresTests
     var newNode = await CreateServerAsync(fixture);
     fixture.DeviceEvents.Calls.Clear();
 
-    var moved = await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    var refused = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.UpdateAsync(
+      new UpdateDeviceRequest
+      {
+        Id = cameraId,
+        Camera = Camera(cameraId, serverId: newNode),
+      }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, refused.StatusCode);
+    Assert.Contains("BeginCameraMove", refused.Status.Detail);
+    await using (var command = fixture.Source.CreateCommand(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;"))
+    {
+      command.Parameters.AddWithValue(cameraId);
+      Assert.Equal(ServerId, await command.ExecuteScalarAsync() as string);
+    }
+    Assert.Empty(fixture.DeviceEvents.Calls);
+  }
+
+  [Fact]
+  public async Task ANewCameraDeclarationCancelsAnUnfinishedMove()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
     {
       Id = cameraId,
-      Camera = Camera(cameraId, serverId: newNode),
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
     }, default);
+    var newNode = await CreateServerAsync(fixture);
+    await using (var storage = fixture.Source.CreateCommand("""
+      INSERT INTO storage (storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
+      VALUES ($1::uuid, $2, 1000, false, $3, $4::uuid);
+      """))
+    {
+      storage.Parameters.AddWithValue(Guid.NewGuid().ToString());
+      storage.Parameters.AddWithValue("/tmp/move-target-" + Guid.NewGuid().ToString("N"));
+      storage.Parameters.AddWithValue(newNode);
+      storage.Parameters.AddWithValue(Guid.NewGuid().ToString());
+      await storage.ExecuteNonQueryAsync();
+    }
+    var moves = new CameraMoveService(
+      fixture.DbFactory, fixture.DeviceEvents, NullLogger<CameraMoveService>.Instance);
+    var move = await moves.BeginAsync(cameraId, newNode, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, move.Phase);
 
-    Assert.Equal(newNode, moved.Device.Summary.ContainerId);
-    // The old node is named too: otherwise it keeps its ONVIF subscription until the sweep.
-    var announced = Assert.Single(fixture.DeviceEvents.Calls);
-    Assert.Equal([ServerId, newNode], announced.Containers);
+    var renamed = await fixture.Devices.UpdateAsync(new UpdateDeviceRequest
+    {
+      Id = cameraId,
+      Name = "Hall renamed",
+      Camera = Camera(cameraId, "Hall renamed"),
+    }, default);
+    Assert.Equal("Hall renamed", renamed.Device.Summary.Name);
+    var cancelled = (await moves.GetAsync(move.MoveId, null, CancellationToken.None))!;
+    Assert.Equal(CameraMovePhases.Cancelled, cancelled.Phase);
+    await using (var command = fixture.Source.CreateCommand("""
+      SELECT assignment_revision, server_id FROM camera_setup WHERE camera_id = $1::uuid;
+      """))
+    {
+      command.Parameters.AddWithValue(cameraId);
+      await using var reader = await command.ExecuteReaderAsync();
+      Assert.True(await reader.ReadAsync());
+      Assert.Equal(3L, reader.GetInt64(0));
+      Assert.Equal(ServerId, reader.GetString(1));
+    }
   }
 
   [Fact]
@@ -1165,11 +1226,26 @@ public class DeviceRegistryPostgresTests
     var pending = await fixture.Devices.ListPendingPurgeAsync(default);
     var pendingRow = pending.Devices.Single(d => d.Id == cameraId);
     Assert.Equal(DeviceKinds.Camera, pendingRow.Kind);
+    Assert.False(pendingRow.BarrierReady);
+    Assert.Contains(pendingRow.Owners, o => o.ServerId == ServerId && o.ExecutorId == ServerId && !o.Confirmed);
     var trashList = await fixture.Devices.ListTrashedAsync(new ListTrashedDevicesRequest(), default);
     var listed = trashList.Devices.Single(d => d.Id == cameraId);
     Assert.Equal(DeviceStatuses.Deleting, listed.Status);
+    Assert.False(listed.PurgeReady);
     Assert.False((await fixture.Devices.GetAsync(cameraId, default)).Found);
 
+    // Completion is refused until every known owner of intervals and queues confirmed the stop.
+    var early = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, early.StatusCode);
+    Assert.Equal(DeviceStatuses.Deleting, await ScalarAsync(
+      fixture.Source, "SELECT status FROM device WHERE id = $1::uuid;", cameraId));
+
+    await ConfirmCameraPurgeOwnersAsync(fixture, cameraId);
+    var ready = (await fixture.Devices.ListPendingPurgeAsync(default))
+      .Devices.Single(d => d.Id == cameraId);
+    Assert.True(ready.BarrierReady);
+    Assert.All(ready.Owners, o => Assert.True(o.Confirmed));
     await fixture.Devices.CompletePurgeAsync(
       new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
   }
@@ -1209,6 +1285,7 @@ public class DeviceRegistryPostgresTests
 
     await fixture.Devices.TrashAsync(cameraId, default);
     await fixture.Devices.BeginPurgeAsync(cameraId, default);
+    await ConfirmCameraPurgeOwnersAsync(fixture, cameraId);
     var completed = await fixture.Devices.CompletePurgeAsync(
       new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
     Assert.True(completed.Success);
@@ -1336,11 +1413,220 @@ public class DeviceRegistryPostgresTests
     Assert.Contains(pending.Devices, d => d.Id == sensorId && d.Kind == SensorKind);
     Assert.DoesNotContain(pending.Devices, d => d.Id == trashedOnlyId);
 
+    await ConfirmCameraPurgeOwnersAsync(fixture, cameraId);
     await fixture.Devices.CompletePurgeAsync(
       new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
     await fixture.Devices.CompletePurgeAsync(
       new CompleteDevicePurgeRequest { Id = sensorId, Kind = SensorKind }, default);
     await fixture.Devices.RestoreAsync(trashedOnlyId, default);
+  }
+
+  [Fact]
+  public async Task PurgeBarrierWaitsForEveryOwnerAndAcceptsRetiredNodeCarrierDisposition()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Hall",
+      Camera = Camera(cameraId),
+    }, default);
+
+    // Trash alone is not a purge: no barrier, no deleting transition.
+    await fixture.Devices.TrashAsync(cameraId, default);
+    Assert.Equal(0L, await ScalarAsync(fixture.Source, 
+      "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", cameraId));
+    Assert.Equal(DeviceStatuses.Trashed, await ScalarAsync(
+      fixture.Source, "SELECT status FROM device WHERE id = $1::uuid;", cameraId));
+
+    await fixture.Devices.BeginPurgeAsync(cameraId, default);
+    var pending = (await fixture.Devices.ListPendingPurgeAsync(default))
+      .Devices.Single(d => d.Id == cameraId);
+    Assert.False(pending.BarrierReady);
+    Assert.Equal(
+      new[] { FsId, OnvifAppId, ServerId }.OrderBy(id => id, StringComparer.Ordinal),
+      pending.Owners.Select(o => o.ExecutorId).OrderBy(id => id, StringComparer.Ordinal));
+    Assert.All(pending.Owners, o => Assert.Equal(ServerId, o.ServerId));
+    Assert.Single(pending.Owners.Select(o => o.ServerId).Distinct());
+    Assert.NotEqual(Guid.Empty.ToString("D"), pending.DeviceGeneration);
+
+    // An unavailable node's owners are not confirmed: a partial stop keeps the device deleting.
+    await DevicePurgeBarrierStorage.RecordNodeReportsAsync(
+      fixture.DbFactory, ServerId,
+      [
+        new DevicePurgeStopReport(cameraId, ServerId, string.Empty),
+        new DevicePurgeStopReport(cameraId, FsId, string.Empty),
+      ], default);
+    Assert.False((await fixture.Devices.ListPendingPurgeAsync(default))
+      .Devices.Single(d => d.Id == cameraId).BarrierReady);
+    var refused = await Assert.ThrowsAsync<RpcException>(() => fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default));
+    Assert.Equal(StatusCode.FailedPrecondition, refused.StatusCode);
+
+    await DevicePurgeBarrierStorage.RecordNodeReportsAsync(
+      fixture.DbFactory, ServerId,
+      [new DevicePurgeStopReport(cameraId, OnvifAppId, string.Empty)], default);
+    Assert.True((await fixture.Devices.ListPendingPurgeAsync(default))
+      .Devices.Single(d => d.Id == cameraId).BarrierReady);
+    var trash = await fixture.Devices.ListTrashedAsync(new ListTrashedDevicesRequest(), default);
+    Assert.True(trash.Devices.Single(d => d.Id == cameraId).PurgeReady);
+    var completed = await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = cameraId, Kind = DeviceKinds.Camera }, default);
+    Assert.True(completed.Success);
+    Assert.Equal(0L, await ScalarAsync(fixture.Source, 
+      "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", cameraId));
+
+    // A permanently retired node (no active registry row) cannot report: an administrator
+    // records the fate of its storage instead, and only for that node.
+    const string retiredServer = "d1-retired";
+    const string retiredFs = "d1-retired-fs";
+    const string retiredOnvif = "vmsonvif-d1-retired";
+    await ExecAsync(fixture.Source, """
+      INSERT INTO media_server_node (
+        server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, active, configured)
+      VALUES ($1, $2, $3, 'd1-retired-logger', '', '', $1, true, false);
+      """, retiredServer, retiredFs, retiredOnvif);
+    var retiredCamera = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = retiredCamera,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Warehouse",
+      Camera = Camera(retiredCamera, "Warehouse", retiredServer),
+    }, default);
+    await fixture.Devices.TrashAsync(retiredCamera, default);
+    await fixture.Devices.BeginPurgeAsync(retiredCamera, default);
+
+    var notOwner = await DevicePurgeBarrierStorage.ConfirmCarrierAsync(
+      fixture.DbFactory, retiredCamera, ServerId, "archive_retained", "admin", default);
+    Assert.False(notOwner.Success);
+    Assert.Contains("not a known owner", notOwner.Message);
+
+    // While the node is still active its own confirmation is required; carrier disposition is
+    // refused so an unreachable active node is never treated as cleaned.
+    var stillActive = await DevicePurgeBarrierStorage.ConfirmCarrierAsync(
+      fixture.DbFactory, retiredCamera, retiredServer, "archive_retained", "admin", default);
+    Assert.False(stillActive.Success);
+    Assert.Contains("still active", stillActive.Message);
+
+    await ExecAsync(fixture.Source, 
+      "DELETE FROM media_server_node WHERE server_id = $1;", retiredServer);
+    var retiredSnapshot = (await fixture.Devices.ListPendingPurgeAsync(default))
+      .Devices.Single(d => d.Id == retiredCamera);
+    Assert.False(retiredSnapshot.BarrierReady);
+    Assert.All(retiredSnapshot.Owners, o => Assert.True(o.Retired));
+    Assert.All(retiredSnapshot.Owners, o => Assert.Equal(string.Empty, o.Disposition));
+
+    var wrongDisposition = await DevicePurgeBarrierStorage.ConfirmCarrierAsync(
+      fixture.DbFactory, retiredCamera, retiredServer, "dropped", "admin", default);
+    Assert.False(wrongDisposition.Success);
+    var noAdmin = await DevicePurgeBarrierStorage.ConfirmCarrierAsync(
+      fixture.DbFactory, retiredCamera, retiredServer, "archive_retained", "", default);
+    Assert.False(noAdmin.Success);
+
+    var disposed = await DevicePurgeBarrierStorage.ConfirmCarrierAsync(
+      fixture.DbFactory, retiredCamera, retiredServer, "archive_retained", "admin", default);
+    Assert.True(disposed.Success);
+    var ready = (await fixture.Devices.ListPendingPurgeAsync(default))
+      .Devices.Single(d => d.Id == retiredCamera);
+    Assert.True(ready.BarrierReady);
+    Assert.All(ready.Owners, o =>
+    {
+      Assert.True(o.Retired);
+      Assert.Equal("archive_retained", o.Disposition);
+      Assert.Equal("admin", o.ConfirmedBy);
+    });
+    var retiredCompleted = await fixture.Devices.CompletePurgeAsync(
+      new CompleteDevicePurgeRequest { Id = retiredCamera, Kind = DeviceKinds.Camera }, default);
+    Assert.True(retiredCompleted.Success);
+    Assert.Equal(false, await ScalarAsync(
+      fixture.Source, "SELECT EXISTS (SELECT 1 FROM device WHERE id = $1::uuid);", retiredCamera));
+  }
+
+  [Fact]
+  public async Task RemovingANodeWithHistoryIntervalsDoesNotStartAPurge()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    const string oldServer = "d1-detached";
+    const string oldFs = "d1-detached-fs";
+    const string oldOnvif = "vmsonvif-d1-detached";
+    await ExecAsync(fixture.Source, """
+      INSERT INTO media_server_node (
+        server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, active, configured)
+      VALUES ($1, $2, $3, 'd1-detached-logger', '', '', $1, true, false);
+      """, oldServer, oldFs, oldOnvif);
+    var cameraId = Guid.NewGuid().ToString();
+    await fixture.Devices.CreateAsync(new CreateDeviceRequest
+    {
+      Id = cameraId,
+      Kind = DeviceKinds.Camera,
+      Integration = DeviceKinds.Onvif,
+      Name = "Dock",
+      Camera = Camera(cameraId, "Dock", oldServer),
+    }, default);
+
+    // The camera leaves the node (its ownership interval stays); removing the node is a detach of
+    // a hardware owner, not a device deletion: no deleting status, no purge barrier.
+    await ExecAsync(fixture.Source, """
+      UPDATE camera_setup SET server_id = $2, assignment_revision = 2
+      WHERE camera_id = $1::uuid;
+      """, cameraId, ServerId);
+    var nodes = new NodeRegistry(
+      fixture.DbFactory,
+      fixture.Camera,
+      NullLogger<NodeRegistry>.Instance,
+      DeploymentProfile.FromRole("site", null));
+    await nodes.RemoveAsync(oldServer, default);
+
+    Assert.Equal(DeviceStatuses.Active, await ScalarAsync(
+      fixture.Source, "SELECT status FROM device WHERE id = $1::uuid;", cameraId));
+    Assert.Equal(0L, await ScalarAsync(fixture.Source, 
+      "SELECT count(*) FROM device_purge_barrier WHERE device_id = $1::uuid;", cameraId));
+    Assert.Equal(2L, await ScalarAsync(fixture.Source, 
+      "SELECT count(*) FROM camera_assignment_interval WHERE camera_id = $1::uuid;", cameraId));
+  }
+
+  private static async Task ExecAsync(
+    NpgsqlDataSource source, string sql, params object[] values)
+  {
+    await using var command = source.CreateCommand(sql);
+    foreach (var value in values)
+      command.Parameters.AddWithValue(value);
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<object?> ScalarAsync(
+    NpgsqlDataSource source, string sql, params object[] values)
+  {
+    await using var command = source.CreateCommand(sql);
+    foreach (var value in values)
+      command.Parameters.AddWithValue(value);
+    return await command.ExecuteScalarAsync();
+  }
+
+  private static async Task ConfirmCameraPurgeOwnersAsync(Fixture fixture, string cameraId)
+  {
+    await DevicePurgeBarrierStorage.RecordNodeReportsAsync(
+      fixture.DbFactory,
+      ServerId,
+      [
+        new DevicePurgeStopReport(cameraId, ServerId, string.Empty),
+        new DevicePurgeStopReport(cameraId, FsId, string.Empty),
+        new DevicePurgeStopReport(cameraId, OnvifAppId, string.Empty),
+      ],
+      default);
   }
 
   private static async Task WaitForDeviceLockWaiterAsync(NpgsqlDataSource source, string deviceId)

@@ -144,6 +144,13 @@
     "server": "Nodo",
     "mediaMtxServer": "Servidor multimedia",
     "mediaMtxHelper": "Servidor de retransmisión WebRTC",
+    "mediaMtxInherit": "Heredar del valor predeterminado del nodo",
+    "mediaMtxShared": "compartido",
+    "mediaMtxResultOverride": "Resultado: anulación {{name}} ({{host}})",
+    "mediaMtxResultInherited": "Resultado: heredado del nodo {{node}} — {{name}} ({{host}})",
+    "mediaMtxResultNone": "Resultado: sin destino en vivo (el nodo {{node}} no tiene predeterminado); la grabación no se ve afectada",
+    "mediaMtxResultUnknown": "Resultado: el servidor seleccionado no está en el catálogo",
+    "mediaMtxNetworkNote": "La reproducción en vivo necesita una ruta de red del navegador a este servidor. La grabación no depende de MediaMTX.",
     "autoAssign": "— asignación automática —",
     "ip": "IP",
     "port": "Puerto",
@@ -182,7 +189,9 @@
     "serverRequired": "Elija un nodo para esta cámara.",
     "trashCamera": "Mover a la papelera",
     "trashConfirmTitle": "¿Mover la cámara «{{name}}» a la papelera?",
-    "trashConfirmBody": "Desaparece del mapa, los adaptadores dejan de consultarla, la grabación se detiene y se cierra el segmento actual. La configuración, el archivo grabado, el diario y las alarmas cerradas se conservan. Restáurela en Administración → Dispositivos → Papelera."
+    "trashConfirmBody": "Desaparece del mapa, los adaptadores dejan de consultarla, la grabación se detiene y se cierra el segmento actual. La configuración, el archivo grabado, el diario y las alarmas cerradas se conservan. Restáurela en Administración → Dispositivos → Papelera.",
+    "movePending": "Moviendo la cámara de {{from}} a {{to}}: esperando a que el nodo antiguo detenga la grabación y los watches ({{phase}}, operación {{id}}).",
+    "moveCancel": "Cancelar movimiento"
   },
   "objectSettings": {
     "armingElsewhere": "El armado es un ajuste del objeto, no de la cámara: se edita en Admin → Árbol lógico o en el mapa.",
@@ -216,6 +225,9 @@
     "title": "Almacenamiento",
     "storageId": "ID de almacén",
     "rootPath": "Ruta raíz",
+    "ownerServer": "Nodo",
+    "ownerServerHint": "El nodo cuyo disco es este almacenamiento; su servicio de archivos confirma la ruta",
+    "ownerRequired": "Seleccione el nodo propietario de este almacenamiento",
     "reservedGb": "Reservado (GB)",
     "required": "Se requieren ID de almacén y ruta raíz",
     "noStorages": "Sin almacenamiento configurado",
@@ -426,9 +438,9 @@
     "stunUrlEmptyHelper": "Vacío: sin STUN — reproducción solo en LAN (lo más rápido en red local)",
     "stunUrlClear": "Borrar: sin STUN, solo LAN",
     "stunUrlInvalid": "Debe ser una URL stun: o stuns:, p. ej. stun:stun.example.org:19302",
-    "nodeServerId": "Nodo (opcional)",
+    "nodeServerId": "Nodo permitido (opcional)",
     "nodeServerIdShared": "Compartido — cualquier nodo",
-    "nodeServerIdHelper": "El nodo cuyas cámaras sirve este servidor multimedia. Los servidores compartidos pueden atender cámaras de cualquier nodo; a una cámara nunca se le asigna un servidor de otro nodo, porque su vídeo cruzaría el enlace entre ellos.",
+    "nodeServerIdHelper": "Restringe qué nodos pueden usar este servidor (compartido = cualquier nodo). No es una elección predeterminada: el predeterminado del nodo se elige en Nodos y la anulación de la cámara en su formulario. Un servidor aún usado por una anulación o un predeterminado de nodo no se puede eliminar hasta quitar o reemplazar esas referencias.",
     "credentialsWarning": "Estas credenciales deben coincidir con authInternalUsers de esta instancia MediaMTX. Cambiar solo este formulario interrumpirá la publicación o la reproducción en vivo.",
     "publishUser": "Usuario de publicación",
     "publishUserHelper": "Cuenta de publicación RTSP usada por video_srv. Vacío significa publicación sin autenticación.",
@@ -448,7 +460,7 @@
     "transcodeHevc": "Transcodificar HEVC a H.264",
     "transcodeHevcHelper": "Desactivado: las cámaras H.265 pasan sin tocarse y MediaMTX las entrega por WebRTC a los navegadores capaces de decodificarlas, sin recodificar nada. Actívalo cuando los usuarios no puedan reproducirlas: Firefox no admite HEVC en WebRTC, Chrome depende de la plataforma y un flujo con fotogramas B se rechaza sea cual sea el navegador.",
     "confirmDeleteServer": "¿Eliminar el servidor «{{name}}»?",
-    "confirmDeleteServerMessage": "Las cámaras que publican por él se asignan a otro servidor. No se puede deshacer."
+    "confirmDeleteServerMessage": "Primero hay que quitar o cambiar las anulaciones de cámara y los predeterminados de nodo que usan este servidor. Un servidor sin referencias se puede eliminar; no se puede deshacer."
   },
   "logs": {
     "title": "Diario de registros",
@@ -1799,6 +1811,12 @@
     "nameHelper": "Minúsculas, dígitos y '-'. Sus servicios llevan su nombre: vms-<nombre>, vmsfs-<nombre>, …",
     "addressHelper": "La dirección propia del nodo, donde las demás máquinas lo alcanzan.",
     "nodeMediaMtx": "Un MediaMTX en el nodo, para que el vídeo en vivo de sus cámaras se quede en él",
+    "nodeDefaultMediaMtx": "MediaMTX predeterminado",
+    "nodeDefaultMediaMtxNone": "— sin predeterminado (sin destino en vivo) —",
+    "nodeDefaultMediaMtxNoneHelper": "Sin predeterminado, las cámaras sin anulación no tienen destino en vivo. La grabación continúa sin MediaMTX.",
+    "nodeDefaultMediaMtxResult": "Resultado: {{name}} ({{host}})",
+    "nodeDefaultMediaMtxShared": "compartido",
+    "nodeDefaultMediaMtxNetwork": "La reproducción en vivo necesita una ruta de red hasta este servidor; la grabación funciona sin ella. Cambiar el predeterminado actualiza las cámaras que lo heredan, no las que tienen su propia anulación.",
     "downloadPackage": "Descargar paquete",
     "packageWarning": "El paquete contiene las contraseñas del núcleo y permite a cualquier máquina unirse como este nodo. Trátelo como una contraseña y bórrelo una vez instalado el nodo.",
     "enrollmentOpen": "Los nodos nuevos se unen sin contraseña",
@@ -1829,6 +1847,15 @@
     "state": "Estado",
     "freshness": "Actualidad",
     "freshnessUnknown": "desconocida (aún sin latido)",
+    "configState": "Configuración aplicada",
+    "configLag": "Retraso de configuración",
+    "configLagUnknown": "desconocido (aún sin informe del nodo)",
+    "configLagBehind": "atrasado: aplicado {{applied}}, generación del nodo {{authority}}",
+    "configLagUnconfirmed": "aplicado {{applied}}, aún sin confirmaciones de consumidores",
+    "configLagConsumers": "consumidores atrasados: confirmado {{confirmed}}, aplicado {{applied}}",
+    "configLagSynced": "sincronizado (generación {{generation}})",
+    "executionErrors": "Errores de ejecución",
+    "executionErrorsNone": "ninguno",
     "loading": "Cargando…",
     "loadError": "No se pudieron cargar los datos del despliegue: {{error}}",
     "inactive": "registrado, no activo",
@@ -1866,6 +1893,14 @@
       },
       "lastChecked": "Última comprobación",
       "executorHelper": "La tarea local del instalador debe estar lista y el destino verificado por ella antes de activar el horario."
+    },
+    "nodeBackup": {
+      "title": "Copia local (tarea del Node)",
+      "helper": "El periodo y el destino los verifica y ejecuta la propia tarea de copia del nodo; el nodo sigue copiando aunque Site no esté disponible.",
+      "verifiedPath": "Destino verificado: {{path}}",
+      "targetPathHelper": "Ruta absoluta en el nodo; debe estar verificada por el nodo antes de activar la programación.",
+      "bundlePath": "Último paquete: {{path}}",
+      "observedAt": "Informado el"
     }
   },
   "integrations": {
@@ -2208,6 +2243,20 @@
       "purge": "Eliminar definitivamente",
       "purgeConfirmTitle": "¿Eliminar «{{name}}» definitivamente?",
       "purgeConfirmBody": "Su diario y sus alarmas cerradas se borrarán en segundo plano y el dispositivo desaparecerá de la papelera. El dispositivo y su historial no se podrán restaurar.",
+      "purgeBarrier": {
+        "title": "Esperando a que los propietarios del historial se detengan",
+        "waiting": "esperando",
+        "confirmed": "detenido",
+        "retired": "este nodo abandonó definitivamente el despliegue",
+        "disposition": "Destino del almacenamiento",
+        "confirmedBy": "confirmado por {{user}}",
+        "confirm": "Confirmar destino del almacenamiento",
+        "options": {
+          "archive_deleted": "Archivo eliminado",
+          "archive_retained": "Archivo conservado fuera del sistema",
+          "archive_transferred": "Archivo entregado"
+        }
+      },
       "events": "Diario",
       "noEvents": "No quedan entradas del diario.",
       "closedAlarms": "Alarmas cerradas",

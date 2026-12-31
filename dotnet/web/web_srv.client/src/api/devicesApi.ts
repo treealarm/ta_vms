@@ -84,6 +84,18 @@ export async function purgeDevice(id: string): Promise<void> {
   await requestJson(`/api/devices/${enc(id)}/purge`, { method: 'POST' })
 }
 
+/** Records what happened to the storage of a node that permanently left the deployment. */
+export async function confirmDevicePurgeCarrier(
+  id: string,
+  serverId: string,
+  disposition: string,
+): Promise<void> {
+  await requestJson(
+    `/api/devices/${enc(id)}/purge-carrier`,
+    jsonRequest('POST', { serverId, disposition }),
+  )
+}
+
 /** One page of the trash, newest first. */
 export async function listTrashedDevices(
   pageSize = 100,

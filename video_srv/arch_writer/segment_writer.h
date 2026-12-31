@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <cstdint>
 #include <queue>
 #include <string>
 #include <thread>
@@ -25,7 +26,8 @@ class segment_writer
 public:
   segment_writer(
     const std::string& camera_id,
-    const std::string& stream_name);
+    const std::string& stream_name,
+    std::uint64_t assignment_revision = 0);
 
   ~segment_writer() override;
 
@@ -84,6 +86,7 @@ private:
 
   std::string m_camera_id;
   std::string m_stream_name;
+  std::uint64_t m_assignment_revision = 0;
   std::atomic<std::chrono::seconds> m_segment_duration;
 
   std::unordered_map<int, input_stream_info> m_input_streams;

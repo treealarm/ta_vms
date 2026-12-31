@@ -31,9 +31,11 @@ public sealed class NodeLinkSessionWorker(
   LinkOptions options,
   LinkTlsMaterial material,
   ILinkMembership membership,
+  ILinkConfigGeneration generation,
   NodeLinkState state,
   TimeProvider time,
-  ILogger<NodeLinkSessionWorker> logger) : BackgroundService
+  ILogger<NodeLinkSessionWorker> logger,
+  ILinkNodeConfigReportSource? reportSource = null) : BackgroundService
 {
   private uint _connectionNumber;
 
@@ -153,27 +155,42 @@ public sealed class NodeLinkSessionWorker(
     using var call = client.OpenSession(cancellationToken: stoppingToken);
 
     SessionWelcome welcome;
+    ulong appliedGeneration = 0;
     // The handshake timeout starts before hello is written and covers waiting for the welcome.
     using (var handshake = LinkCallBudget.Create(
              time.GetUtcNow().UtcDateTime + options.CallTimeout, time, stoppingToken))
     {
       var handshakeToken = handshake.Token;
-      await call.RequestStream.WriteAsync(new LinkFrame
+      try
       {
-        Hello = new SessionHello
-        {
-          AuthorityId = document.AuthorityId,
-          MemberId = self.ServerId,
-          MembershipId = self.MembershipId,
-          LinkId = self.LinkId,
-          ProtocolMin = SiteLinkControlService.ProtocolVersion,
-          ProtocolMax = SiteLinkControlService.ProtocolVersion,
-          Capabilities = { LinkRoutes.RequiredCapabilities },
-          AppliedGeneration = 0,
-          AppliedHash = "",
-          ConnectionNumber = ++_connectionNumber,
-        },
-      }, handshakeToken);
+        appliedGeneration = await generation.GetNodeGenerationAsync(self.ServerId, handshakeToken);
+      }
+      catch (OperationCanceledException) when (handshakeToken.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(
+          ex, "Could not read applied config generation for '{ServerId}' at handshake", self.ServerId);
+      }
+      var helloNodeConfig = await ReadNodeConfigReportAsync(self.ServerId, handshakeToken);
+      var hello = new SessionHello
+      {
+        AuthorityId = document.AuthorityId,
+        MemberId = self.ServerId,
+        MembershipId = self.MembershipId,
+        LinkId = self.LinkId,
+        ProtocolMin = SiteLinkControlService.ProtocolVersion,
+        ProtocolMax = SiteLinkControlService.ProtocolVersion,
+        Capabilities = { LinkRoutes.RequiredCapabilities },
+        AppliedGeneration = appliedGeneration,
+        AppliedHash = "",
+        ConnectionNumber = ++_connectionNumber,
+      };
+      if (helloNodeConfig is not null)
+        hello.NodeConfig = helloNodeConfig;
+      await call.RequestStream.WriteAsync(new LinkFrame { Hello = hello }, handshakeToken);
 
       if (!await call.ResponseStream.MoveNext(handshakeToken))
         throw new RpcException(new Status(StatusCode.Unavailable, "site closed control stream before welcome"));
@@ -209,6 +226,24 @@ public sealed class NodeLinkSessionWorker(
       throw new InvalidOperationException("link admission window is not valid");
 
     var binding = LinkBindings.ForNodeMember(options, document, self);
+    // Record the accepted maximum durably before the welcome replaces the current session. A
+    // stale welcome (equal or lower than the persisted maximum) is refused here and leaves the
+    // current session untouched.
+    try
+    {
+      await membership.AcceptSessionNumberAsync(
+        document.AuthorityId, self.ServerId, self.MembershipId, self.LinkId,
+        welcome.SessionNumber, stoppingToken);
+    }
+    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      throw new InvalidOperationException(
+        $"stale link session welcome ignored: {ex.Message}", ex);
+    }
     var session = new LinkSession(
       welcome.SessionId,
       welcome.SessionNumber,
@@ -224,6 +259,13 @@ public sealed class NodeLinkSessionWorker(
       throw new InvalidOperationException($"stale link session welcome ignored: {rejection}");
     }
     onEstablished();
+    state.RecordGeneration(session, appliedGeneration, welcome.AuthorityGeneration);
+    if (appliedGeneration < welcome.AuthorityGeneration)
+    {
+      logger.LogWarning(
+        "Node is behind the Site configuration: applied {Applied}, authority {Authority}",
+        appliedGeneration, welcome.AuthorityGeneration);
+    }
     logger.LogInformation(
       "NodeLink session {SessionNumber} established with Site {AuthorityId}",
       welcome.SessionNumber, document.AuthorityId);
@@ -250,6 +292,7 @@ public sealed class NodeLinkSessionWorker(
             throw new InvalidOperationException("unexpected control frame after welcome");
           Volatile.Write(ref lastReceivedTick[0], time.GetTimestamp());
           RecordClockSkew(session, frame.Heartbeat);
+          state.RecordGeneration(session, null, frame.Heartbeat.AuthorityGeneration);
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "site control stream closed"));
       });
@@ -257,17 +300,34 @@ public sealed class NodeLinkSessionWorker(
       writeTask = Task.Run(async () =>
       {
         ulong sequence = 0;
+        var currentApplied = appliedGeneration;
         while (!linkedCts.IsCancellationRequested)
         {
           await Task.Delay(TimeSpan.FromMilliseconds(heartbeatMs), time, linkedCts.Token);
-          await call.RequestStream.WriteAsync(new LinkFrame
+          try
           {
-            Heartbeat = new Heartbeat
-            {
-              Sequence = ++sequence,
-              SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
-            },
-          }, linkedCts.Token);
+            currentApplied = await generation.GetNodeGenerationAsync(self.ServerId, linkedCts.Token);
+            state.RecordGeneration(session, currentApplied, null);
+          }
+          catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+          {
+            break;
+          }
+          catch (Exception ex)
+          {
+            logger.LogWarning(
+              ex, "Could not refresh applied config generation for '{ServerId}'", self.ServerId);
+          }
+          var heartbeat = new Heartbeat
+          {
+            Sequence = ++sequence,
+            SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
+            AppliedGeneration = currentApplied,
+          };
+          var nodeConfig = await ReadNodeConfigReportAsync(self.ServerId, linkedCts.Token);
+          if (nodeConfig is not null)
+            heartbeat.NodeConfig = nodeConfig;
+          await call.RequestStream.WriteAsync(new LinkFrame { Heartbeat = heartbeat }, linkedCts.Token);
         }
       });
 
@@ -413,6 +473,31 @@ public sealed class NodeLinkSessionWorker(
     return string.Equals(binding, session.Binding, StringComparison.Ordinal)
       ? LinkCloseReason.None
       : LinkCloseReason.BindingChanged;
+  }
+
+  private async Task<NodeConfigExecutionState?> ReadNodeConfigReportAsync(
+    string serverId, CancellationToken ct)
+  {
+    if (reportSource is null)
+      return null;
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    timeout.CancelAfter(TimeSpan.FromSeconds(5));
+    try
+    {
+      var report = await reportSource.GetAsync(serverId, timeout.Token);
+      return report?.ToProto();
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      // Diagnostics are best effort: a failed local read must not break the control session.
+      logger.LogDebug(
+        ex, "Could not read node configuration state for '{ServerId}'", serverId);
+      return null;
+    }
   }
 
   private void RecordClockSkew(LinkSession session, Heartbeat heartbeat)

@@ -94,6 +94,186 @@ public sealed class LinkTransportTests
   }
 
   [Fact]
+  public async Task Handshake_and_periodic_check_detect_generation_lag_without_a_config_signal()
+  {
+    await using var world = new LinkTestWorld(
+      generationCheckInterval: TimeSpan.FromMilliseconds(50));
+    world.SiteGeneration.Generation = 4;
+    world.NodeGeneration.Generation = 4;
+    await world.StartBothAsync();
+
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 4, AuthorityGeneration: 4, GenerationLagging: false }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 4, AuthorityGeneration: 4, GenerationLagging: false }));
+
+    // No configuration-change signal is sent: only the Site's periodic check notices that its
+    // desired generation moved while the Node still reports the previous applied generation.
+    world.SiteGeneration.Generation = 7;
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 4, AuthorityGeneration: 7, GenerationLagging: true }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 4, AuthorityGeneration: 7, GenerationLagging: true }));
+
+    // The Node applies the slice and reports the new generation in its heartbeat; both sides
+    // converge without a reconnect.
+    world.NodeGeneration.Generation = 7;
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 7, AuthorityGeneration: 7, GenerationLagging: false }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 7, AuthorityGeneration: 7, GenerationLagging: false }));
+  }
+
+  [Fact]
+  public async Task Handshake_detects_lag_against_the_generation_reported_in_hello()
+  {
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 5;
+    world.NodeGeneration.Generation = 3;
+    await world.StartBothAsync();
+
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteState!.GetStatus(LinkTestData.MemberServerId) is
+        { AppliedGeneration: 3, AuthorityGeneration: 5, GenerationLagging: true }));
+    Assert.True(await WaitUntilAsync(() =>
+      world.NodeState!.GetStatus() is
+        { AppliedGeneration: 3, AuthorityGeneration: 5, GenerationLagging: true }));
+  }
+
+  private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
+  {
+    var deadline = Environment.TickCount64 + timeoutMs;
+    while (Environment.TickCount64 < deadline)
+    {
+      if (condition()) return true;
+      await Task.Delay(20);
+    }
+    return condition();
+  }
+
+  [Fact]
+  public async Task Node_config_state_and_consumer_confirmations_are_reported_over_the_link()
+  {
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 7;
+    world.NodeGeneration.Generation = 7;
+    world.NodeConfigReport.Report = new NodeConfigExecutionReport(
+      "applied", "last artifact was rejected", 7,
+      [
+        new NodeConfigConsumerConfirmation("vms", 6, "camera 'camera-1' is unavailable"),
+        new NodeConfigConsumerConfirmation("vmsfs", 7, string.Empty),
+      ],
+      [
+        new LinkAssignmentStop(
+          "44444444-4444-4444-4444-444444444444",
+          LinkTestData.AllowedCamera,
+          2,
+          LinkTestData.MemberServerId,
+          true,
+          ["vms", "vmsfs"],
+          [new LinkAssignmentExecutorStop("vms", string.Empty, null)]),
+      ])
+    {
+      DevicePurges =
+      [
+        new LinkDevicePurgeBarrier(
+          LinkTestData.AllowedCamera,
+          "camera",
+          LinkTestData.MemberServerId,
+          "55555555-5555-5555-5555-555555555555",
+          3,
+          ["vms", "vmsfs"],
+          [new LinkDevicePurgeExecutorStop("vms", string.Empty, null)]),
+      ],
+      NodeBackup = new NodeBackupExecutionReport(
+        true, 3, "/backup/node", "/backup/node", new DateTime(2026, 12, 31, 10, 0, 0, DateTimeKind.Utc),
+        "ready", "", "verified", "", "p3-7", "succeeded",
+        new DateTime(2026, 12, 31, 10, 1, 0, DateTimeKind.Utc), "/backup/node/node-vms-p3-7.tvmb", "",
+        new DateTime(2026, 12, 31, 10, 2, 0, DateTimeKind.Utc), true),
+    };
+    await world.StartBothAsync();
+
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteConfigReports.Reports.Any(r => r.ServerId == LinkTestData.MemberServerId)));
+    var first = world.SiteConfigReports.Reports
+      .Last(r => r.ServerId == LinkTestData.MemberServerId);
+    Assert.Equal("applied", first.Report.Status);
+    Assert.Equal("last artifact was rejected", first.Report.Detail);
+    Assert.Equal(7UL, first.Report.AppliedGeneration);
+    Assert.Equal(2, first.Report.Consumers.Count);
+    Assert.Equal(6UL, first.Report.Consumers.Single(c => c.ConsumerId == "vms").Generation);
+    Assert.Equal(
+      "camera 'camera-1' is unavailable",
+      first.Report.Consumers.Single(c => c.ConsumerId == "vms").Error);
+    var stop = Assert.Single(first.Report.AssignmentStops);
+    Assert.Equal(2UL, stop.AssignmentRevision);
+    Assert.True(stop.Complete);
+    Assert.Equal(["vms", "vmsfs"], stop.RequiredExecutors);
+    Assert.Equal("vms", Assert.Single(stop.Executors).ExecutorId);
+    var purge = Assert.Single(first.Report.DevicePurges);
+    Assert.Equal(LinkTestData.AllowedCamera, purge.DeviceId);
+    Assert.Equal("camera", purge.Kind);
+    Assert.Equal(LinkTestData.MemberServerId, purge.ServerId);
+    Assert.Equal("55555555-5555-5555-5555-555555555555", purge.DeviceGeneration);
+    Assert.Equal(3UL, purge.AssignmentRevision);
+    Assert.Equal(["vms", "vmsfs"], purge.RequiredExecutors);
+    Assert.Equal("vms", Assert.Single(purge.Executors).ExecutorId);
+    Assert.NotNull(first.Report.NodeBackup);
+    Assert.True(first.Report.NodeBackup!.Enabled);
+    Assert.Equal(3, first.Report.NodeBackup.PeriodDays);
+    Assert.Equal("/backup/node", first.Report.NodeBackup.TargetVerifiedPath);
+    Assert.Equal("succeeded", first.Report.NodeBackup.LastRunState);
+    Assert.Equal("/backup/node/node-vms-p3-7.tvmb", first.Report.NodeBackup.LastBundlePath);
+    Assert.True(first.Report.NodeBackup.Ready);
+
+    // The confirmation advances on a later heartbeat and the whole snapshot replaces the old one.
+    world.NodeConfigReport.Report = new NodeConfigExecutionReport(
+      "applied", string.Empty, 7,
+      [new NodeConfigConsumerConfirmation("vms", 7, string.Empty)], []);
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteConfigReports.Reports.Last(r => r.ServerId == LinkTestData.MemberServerId)
+        .Report is { Detail: "", Consumers: [{ ConsumerId: "vms", Generation: 7, Error: "" }] }));
+  }
+
+  [Fact]
+  public async Task Linked_directory_listing_is_limited_to_the_storage_base()
+  {
+    await using var world = new LinkTestWorld();
+    ListDirectoriesRequest? received = null;
+    world.NodeInvokerFactory.Invoker.ListDirectoriesHandler = (request, _) =>
+    {
+      received = request;
+      var response = new ListDirectoriesResponse { Path = "/base", Writable = true };
+      response.Entries.Add(new DirectoryEntry { Path = "/base", Name = "/base", Writable = true });
+      return Task.FromResult(response);
+    };
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLocalChannel();
+    var client = new FsService.FsServiceClient(channel);
+    var headers = new Metadata { { LinkTestData.TargetHeader, LinkTestData.FsAppId } };
+
+    var response = await client.ListDirectoriesAsync(
+      new ListDirectoriesRequest { StorageBaseOnly = true }, new CallOptions(headers: headers));
+    Assert.True(response.Writable);
+    Assert.True(Assert.Single(response.Entries).Writable);
+    Assert.NotNull(received);
+    Assert.True(received!.StorageBaseOnly);
+
+    var refused = await Assert.ThrowsAsync<RpcException>(async () =>
+      await client.ListDirectoriesAsync(
+        new ListDirectoriesRequest(), new CallOptions(headers: headers)).ResponseAsync);
+    Assert.Equal(StatusCode.PermissionDenied, refused.StatusCode);
+    Assert.Contains("storage base", refused.Status.Detail, StringComparison.OrdinalIgnoreCase);
+  }
+
+  [Fact]
   public async Task Link_rejects_over_limit_unknown_target_and_inactive_membership()
   {
     await using var world = new LinkTestWorld();

@@ -59,6 +59,15 @@ public sealed class IntegrationRegistrationService(
           },
           cancellationToken: stoppingToken);
       }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        return;
+      }
+      catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled &&
+                                    stoppingToken.IsCancellationRequested)
+      {
+        return;
+      }
       catch (RpcException ex) when (ex.StatusCode == StatusCode.NotFound)
       {
         logger.LogWarning(
@@ -104,6 +113,15 @@ public sealed class IntegrationRegistrationService(
           "Registered integration instance {IntegrationId}/{AppId}, version {Version}",
           options.IntegrationId, options.AppId, options.Version);
         return true;
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        return false;
+      }
+      catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled &&
+                                    stoppingToken.IsCancellationRequested)
+      {
+        return false;
       }
       catch (RpcException ex) when (IsRetryable(ex.StatusCode))
       {
@@ -151,13 +169,11 @@ public sealed class IntegrationRegistrationService(
     }
   }
 
-  // Unknown is what Dapr's service invocation answers when the target app id cannot be resolved
-  // or reached yet — an adapter that starts before VmsCfg must retry it, not stop.
+  // NotFound is VmsCfg's answer while a Node slice has not placed this instance yet; the rest
+  // are Dapr or transport failures when the target app id cannot be reached. An adapter must
+  // keep retrying both, not stop, so an unavailable Site never terminates it.
   private static bool IsRetryable(StatusCode statusCode) =>
-    statusCode is StatusCode.Unavailable
-      or StatusCode.DeadlineExceeded
-      or StatusCode.NotFound
-      or StatusCode.Unknown;
+    statusCode == StatusCode.NotFound || IntegrationRpcStatus.IsTransient(statusCode);
 
   private void StopWithFailure()
   {

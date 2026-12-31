@@ -116,8 +116,11 @@ public sealed class SiteIdentityPostgresTests
     var registry = Registry(db, profile);
     await registry.CloseLegacyEnrollmentForNewSiteAsync(CancellationToken.None);
     var integrations = Integrations(db);
-    await integrations.EnsureBuiltinAsync(CancellationToken.None);
-    await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+    if (!profile.NodeProfile)
+    {
+      await integrations.EnsureBuiltinAsync(CancellationToken.None);
+      await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
+    }
     return integrations;
   }
 
@@ -299,6 +302,83 @@ public sealed class SiteIdentityPostgresTests
       // A second start returns the same generated identity, never a new one.
       var restarted = await Registry(db, profile).GetDeploymentAsync(CancellationToken.None);
       Assert.Equal(deployment.SiteId, restarted.SiteId);
+
+      var setEnrollment = await Assert.ThrowsAsync<RpcException>(() =>
+        registry.SetEnrollmentOpenAsync(true, CancellationToken.None));
+      Assert.Equal(StatusCode.FailedPrecondition, setEnrollment.StatusCode);
+      var enroll = await Assert.ThrowsAsync<RpcException>(() =>
+        registry.EnrollAsync("node-1", "192.168.1.10", true, true, CancellationToken.None));
+      Assert.Equal(StatusCode.FailedPrecondition, enroll.StatusCode);
+      var token = await Assert.ThrowsAsync<RpcException>(() =>
+        registry.IssueAppTokenAsync("vms", CancellationToken.None));
+      Assert.Equal(StatusCode.FailedPrecondition, token.StatusCode);
+    }
+    finally
+    {
+      RestoreEnv(saved);
+    }
+  }
+
+  [PostgresFact]
+  public async Task An_empty_node_starts_twice_without_fabricating_rows_or_certifying_a_parent()
+  {
+    PostgresFactAttribute.RequireDsn();
+    var saved = SnapshotEnv();
+    await using var db = await TempDatabase.CreateAsync();
+    try
+    {
+      Environment.SetEnvironmentVariable("TAVMS_ROLE", "node");
+      Environment.SetEnvironmentVariable("TAVMS_INSTALLATION_PROFILE", "standalone");
+      Environment.SetEnvironmentVariable("MEDIA_SERVER_PAIRS", "vms:vmsfs:vmsonvif:vmslogger");
+      Environment.SetEnvironmentVariable("VMS_MTX_HOST", "10.0.0.5");
+      Environment.SetEnvironmentVariable("VMS_STORAGE_BASE_PATH", "/tmp/fake-storage");
+      Environment.SetEnvironmentVariable("TAVMS_DISTRIBUTED_DIR", "/tmp/fake-dist");
+      var profile = DeploymentProfile.FromEnvironment();
+      Assert.True(profile.NodeProfile);
+      Assert.False(profile.NewSiteProfile);
+      Assert.Equal(["node"], profile.Roles);
+
+      await StartupAfterMigrationAsync(db, profile);
+      Environment.SetEnvironmentVariable("MEDIA_SERVER_PAIRS", "");
+      Assert.Empty(NodeRegistry.ConfiguredPairs(profile));
+      await StartupAfterMigrationAsync(db, profile);
+
+      await using (var cmd = db.Source.CreateCommand("""
+        SELECT
+          (SELECT count(*) FROM media_server_node)::int,
+          (SELECT count(*) FROM media_mtx_server)::int,
+          (SELECT count(*) FROM storage)::int,
+          (SELECT count(*) FROM device)::int,
+          (SELECT count(*) FROM camera_setup)::int,
+          (SELECT count(*) FROM integration_instance)::int,
+          (SELECT count(*) FROM integration_manifest)::int,
+          (SELECT pairs_imported FROM deployment WHERE id = 1),
+          (SELECT enrollment_open FROM deployment WHERE id = 1),
+          (SELECT site_id::text FROM deployment WHERE id = 1);
+        """))
+      await using (var reader = await cmd.ExecuteReaderAsync())
+      {
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(0, reader.GetInt32(0));
+        Assert.Equal(0, reader.GetInt32(1));
+        Assert.Equal(0, reader.GetInt32(2));
+        Assert.Equal(0, reader.GetInt32(3));
+        Assert.Equal(0, reader.GetInt32(4));
+        Assert.Equal(0, reader.GetInt32(5));
+        Assert.Equal(0, reader.GetInt32(6));
+        Assert.False(reader.GetBoolean(7));
+        Assert.False(reader.GetBoolean(8));
+        // Migration 0013 gave the local ta_cfg a random UUID; it remains a local row and is not
+        // reported as the parent authority's identity.
+        Assert.True(Guid.TryParse(reader.GetString(9), out _));
+      }
+
+      var registry = Registry(db, profile);
+      var deployment = await registry.GetDeploymentAsync(CancellationToken.None);
+      Assert.Equal(["node"], deployment.Roles);
+      Assert.False(deployment.LegacyJoin);
+      Assert.False(deployment.EnrollmentOpen);
+      Assert.Equal(string.Empty, deployment.SiteId);
 
       var setEnrollment = await Assert.ThrowsAsync<RpcException>(() =>
         registry.SetEnrollmentOpenAsync(true, CancellationToken.None));
@@ -622,4 +702,61 @@ public sealed class SiteIdentityPostgresTests
       RestoreEnv(saved);
     }
   }
+
+  [PostgresFact]
+  public async Task Standalone_seed_proposes_the_created_mediamtx_as_node_default_once()
+  {
+    PostgresFactAttribute.RequireDsn();
+    var saved = SnapshotEnv();
+    await using var db = await TempDatabase.CreateAsync();
+    try
+    {
+      Environment.SetEnvironmentVariable("TAVMS_ROLE", "core");
+      Environment.SetEnvironmentVariable("TAVMS_INSTALLATION_PROFILE", "");
+      Environment.SetEnvironmentVariable("MEDIA_SERVER_PAIRS", "vms:vmsfs:vmsonvif:vmslogger");
+      Environment.SetEnvironmentVariable("VMS_MTX_HOST", "127.0.0.1");
+      Environment.SetEnvironmentVariable("VMS_STORAGE_BASE_PATH", "");
+      Environment.SetEnvironmentVariable("TAVMS_DISTRIBUTED_DIR", "/tmp/dist");
+      var profile = DeploymentProfile.FromEnvironment();
+
+      await SeedAsync(db, profile);
+      var registry = Registry(db, profile);
+      var node = Assert.Single(await registry.ListAsync(CancellationToken.None));
+      Assert.False(string.IsNullOrWhiteSpace(node.MediaMtxServerId));
+      var defaultMtxId = node.MediaMtxServerId;
+
+      int serverCount;
+      string? defaultName;
+      await using (var cmd = db.Source.CreateCommand("""
+        SELECT (SELECT count(*) FROM media_mtx_server)::int,
+               (SELECT name FROM media_mtx_server WHERE id = $1::uuid);
+        """))
+      {
+        cmd.Parameters.AddWithValue(defaultMtxId);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        serverCount = reader.GetInt32(0);
+        defaultName = reader.GetString(1);
+      }
+      Assert.Equal(1, serverCount);
+      Assert.Equal("Default", defaultName);
+
+      // Clearing the proposed default is an explicit administrator choice; the next seed must not
+      // infer it again from the catalog.
+      await using (var clear = db.Source.CreateCommand(
+        "UPDATE media_server_node SET media_mtx_server_id = NULL WHERE server_id = $1;"))
+      {
+        clear.Parameters.AddWithValue(node.ServerId);
+        await clear.ExecuteNonQueryAsync();
+      }
+      await SeedAsync(db, profile);
+      Assert.Null((await Registry(db, profile).ListAsync(CancellationToken.None))
+        .Single(n => n.ServerId == node.ServerId).MediaMtxServerId);
+    }
+    finally
+    {
+      RestoreEnv(saved);
+    }
+  }
+
 }

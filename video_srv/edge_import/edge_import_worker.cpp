@@ -735,7 +735,8 @@ void edge_import_worker::close_segment()
       m_segment_last_ts,
       bytes,
       true,
-      "edge");
+      "edge",
+      m_settings.assignment_revision);
 
     m_progress.clips_written += 1;
     m_progress.bytes_written += bytes;

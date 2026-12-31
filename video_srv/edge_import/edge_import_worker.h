@@ -44,6 +44,7 @@ struct edge_import_settings
   std::chrono::seconds segment_duration{ 60 };
   /// Length of one exported file; exports rotate for the same reason archive clips do.
   std::chrono::seconds export_chunk_duration{ 60 };
+  std::uint64_t assignment_revision = 0;
 };
 
 struct edge_import_progress

@@ -1,5 +1,6 @@
 using Grpc.Core;
 using Vms.Fs;
+using VmsLog;
 using System.Linq;
 
 namespace VmsFs;
@@ -20,7 +21,8 @@ public sealed partial class FsServiceImpl(
   ISourceVideoNotifier videoNotifier,
   SourceOutageStore outageStore,
   MetadataSampleStore metadataStore,
-  IRetentionEventNotifier retentionNotifier) : FsService.FsServiceBase
+  IRetentionEventNotifier retentionNotifier,
+  Vms.Cfg.CfgService.CfgServiceClient? cfgClient = null) : FsService.FsServiceBase
 {
   private readonly ClipStorage _storage = storage;
   private readonly StorageListCache _storageListCache = storageListCache;
@@ -44,6 +46,37 @@ public sealed partial class FsServiceImpl(
 
     try
     {
+      if (NodeConfigConsumerTracker.IsNodeProcess() && cfgClient is not null)
+      {
+        var writeAdmission = await cfgClient.GetNodeWriteAdmissionAsync(
+          new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: context.CancellationToken);
+        if (string.Equals(writeAdmission.State, "read_only", StringComparison.Ordinal))
+        {
+          // A verified offline restore stays read-only until the operator confirms executor
+          // isolation and assignment freshness. RetryableFailure keeps the clip in the ingest
+          // outbox instead of losing it while no writer is admitted.
+          return new OperationStatus
+          {
+            Status = OperationStatus.Types.Status.RetryableFailure,
+            Message = "node write admission is read-only after restore; " +
+                      "operator confirmation (restore-admit) is required before ingestion",
+          };
+        }
+        var admission = await cfgClient.AdmitCameraAssignmentFactAsync(
+          new Vms.Cfg.CameraAssignmentFactRequest
+          {
+            CameraId = request.Clip.CameraId,
+            AssignmentRevision = request.Clip.AssignmentRevision,
+          }, cancellationToken: context.CancellationToken);
+        if (!admission.Allowed)
+        {
+          return new OperationStatus
+          {
+            Status = OperationStatus.Types.Status.PermanentFailure,
+            Message = admission.Reason,
+          };
+        }
+      }
       var clipUid = await _storage.IngestAsync(request.Clip, context.CancellationToken, request.ForceRetained);
       // A finalized clip (end_ts set) has its full mfra written, so warm its fragment index now to
       // spare the first playback the parse. Best-effort: dropped if the warmer queue is full.

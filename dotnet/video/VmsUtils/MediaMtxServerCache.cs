@@ -13,8 +13,8 @@ namespace VmsUtils;
 /// subscriber stays the fast path for the replica that received the event.
 ///
 /// Without the cache every reader-count poll — one per published stream, every few seconds, from
-/// every video_srv — would put a GetOrAssign call on VmsCfg, which is exactly the per-request
-/// config read in a hot path that CLAUDE.md forbids.
+/// every video_srv — would put a GetCameraMediaMtxServer call on VmsCfg, which is exactly the
+/// per-request config read in a hot path that CLAUDE.md forbids.
 public class MediaMtxServerCache
 {
   private const string VersionKey = "device-config-version";
@@ -37,7 +37,7 @@ public class MediaMtxServerCache
 
   private readonly ConcurrentDictionary<string, Entry> _cache = new(StringComparer.Ordinal);
   // One gate per camera: a burst of polls after an invalidation or a TTL expiry coalesces into one
-  // GetOrAssign per camera instead of stampeding VmsCfg.
+  // resolution per camera instead of stampeding VmsCfg.
   private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
 
   // Bumped whenever the cache is cleared or an entry is dropped. A load that was already in flight
@@ -97,9 +97,9 @@ public class MediaMtxServerCache
       {
         var generation = Volatile.Read(ref _generation);
 
-        // GetOrAssign rather than a plain read: a camera that has never been polled has no server
-        // yet, and assigning one is what makes it publishable. Only reachable on a miss.
-        var reply = await _cfgClient.GetOrAssignMediaMtxServerAsync(
+        // Read-only resolution: explicit camera override -> node default -> none. The RPC never
+        // writes an assignment or substitutes an unavailable server behind the caller's back.
+        var reply = await _cfgClient.GetCameraMediaMtxServerAsync(
           new SourceRequest { SourceId = cameraId }, cancellationToken: ct);
 
         server = reply.Found && !string.IsNullOrWhiteSpace(reply.Server?.Host)

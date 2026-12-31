@@ -64,6 +64,8 @@ message EdgeImportRequest {
   // awkward to download and impossible to preview cheaply, so exports rotate like archive clips do.
   // 0 falls back to segment_seconds.
   uint32 export_chunk_seconds = 10;
+  // Assignment revision the import belongs to; a stale revision is refused after a move fence.
+  uint64 assignment_revision = 13;
 }
 
 message EdgeImportJobKey {
@@ -118,6 +120,9 @@ message CameraState {
   optional bool web_rtc         = 3;
   uint32 segment_seconds        = 6;
   string stream_name            = 7;
+  // Camera assignment revision this command is addressed to; a stale command from an old
+  // assignment is refused by the runtime.
+  uint64 assignment_revision    = 8;
 }
 
 

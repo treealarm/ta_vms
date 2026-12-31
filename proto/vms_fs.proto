@@ -106,6 +106,9 @@ message Recording {
   // re-encoded clip has been through a second lossy pass, and an operator judging what they
   // are looking at should be told -- as should one wondering why a clip was left alone.
   RoiState roi_state = 11;
+  // Camera assignment revision that produced this fact. Ownership is fenced by revision, not by
+  // wall-clock time; late import into an older time range is allowed under the current revision.
+  uint64 assignment_revision = 12;
 }
 
 // What became of a clip the ROI pass looked at. Only the outcomes an operator can see a
@@ -448,6 +451,10 @@ message ListDirectoriesRequest {
   // List the files in `path` alongside its directories. Off for the storage-root picker, which
   // chooses a directory; on for a camera's stream path, which may name one clip.
   bool include_files = 2;
+  // Restrict the listing to this node's locally configured storage base
+  // (VMS_STORAGE_BASE_PATH): the only tree a new storage root may be chosen from. An empty path
+  // lists the base itself as the single selectable root.
+  bool storage_base_only = 3;
 }
 
 message DirectoryEntry {

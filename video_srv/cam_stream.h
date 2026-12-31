@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -26,7 +27,8 @@ public:
     const std::string& user,
     const std::string& pass,
     const webrtc_publish_config& webrtc = {},
-    bool                         web_rtc_enabled = false);
+    bool                         web_rtc_enabled = false,
+    std::uint64_t                assignment_revision = 0);
 
   ~cam_stream();
 
@@ -41,7 +43,10 @@ public:
   /// what happens when the camera is reassigned to another worker.
   bool start_analytics_push(const std::string& rtsp_url, uint32_t sample_fps, std::string& error);
   bool stop_analytics_push(std::string& error);
-  void update_webrtc_publish(const webrtc_publish_config& cfg, bool web_rtc, std::string& error);
+  /// Replaces the MediaMTX push target without touching recording or analytics. A running WebRTC
+  /// sink is stopped on the old address and, when the new config has an assigned target, resumed
+  /// on the new one. An empty target is a confirmed assignment removal: stop and publish nothing.
+  void update_webrtc_publish(const webrtc_publish_config& cfg, std::string& error);
 
   void shutdown();
 
@@ -60,6 +65,12 @@ public:
   void set_web_rtc_enabled(bool enabled) { m_web_rtc_enabled = enabled; }
   const std::string& get_webrtc_push_url() const { return m_webrtc.rtsp_push_url; }
   const webrtc_publish_config& get_webrtc_config() const { return m_webrtc; }
+  /// True when the stream has an assigned MediaMTX target to publish to.
+  bool has_webrtc_push_target() const
+  {
+    std::scoped_lock lock(m_sinks_mutex);
+    return !m_webrtc.rtsp_push_url.empty();
+  }
   std::string mediamtx_path() const { return m_camera_id + "/" + m_stream_name; }
   recording_policy_mode get_recording_policy_mode() const { return m_recording_policy_mode; }
   std::string current_segment_path() const { return m_writer ? utf8_string(m_writer->current_segment_path()) : std::string(); }

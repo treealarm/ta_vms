@@ -263,6 +263,82 @@ administrator reconciliation).
   marker, and marks the attempt verified. On success the result names the restored `site_id` and
   the journal path; a failed attempt is never reported as verified.
 
+
+## Node local backup and restore (plan 47d §3)
+
+A Node has no Site maintenance pause, realm or map database. Its bundle uses format v1 with
+`ownerKind = "node"`, `ownerId = serverId`, `siteId = ""`, the stable name
+`node-<server_id>-<period_key>.tvmb` and consistency mark `source = "node-backup-task"`. The
+consistency mark proves coordination of the Node's own owners (`ownerMarks`, `ownersCoordinated`)
+instead of a barrier: a bundle without coordinated owner marks is refused by writer and reader.
+
+- **Sources.** Local databases `db/<key>.sql` (`cfg`, `fs`, `state`, `analytics` as planned for the
+  Node), settings (`instances/<slot>/config`, `dapr/components`, `dapr/config`, installation
+  infrastructure config), secrets (never `backup-recovery.key`; the key stays outside the bundle,
+  `BACKUP_RECOVERY_KEY` is now generated for Node slots too), the applied configuration copy
+  descriptor (`metadata/node-copy.json`; the immutable encrypted copy lives in the `cfg` dump),
+  volume bindings (`metadata/volumes.json`), and the ingest retry outbox/permanent-failure tails of
+  each storage root (`journal/fs-outbox/<storageId>.jsonl`,
+  `journal/fs-permanent-failures/<storageId>.jsonl`). Later branches add their owners.
+- **Owner marks and journal tails.** Every owner reports a durable mark before/at its snapshot and
+  at the coordinated final point. The applied configuration copy and the storage-bindings digest
+  must not move during the export (a new generation applied mid-backup aborts the backup, never
+  recording). Recording must not stop, so the VmsFs owner keeps a transactional change journal
+  (`ta_fs` migration `0005`: `node_backup_mark` + `node_backup_journal`, triggers on `clips`,
+  `retention_events`, `source_outages`, `edge_import_jobs`; journal pruned after a published
+  bundle, and periodically after 14 days). The task reads the snapshot mark inside the `ta_fs`
+  `REPEATABLE READ` snapshot and writes the rows between snapshot and final marks to
+  `journal/vmsfs-tail.jsonl`; a gap in the tail aborts the backup. `state` and `analytics` are
+  replaceable runtime state and are marked `replaceable`. Volume roots must exist and be writable
+  at both points; outbox tails are copied from a stable snapshot (retried if `video_srv` appends
+  meanwhile). `--barrier-version` is refused with `--role node`; Node backups never use the Site
+  pause.
+- **Restore.** `ta-install restore --root … --installation … --bundle … --recovery-key-file …`
+  auto-detects a Node-only manifest or takes `--role node`. It verifies layout identity (profile,
+  slot, database names, `serverId`, app pair) and bundle owner kind/node id/installation, loads
+  clean databases, compares the snapshot verification summary (config copy state, devices,
+  cameras, clips/retention/outage/import counts) and schema versions, replays the VmsFs journal
+  tail (idempotent upserts/deletes per table, journal rows inserted, mark advanced to the final
+  mark), restores outbox/permanent-failure tails beside their roots (refusing to overwrite a
+  different existing tail), then verifies disks, clip files (reporting missing files and missing
+  volumes, unindexed files and unclosed segments) and the restored ingest tails. Nothing is
+  cleaned or deleted during that verification. `restore.pending` blocks service start until the
+  restore verifies; the journal is `installations/<id>/restore-journal.json` (per database/file
+  statuses, missing files/volumes, no secrets).
+- **Write admission.** Releasing `restore.pending` does not confirm that the previous executor is
+  isolated or that restored assignments are current. A verified Node restore writes a separate
+  write-admission marker (`installations/<id>/node-write-admission.json`, audit copy) and the
+  authoritative `node_write_admission` row (`read_only`) in the restored `cfg` database.
+  `ta-install restore-admit --confirm-isolation --confirm-assignments` flips it to `admitted`;
+  without both confirmations it stays read-only. While read-only, local VmsCfg rejects artifact
+  apply (`NodeConfigApplyService`), VmsFs `IngestClip` answers `RetryableFailure` (the outbox keeps
+  the clip for retry), and `video_srv` reconciles to no running cameras; archive reads remain
+  available. Link resume/reconciliation is 47h.
+- **Local execution and Site GUI.** Each Node's VmsSingleton runs `NodeBackupScheduler` against its
+  local VmsCfg without waiting for Site: it verifies the target through the local installer task
+  (`verify-target --role node`), reports executor/target state via `ReportBackupExecutor`, claims
+  the UTC-aligned period (`BeginBackupPeriod`), runs `backup --role node` and records the result
+  via `CompleteNodeBackupPeriod` (no barrier flag), backing off exponentially on failure. The Site
+  owns desired `node_backup_settings` per node (migration `0031`: enabled, period days, absolute
+  target path; writes bump the node config generation) and the last observation
+  `node_backup_report`, carried in the Node heartbeat (`NodeConfigExecutionState.node_backup`) and
+  the link report sink; enabling requires the Node's report to have verified exactly that target.
+  The web exposes `GET/PUT /api/deployment/nodes/{serverId}/backup` and the Deployment panel's
+  node detail shows the executor/target chips, verified path, last run and edits the schedule and
+  target. Systemd renders the dedicated backup-task user, spool, oneshot/path units and install
+  permissions for Node slots as well as Site slots; Compose/Windows packaging of the local task
+  remains 47i.
+- **Ingest durability.** `video_srv/grpc_layer/fs_client.cpp` persists every closed clip
+  (`size_bytes > 0`) to `.fs_ingest_outbox.jsonl` before the first `IngestClip` attempt and keeps
+  the record on disk until VmsFs answers success or permanent failure; a kill while queued or in
+  flight leaves the record, the next start retries the identical request (same clip path, no new
+  clip identity) and only then rewrites the outbox without it. Permanent failures move to
+  `.fs_ingest_permanent_failures.jsonl` and leave the outbox. Open-segment notices stay in memory.
+  VmsFs runs a startup storage reconciliation (`StorageReconciliation`) comparing the index, the
+  files on every root, outbox tails and missing volumes/unclosed segments; `ClipCleaner` and
+  `StorageSpaceCleaner` refuse to delete until that scan completes, and anomalies are reported
+  rather than deleted or invented into the index.
+
 ## Status and limitations (2026-12-29)
 
 - Automated checks: `VmsCfg.Tests` (PostgreSQL: executor/target report and verified-path rules,

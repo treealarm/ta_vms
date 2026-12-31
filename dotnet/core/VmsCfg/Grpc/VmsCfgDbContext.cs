@@ -35,6 +35,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbCameraSetup> CameraSetups { get; set; }
   public DbSet<DbOnvifEventSubscription> OnvifEventSubscriptions { get; set; }
   public DbSet<DbMediaServerNode> MediaServerNodes { get; set; }
+  public DbSet<DbMediaMtxServer> MediaMtxServers { get; set; }
   public DbSet<DbDeployment> Deployments { get; set; }
   public DbSet<DbBackupSettings> BackupSettings { get; set; }
   public DbSet<DbBackupRun> BackupRuns { get; set; }
@@ -46,6 +47,29 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbIntegrationInstancePlacement> IntegrationInstancePlacements { get; set; }
   public DbSet<DbDevice> Devices { get; set; }
   public DbSet<DbDeviceConfig> DeviceConfigs { get; set; }
+  public DbSet<DbNodeConfigGeneration> NodeConfigGenerations { get; set; }
+  public DbSet<DbLinkMembership> LinkMemberships { get; set; }
+  public DbSet<DbNodeConfigArtifact> NodeConfigArtifacts { get; set; }
+  public DbSet<DbNodeMapSliceReference> NodeMapSliceReferences { get; set; }
+  public DbSet<DbNodeConfigCopy> NodeConfigCopies { get; set; }
+  public DbSet<DbNodeConfigState> NodeConfigStates { get; set; }
+  public DbSet<DbNodeConfigInvalidationJob> NodeConfigInvalidationJobs { get; set; }
+  public DbSet<DbNodeConfigConsumer> NodeConfigConsumers { get; set; }
+  public DbSet<DbNodeConfigReport> NodeConfigReports { get; set; }
+  public DbSet<DbNodeConfigReportConsumer> NodeConfigReportConsumers { get; set; }
+  public DbSet<DbCameraAssignmentInterval> CameraAssignmentIntervals { get; set; }
+  public DbSet<DbCameraMoveOperation> CameraMoveOperations { get; set; }
+  public DbSet<DbCameraMoveStopConfirmation> CameraMoveStopConfirmations { get; set; }
+  public DbSet<DbNodeCameraAssignmentFence> NodeCameraAssignmentFences { get; set; }
+  public DbSet<DbNodeCameraAssignmentStop> NodeCameraAssignmentStops { get; set; }
+  public DbSet<DbDevicePurgeBarrier> DevicePurgeBarriers { get; set; }
+  public DbSet<DbDevicePurgeOwner> DevicePurgeOwners { get; set; }
+  public DbSet<DbDevicePurgeCarrierDisposition> DevicePurgeCarrierDispositions { get; set; }
+  public DbSet<DbNodeDevicePurgeTombstone> NodeDevicePurgeTombstones { get; set; }
+  public DbSet<DbNodeDevicePurgeStop> NodeDevicePurgeStops { get; set; }
+  public DbSet<DbNodeBackupSettings> NodeBackupSettings { get; set; }
+  public DbSet<DbNodeBackupReport> NodeBackupReports { get; set; }
+  public DbSet<DbNodeWriteAdmission> NodeWriteAdmissions { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -55,9 +79,17 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.HasKey(x => new { x.CameraId, x.StreamName });
       e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
       e.Property(x => x.StreamName).HasColumnName("stream_name");
+      e.Property(x => x.ProfileToken).HasColumnName("profile_token");
+      e.Property(x => x.Path).HasColumnName("path");
+      e.Property(x => x.WebRtc).HasColumnName("web_rtc");
       e.Property(x => x.RecordingProfileId).HasColumnName("recording_profile_id");
       e.Property(x => x.OverrideProfileId).HasColumnName("override_profile_id");
       e.Property(x => x.AlarmOverrideUntil).HasColumnName("alarm_override_until");
+      e.Property(x => x.OverrideRevision).HasColumnName("override_revision");
+      e.Property(x => x.Disabled).HasColumnName("disabled");
+      e.Property(x => x.Recordable).HasColumnName("recordable");
+      e.Property(x => x.DeclaredWidth).HasColumnName("declared_width");
+      e.Property(x => x.DeclaredHeight).HasColumnName("declared_height");
       e.HasOne(x => x.RecordingProfile)
        .WithMany()
        .HasForeignKey(x => x.RecordingProfileId)
@@ -69,7 +101,13 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.ToTable("recording_profile");
       e.HasKey(x => x.Id);
       e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Name).HasColumnName("name");
       e.Property(x => x.Mode).HasColumnName("mode");
+      e.Property(x => x.PreRecordSeconds).HasColumnName("pre_record_seconds");
+      e.Property(x => x.PostRecordSeconds).HasColumnName("post_record_seconds");
+      e.Property(x => x.SegmentSeconds).HasColumnName("segment_seconds");
+      e.Property(x => x.IsOverridePreset).HasColumnName("is_override_preset");
+      e.Property(x => x.IsBuiltin).HasColumnName("is_builtin");
     });
 
     modelBuilder.Entity<DbOnvifAlarmFilter>(e =>
@@ -119,6 +157,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.RootPath).HasColumnName("root_path");
       e.Property(x => x.ReservedBytes).HasColumnName("reserved_bytes");
       e.Property(x => x.Disabled).HasColumnName("disabled");
+      e.Property(x => x.OwnerServerId).HasColumnName("owner_server_id");
+      e.Property(x => x.LocalStorageId).HasColumnName("local_storage_id").HasConversion(UuidText);
     });
 
     modelBuilder.Entity<DbCameraStorage>(e =>
@@ -231,15 +271,29 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ScheduleId).HasColumnName("schedule_id");
     });
 
-    // Read-only projection of camera_setup: the schedule ticker needs each camera's media server
-    // to notify. The rest of camera_setup is still handled by raw SQL in CameraStorage.
     modelBuilder.Entity<DbCameraSetup>(e =>
     {
       e.ToTable("camera_setup");
       e.HasKey(x => x.CameraId);
       e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
       e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.CredUser).HasColumnName("cred_user");
+      e.Property(x => x.CredPass).HasColumnName("cred_pass");
+      e.Property(x => x.OnvifIp).HasColumnName("onvif_ip");
+      e.Property(x => x.OnvifPort).HasColumnName("onvif_port");
+      e.Property(x => x.OnvifXaddr).HasColumnName("onvif_xaddr");
+      e.Property(x => x.MediaMtxServerId).HasColumnName("media_mtx_server_id").HasConversion(NullableUuidText);
+      e.Property(x => x.Name).HasColumnName("name");
+      e.Property(x => x.EdgeBackfillStream).HasColumnName("edge_backfill_stream");
+      e.Property(x => x.RoiTranscode).HasColumnName("roi_transcode");
+      e.Property(x => x.RoiDelayHours).HasColumnName("roi_delay_hours");
+      e.Property(x => x.RoiMinCoverage).HasColumnName("roi_min_coverage");
+      e.Property(x => x.RoiMaxCoverage).HasColumnName("roi_max_coverage");
       e.Property(x => x.OnvifMetadataDisabled).HasColumnName("onvif_metadata_disabled");
+      e.Property(x => x.HasTelemetry).HasColumnName("has_telemetry");
+      e.Property(x => x.GeoFromDevice).HasColumnName("geo_from_device");
+      e.Property(x => x.StoreTracks).HasColumnName("store_tracks");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
     });
 
     modelBuilder.Entity<DbOnvifEventSubscription>(e =>
@@ -268,6 +322,27 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Configured).HasColumnName("configured");
       e.Property(x => x.Active).HasColumnName("active");
       e.Property(x => x.EnrolledAt).HasColumnName("enrolled_at");
+      e.Property(x => x.MediaMtxServerId).HasColumnName("media_mtx_server_id").HasConversion(NullableUuidText);
+    });
+
+    modelBuilder.Entity<DbMediaMtxServer>(e =>
+    {
+      e.ToTable("media_mtx_server");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id").HasConversion(UuidText);
+      e.Property(x => x.Name).HasColumnName("name");
+      e.Property(x => x.Host).HasColumnName("host");
+      e.Property(x => x.WebrtcHost).HasColumnName("webrtc_host");
+      e.Property(x => x.RtspPort).HasColumnName("rtsp_port");
+      e.Property(x => x.WebrtcPort).HasColumnName("webrtc_port");
+      e.Property(x => x.ApiPort).HasColumnName("api_port");
+      e.Property(x => x.StunUrl).HasColumnName("stun_url");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.PublishUser).HasColumnName("publish_user");
+      e.Property(x => x.PublishPass).HasColumnName("publish_pass");
+      e.Property(x => x.ReadUser).HasColumnName("read_user");
+      e.Property(x => x.ReadPass).HasColumnName("read_pass");
+      e.Property(x => x.TranscodeHevc).HasColumnName("transcode_hevc");
     });
 
     modelBuilder.Entity<DbDeployment>(e =>
@@ -389,6 +464,315 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.DeploymentNode).HasColumnName("deployment_node");
     });
 
+    modelBuilder.Entity<DbNodeConfigGeneration>(e =>
+    {
+      e.ToTable("node_config_generation");
+      e.HasKey(x => x.Sequence);
+      e.Property(x => x.Sequence).HasColumnName("seq");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+    });
+
+    modelBuilder.Entity<DbLinkMembership>(e =>
+    {
+      e.ToTable("link_membership");
+      e.HasKey(x => new { x.AuthorityId, x.MemberId, x.MembershipId });
+      e.Property(x => x.AuthorityId).HasColumnName("authority_id");
+      e.Property(x => x.MemberId).HasColumnName("member_id");
+      e.Property(x => x.MembershipId).HasColumnName("membership_id");
+      e.Property(x => x.LinkId).HasColumnName("link_id");
+      e.Property(x => x.Active).HasColumnName("active");
+      e.Property(x => x.NextSessionNumber).HasColumnName("next_session_number");
+      e.Property(x => x.AcceptedSessionNumber).HasColumnName("accepted_session_number");
+      e.Property(x => x.RecipientPublicKey).HasColumnName("recipient_public_key");
+    });
+
+    modelBuilder.Entity<DbNodeConfigArtifact>(e =>
+    {
+      e.ToTable("node_config_artifact");
+      e.HasKey(x => new { x.AuthorityId, x.MembershipId, x.ServerId, x.Generation });
+      e.Property(x => x.AuthorityId).HasColumnName("authority_id");
+      e.Property(x => x.MembershipId).HasColumnName("membership_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.SchemaVersion).HasColumnName("schema_version");
+      e.Property(x => x.Length).HasColumnName("length");
+      e.Property(x => x.Sha256).HasColumnName("sha256");
+      e.Property(x => x.WrappedKey).HasColumnName("wrapped_key");
+      e.Property(x => x.Nonce).HasColumnName("nonce");
+      e.Property(x => x.Ciphertext).HasColumnName("ciphertext");
+    });
+
+    modelBuilder.Entity<DbNodeMapSliceReference>(e =>
+    {
+      e.ToTable("node_map_slice_reference");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Revision).HasColumnName("revision");
+      e.Property(x => x.InputVersions).HasColumnName("input_versions").HasColumnType("jsonb");
+    });
+
+    modelBuilder.Entity<DbNodeConfigCopy>(e =>
+    {
+      e.ToTable("node_config_copy");
+      e.HasKey(x => new { x.ServerId, x.Generation });
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.AuthorityId).HasColumnName("authority_id");
+      e.Property(x => x.MembershipId).HasColumnName("membership_id");
+      e.Property(x => x.SchemaVersion).HasColumnName("schema_version");
+      e.Property(x => x.Length).HasColumnName("length");
+      e.Property(x => x.Sha256).HasColumnName("sha256");
+      e.Property(x => x.WrappedKey).HasColumnName("wrapped_key");
+      e.Property(x => x.Nonce).HasColumnName("nonce");
+      e.Property(x => x.Ciphertext).HasColumnName("ciphertext");
+    });
+
+    modelBuilder.Entity<DbNodeConfigState>(e =>
+    {
+      e.ToTable("node_config_state");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Status).HasColumnName("status");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.ActiveServerId).HasColumnName("active_server_id");
+      e.Property(x => x.ActiveGeneration).HasColumnName("active_generation");
+      e.Property(x => x.ActiveSha256).HasColumnName("active_sha256");
+      e.Property(x => x.AppliedAt).HasColumnName("applied_at");
+    });
+
+    modelBuilder.Entity<DbNodeConfigInvalidationJob>(e =>
+    {
+      e.ToTable("node_config_invalidation_job");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id").UseIdentityByDefaultColumn();
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.Target).HasColumnName("target");
+      e.Property(x => x.Payload).HasColumnName("payload").HasColumnType("jsonb");
+      e.Property(x => x.Attempts).HasColumnName("attempts");
+      e.Property(x => x.LastError).HasColumnName("last_error");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.CompletedAt).HasColumnName("completed_at");
+    });
+
+    modelBuilder.Entity<DbNodeConfigConsumer>(e =>
+    {
+      e.ToTable("node_config_consumer");
+      e.HasKey(x => x.ConsumerId);
+      e.Property(x => x.ConsumerId).HasColumnName("consumer_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeConfigReport>(e =>
+    {
+      e.ToTable("node_config_report");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Status).HasColumnName("status");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.AppliedGeneration).HasColumnName("applied_generation");
+      e.Property(x => x.ObservedAt).HasColumnName("observed_at");
+    });
+
+    modelBuilder.Entity<DbNodeConfigReportConsumer>(e =>
+    {
+      e.ToTable("node_config_report_consumer");
+      e.HasKey(x => new { x.ServerId, x.ConsumerId });
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.ConsumerId).HasColumnName("consumer_id");
+      e.Property(x => x.Generation).HasColumnName("generation");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeBackupSettings>(e =>
+    {
+      e.ToTable("node_backup_settings");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Enabled).HasColumnName("enabled");
+      e.Property(x => x.PeriodDays).HasColumnName("period_days");
+      e.Property(x => x.TargetPath).HasColumnName("target_path");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeBackupReport>(e =>
+    {
+      e.ToTable("node_backup_report");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Enabled).HasColumnName("enabled");
+      e.Property(x => x.PeriodDays).HasColumnName("period_days");
+      e.Property(x => x.TargetPath).HasColumnName("target_path");
+      e.Property(x => x.TargetVerifiedPath).HasColumnName("target_verified_path");
+      e.Property(x => x.TargetVerifiedAt).HasColumnName("target_verified_at");
+      e.Property(x => x.ExecutorState).HasColumnName("executor_state");
+      e.Property(x => x.ExecutorDetail).HasColumnName("executor_detail");
+      e.Property(x => x.TargetState).HasColumnName("target_state");
+      e.Property(x => x.TargetDetail).HasColumnName("target_detail");
+      e.Property(x => x.LastPeriodKey).HasColumnName("last_period_key");
+      e.Property(x => x.LastRunState).HasColumnName("last_run_state");
+      e.Property(x => x.LastRunAt).HasColumnName("last_run_at");
+      e.Property(x => x.LastBundlePath).HasColumnName("last_bundle_path");
+      e.Property(x => x.LastError).HasColumnName("last_error");
+      e.Property(x => x.ObservedAt).HasColumnName("observed_at");
+    });
+
+    modelBuilder.Entity<DbNodeWriteAdmission>(e =>
+    {
+      e.ToTable("node_write_admission");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.State).HasColumnName("state");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.RestoreAttemptId).HasColumnName("restore_attempt_id");
+      e.Property(x => x.BundleOwnerId).HasColumnName("bundle_owner_id");
+      e.Property(x => x.BundlePeriodKey).HasColumnName("bundle_period_key");
+      e.Property(x => x.ActiveGeneration).HasColumnName("active_generation");
+      e.Property(x => x.ActiveSha256).HasColumnName("active_sha256");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+
+    modelBuilder.Entity<DbCameraAssignmentInterval>(e =>
+    {
+      e.ToTable("camera_assignment_interval");
+      e.HasKey(x => new { x.CameraId, x.FromRevision });
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.FsId).HasColumnName("fs_id");
+      e.Property(x => x.FromRevision).HasColumnName("from_revision");
+      e.Property(x => x.ToRevision).HasColumnName("to_revision");
+      e.Property(x => x.StartedAt).HasColumnName("started_at");
+      e.Property(x => x.EndedAt).HasColumnName("ended_at");
+    });
+
+    modelBuilder.Entity<DbCameraMoveOperation>(e =>
+    {
+      e.ToTable("camera_move_operation");
+      e.HasKey(x => x.MoveId);
+      e.Property(x => x.MoveId).HasColumnName("move_id");
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.FromServerId).HasColumnName("from_server_id");
+      e.Property(x => x.ToServerId).HasColumnName("to_server_id");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.TargetStorageIds).HasColumnName("target_storage_ids").HasColumnType("uuid[]");
+      e.Property(x => x.RequiredExecutors).HasColumnName("required_executors").HasColumnType("text[]");
+      e.Property(x => x.Phase).HasColumnName("phase");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+      e.Property(x => x.CompletedAt).HasColumnName("completed_at");
+      e.Property(x => x.CancelledAt).HasColumnName("cancelled_at");
+    });
+
+    modelBuilder.Entity<DbCameraMoveStopConfirmation>(e =>
+    {
+      e.ToTable("camera_move_stop_confirmation");
+      e.HasKey(x => new { x.MoveId, x.ServerId, x.ExecutorId });
+      e.Property(x => x.MoveId).HasColumnName("move_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeCameraAssignmentFence>(e =>
+    {
+      e.ToTable("node_camera_assignment_fence");
+      e.HasKey(x => x.CameraId);
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.Revision).HasColumnName("revision");
+      e.Property(x => x.StopMoveId).HasColumnName("stop_move_id");
+      e.Property(x => x.StopRevision).HasColumnName("stop_revision");
+      e.Property(x => x.RequiredExecutors).HasColumnName("required_executors").HasColumnType("text[]");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeCameraAssignmentStop>(e =>
+    {
+      e.ToTable("node_camera_assignment_stop");
+      e.HasKey(x => new { x.MoveId, x.ExecutorId });
+      e.Property(x => x.MoveId).HasColumnName("move_id");
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbDevicePurgeBarrier>(e =>
+    {
+      e.ToTable("device_purge_barrier");
+      e.HasKey(x => x.DeviceId);
+      e.Property(x => x.DeviceId).HasColumnName("device_id");
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.DeviceGeneration).HasColumnName("device_generation");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+    });
+
+    modelBuilder.Entity<DbDevicePurgeOwner>(e =>
+    {
+      e.ToTable("device_purge_owner");
+      e.HasKey(x => new { x.DeviceId, x.ServerId, x.ExecutorId });
+      e.Property(x => x.DeviceId).HasColumnName("device_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.ConfirmedAt).HasColumnName("confirmed_at");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+      e.HasOne<DbDevicePurgeBarrier>()
+       .WithMany()
+       .HasForeignKey(x => x.DeviceId)
+       .OnDelete(DeleteBehavior.Cascade);
+    });
+
+    modelBuilder.Entity<DbDevicePurgeCarrierDisposition>(e =>
+    {
+      e.ToTable("device_purge_carrier_disposition");
+      e.HasKey(x => new { x.DeviceId, x.ServerId });
+      e.Property(x => x.DeviceId).HasColumnName("device_id");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Disposition).HasColumnName("disposition");
+      e.Property(x => x.ConfirmedBy).HasColumnName("confirmed_by");
+      e.Property(x => x.ConfirmedAt).HasColumnName("confirmed_at");
+      e.HasOne<DbDevicePurgeBarrier>()
+       .WithMany()
+       .HasForeignKey(x => x.DeviceId)
+       .OnDelete(DeleteBehavior.Cascade);
+    });
+
+    modelBuilder.Entity<DbNodeDevicePurgeTombstone>(e =>
+    {
+      e.ToTable("node_device_purge_tombstone");
+      e.HasKey(x => x.DeviceId);
+      e.Property(x => x.DeviceId).HasColumnName("device_id").HasConversion(UuidText);
+      e.Property(x => x.Kind).HasColumnName("kind");
+      e.Property(x => x.DeviceGeneration).HasColumnName("device_generation");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.RequiredExecutors).HasColumnName("required_executors").HasColumnType("text[]");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeDevicePurgeStop>(e =>
+    {
+      e.ToTable("node_device_purge_stop");
+      e.HasKey(x => new { x.DeviceId, x.ExecutorId });
+      e.Property(x => x.DeviceId).HasColumnName("device_id").HasConversion(UuidText);
+      e.Property(x => x.ExecutorId).HasColumnName("executor_id");
+      e.Property(x => x.Error).HasColumnName("error");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+      e.HasOne<DbNodeDevicePurgeTombstone>()
+       .WithMany()
+       .HasForeignKey(x => x.DeviceId)
+       .OnDelete(DeleteBehavior.Cascade);
+    });
+
     modelBuilder.Entity<DbDevice>(e =>
     {
       e.ToTable("device");
@@ -421,16 +805,30 @@ public sealed class DbCameraStream
 {
   public string CameraId { get; set; } = string.Empty;
   public string StreamName { get; set; } = string.Empty;
+  public string ProfileToken { get; set; } = string.Empty;
+  public string Path { get; set; } = string.Empty;
+  public bool WebRtc { get; set; }
   public Guid? RecordingProfileId { get; set; }
   public Guid? OverrideProfileId { get; set; }
   public DateTime? AlarmOverrideUntil { get; set; }
+  public long OverrideRevision { get; set; }
+  public bool? Disabled { get; set; }
+  public bool Recordable { get; set; } = true;
+  public int DeclaredWidth { get; set; }
+  public int DeclaredHeight { get; set; }
   public DbRecordingProfile? RecordingProfile { get; set; }
 }
 
 public sealed class DbRecordingProfile
 {
   public Guid Id { get; set; }
+  public string Name { get; set; } = string.Empty;
   public string Mode { get; set; } = string.Empty;
+  public int PreRecordSeconds { get; set; }
+  public int PostRecordSeconds { get; set; }
+  public int SegmentSeconds { get; set; } = 60;
+  public bool IsOverridePreset { get; set; }
+  public bool IsBuiltin { get; set; }
 }
 
 public sealed class DbOnvifAlarmFilter
@@ -470,6 +868,160 @@ public sealed class DbStorage
   public string RootPath { get; set; } = string.Empty;
   public long ReservedBytes { get; set; }
   public bool Disabled { get; set; }
+  public string OwnerServerId { get; set; } = string.Empty;
+  public string LocalStorageId { get; set; } = string.Empty;
+}
+
+public sealed class DbNodeConfigGeneration
+{
+  public long Sequence { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+}
+
+public sealed class DbLinkMembership
+{
+  public string AuthorityId { get; set; } = string.Empty;
+  public string MemberId { get; set; } = string.Empty;
+  public string MembershipId { get; set; } = string.Empty;
+  public string LinkId { get; set; } = string.Empty;
+  public bool Active { get; set; } = true;
+  public long NextSessionNumber { get; set; } = 1;
+  public long AcceptedSessionNumber { get; set; }
+  public string RecipientPublicKey { get; set; } = string.Empty;
+}
+
+public sealed class DbNodeConfigArtifact
+{
+  public string AuthorityId { get; set; } = string.Empty;
+  public string MembershipId { get; set; } = string.Empty;
+  public string ServerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public int SchemaVersion { get; set; }
+  public long Length { get; set; }
+  public string Sha256 { get; set; } = string.Empty;
+  public byte[] WrappedKey { get; set; } = [];
+  public byte[] Nonce { get; set; } = [];
+  public byte[] Ciphertext { get; set; } = [];
+}
+
+public sealed class DbNodeMapSliceReference
+{
+  public string ServerId { get; set; } = string.Empty;
+  public long Revision { get; set; }
+  public string InputVersions { get; set; } = "[]";
+}
+
+public sealed class DbNodeConfigCopy
+{
+  public string ServerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public string AuthorityId { get; set; } = string.Empty;
+  public string MembershipId { get; set; } = string.Empty;
+  public int SchemaVersion { get; set; }
+  public long Length { get; set; }
+  public string Sha256 { get; set; } = string.Empty;
+  public byte[] WrappedKey { get; set; } = [];
+  public byte[] Nonce { get; set; } = [];
+  public byte[] Ciphertext { get; set; } = [];
+}
+
+public static class NodeConfigApplyStatuses
+{
+  public const string Unprovisioned = "unprovisioned";
+  public const string Applied = "applied";
+  public const string Corrupt = "corrupt";
+}
+
+public sealed class DbNodeConfigState
+{
+  public int Id { get; set; } = 1;
+  public string Status { get; set; } = NodeConfigApplyStatuses.Unprovisioned;
+  public string Detail { get; set; } = string.Empty;
+  public string? ActiveServerId { get; set; }
+  public long? ActiveGeneration { get; set; }
+  public string? ActiveSha256 { get; set; }
+  public DateTime? AppliedAt { get; set; }
+}
+
+public sealed class DbNodeConfigInvalidationJob
+{
+  public long Id { get; set; }
+  public long Generation { get; set; }
+  public string Kind { get; set; } = NodeConfigInvalidationKinds.VersionKey;
+  public string Target { get; set; } = string.Empty;
+  public string Payload { get; set; } = "{}";
+  public int Attempts { get; set; }
+  public string LastError { get; set; } = string.Empty;
+  public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+  public DateTime? CompletedAt { get; set; }
+}
+
+public sealed class DbNodeConfigConsumer
+{
+  public string ConsumerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeConfigReport
+{
+  public string ServerId { get; set; } = string.Empty;
+  public string Status { get; set; } = NodeConfigApplyStatuses.Unprovisioned;
+  public string Detail { get; set; } = string.Empty;
+  public long AppliedGeneration { get; set; }
+  public DateTime ObservedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeBackupSettings
+{
+  public string ServerId { get; set; } = string.Empty;
+  public bool Enabled { get; set; }
+  public int PeriodDays { get; set; } = 7;
+  public string TargetPath { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeBackupReport
+{
+  public string ServerId { get; set; } = string.Empty;
+  public bool Enabled { get; set; }
+  public int PeriodDays { get; set; } = 7;
+  public string TargetPath { get; set; } = string.Empty;
+  public string TargetVerifiedPath { get; set; } = string.Empty;
+  public DateTime? TargetVerifiedAt { get; set; }
+  public string ExecutorState { get; set; } = BackupStates.ExecutorUnknown;
+  public string ExecutorDetail { get; set; } = string.Empty;
+  public string TargetState { get; set; } = BackupStates.TargetNotConfigured;
+  public string TargetDetail { get; set; } = string.Empty;
+  public string LastPeriodKey { get; set; } = string.Empty;
+  public string LastRunState { get; set; } = string.Empty;
+  public DateTime? LastRunAt { get; set; }
+  public string LastBundlePath { get; set; } = string.Empty;
+  public string LastError { get; set; } = string.Empty;
+  public DateTime ObservedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeWriteAdmission
+{
+  public int Id { get; set; } = 1;
+  public string State { get; set; } = "admitted";
+  public string Detail { get; set; } = string.Empty;
+  public string RestoreAttemptId { get; set; } = string.Empty;
+  public string BundleOwnerId { get; set; } = string.Empty;
+  public string BundlePeriodKey { get; set; } = string.Empty;
+  public long? ActiveGeneration { get; set; }
+  public string ActiveSha256 { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeConfigReportConsumer
+{
+  public string ServerId { get; set; } = string.Empty;
+  public string ConsumerId { get; set; } = string.Empty;
+  public long Generation { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class DbCameraStorage
@@ -584,8 +1136,24 @@ public sealed class DbCameraSetup
 {
   public string CameraId { get; set; } = string.Empty;
   public string ServerId { get; set; } = string.Empty;
+  public string? CredUser { get; set; }
+  public string? CredPass { get; set; }
+  public string? OnvifIp { get; set; }
+  public int? OnvifPort { get; set; }
+  public string? OnvifXaddr { get; set; }
+  public string? MediaMtxServerId { get; set; }
+  public string Name { get; set; } = string.Empty;
+  public string EdgeBackfillStream { get; set; } = string.Empty;
+  public bool RoiTranscode { get; set; }
+  public double RoiDelayHours { get; set; }
+  public double RoiMinCoverage { get; set; }
+  public double RoiMaxCoverage { get; set; } = 1;
   /// Drop the object boxes this camera puts in its own RTSP metadata track, before they are parsed.
   public bool OnvifMetadataDisabled { get; set; }
+  public bool HasTelemetry { get; set; }
+  public bool GeoFromDevice { get; set; }
+  public bool StoreTracks { get; set; } = true;
+  public long AssignmentRevision { get; set; } = 1;
 }
 
 /// Whether VmsOnvif keeps a pull-point subscription open for this camera, and how it polls.
@@ -644,6 +1212,25 @@ public sealed class DbMediaServerNode
   public bool Configured { get; set; }
   public bool Active { get; set; } = true;
   public DateTime EnrolledAt { get; set; }
+  public string? MediaMtxServerId { get; set; }
+}
+
+public sealed class DbMediaMtxServer
+{
+  public string Id { get; set; } = string.Empty;
+  public string Name { get; set; } = string.Empty;
+  public string Host { get; set; } = string.Empty;
+  public string WebrtcHost { get; set; } = string.Empty;
+  public int RtspPort { get; set; } = 8554;
+  public int WebrtcPort { get; set; } = 8889;
+  public int ApiPort { get; set; } = 9997;
+  public string StunUrl { get; set; } = string.Empty;
+  public string? ServerId { get; set; }
+  public string PublishUser { get; set; } = string.Empty;
+  public string PublishPass { get; set; } = string.Empty;
+  public string ReadUser { get; set; } = string.Empty;
+  public string ReadPass { get; set; } = string.Empty;
+  public bool TranscodeHevc { get; set; }
 }
 
 public sealed class DbDeployment
@@ -766,4 +1353,109 @@ public sealed class DbIntegrationInstancePlacement
 {
   public string AppId { get; set; } = string.Empty;
   public string DeploymentNode { get; set; } = string.Empty;
+}
+
+public sealed class DbCameraAssignmentInterval
+{
+  public string CameraId { get; set; } = string.Empty;
+  public string ServerId { get; set; } = string.Empty;
+  public string FsId { get; set; } = string.Empty;
+  public long FromRevision { get; set; }
+  public long? ToRevision { get; set; }
+  public DateTime StartedAt { get; set; }
+  public DateTime? EndedAt { get; set; }
+}
+
+public sealed class DbCameraMoveOperation
+{
+  public Guid MoveId { get; set; }
+  public string CameraId { get; set; } = string.Empty;
+  public string FromServerId { get; set; } = string.Empty;
+  public string ToServerId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public Guid[] TargetStorageIds { get; set; } = [];
+  public string[] RequiredExecutors { get; set; } = [];
+  public string Phase { get; set; } = "preparing";
+  public string Detail { get; set; } = string.Empty;
+  public DateTime CreatedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
+  public DateTime? CompletedAt { get; set; }
+  public DateTime? CancelledAt { get; set; }
+}
+
+public sealed class DbCameraMoveStopConfirmation
+{
+  public Guid MoveId { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+  public string ExecutorId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbNodeCameraAssignmentFence
+{
+  public string CameraId { get; set; } = string.Empty;
+  public long Revision { get; set; }
+  public Guid? StopMoveId { get; set; }
+  public long? StopRevision { get; set; }
+  public string[] RequiredExecutors { get; set; } = [];
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbNodeCameraAssignmentStop
+{
+  public Guid MoveId { get; set; }
+  public string CameraId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public string ExecutorId { get; set; } = string.Empty;
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbDevicePurgeBarrier
+{
+  public Guid DeviceId { get; set; }
+  public string Kind { get; set; } = string.Empty;
+  public Guid DeviceGeneration { get; set; }
+  public DateTime CreatedAt { get; set; }
+}
+
+public sealed class DbDevicePurgeOwner
+{
+  public Guid DeviceId { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+  public string ExecutorId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public DateTime? ConfirmedAt { get; set; }
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbDevicePurgeCarrierDisposition
+{
+  public Guid DeviceId { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+  public string Disposition { get; set; } = string.Empty;
+  public string ConfirmedBy { get; set; } = string.Empty;
+  public DateTime ConfirmedAt { get; set; }
+}
+
+public sealed class DbNodeDevicePurgeTombstone
+{
+  public string DeviceId { get; set; } = string.Empty;
+  public string Kind { get; set; } = string.Empty;
+  public Guid DeviceGeneration { get; set; }
+  public long AssignmentRevision { get; set; }
+  public string[] RequiredExecutors { get; set; } = [];
+  public DateTime CreatedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbNodeDevicePurgeStop
+{
+  public string DeviceId { get; set; } = string.Empty;
+  public string ExecutorId { get; set; } = string.Empty;
+  public string Error { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; }
 }

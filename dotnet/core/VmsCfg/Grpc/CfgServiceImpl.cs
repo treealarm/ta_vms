@@ -26,10 +26,34 @@ namespace VmsCfg
     DeviceLifecycleService devices,
     ILogger<CfgServiceImpl> logger,
     SiteBackupService? backup = null,
-    MediaServerStatusReader? statusReader = null) : CfgService.CfgServiceBase
+    MediaServerStatusReader? statusReader = null,
+    LinkMembershipStorage? linkMembership = null,
+    NodeConfigGenerationStorage? nodeGenerations = null,
+    NodeConfigArtifactService? artifacts = null,
+    DeploymentProfile? profile = null,
+    NodeConfigConsumerStorage? nodeConsumers = null,
+    NodeConfigReportStorage? nodeReports = null,
+    NodeConfigApplyService? nodeApply = null,
+    NodeCameraAssignmentService? nodeAssignments = null,
+    CameraMoveService? cameraMoves = null,
+    DevicePurgeBarrierService? devicePurges = null,
+    NodeDevicePurgeService? nodeDevicePurges = null,
+    NodeBackupService? nodeBackup = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
+    private readonly LinkMembershipStorage? _linkMembership = linkMembership;
+    private readonly NodeConfigGenerationStorage? _nodeGenerations = nodeGenerations;
+    private readonly NodeConfigArtifactService? _artifacts = artifacts;
+    private readonly DeploymentProfile? _profile = profile;
+    private readonly NodeConfigConsumerStorage? _nodeConsumers = nodeConsumers;
+    private readonly NodeConfigReportStorage? _nodeReports = nodeReports;
+    private readonly NodeConfigApplyService? _nodeApply = nodeApply;
+    private readonly NodeCameraAssignmentService? _nodeAssignments = nodeAssignments;
+    private readonly CameraMoveService? _cameraMoves = cameraMoves;
+    private readonly DevicePurgeBarrierService? _devicePurges = devicePurges;
+    private readonly NodeDevicePurgeService? _nodeDevicePurges = nodeDevicePurges;
+    private readonly NodeBackupService? _nodeBackup = nodeBackup;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -73,18 +97,6 @@ namespace VmsCfg
         logger.LogWarning(
           ex, "Announcing camera configuration failed for [{CameraIds}]",
           string.Join(", ", cameraIds));
-      }
-    }
-
-    private async Task AnnounceAllCamerasConfigAsync(CancellationToken ct)
-    {
-      try
-      {
-        await deviceConfigNotifier.NotifyAsync(DeviceKinds.Camera, DeviceKinds.Onvif, [], [], ct);
-      }
-      catch (Exception ex)
-      {
-        logger.LogWarning(ex, "Announcing a camera-wide configuration change failed");
       }
     }
 
@@ -278,6 +290,7 @@ namespace VmsCfg
         {
           ServerId = serverId, FsId = node.FsId, OnvifId = node.OnvifId, LoggerId = node.LoggerId, RoiId = node.RoiId,
           AnalyticsId = node.AnalyticsId, Status = status,
+          MediaMtxServerId = node.MediaMtxServerId ?? string.Empty,
         });
       }
       return response;
@@ -294,8 +307,29 @@ namespace VmsCfg
 
     public override async Task<ListNodesResponse> ListNodes(Empty request, ServerCallContext context)
     {
+      var records = await nodes.ListAsync(context.CancellationToken);
+      var ids = records.Select(n => n.ServerId).ToList();
+      var generations = _nodeGenerations is null
+        ? new Dictionary<string, ulong>(StringComparer.Ordinal)
+        : await _nodeGenerations.GetGenerationsAsync(ids, context.CancellationToken);
+      var reports = _nodeReports is null
+        ? new Dictionary<string, NodeConfigSiteReport>(StringComparer.Ordinal)
+        : await _nodeReports.GetAsync(ids, context.CancellationToken);
       var response = new ListNodesResponse();
-      response.Nodes.AddRange((await nodes.ListAsync(context.CancellationToken)).Select(ToProto));
+      foreach (var record in records)
+      {
+        var node = ToProto(record);
+        node.ConfigAuthorityGeneration = generations.TryGetValue(record.ServerId, out var generation) ? generation : 0UL;
+        if (reports.TryGetValue(record.ServerId, out var report))
+        {
+          node.ConfigStatus = report.Status;
+          node.ConfigDetail = report.Detail;
+          node.ConfigAppliedGeneration = report.AppliedGeneration;
+          foreach (var consumer in report.Consumers)
+            node.ConfigConsumers.Add(ToProto(consumer));
+        }
+        response.Nodes.Add(node);
+      }
       return response;
     }
 
@@ -312,6 +346,18 @@ namespace VmsCfg
         string.Empty, string.Empty, [], [], context.CancellationToken);
       // A node enrolled again from a new address took its MediaMTX with it.
       return new EnrollNodeResponse { Node = ToProto(node), Package = Google.Protobuf.ByteString.CopyFrom(package) };
+    }
+
+    public override async Task<OperationStatus> SetNodeMediaMtxServer(
+      SetNodeMediaMtxServerRequest request, ServerCallContext context)
+    {
+      if (string.IsNullOrWhiteSpace(request.ServerId))
+        return new OperationStatus { Success = false, Message = "server_id must not be empty" };
+      var affected = await nodes.SetMediaMtxServerAsync(
+        request.ServerId.Trim(), request.MediaMtxServerId, context.CancellationToken);
+      if (affected.Count > 0)
+        await cameraConfig.AnnounceCameraConfigAsync(affected, null, context.CancellationToken);
+      return new OperationStatus { Success = true };
     }
 
     public override async Task<OperationStatus> RemoveNode(RemoveNodeRequest request, ServerCallContext context)
@@ -374,10 +420,58 @@ namespace VmsCfg
       BackupExecutorReport request, ServerCallContext context) =>
       Backup.ReportExecutorAsync(request, context.CancellationToken);
 
+    private NodeBackupService NodeBackup => _nodeBackup ?? throw new RpcException(new Status(
+      StatusCode.Unavailable, "node backup service is not configured in this process"));
+
+    public override Task<NodeBackupSettingsState> GetNodeBackupSettings(
+      NodeBackupSettingsRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup settings are owned by the Site's VmsCfg"));
+      return NodeBackup.GetSettingsAsync(request.ServerId, context.CancellationToken);
+    }
+
+    public override Task<NodeBackupSettingsState> UpdateNodeBackupSettings(
+      UpdateNodeBackupSettingsRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup settings are owned by the Site's VmsCfg"));
+      return NodeBackup.UpdateSettingsAsync(
+        request.ServerId, request.Enabled, request.PeriodDays, request.TargetPath,
+        context.CancellationToken);
+    }
+
+    public override Task<OperationStatus> ReportNodeBackupStatus(
+      ReportNodeBackupStatusRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup observations are recorded on the Site"));
+      return NodeBackup.ReportStatusAsync(request.ServerId, request.State, context.CancellationToken);
+    }
+
+    public override Task<OperationStatus> CompleteNodeBackupPeriod(
+      CompleteBackupPeriodRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: false })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup period completion is accepted only by a Node's local VmsCfg"));
+      return Backup.CompleteNodePeriodAsync(
+        request.PeriodKey, request.AttemptId, request.Success, request.BundlePath, request.Error,
+        context.CancellationToken);
+    }
+
+    public override Task<NodeWriteAdmissionState> GetNodeWriteAdmission(
+      Empty request, ServerCallContext context) =>
+      NodeBackup.GetWriteAdmissionAsync(context.CancellationToken);
+
     private static DeploymentNode ToProto(DbMediaServerNode n) => new()
     {
       ServerId = n.ServerId, Name = n.Name, Address = n.Address, MediaMtx = n.MediaMtx, Configured = n.Configured,
       Active = n.Active, AnalyticsId = n.AnalyticsId,
+      MediaMtxServerId = n.MediaMtxServerId ?? string.Empty,
       EnrolledAt = Timestamp.FromDateTime(DateTime.SpecifyKind(n.EnrolledAt, DateTimeKind.Utc)),
     };
 
@@ -750,10 +844,20 @@ namespace VmsCfg
       if (string.IsNullOrWhiteSpace(request.Host))
         return new OperationStatus { Success = false, Message = "host must not be empty" };
 
-      await storage.UpsertMediaMtxServerAsync(request, context.CancellationToken);
-      logger.LogInformation("MediaMTX server '{Name}' upserted (id={Id})", request.Name, request.Id);
-      // Routing for every camera may have changed: all cameras can be stale.
-      await AnnounceAllCamerasConfigAsync(context.CancellationToken);
+      IReadOnlyList<string> affected;
+      try
+      {
+        affected = await storage.UpsertMediaMtxServerAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        return new OperationStatus { Success = false, Message = ex.Message };
+      }
+      logger.LogInformation(
+        "MediaMTX server '{Name}' upserted (id={Id}, affected cameras={Count})",
+        request.Name, request.Id, affected.Count);
+      if (affected.Count > 0)
+        await AnnounceCameraConfigAsync(affected, null, context.CancellationToken);
       return new OperationStatus { Success = true };
     }
 
@@ -764,33 +868,31 @@ namespace VmsCfg
       if (string.IsNullOrWhiteSpace(request.Id))
         return new OperationStatus { Success = false, Message = "id must not be empty" };
 
-      var removed = await storage.RemoveMediaMtxServerAsync(request.Id, context.CancellationToken);
-      if (removed)
+      bool removed;
+      try
       {
-        logger.LogInformation("MediaMTX server '{Id}' removed", request.Id);
-        await AnnounceAllCamerasConfigAsync(context.CancellationToken);
+        removed = await storage.RemoveMediaMtxServerAsync(request.Id, context.CancellationToken);
       }
-      return new OperationStatus { Success = removed };
+      catch (InvalidOperationException ex)
+      {
+        return new OperationStatus { Success = false, Message = ex.Message };
+      }
+      if (removed)
+        logger.LogInformation("MediaMTX server '{Id}' removed", request.Id);
+      return new OperationStatus { Success = removed, Message = removed ? string.Empty : "not found" };
     }
 
-    public override async Task<GetOrAssignMediaMtxServerResponse> GetOrAssignMediaMtxServer(
+    public override async Task<GetCameraMediaMtxServerResponse> GetCameraMediaMtxServer(
       SourceRequest request,
       ServerCallContext context)
     {
       if (string.IsNullOrWhiteSpace(request.SourceId))
-        return new GetOrAssignMediaMtxServerResponse { Found = false };
+        return new GetCameraMediaMtxServerResponse { Found = false };
 
-      var (server, assigned) = await storage.GetOrAssignMediaMtxServerAsync(request.SourceId, context.CancellationToken);
-      if (server is null)
-        return new GetOrAssignMediaMtxServerResponse { Found = false };
-
-      // A first assignment is a configuration write like any other. Unannounced, video_srv kept the
-      // camera's push target from before it had a server -- the environment's default, without the
-      // server's publish credentials -- and live video failed with 401 until it restarted.
-      if (assigned)
-        await AnnounceCameraConfigAsync(request.SourceId, context.CancellationToken);
-
-      return new GetOrAssignMediaMtxServerResponse { Found = true, Server = server };
+      var server = await storage.ResolveMediaMtxServerAsync(request.SourceId, context.CancellationToken);
+      return server is null
+        ? new GetCameraMediaMtxServerResponse { Found = false }
+        : new GetCameraMediaMtxServerResponse { Found = true, Server = server };
     }
 
     public override async Task<ListMonitorsResponse> ListMonitors(
@@ -941,6 +1043,9 @@ namespace VmsCfg
       if (!string.Equals(request.DemoKey, VmsCfg.Demo.DemoMonitor.DemoKey, StringComparison.Ordinal))
         throw new RpcException(new Status(
           StatusCode.InvalidArgument, $"There is no demo world '{request.DemoKey}'"));
+      if (DeploymentProfile.FromEnvironment() is { NodeProfile: true })
+        throw new RpcException(new Status(StatusCode.FailedPrecondition,
+          "demo seeding is disabled on a Node: its configuration comes from the applied Site slice"));
       if (DeploymentProfile.FromEnvironment() is { NewSiteProfile: true } &&
           string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OWN_SERVER_ID")))
         throw new RpcException(new Status(StatusCode.FailedPrecondition,
@@ -1495,5 +1600,512 @@ namespace VmsCfg
       CompleteDevicePurgeRequest request, ServerCallContext context) =>
       devices.CompletePurgeAsync(request, context.CancellationToken);
 
+    public override async Task<OperationStatus> ConfirmDevicePurgeCarrier(
+      ConfirmDevicePurgeCarrierRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "carrier dispositions are recorded on the Site's VmsCfg"));
+      if (_devicePurges is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "device purge barrier storage is not configured on this VmsCfg"));
+      return await _devicePurges.ConfirmCarrierAsync(
+        request.DeviceId, request.ServerId, request.Disposition, request.ConfirmedBy,
+        context.CancellationToken);
+    }
+
+    public override async Task<DevicePurgeBarrierList> ListDevicePurgeBarriers(
+      Empty request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "device purge barriers are read by a Node's local VmsCfg"));
+      if (_nodeDevicePurges is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "node device purge storage is not configured on this VmsCfg"));
+      var barriers = await _nodeDevicePurges.ListAsync(null, context.CancellationToken);
+      var response = new DevicePurgeBarrierList();
+      response.Barriers.AddRange(barriers.Select(ToProto));
+      return response;
+    }
+
+    public override async Task<OperationStatus> ReportDevicePurgeStop(
+      ReportDevicePurgeStopRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "device purge stops are accepted only by a Node's local VmsCfg"));
+      if (_nodeDevicePurges is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "node device purge storage is not configured on this VmsCfg"));
+      return await _nodeDevicePurges.ReportAsync(
+        request.ServerId, request.DeviceId, request.ExecutorId, request.Error,
+        context.CancellationToken);
+    }
+
+    public override async Task<Vms.Cfg.LinkSessionReservation> ReserveLinkSession(
+      LinkSessionReservationRequest request, ServerCallContext context)
+    {
+      var reservation = await RequireLinkMembership().ReserveSessionNumberAsync(
+        request.AuthorityId,
+        request.MemberId,
+        request.MembershipId,
+        request.LinkId,
+        context.CancellationToken);
+      return new Vms.Cfg.LinkSessionReservation
+      {
+        Success = reservation.Success,
+        Message = reservation.Message,
+        SessionNumber = reservation.SessionNumber,
+      };
+    }
+
+    public override async Task<OperationStatus> RecordLinkSession(
+      RecordLinkSessionRequest request, ServerCallContext context) =>
+      await RequireLinkMembership().RecordSessionNumberAsync(
+        request.AuthorityId,
+        request.MemberId,
+        request.MembershipId,
+        request.LinkId,
+        request.SessionNumber,
+        context.CancellationToken);
+
+    public override async Task<NodeConfigGeneration> GetNodeConfigGeneration(
+      NodeConfigGenerationRequest request, ServerCallContext context)
+    {
+      if (string.IsNullOrWhiteSpace(request.ServerId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "server_id is required"));
+      if (_nodeGenerations is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config generation storage is not configured on this VmsCfg"));
+      var generation = await _nodeGenerations.GetGenerationAsync(
+        request.ServerId, context.CancellationToken);
+      return new NodeConfigGeneration
+      {
+        ServerId = request.ServerId.Trim(),
+        Generation = generation,
+      };
+    }
+
+    public override async Task<OperationStatus> ReportNodeConfigConsumer(
+      ReportNodeConfigConsumerRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "consumer confirmations are accepted only by a Node's local VmsCfg"));
+      if (_nodeConsumers is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config consumer storage is not configured on this VmsCfg"));
+      return await _nodeConsumers.ReportAsync(
+        request.ServerId, request.ConsumerId, request.Generation, request.Error,
+        context.CancellationToken);
+    }
+
+    public override async Task<Vms.Cfg.NodeConfigApplyState> GetNodeConfigApplyState(
+      Empty request, ServerCallContext context)
+    {
+      if (_nodeApply is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config apply service is not configured on this VmsCfg"));
+      if (_nodeConsumers is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config consumer storage is not configured on this VmsCfg"));
+      var state = await _nodeApply.InspectAsync(context.CancellationToken);
+      var consumers = await _nodeConsumers.GetAsync(context.CancellationToken);
+      var response = new Vms.Cfg.NodeConfigApplyState
+      {
+        Status = state.Status,
+        Detail = state.Detail,
+        ServerId = state.ActiveServerId ?? string.Empty,
+        Generation = state.ActiveGeneration is > 0 ? (ulong)state.ActiveGeneration.Value : 0,
+        Sha256 = state.ActiveSha256 ?? string.Empty,
+      };
+      if (state.AppliedAt is { } appliedAt)
+        response.AppliedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(appliedAt, DateTimeKind.Utc));
+      response.Consumers.AddRange(consumers.Select(ToProto));
+      if (_nodeAssignments is not null)
+      {
+        var stops = await _nodeAssignments.ListAsync(state.ActiveServerId, context.CancellationToken);
+        response.AssignmentStops.AddRange(stops.Select(ToProto));
+      }
+      if (_nodeDevicePurges is not null)
+      {
+        var purges = await _nodeDevicePurges.ListAsync(state.ActiveServerId, context.CancellationToken);
+        response.DevicePurges.AddRange(purges.Select(ToProto));
+      }
+      return response;
+    }
+
+    public override async Task<OperationStatus> ReportNodeConfigStatus(
+      ReportNodeConfigStatusRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node configuration observations are recorded on the Site"));
+      if (_nodeReports is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config report storage is not configured on this VmsCfg"));
+      var consumers = request.Consumers
+        .Select(c => (c.ConsumerId, c.Generation, c.Error))
+        .ToList();
+      var response = await _nodeReports.ReportAsync(
+        request.ServerId, request.Status, request.Detail, request.AppliedGeneration, consumers,
+        context.CancellationToken);
+      if (response.Success && _cameraMoves is not null && request.AssignmentStops.Count > 0)
+      {
+        var stops = request.AssignmentStops.Select(s => new CameraAssignmentStopReport(
+          Guid.TryParse(s.MoveId, out var moveId) ? moveId : Guid.Empty,
+          s.CameraId,
+          s.AssignmentRevision > long.MaxValue ? 0 : (long)s.AssignmentRevision,
+          s.Complete,
+          s.Executors.Select(e => new CameraAssignmentExecutorStopReport(
+            e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList())).ToList();
+        await _cameraMoves.RecordNodeReportAsync(
+          request.ServerId, stops, context.CancellationToken);
+      }
+      if (response.Success && _devicePurges is not null && request.DevicePurges.Count > 0)
+      {
+        var reports = request.DevicePurges
+          .SelectMany(b => b.Executors.Select(e => new DevicePurgeStopReport(
+            b.DeviceId, e.ExecutorId, e.Error)))
+          .ToList();
+        try
+        {
+          await _devicePurges.RecordNodeReportsAsync(
+            request.ServerId, reports, context.CancellationToken);
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+          throw;
+        }
+        catch (Exception ex)
+        {
+          // The heartbeat repeats the whole snapshot; a failed store is retried by the next one.
+          logger.LogWarning(
+            ex, "Recording device purge stop confirmations for '{ServerId}' failed",
+            request.ServerId);
+        }
+      }
+      return response;
+    }
+
+    public override async Task<CameraMoveOperation> BeginCameraMove(
+      BeginCameraMoveRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera moves are owned by the Site's VmsCfg"));
+      var service = RequireCameraMoves();
+      try
+      {
+        return ToProto(await service.BeginAsync(
+          request.CameraId, request.ToServerId, request.StorageIds, context.CancellationToken));
+      }
+      catch (KeyNotFoundException ex)
+      {
+        throw new RpcException(new Status(StatusCode.NotFound, ex.Message));
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+    }
+
+    public override async Task<GetCameraMoveResponse> GetCameraMove(
+      GetCameraMoveRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera moves are owned by the Site's VmsCfg"));
+      var service = RequireCameraMoves();
+      Guid? moveId = null;
+      if (!string.IsNullOrWhiteSpace(request.MoveId))
+      {
+        if (!Guid.TryParse(request.MoveId, out var parsed))
+          throw new RpcException(new Status(StatusCode.InvalidArgument, "move_id must be a UUID"));
+        moveId = parsed;
+      }
+      if (moveId is null && string.IsNullOrWhiteSpace(request.CameraId))
+        throw new RpcException(new Status(
+          StatusCode.InvalidArgument, "move_id or camera_id is required"));
+      var snapshot = await service.GetAsync(
+        moveId, request.CameraId, context.CancellationToken);
+      var response = new GetCameraMoveResponse { Found = snapshot is not null };
+      if (snapshot is not null)
+        response.Move = ToProto(snapshot);
+      return response;
+    }
+
+    public override async Task<CameraMoveOperation> CancelCameraMove(
+      CancelCameraMoveRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera moves are owned by the Site's VmsCfg"));
+      var service = RequireCameraMoves();
+      if (!Guid.TryParse(request.MoveId, out var moveId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "move_id must be a UUID"));
+      try
+      {
+        return ToProto(await service.CancelAsync(moveId, context.CancellationToken));
+      }
+      catch (KeyNotFoundException ex)
+      {
+        throw new RpcException(new Status(StatusCode.NotFound, ex.Message));
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+    }
+
+    public override async Task<CameraAssignmentStopList> ListCameraAssignmentStops(
+      Empty request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera assignment stops are read by a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      var stops = await _nodeAssignments.ListAsync(null, context.CancellationToken);
+      var response = new CameraAssignmentStopList();
+      response.Stops.AddRange(stops.Select(ToProto));
+      return response;
+    }
+
+    public override async Task<OperationStatus> ReportCameraAssignmentStop(
+      ReportCameraAssignmentStopRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera assignment stops are accepted only by a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      if (!Guid.TryParse(request.MoveId, out var moveId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "move_id must be a UUID"));
+      if (request.AssignmentRevision > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "assignment_revision is out of range"));
+      return await _nodeAssignments.ReportAsync(
+        request.ServerId, moveId, request.CameraId, request.AssignmentRevision,
+        request.ExecutorId, request.Error, context.CancellationToken);
+    }
+
+    public override async Task<CameraAssignmentFactAdmission> AdmitCameraAssignmentFact(
+      CameraAssignmentFactRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "assignment fact admission is evaluated by a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      if (request.AssignmentRevision > long.MaxValue)
+        return new CameraAssignmentFactAdmission { Allowed = false, Reason = "assignment_revision is out of range" };
+      var (allowed, reason) = await _nodeAssignments.AdmitFactAsync(
+        request.ServerId, request.CameraId, request.AssignmentRevision, context.CancellationToken);
+      return new CameraAssignmentFactAdmission { Allowed = allowed, Reason = reason };
+    }
+
+    private CameraMoveService RequireCameraMoves() =>
+      _cameraMoves ?? throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, "camera move service is not configured on this VmsCfg"));
+
+    public override async Task<NodeConfigCommandAdmission> GetNodeConfigCommandAdmission(
+      NodeConfigCommandAdmissionRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "command admission is evaluated by a Node's local VmsCfg"));
+      if (_nodeConsumers is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node config consumer storage is not configured on this VmsCfg"));
+      var admission = await _nodeConsumers.CheckCommandAsync(
+        request.ServerId, request.RequiredGeneration, request.ConsumerIds,
+        context.CancellationToken);
+      return new NodeConfigCommandAdmission
+      {
+        Allowed = admission.Allowed,
+        AppliedGeneration = admission.AppliedGeneration,
+        BlockedBy = admission.BlockedBy,
+        ConfirmedGeneration = admission.ConfirmedGeneration,
+        Reason = admission.Reason,
+      };
+    }
+
+    private static CameraAssignmentStopState ToProto(NodeCameraAssignmentStopView stop)
+    {
+      var state = new CameraAssignmentStopState
+      {
+        MoveId = stop.MoveId.ToString("D"),
+        CameraId = stop.CameraId,
+        AssignmentRevision = stop.AssignmentRevision > 0 ? (ulong)stop.AssignmentRevision : 0,
+        ServerId = stop.ServerId,
+        Complete = stop.Complete,
+      };
+      state.RequiredExecutors.AddRange(stop.RequiredExecutors);
+      foreach (var executor in stop.Executors)
+      {
+        state.Executors.Add(new CameraAssignmentExecutorStopState
+        {
+          ExecutorId = executor.ExecutorId,
+          Error = executor.Error,
+          UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(executor.UpdatedAt, DateTimeKind.Utc)),
+        });
+      }
+      return state;
+    }
+
+    private static CameraMoveOperation ToProto(CameraMoveSnapshot move)
+    {
+      var response = new CameraMoveOperation
+      {
+        MoveId = move.MoveId.ToString("D"),
+        CameraId = move.CameraId,
+        FromServerId = move.FromServerId,
+        ToServerId = move.ToServerId,
+        AssignmentRevision = move.AssignmentRevision > 0 ? (ulong)move.AssignmentRevision : 0,
+        Phase = move.Phase,
+        Detail = move.Detail,
+        CreatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(move.CreatedAt, DateTimeKind.Utc)),
+        UpdatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(move.UpdatedAt, DateTimeKind.Utc)),
+      };
+      response.TargetStorageIds.AddRange(move.TargetStorageIds);
+      response.RequiredExecutors.AddRange(move.RequiredExecutors);
+      if (move.CompletedAt is { } completed)
+        response.CompletedAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(completed, DateTimeKind.Utc));
+      if (move.CancelledAt is { } cancelled)
+        response.CancelledAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(cancelled, DateTimeKind.Utc));
+      foreach (var confirmation in move.Confirmations)
+      {
+        response.Confirmations.Add(new CameraMoveStopConfirmation
+        {
+          ServerId = confirmation.ServerId,
+          ExecutorId = confirmation.ExecutorId,
+          AssignmentRevision = confirmation.AssignmentRevision > 0
+            ? (ulong)confirmation.AssignmentRevision : 0,
+          Error = confirmation.Error,
+          UpdatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(confirmation.UpdatedAt, DateTimeKind.Utc)),
+        });
+      }
+      return response;
+    }
+
+    private static NodeConfigConsumerStatus ToProto(NodeConfigConsumerConfirmation consumer) => new()
+    {
+      ConsumerId = consumer.ConsumerId,
+      Generation = consumer.Generation,
+      Error = consumer.Error,
+      UpdatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(consumer.UpdatedAt, DateTimeKind.Utc)),
+    };
+
+    private NodeConfigArtifactService RequireArtifacts() =>
+      _artifacts ?? throw new RpcException(new Status(
+        StatusCode.Unavailable, "node config artifact service is not configured in this process"));
+
+    public override async Task<Vms.Cfg.NodeConfigArtifactDescriptor> PrepareNodeConfigArtifact(
+      PrepareNodeConfigArtifactRequest request, ServerCallContext context)
+    {
+      if (string.IsNullOrWhiteSpace(request.ServerId))
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "server_id is required"));
+      try
+      {
+        var descriptor = await RequireArtifacts().PrepareAsync(
+          request.ServerId.Trim(), context.CancellationToken);
+        return ToProto(descriptor);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+    }
+
+    public override async Task FetchNodeConfigArtifact(
+      FetchNodeConfigArtifactRequest request,
+      IServerStreamWriter<NodeConfigArtifactChunk> responseStream,
+      ServerCallContext context)
+    {
+      if (request.Generation > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "generation is out of range"));
+      NodeConfigArtifactDownload download;
+      try
+      {
+        download = await RequireArtifacts().OpenDownloadAsync(
+          request.AuthorityId, request.MembershipId, request.ServerId,
+          (long)request.Generation, context.CancellationToken);
+      }
+      catch (KeyNotFoundException ex)
+      {
+        throw new RpcException(new Status(StatusCode.NotFound, ex.Message));
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+      }
+
+      var data = download.Ciphertext;
+      var total = (ulong)data.LongLength;
+      var ct = context.CancellationToken;
+      for (long offset = 0; offset < data.LongLength; offset += NodeConfigArtifactService.MaxChunkBytes)
+      {
+        ct.ThrowIfCancellationRequested();
+        var count = (int)Math.Min(NodeConfigArtifactService.MaxChunkBytes, data.LongLength - offset);
+        await responseStream.WriteAsync(new NodeConfigArtifactChunk
+        {
+          Data = Google.Protobuf.ByteString.CopyFrom(data, (int)offset, count),
+          Offset = (ulong)offset,
+          TotalLength = total,
+        }, ct);
+      }
+    }
+
+    private static Vms.Cfg.NodeConfigArtifactDescriptor ToProto(NodeConfigArtifactInfo d) => new()
+    {
+      AuthorityId = d.AuthorityId,
+      MembershipId = d.MembershipId,
+      ServerId = d.ServerId,
+      Generation = (ulong)d.Generation,
+      SchemaVersion = (uint)d.SchemaVersion,
+      Length = (ulong)d.Length,
+      Sha256 = d.Sha256,
+      WrappedKey = Google.Protobuf.ByteString.CopyFrom(d.WrappedKey),
+      Nonce = Google.Protobuf.ByteString.CopyFrom(d.Nonce),
+      CiphertextLength = (ulong)d.CiphertextLength,
+    };
+
+    private LinkMembershipStorage RequireLinkMembership() =>
+      _linkMembership ?? throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, "link membership storage is not configured on this VmsCfg"));
+    private static DevicePurgeExecutorStopState ToProto(NodeDevicePurgeExecutorStop stop) => new()
+    {
+      ExecutorId = stop.ExecutorId,
+      Error = stop.Error,
+      UpdatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(stop.UpdatedAt, DateTimeKind.Utc)),
+    };
+
+    private static DevicePurgeBarrierState ToProto(NodeDevicePurgeBarrierView barrier)
+    {
+      var proto = new DevicePurgeBarrierState
+      {
+        DeviceId = barrier.DeviceId.ToString("D"),
+        Kind = barrier.Kind,
+        ServerId = barrier.ServerId,
+        DeviceGeneration = barrier.DeviceGeneration,
+        AssignmentRevision = barrier.AssignmentRevision > 0 ? (ulong)barrier.AssignmentRevision : 0,
+      };
+      proto.RequiredExecutors.AddRange(barrier.RequiredExecutors);
+      proto.Executors.AddRange(barrier.Executors.Select(ToProto));
+      return proto;
+    }
   }
 }

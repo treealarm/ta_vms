@@ -92,6 +92,11 @@ std::optional<edge_import_status> edge_import_manager::start(
   edge_import_status snapshot;
   {
     const std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_blocked_cameras.contains(settings.camera_id))
+    {
+      error = std::format("camera '{}' is stopping for an assignment move", settings.camera_id);
+      return std::nullopt;
+    }
     if (camera_busy_locked(settings.camera_id))
     {
       error = std::format("camera '{}' already has an import in progress", settings.camera_id);
@@ -247,6 +252,31 @@ std::vector<edge_import_status> edge_import_manager::list(const std::string& cam
     out.push_back(entry->status);
   }
   return out;
+}
+
+void edge_import_manager::block_camera(const std::string& camera_id)
+{
+  const std::lock_guard<std::mutex> lock(m_mutex);
+  m_blocked_cameras.insert(camera_id);
+}
+
+void edge_import_manager::unblock_camera(const std::string& camera_id)
+{
+  const std::lock_guard<std::mutex> lock(m_mutex);
+  m_blocked_cameras.erase(camera_id);
+}
+
+void edge_import_manager::cancel_for_camera(const std::string& camera_id)
+{
+  const std::lock_guard<std::mutex> lock(m_mutex);
+  for (const auto& entry : m_jobs)
+  {
+    if (entry->status.camera_id == camera_id
+        && entry->status.state == edge_import_state::running)
+    {
+      entry->cancel.store(true);
+    }
+  }
 }
 
 bool edge_import_manager::camera_busy_locked(const std::string& camera_id) const

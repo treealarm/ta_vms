@@ -233,7 +233,10 @@ export type CameraSetupDto = {
   /** Specific stream names currently retained (an alarm scoped to those streams). */
   retainedStreams?: string[]
   streams?: CameraStreamDto[]
+  /** Explicit per-camera MediaMTX override; undefined/null inherits the node default. */
   mediaMtxServerId?: string
+  /** Read-only effective MediaMTX destination: explicit override -> node default -> none. */
+  effectiveMediaMtxServerId?: string | null
   /** Read-only mirror of the assigned media router's STUN URL, used to build the WHEP ICE config.
    *  undefined/null = no router assigned; empty string = no STUN (LAN only). */
   effectiveWebrtcStunUrl?: string | null
@@ -308,6 +311,23 @@ export type DeploymentNodeDto = {
   status: string
   // Active rows serve routing and assignment; registered-without-admission rows stay listed.
   active: boolean
+  /** The node's default MediaMTX destination, or empty for none. */
+  mediaMtxServerId?: string
+  /** Node configuration state reported over the link; empty before the first report. */
+  configStatus: string
+  configDetail: string
+  /** Site desired generation and the generation from the Node's last applied state report. */
+  configAuthorityGeneration: number
+  configAppliedGeneration: number
+  configConsumers: DeploymentNodeConsumerDto[]
+}
+
+export type DeploymentNodeConsumerDto = {
+  consumerId: string
+  generation: number
+  /** Execution problem reported by the consumer after a correct reconciliation, if any. */
+  error: string
+  updatedAt: string | null
 }
 
 export type BackupStateDto = {
@@ -334,11 +354,34 @@ export type BackupStateDto = {
   lastAttemptBarrierConfirmed: boolean
 }
 
+export type NodeBackupStateDto = {
+  serverId: string
+  enabled: boolean
+  periodDays: number
+  targetPath: string
+  targetVerified: boolean
+  targetVerifiedPath: string
+  targetVerifiedAt: string | null
+  ready: boolean
+  executorState: string
+  executorDetail: string
+  targetState: string
+  targetDetail: string
+  lastPeriodKey: string
+  lastRunState: string
+  lastRunAt: string | null
+  lastBundlePath: string
+  lastError: string
+  observedAt: string | null
+}
+
 export type MediaServerNodeDto = {
   serverId: string
   status: string
   /** The VmsOnvif instance on this node; a builtin ONVIF instance's app id matches it. */
   onvifId: string
+  /** The node's default MediaMTX destination, or empty; cameras without an override inherit it. */
+  mediaMtxServerId?: string
 }
 
 export type MediaMtxServerDto = {
@@ -351,7 +394,7 @@ export type MediaMtxServerDto = {
   apiPort: number
   /** STUN server the browser uses for WHEP; empty = no STUN, LAN host candidates only */
   stunUrl: string
-  /** Media server node this MediaMTX serves; empty = shared, usable by any node */
+  /** Allowed-node restriction: empty = shared for any node, otherwise only this node; never a default selector. */
   serverId: string
   publishUser: string
   publishPass: string
@@ -556,6 +599,10 @@ export type StorageDto = {
   disabled?: boolean
   /** Cameras recording here. They lose their assignment if it is deleted — the FK cascades. */
   cameraCount?: number
+  /** The node that owns the disk. A storage belongs to exactly one node. */
+  ownerServerId: string
+  /** The UUID the owning node uses for this volume; the Site keeps the mapping stable. */
+  localStorageId?: string
 }
 
 /** One writable directory on a recording node's disk. `path` is that node's own path style. */
@@ -1898,6 +1945,16 @@ export type DeviceCreateRequest = {
   instanceAppId?: string
 }
 
+export type DevicePurgeOwnerDto = {
+  serverId: string
+  executorId: string
+  confirmed: boolean
+  error: string
+  retired: boolean
+  disposition: string
+  confirmedBy: string
+}
+
 export type TrashedDeviceDto = {
   id: string
   kind: string
@@ -1905,6 +1962,8 @@ export type TrashedDeviceDto = {
   name: string
   trashedAt?: string | null
   status: 'trashed' | 'deleting' | string
+  purgeReady: boolean
+  purgeOwners: DevicePurgeOwnerDto[]
 }
 
 export type TrashListDto = {

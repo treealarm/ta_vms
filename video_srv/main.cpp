@@ -330,7 +330,9 @@ int main(int argc, char** argv)
 
   // Load the initial camera set through the same path pub/sub updates use, so disabled
   // cameras/streams are respected here too instead of being configured then immediately
-  // left running until the next unrelated config change.
+  // left running until the next unrelated config change. The applied generation is read from
+  // the local database first, then every reconcile is bracketed and confirmed.
+  cfg_sub.initialize_generation();
   cfg_sub.reload_cameras();
   cfg_sub.start_periodic_resync();
 

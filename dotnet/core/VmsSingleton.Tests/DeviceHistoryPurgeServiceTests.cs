@@ -16,7 +16,7 @@ public class DeviceHistoryPurgeServiceTests
   public async Task OwnersAreDrainedInBatchesBeforeTheDeviceIsCompleted()
   {
     var cfg = new FakeCfg();
-    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId });
+    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId, BarrierReady = true });
     var map = new FakeOwner("map", true, true, false);
     var analytics = new FakeOwner("analytics", false);
     var service = Service(cfg, map, analytics);
@@ -34,7 +34,7 @@ public class DeviceHistoryPurgeServiceTests
   public async Task AFailedOwnerLeavesTheDeviceDeletingUntilARestartedPassFinishesIt()
   {
     var cfg = new FakeCfg();
-    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId });
+    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId, BarrierReady = true });
     var map = new FakeOwner("map", false);
     var analytics = new FakeOwner("analytics") { Failure = Unavailable() };
     var first = Service(cfg, map, analytics);
@@ -64,7 +64,7 @@ public class DeviceHistoryPurgeServiceTests
   public async Task ATimeoutIsNotTreatedAsFinished()
   {
     var cfg = new FakeCfg();
-    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId });
+    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId, BarrierReady = true });
     var owner = new FakeOwner("map")
     {
       Failure = new RpcException(new Status(StatusCode.DeadlineExceeded, "deadline")),
@@ -82,7 +82,7 @@ public class DeviceHistoryPurgeServiceTests
   public async Task APassThatRunsOutOfTimeLeavesTheDeviceForTheNextPass()
   {
     var cfg = new FakeCfg();
-    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId });
+    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId, BarrierReady = true });
     var owner = new FakeOwner("map") { AlwaysRemaining = true };
     var service = Service(cfg, owner);
 
@@ -104,7 +104,7 @@ public class DeviceHistoryPurgeServiceTests
   public async Task AnEventAndAPollDoNotRunTheSameDeviceAtOnce()
   {
     var cfg = new FakeCfg();
-    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId });
+    cfg.Pending.Add(new PendingPurgeDevice { Kind = Kind, Id = DeviceId, BarrierReady = true });
     var owner = new BlockingOwner();
     var service = Service(cfg, owner);
 
@@ -120,6 +120,37 @@ public class DeviceHistoryPurgeServiceTests
     var firstLeft = await first;
     Assert.False(firstLeft);
     Assert.Equal(1, owner.Calls);
+    Assert.Equal((Kind, DeviceId), Assert.Single(cfg.Completed));
+  }
+
+  [Fact]
+  public async Task ADeviceWhoseBarrierIsNotReadyIsNotPurgedAndStaysDeleting()
+  {
+    var cfg = new FakeCfg();
+    cfg.Pending.Add(new PendingPurgeDevice
+    {
+      Kind = Kind, Id = DeviceId, BarrierReady = false,
+    });
+    var map = new FakeOwner("map", false);
+    var analytics = new FakeOwner("analytics", false);
+    var service = Service(cfg, map, analytics);
+
+    var left = await service.RunPassAsync(default, TimeSpan.FromSeconds(5), TimeSpan.Zero);
+
+    Assert.True(left);
+    Assert.Empty(map.Calls);
+    Assert.Empty(analytics.Calls);
+    Assert.Empty(cfg.Completed);
+    Assert.Single(cfg.Pending);
+
+    // Once every owner confirmation (or a retired carrier disposition) is stored, the next pass
+    // purges the history owners and completes the device.
+    cfg.Pending[0].BarrierReady = true;
+    left = await service.RunPassAsync(default, TimeSpan.FromSeconds(5), TimeSpan.Zero);
+
+    Assert.False(left);
+    Assert.Single(map.Calls);
+    Assert.Single(analytics.Calls);
     Assert.Equal((Kind, DeviceId), Assert.Single(cfg.Completed));
   }
 

@@ -97,7 +97,8 @@ public static class LinkWebHost
     var value = path.Value ?? string.Empty;
     if (value.StartsWith("/vms.singleton.SingletonService/", StringComparison.Ordinal))
       return true;
-    return !isNode && (value == LinkRoutes.GetFsActivity || value == LinkRoutes.ReadArchiveTs);
+    return !isNode && (value == LinkRoutes.GetFsActivity || value == LinkRoutes.ReadArchiveTs ||
+                       value == LinkRoutes.ListDirectories);
   }
 
   private static bool IsAllowedLinkPath(PathString path, bool isNode)

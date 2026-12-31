@@ -233,6 +233,59 @@ public sealed class DeploymentApiTests : IDisposable
   }
 
   [Fact]
+  public async Task Node_list_exposes_configuration_lag_and_execution_errors_separately()
+  {
+    using var factory = new ApiFactory();
+    factory.Cfg.Nodes.Add(new DeploymentNode
+    {
+      ServerId = ActiveServerId,
+      Name = ActiveServerId,
+      Active = true,
+      EnrolledAt = Timestamp.FromDateTime(EnrolledAtUtc),
+      ConfigStatus = "applied",
+      ConfigDetail = "last artifact was rejected",
+      ConfigAuthorityGeneration = 7,
+      ConfigAppliedGeneration = 6,
+      ConfigConsumers =
+      {
+        new NodeConfigConsumerStatus
+        {
+          ConsumerId = "vms",
+          Generation = 6,
+          Error = "camera 'camera-1' is unavailable",
+          UpdatedAt = Timestamp.FromDateTime(EnrolledAtUtc),
+        },
+        new NodeConfigConsumerStatus
+        {
+          ConsumerId = "vmsfs",
+          Generation = 7,
+          UpdatedAt = Timestamp.FromDateTime(EnrolledAtUtc),
+        },
+      },
+    });
+    factory.Cfg.Script(_ => Task.FromResult(ActiveServerResponse()));
+    using var client = factory.CreateClient();
+    await WaitUntilAsync(async () =>
+      (await client.GetAsync("/api/deployment/nodes")).StatusCode == HttpStatusCode.OK,
+      "the protected nodes request to recover");
+
+    var response = await client.GetAsync("/api/deployment/nodes");
+    using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+    var node = Assert.Single(json.RootElement.EnumerateArray());
+    Assert.Equal(UnknownStatus, node.GetProperty("status").GetString());
+    Assert.Equal("applied", node.GetProperty("configStatus").GetString());
+    Assert.Equal("last artifact was rejected", node.GetProperty("configDetail").GetString());
+    Assert.Equal(7UL, node.GetProperty("configAuthorityGeneration").GetUInt64());
+    Assert.Equal(6UL, node.GetProperty("configAppliedGeneration").GetUInt64());
+    var consumers = node.GetProperty("configConsumers").EnumerateArray().ToList();
+    var vms = consumers.Single(c => c.GetProperty("consumerId").GetString() == "vms");
+    Assert.Equal(6UL, vms.GetProperty("generation").GetUInt64());
+    Assert.Equal(
+      "camera 'camera-1' is unavailable", vms.GetProperty("error").GetString());
+    Assert.NotNull(vms.GetProperty("updatedAt").GetString());
+  }
+
+  [Fact]
   public async Task A_hung_refresh_after_success_is_not_ready_again_and_then_recovers()
   {
     using var factory = new ApiFactory();

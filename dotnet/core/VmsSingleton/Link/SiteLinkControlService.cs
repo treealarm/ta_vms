@@ -15,10 +15,12 @@ public sealed class SiteLinkControlService(
   LinkOptions options,
   LinkTlsMaterial material,
   ILinkMembership membership,
+  ILinkConfigGeneration generation,
   SiteLinkState state,
   SiteLinkService linkService,
   TimeProvider time,
-  ILogger<SiteLinkControlService> logger) : LinkControl.LinkControlBase
+  ILogger<SiteLinkControlService> logger,
+  ILinkNodeConfigReportSink? reportSink = null) : LinkControl.LinkControlBase
 {
   public const uint ProtocolVersion = 1;
 
@@ -91,8 +93,45 @@ public sealed class SiteLinkControlService(
       throw new RpcException(new Status(StatusCode.Unauthenticated, "peer admission window is not valid"));
     var binding = LinkBindings.ForSiteMember(options, document, member);
 
-    var sessionNumber = await membership.NextSessionNumberAsync(
-      member.ServerId, member.MembershipId, handshakeToken);
+    // Read the Site's current declarative generation for this node. The value is diagnostic at
+    // handshake and periodically: a failed read must not refuse the control transport.
+    ulong authorityGeneration = 0;
+    try
+    {
+      authorityGeneration = await generation.GetNodeGenerationAsync(member.ServerId, handshakeToken);
+    }
+    catch (OperationCanceledException) when (handshakeToken.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      logger.LogWarning(
+        ex, "Could not read config generation for '{ServerId}' at handshake", member.ServerId);
+    }
+
+    // Reserve the durable session number before publishing the session and before the welcome is
+    // written: a reserved number is never reissued, even when the handshake dies before welcome.
+    ulong sessionNumber;
+    try
+    {
+      sessionNumber = await membership.NextSessionNumberAsync(
+        document.AuthorityId, member.ServerId, member.MembershipId, member.LinkId, handshakeToken);
+    }
+    catch (OperationCanceledException) when (handshakeToken.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (RpcException ex)
+    {
+      throw new RpcException(new Status(
+        StatusCode.Unavailable, $"link session number could not be reserved: {ex.Status.Detail}"));
+    }
+    catch (Exception ex)
+    {
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, $"link session number was refused: {ex.Message}"));
+    }
     var sessionId = Guid.NewGuid().ToString("N");
     var session = new LinkSession(
       sessionId,
@@ -121,8 +160,21 @@ public sealed class SiteLinkControlService(
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, session.Token);
     var heartbeatMs = Math.Max(1, (int)options.HeartbeatInterval.TotalMilliseconds);
     long[] lastReceivedTick = [time.GetTimestamp()];
+    long[] latestAuthorityGeneration = [(long)authorityGeneration];
+    long[] latestAppliedGeneration = [(long)hello.AppliedGeneration];
+    state.RecordGeneration(
+      member.ServerId, session, hello.AppliedGeneration, authorityGeneration);
+    if (hello.NodeConfig is not null)
+      await ReportNodeConfigAsync(member.ServerId, hello.NodeConfig, handshakeToken);
+    if (hello.AppliedGeneration < authorityGeneration)
+    {
+      logger.LogWarning(
+        "Node '{ServerId}' is behind the Site configuration: applied {Applied}, authority {Authority}",
+        member.ServerId, hello.AppliedGeneration, authorityGeneration);
+    }
     Task? readTask = null;
     Task? writeTask = null;
+    Task? generationTask = null;
     Task<LinkCloseReason>? monitorTask = null;
     var closeReason = LinkCloseReason.None;
 
@@ -141,6 +193,7 @@ public sealed class SiteLinkControlService(
           MembershipId = member.MembershipId,
           LinkId = member.LinkId,
           Capabilities = { LinkRoutes.RequiredCapabilities },
+          AuthorityGeneration = authorityGeneration,
         },
       }, handshakeToken);
       handshake.Dispose();
@@ -162,6 +215,12 @@ public sealed class SiteLinkControlService(
             throw new RpcException(new Status(StatusCode.InvalidArgument, "unexpected control frame"));
           Volatile.Write(ref lastReceivedTick[0], time.GetTimestamp());
           RecordClockSkew(member.ServerId, session, frame.Heartbeat);
+          Volatile.Write(ref latestAppliedGeneration[0], (long)frame.Heartbeat.AppliedGeneration);
+          state.RecordAppliedGeneration(
+            member.ServerId, session, frame.Heartbeat.AppliedGeneration);
+          if (frame.Heartbeat.NodeConfig is not null)
+            await ReportNodeConfigAsync(
+              member.ServerId, frame.Heartbeat.NodeConfig, linkedCts.Token);
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "control stream closed"));
       });
@@ -178,8 +237,42 @@ public sealed class SiteLinkControlService(
             {
               Sequence = ++sequence,
               SentAtUtc = Timestamp.FromDateTime(time.GetUtcNow().UtcDateTime),
+              AuthorityGeneration = (ulong)Volatile.Read(ref latestAuthorityGeneration[0]),
             },
           }, linkedCts.Token);
+        }
+      });
+
+      generationTask = Task.Run(async () =>
+      {
+        var interval = options.GenerationCheckInterval > TimeSpan.Zero
+          ? options.GenerationCheckInterval
+          : TimeSpan.FromMinutes(1);
+        while (!linkedCts.IsCancellationRequested)
+        {
+          await Task.Delay(interval, time, linkedCts.Token);
+          try
+          {
+            var current = await generation.GetNodeGenerationAsync(member.ServerId, linkedCts.Token);
+            Volatile.Write(ref latestAuthorityGeneration[0], (long)current);
+            var applied = (ulong)Volatile.Read(ref latestAppliedGeneration[0]);
+            state.RecordGeneration(member.ServerId, session, applied, current);
+            if (applied < current)
+            {
+              logger.LogWarning(
+                "Node '{ServerId}' is behind the Site configuration (periodic check): applied {Applied}, authority {Authority}",
+                member.ServerId, applied, current);
+            }
+          }
+          catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+          {
+            break;
+          }
+          catch (Exception ex)
+          {
+            logger.LogWarning(
+              ex, "Periodic config generation check failed for '{ServerId}'", member.ServerId);
+          }
         }
       });
 
@@ -248,9 +341,34 @@ public sealed class SiteLinkControlService(
           }
         }
       }
-      await AwaitTasks(readTask, writeTask, monitorTask);
+      await AwaitTasks(readTask, writeTask, generationTask, monitorTask);
       state.Remove(member.ServerId, sessionId, closeReason);
       session.Close(closeReason);
+    }
+  }
+
+  private async Task ReportNodeConfigAsync(
+    string serverId, Vms.Link.NodeConfigExecutionState state, CancellationToken ct)
+  {
+    if (reportSink is null)
+      return;
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    timeout.CancelAfter(TimeSpan.FromSeconds(5));
+    try
+    {
+      await reportSink.ReportAsync(
+        serverId, NodeConfigExecutionReport.FromProto(state), timeout.Token);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      // The link session must not break because the Site's UI observation could not be stored;
+      // the next heartbeat sends the whole snapshot again.
+      logger.LogWarning(
+        ex, "Recording node configuration state for '{ServerId}' failed", serverId);
     }
   }
 
@@ -346,11 +464,12 @@ public sealed class SiteLinkControlService(
   }
 
   private static async Task AwaitTasks(
-    Task? readTask, Task? writeTask, Task<LinkCloseReason>? monitorTask)
+    Task? readTask, Task? writeTask, Task? generationTask, Task<LinkCloseReason>? monitorTask)
   {
     var tasks = new List<Task>();
     if (readTask is not null) tasks.Add(readTask);
     if (writeTask is not null) tasks.Add(writeTask);
+    if (generationTask is not null) tasks.Add(generationTask);
     if (monitorTask is not null) tasks.Add(monitorTask);
     if (tasks.Count == 0)
       return;

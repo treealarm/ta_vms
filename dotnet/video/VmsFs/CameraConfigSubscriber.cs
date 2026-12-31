@@ -6,8 +6,7 @@ namespace VmsFs;
 
 public sealed class CameraConfigSubscriber(
   DaprPublishSubscribeClient pubSubClient,
-  CameraConfigCache configCache,
-  CameraSetupCache setupCache,
+  VmsFsNodeConfigReconcile reconciler,
   ILogger<CameraConfigSubscriber> logger) : IHostedService, IDisposable
 {
   private const string DeviceConfigChangedTopic = "device-config-changed";
@@ -33,8 +32,22 @@ public sealed class CameraConfigSubscriber(
         new(DeviceConfigChangedTopic, HandleDeviceConfigAsync),
         new(CameraRuntimeChangedTopic, HandleCameraRuntimeConfigAsync),
       ], logger, _cts.Token);
+    _ = BootstrapAsync(_cts.Token);
     _ = FallbackInvalidateLoopAsync(_cts.Token);
     return Task.CompletedTask;
+  }
+
+  private async Task BootstrapAsync(CancellationToken ct)
+  {
+    try
+    {
+      await reconciler.ReconcileAsync(ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    catch (Exception ex)
+    {
+      logger.LogWarning(ex, "VmsFs startup configuration reconcile failed");
+    }
   }
 
   private static readonly JsonSerializerOptions JsonOptions =
@@ -51,67 +64,54 @@ public sealed class CameraConfigSubscriber(
   // own costs nothing, and the archive follows the camera when one is reassigned.
   private sealed record CameraRuntimeChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
 
-  private Task<TopicResponseAction> HandleDeviceConfigAsync(
+  private async Task<TopicResponseAction> HandleDeviceConfigAsync(
     TopicMessage message, CancellationToken _)
   {
     try
     {
       var evt = JsonSerializer.Deserialize<DeviceConfigChanged>(message.Data.Span, JsonOptions);
       if (evt is null)
-        return Task.FromResult(TopicResponseAction.Drop);
+        return TopicResponseAction.Drop;
 
       if (!string.IsNullOrEmpty(evt.Kind)
           && !string.Equals(evt.Kind, "camera", StringComparison.Ordinal))
-        return Task.FromResult(TopicResponseAction.Success);
+        return TopicResponseAction.Success;
 
-      if (evt.DeviceIds is not { Count: > 0 })
-      {
-        configCache.InvalidateAll();
-        setupCache.InvalidateAll();
-        return Task.FromResult(TopicResponseAction.Success);
-      }
-
-      foreach (var cameraId in evt.DeviceIds)
-      {
-        configCache.Invalidate(cameraId);
-        setupCache.Invalidate(cameraId);
-      }
-      return Task.FromResult(TopicResponseAction.Success);
+      await reconciler.ReconcileAsync(_cts.Token);
+      return TopicResponseAction.Success;
+    }
+    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+    {
+      return TopicResponseAction.Drop;
     }
     catch
     {
-      return Task.FromResult(TopicResponseAction.Retry);
+      return TopicResponseAction.Retry;
     }
   }
 
-  private Task<TopicResponseAction> HandleCameraRuntimeConfigAsync(
+  private async Task<TopicResponseAction> HandleCameraRuntimeConfigAsync(
     TopicMessage message, CancellationToken _)
   {
     try
     {
       var evt = JsonSerializer.Deserialize<CameraRuntimeChanged>(message.Data.Span, JsonOptions);
       if (evt is null)
-        return Task.FromResult(TopicResponseAction.Drop);
+        return TopicResponseAction.Drop;
 
-      if (evt.CameraIds is not { Count: > 0 })
-      {
-        configCache.InvalidateAll();
-        setupCache.InvalidateAll();
-        logger.LogDebug("Config caches invalidated for server '{ServerId}'", evt.ServerId);
-        return Task.FromResult(TopicResponseAction.Success);
-      }
-
-      foreach (var cameraId in evt.CameraIds)
-      {
-        configCache.Invalidate(cameraId);
-        setupCache.Invalidate(cameraId);
-      }
-      logger.LogDebug("Config caches invalidated for {Count} camera(s)", evt.CameraIds.Count);
-      return Task.FromResult(TopicResponseAction.Success);
+      await reconciler.ReconcileAsync(_cts.Token);
+      logger.LogDebug(
+        "Config caches invalidated for server '{ServerId}' ({Count} camera ids)",
+        evt.ServerId, evt.CameraIds?.Count ?? 0);
+      return TopicResponseAction.Success;
+    }
+    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+    {
+      return TopicResponseAction.Drop;
     }
     catch
     {
-      return Task.FromResult(TopicResponseAction.Retry);
+      return TopicResponseAction.Retry;
     }
   }
 
@@ -122,8 +122,7 @@ public sealed class CameraConfigSubscriber(
       while (!ct.IsCancellationRequested)
       {
         await Task.Delay(FallbackInvalidateInterval, ct);
-        configCache.InvalidateAll();
-        setupCache.InvalidateAll();
+        await reconciler.ReconcileAsync(ct);
       }
     }
     catch (OperationCanceledException) { }

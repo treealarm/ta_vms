@@ -22,6 +22,7 @@ struct camera_entry
   bool enabled = true;
   std::string container_id;
   std::uint64_t config_revision = 0;
+  std::uint64_t assignment_revision = 0;
   // Set by get_camera: false when VmsCfg answered that the device does not exist. list_cameras
   // only ever returns found entries.
   bool found = false;
@@ -34,6 +35,7 @@ struct camera_summary
   bool enabled = true;
   std::string container_id;
   std::uint64_t config_revision = 0;
+  std::uint64_t assignment_revision = 0;
 };
 
 // The result of a full camera listing. GetDevice failures on individual cameras leave their ids
@@ -62,6 +64,32 @@ public:
   /// This node's partners, as VmsCfg declares them in MEDIA_SERVER_PAIRS: the FS and the ONVIF
   /// service next to this media server. False (and logged) until VmsCfg lists this server with both.
   bool get_own_node(std::string& fs_id, std::string& onvif_id);
+  /// Applied configuration generation of this node from the local VmsCfg database (0 while the
+  /// node is unprovisioned). Used to bracket one reconcile and confirm its generation.
+  bool get_node_config_generation(std::uint64_t& generation);
+  /// Local write admission from the Node's VmsCfg: a verified offline restore stays read-only
+  /// until the operator confirms executor isolation and assignment freshness. Returns false on
+  /// an RPC error (the caller then keeps its existing behaviour).
+  bool get_node_write_admission(bool& admitted);
+  /// Confirms the generation this process reconciled (or reports an execution error at the last
+  /// confirmed generation). One reconciliation reads one generation; the report is monotonic.
+  bool report_node_config_consumer(std::uint64_t generation, const std::string& error);
+  /// Assignment stop barriers active on this Node, read from its local VmsCfg.
+  bool list_camera_assignment_stops(
+    std::vector<vms::cfg::CameraAssignmentStopState>& stops);
+  /// Confirms this process stopped its part of a camera for a Site move operation.
+  bool report_camera_assignment_stop(
+    const std::string& move_id,
+    const std::string& camera_id,
+    std::uint64_t assignment_revision,
+    const std::string& error);
+  /// Durable device history purge barriers active on this Node, read from its local VmsCfg.
+  bool list_device_purge_barriers(
+    std::vector<vms::cfg::DevicePurgeBarrierState>& barriers);
+  /// Confirms this process stopped its part of a device whose history is being purged.
+  bool report_device_purge_stop(
+    const std::string& device_id,
+    const std::string& error);
 private:
   std::string m_app_id;
   std::string m_server_id;

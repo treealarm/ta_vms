@@ -43,11 +43,13 @@ public class InstanceConfigSdkTests
     Assert.Empty(config.Values);
   }
 
-  [Fact]
-  public async Task ATransportFailureIsRetried()
+  [Theory]
+  [InlineData(StatusCode.Unavailable)]
+  [InlineData(StatusCode.Internal)]
+  public async Task ATransportFailureIsRetried(StatusCode failure)
   {
     using var cfg = FakeCfgHost.Start();
-    cfg.Service.InstanceConfigFailures.Enqueue(StatusCode.Unavailable);
+    cfg.Service.InstanceConfigFailures.Enqueue(failure);
     cfg.Service.InstanceConfigs[AppId] =
       $$"""{ "{{PollInterval}}": {{PollIntervalValue}} }""";
 

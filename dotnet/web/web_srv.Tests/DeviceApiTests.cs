@@ -182,11 +182,55 @@ public class DeviceApiTests
 
     var actions = controller
       .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-      .Where(method => method.Name is "Trash" or "Restore" or "Purge" or "History" or "TrashList");
+      .Where(method => method.Name is "Trash" or "Restore" or "Purge" or "History"
+        or "TrashList" or "ConfirmPurgeCarrier");
 
-    Assert.Equal(5, actions.Count());
+    Assert.Equal(6, actions.Count());
     Assert.All(actions, action => Assert.Null(
       action.GetCustomAttribute<AllowAnonymousAttribute>()));
+  }
+
+  [Fact]
+  public async Task AConfirmedPurgeCarrierNeedsAServerAndADisposition()
+  {
+    var result = await Controller().ConfirmPurgeCarrier(
+      DeviceId, new DevicePurgeCarrierRequest(), default);
+
+    Assert.IsType<BadRequestObjectResult>(result);
+  }
+
+  [Fact]
+  public void TheTrashedDeviceCarriesItsPurgeBarrier()
+  {
+    var json = JsonSerializer.SerializeToElement(new TrashedDeviceDto
+    {
+      Id = DeviceId,
+      Kind = "camera",
+      Integration = "onvif",
+      Name = "Dock",
+      Status = "deleting",
+      PurgeReady = false,
+      PurgeOwners =
+      [
+        new DevicePurgeOwnerDto
+        {
+          ServerId = "node-a",
+          ExecutorId = "node-a-fs",
+          Confirmed = false,
+          Retired = true,
+          Disposition = "archive_retained",
+          ConfirmedBy = "admin",
+        },
+      ],
+    }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+    Assert.False(json.GetProperty("purgeReady").GetBoolean());
+    var owner = Assert.Single(json.GetProperty("purgeOwners").EnumerateArray().ToArray());
+    Assert.Equal("node-a", owner.GetProperty("serverId").GetString());
+    Assert.Equal("node-a-fs", owner.GetProperty("executorId").GetString());
+    Assert.True(owner.GetProperty("retired").GetBoolean());
+    Assert.Equal("archive_retained", owner.GetProperty("disposition").GetString());
+    Assert.Equal("admin", owner.GetProperty("confirmedBy").GetString());
   }
 
   [Fact]

@@ -34,6 +34,7 @@ its first map write.
 | `ta_map_device_diagram:{sourceKind}:{sourceId}` | one device | Reconciliation, placement, binding and removal of one device's diagrams exclude each other; a diagram never outlives the device. | `DeviceDiagramService` | `DeviceDiagramServiceTests.RemovingTheCameraTakesTheDiagramWithIt`; `DeviceDiagramServiceTests.BindingTheSameDiagramAgainChangesNothing` |
 | `ta_map_hierarchy` | whole deployment | The tree is read and written as one: no cycle, an existing parent and owner, one move at a time. | `MapDb.UpdateHierarchyAsync` | `MapConcurrencyPostgresTests.TwoOppositeMovesCannotCloseACycle` |
 | `DemoInstallKey` (`0x74615f64656d6f31`, `"ta_demo1"`) | whole deployment | Installing or removing the demo world happens once for the whole deployment. **Not one of the five map locks**; it is a one-time install gate, not an integrity lock of the map. | `DemoSeeder` | `MapLockTests.TheDemoSeederTakesTheMapLocksBeforeItWrites`; `DemoSeederPostgresTests.TheInstallDerivesTheFlagOnlyFromTheCommittedWorld` |
+| `node_executable_slice` with `hashtext(serverId)` | one node | The revision check and the insert of an immutable executable slice are one step: two replicas publishing the same revision never hand out different bytes. **Not one of the five map locks**; it guards a per-node CAS slot of the 47d slice API. | `NodeExecutableSlice.PublishAsync` | `NodeExecutableSlicePostgresTests` |
 
 Why each edge exists:
 

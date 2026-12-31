@@ -63,6 +63,7 @@ public class LiveController(
       {
         CameraId = request.CameraId,
         WebRtc   = request.WebRtc,
+        AssignmentRevision = request.AssignmentRevision,
       }];
     }
 
@@ -82,6 +83,7 @@ public class LiveController(
         StreamName    = stream.StreamName,
         WebRtc        = stream.WebRtc,
         RecordingMode = recordingMode,
+        AssignmentRevision = request.AssignmentRevision,
       };
 
       if (recordingMode == RecordingMode.RecordingPrealarm && profile != null)
@@ -90,33 +92,6 @@ public class LiveController(
       states.Add(state);
     }
     return states;
-  }
-
-  private async Task<(CameraSetupDto normalized, MediaMtxServerDto? mtxServer)>
-    ResolveWithMediaMtxAsync(CameraSetupDto request, CancellationToken ct)
-  {
-    var normalized = CameraManager.Normalize(request);
-
-    var hasWebRtcStream = normalized.Streams.Any(s => s.WebRtc) || normalized.WebRtc;
-    if (!hasWebRtcStream)
-      return (normalized, null);
-
-    MediaMtxServerDto? server;
-    if (!string.IsNullOrWhiteSpace(normalized.MediaMtxServerId))
-    {
-      // User explicitly chose a server — respect that choice, don't overwrite with DB value
-      var servers = await _manager.ListMediaMtxServers(ct);
-      server = servers.FirstOrDefault(s => s.Id == normalized.MediaMtxServerId);
-    }
-    else
-    {
-      // No server specified — auto-assign and patch back the assigned ID
-      server = await _manager.GetOrAssignMediaMtxServer(normalized.CameraId, ct);
-      if (server is not null && normalized.MediaMtxServerId != server.Id)
-        normalized = normalized with { MediaMtxServerId = server.Id };
-    }
-
-    return (normalized, server);
   }
 
   [HttpPost("cameras")]
@@ -128,7 +103,7 @@ public class LiveController(
       return BadRequest("serverId must not be empty");
     }
 
-    var (normalized, _) = await ResolveWithMediaMtxAsync(request, ct);
+    var normalized = CameraManager.Normalize(request);
 
     // Config is the source of truth — save first.
     try
@@ -169,33 +144,57 @@ public class LiveController(
       return NotFound();
     }
 
-    var (normalized, _) = await ResolveWithMediaMtxAsync(request, ct);
+    var normalized = CameraManager.Normalize(request);
 
-    // Config is the source of truth — save first, regardless of media server availability.
     try
     {
-      await _manager.Add(normalized, ct);
+      if (string.Equals(current.ServerId, normalized.ServerId, StringComparison.Ordinal))
+      {
+        await _manager.SetSetup(normalized, ct);
+        return Ok(new ApiResponse(true, "ok"));
+      }
+
+      // Non-server fields are saved first on the current node; the node switch itself is a Site
+      // move operation that stops the old node, waits for durable confirmations and only then
+      // allows the new owner. The old media server is not commanded directly: the old node's
+      // configuration slice fences the camera and its executors report the stop.
+      await _manager.SetSetup(normalized with { ServerId = current.ServerId }, ct);
+      var move = await _manager.BeginCameraMove(cameraId, normalized.ServerId!, ct);
+      return Ok(new ApiResponse(true, $"{move.MoveId} {move.Phase}"));
     }
     catch (RpcException ex)
     {
       return Ok(new ApiResponse(false, $"Config service error: {MediaServerError(ex)}"));
     }
+  }
 
-    // Notify old media server to remove camera (best-effort — it may be offline).
-    var oldServerId = current.ServerId;
-    if (!string.IsNullOrWhiteSpace(oldServerId) && oldServerId != normalized.ServerId)
+  [HttpGet("cameras/{cameraId}/move")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> GetCameraMove(string cameraId, CancellationToken ct)
+  {
+    try
     {
-      try
-      {
-        await GetMediaClient(oldServerId).RemoveCameraAsync(
-          new SourceRequest { SourceId = cameraId }, BestEffortCallOptions(ct));
-      }
-      catch (RpcException) { /* best-effort */ }
+      var move = await _manager.GetCameraMove(cameraId, ct);
+      return move is null ? NotFound() : Ok(move);
     }
+    catch (RpcException ex)
+    {
+      return Ok(new ApiResponse(false, MediaServerError(ex)));
+    }
+  }
 
-    // Camera config on the new server is delivered via pub/sub (config_subscriber).
-
-    return Ok(new ApiResponse(true, "ok"));
+  [HttpPost("camera-moves/{moveId}/cancel")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> CancelCameraMove(string moveId, CancellationToken ct)
+  {
+    try
+    {
+      return Ok(await _manager.CancelCameraMove(moveId, ct));
+    }
+    catch (RpcException ex)
+    {
+      return Ok(new ApiResponse(false, MediaServerError(ex)));
+    }
   }
 
   [HttpDelete("cameras/{cameraId}")]
@@ -307,9 +306,16 @@ public class LiveController(
 
     // ScheduleActive is server-side truth (VmsCfg recomputes it from the wall clock), so take it
     // from the stored camera rather than from the request body — otherwise saving a camera inside
-    // an open schedule window would push "off" to the media server.
-    var (normalized, _) = await ResolveWithMediaMtxAsync(
-      state with { ServerId = targetServerId, ScheduleActive = curState?.ScheduleActive ?? false }, ct);
+    // an open schedule window would push "off" to the media server. An omitted MediaMTX override
+    // is also preserved here instead of clearing the stored explicit choice.
+    var normalized = CameraManager.Normalize(
+      state with
+      {
+        ServerId = targetServerId,
+        AssignmentRevision = curState?.AssignmentRevision ?? state.AssignmentRevision,
+        ScheduleActive = curState?.ScheduleActive ?? false,
+        MediaMtxServerId = state.MediaMtxServerId ?? curState?.MediaMtxServerId,
+      });
 
     // Config is the source of truth — save first.
     await _manager.SetSetup(normalized, ct);

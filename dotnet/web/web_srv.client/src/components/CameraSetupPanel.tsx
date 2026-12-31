@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState } from 'react'
-import { Box, Divider, FormControlLabel, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Divider, FormControlLabel, MenuItem, Stack, Switch, Tab, Tabs, TextField, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../store'
 import { addCamera, changeCameraParent, fetchCameraState, removeCamera } from '../store/liveSlice'
@@ -22,7 +22,7 @@ import { useConfirm } from './settings/confirmContext'
 import { usePanelAction } from './settings/usePanelAction'
 import { useDirtyGuard } from './settings/useDirtyGuard'
 import type { ApplyIfDirtyHandle } from './settings/useDirtyGuard'
-import { errorText } from '../api/requestJson'
+import { errorText, responseErrorText } from '../api/requestJson'
 
 type Props = {
   ref?: React.Ref<ApplyIfDirtyHandle>
@@ -92,6 +92,52 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     : tab
   const [pendingStorages, setPendingStorages] = useState<CameraStorageAssignmentDto[]>([])
   const [pendingSchedules, setPendingSchedules] = useState<string[]>([])
+  type MoveNotice = {
+    moveId: string
+    fromServerId: string
+    toServerId: string
+    phase: string
+    detail: string
+  }
+  const [move, setMove] = useState<MoveNotice | null>(null)
+
+  const refreshMove = async (): Promise<MoveNotice | null> => {
+    if (isNew) return null
+    try {
+      const response = await fetch(`/api/live/cameras/${encodeURIComponent(initialCameraId)}/move`)
+      if (!response.ok) {
+        setMove(null)
+        return null
+      }
+      const m = await response.json() as MoveNotice
+      if (m.phase === 'preparing' || m.phase === 'stopping_old') {
+        setMove(m)
+        return m
+      }
+      setMove(null)
+      if (m.phase === 'completed' || m.phase === 'cancelled') {
+        const server = m.phase === 'completed' ? m.toServerId : m.fromServerId
+        setServerId(server)
+        setSnap((s) => ({ ...s, serverId: server }))
+        await dispatch(fetchCameraState(initialCameraId)).unwrap().catch(() => undefined)
+      }
+      return m
+    } catch {
+      return null
+    }
+  }
+
+  useEffect(() => {
+    void refreshMove()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCameraId])
+
+  useEffect(() => {
+    if (!move) return
+    const timer = window.setInterval(() => { void refreshMove() }, 5000)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [move?.moveId])
 
   const setNonNegativeNumber = (raw: string, setter: (n: number) => void) => {
     const value = Number(raw)
@@ -128,6 +174,27 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     roiMinCoverage: pctOf(existing?.roiMinCoverage, 0),
     roiMaxCoverage: pctOf(existing?.roiMaxCoverage, 1),
   })
+
+  const selectedNode = servers.find((s) => s.serverId === serverId)
+  const nodeDefaultMediaMtxId = selectedNode?.mediaMtxServerId ?? ''
+  const allowedMtxServers = mtxServers.filter((s) =>
+    !s.serverId || s.serverId === serverId || s.id === mediaMtxServerId)
+  const explicitMtxServer = mtxServers.find((s) => s.id === mediaMtxServerId)
+  const nodeDefaultMtxServer = allowedMtxServers.find((s) => s.id === nodeDefaultMediaMtxId)
+  const savedEffectiveMtxServer = !isNew && serverId === existing?.serverId
+    ? mtxServers.find((s) => s.id === existing?.effectiveMediaMtxServerId)
+    : undefined
+  const effectiveMtxServer = mediaMtxServerId
+    ? explicitMtxServer
+    : (nodeDefaultMtxServer ?? savedEffectiveMtxServer)
+  const mediaMtxResultText = mediaMtxServerId
+    ? (explicitMtxServer
+        ? t('cameras.mediaMtxResultOverride', { name: explicitMtxServer.name, host: explicitMtxServer.host })
+        : t('cameras.mediaMtxResultUnknown'))
+    : (effectiveMtxServer
+        ? t('cameras.mediaMtxResultInherited', { node: serverId, name: effectiveMtxServer.name, host: effectiveMtxServer.host })
+        : t('cameras.mediaMtxResultNone', { node: serverId }))
+  const mediaMtxHint = `${mediaMtxResultText} ${t('cameras.mediaMtxNetworkNote')}`
 
   const dirty = !isNew && (
     name !== snap.name
@@ -217,8 +284,20 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
       const payload = buildPayload()
       const serverChanged = existing && serverId !== existing.serverId
       const action = serverChanged ? changeCameraParent : addCamera
-      await dispatch(action(payload)).unwrap()
+      const response = await dispatch(action(payload)).unwrap()
       setSnap({ name, serverId, mediaMtxServerId, user, pass, ip, port, disabled, edgeBackfillStream, roiTranscode, onvifMetadataDisabled, hasTelemetry, geoFromDevice, storeTracks, roiDelayHours, roiMinCoverage, roiMaxCoverage })
+      if (serverChanged) {
+        const [moveId, phase] = (response?.message ?? '').trim().split(/\s+/)
+        if (moveId) {
+          setMove({
+            moveId,
+            fromServerId: existing?.serverId ?? '',
+            toServerId: serverId,
+            phase: phase || 'stopping_old',
+            detail: '',
+          })
+        }
+      }
       // Same: refreshing the saved state is an update, not part of the save.
       await dispatch(fetchCameraState(initialCameraId)).unwrap().catch(() => undefined)
     })
@@ -228,6 +307,23 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
     e.preventDefault()
     const ok = await applyInternal()
     if (ok && !isNew) await onSaved()
+  }
+
+  const cancelMove = async () => {
+    if (!move) return
+    await run(async () => {
+      const response = await fetch(
+        `/api/live/camera-moves/${encodeURIComponent(move.moveId)}/cancel`,
+        { method: 'POST' })
+      if (!response.ok) {
+        throw new Error(await responseErrorText(response))
+      }
+      const from = move.fromServerId
+      setMove(null)
+      setServerId(from)
+      setSnap((s) => ({ ...s, serverId: from }))
+      await dispatch(fetchCameraState(initialCameraId)).unwrap().catch(() => undefined)
+    })
   }
 
   const handleCancel = () => {
@@ -284,6 +380,24 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
         onDismissError={clearError}
       />
 
+      {move && (
+        <Alert
+          severity="info"
+          sx={{ mx: 2, mt: 1 }}
+          action={
+            <Button color="inherit" size="small" onClick={() => void cancelMove()}>
+              {t('cameras.moveCancel')}
+            </Button>
+          }
+        >
+          {t('cameras.movePending', {
+            from: move.fromServerId,
+            to: move.toServerId,
+            phase: move.phase,
+            id: move.moveId,
+          })}
+        </Alert>
+      )}
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 2 }}>
         <Stack direction="row" spacing={3} alignItems="flex-start">
           {/* Left: the settings themselves, filling whatever the list and the preview leave */}
@@ -338,7 +452,15 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
               select
               label={t('cameras.server')}
               value={serverId}
-              onChange={(e) => setServerId(e.target.value)}
+              onChange={(e) => {
+                const nextNode = e.target.value
+                setServerId(nextNode)
+                // An explicit server restricted to the previous node must not silently travel to
+                // the new node; clear it to inheritance and let the operator choose again.
+                const chosen = mtxServers.find((s) => s.id === mediaMtxServerId)
+                if (chosen && chosen.serverId && chosen.serverId !== nextNode)
+                  setMediaMtxServerId('')
+              }}
               size="small"
               required
               error={isNew && Boolean(name.trim()) && !serverId}
@@ -351,26 +473,25 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
               ))}
             </TextField>
 
-            <FieldHint hint={t('cameras.mediaMtxHelper')}>
-              <TextField
-                select
-                fullWidth
-                label={t('cameras.mediaMtxServer')}
-                value={mediaMtxServerId}
-                onChange={(e) => setMediaMtxServerId(e.target.value)}
-                size="small"
-              >
-                <MenuItem value="">{t('cameras.autoAssign')}</MenuItem>
-                {/* Its node's own and the shared ones: another node's would carry the video across
-                    the link between them. The one already assigned stays listed, so that an
-                    assignment made before is still shown. */}
-                {mtxServers
-                  .filter((s) => !s.serverId || s.serverId === serverId || s.id === mediaMtxServerId)
-                  .map((s) => (
-                    <MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>
-                  ))}
-              </TextField>
-            </FieldHint>
+            <TextField
+              select
+              fullWidth
+              label={t('cameras.mediaMtxServer')}
+              value={mediaMtxServerId}
+              onChange={(e) => setMediaMtxServerId(e.target.value)}
+              size="small"
+              helperText={mediaMtxHint}
+            >
+              <MenuItem value="">{t('cameras.mediaMtxInherit')}</MenuItem>
+              {/* Its node's own and shared servers; another node's would carry the video across
+                  the link between them. The one already assigned stays listed so an operator can
+                  see and clear it. */}
+              {allowedMtxServers.map((s) => (
+                <MenuItem key={s.id} value={s.id}>
+                  {s.name} ({s.host}){s.serverId ? '' : ` · ${t('cameras.mediaMtxShared')}`}
+                </MenuItem>
+              ))}
+            </TextField>
 
             <Stack direction="row" spacing={1}>
               <TextField label={t('cameras.ip')} value={ip} onChange={(e) => setIp(e.target.value)} size="small" sx={{ flex: 1 }} />

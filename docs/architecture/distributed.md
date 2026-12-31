@@ -183,15 +183,33 @@ deployment node (`vms` for a standalone installation or a core, `vms-<name>` for
 writes the definition to VmsCfg and nothing else happens: `web_srv` is replicable and unprivileged,
 and it never starts a process. Deployment applies the definitions on the machine they name.
 
+- **A Node reads a protected local export of its verified assignment** written by its local
+  `VmsCfg` at `<TAVMS_DATA_DIR>/node-config/process-assignment.json` (directory `0700`, file
+  `0600` on Unix, written atomically). It carries only `formatVersion`, `serverId`, the applied
+  `generation` and `sha256`, and the `integrationId`/`appId`/`desiredState` of
+  `managed_by = defined` instances placed on the node. An unprovisioned or corrupt Node has no
+  export (inspection removes it), so the installer refuses rather than applying an older or empty
+  slice. The installer validates the file strictly (regular owner-only file, the exact schema
+  without extra fields, this node's `serverId`, valid ids) and maps the integration id to
+  image/exe/protocol/port variable **only** through its local adapter registry — no path, command
+  or image is ever taken from the snapshot. The web never starts or confirms a process; only the
+  installer's `instances apply` changes processes. A legacy Node without a rendered profile and
+  without an export still reads the definitions through its local web until plan 47i.
 - **Linux**: `../ta_install/scripts/instances.sh apply`, or `scripts/distributed.sh instances apply`
-  on a core or node. It reads `managed_by = defined` definitions placed on this node from the local
-  web (an administrator's token, `TAVMS_INSTANCES_USER`/`TAVMS_INSTANCES_PASSWORD` or asked for),
-  renders `data/instances/docker-compose.instances.yml`, and runs it merged with the installation's
-  own compose file in the same project, with `--remove-orphans` so a stopped or re-placed definition
+  on a core or node. On a Node it reads the verified export (no web, administrator token or
+  Keycloak; `--assignment-file` names it explicitly, otherwise `TAVMS_DATA_DIR` or `data/` is
+  used). On standalone/core, or a legacy node without an export, it reads `managed_by = defined`
+  definitions placed on this node from the local web (an administrator's token,
+  `TAVMS_INSTANCES_USER`/`TAVMS_INSTANCES_PASSWORD` or asked for). It renders
+  `data/instances/docker-compose.instances.yml`, and runs it merged with the installation's own
+  compose file in the same project, with `--remove-orphans` so a stopped or re-placed definition
   goes away. One adapter service and one daprd per running instance.
-- **Windows**: `TaVmsHost instances apply`. It writes `data/instances/services.instances.json`
-  (app id, exe, ports, env), which `TaVmsHost run` merges with `config/services.json` at every
-  start, plus the sidecar configurations and tokens; in v1 it then restarts the service.
+- **Windows**: `TaVmsHost instances apply`. A Node reads the same protected export
+  (`data\node-config\process-assignment.json` or `--assignment-file`) without asking the web or
+  Keycloak; a legacy Node without an export and core/standalone keep the local-web path. It writes
+  `data/instances/services.instances.json` (app id, exe, ports, env), which `TaVmsHost run` merges
+  with `config/services.json` at every start, plus the sidecar configurations and tokens; in v1 it
+  then restarts the service.
 - **Ports** are deterministic and persisted (`data/instances/ports.json`): a block of five from 5200
   up per app id, below the Linux ephemeral and Windows dynamic ranges. A later apply keeps an
   instance's block; a removed one leaves its block reserved.
@@ -202,10 +220,12 @@ and it never starts a process. Deployment applies the definitions on the machine
   UDP port; `apply` refuses a second running definition on one deployment node and names both app
   ids, before changing any process. The host registry also reserves that fixed UDP port per owner
   (`reserve-instance-ports --udp-ports`), so two deployments on one host cannot both claim it.
-- **Every check runs before any process changes**: the adapter registry, the bacnet rule, and in a
-  deployment over several machines the Sentry tokens. VmsCfg signs a token for an instance's app id
-  on request (`IssueAppToken`, asked through the local web by deployment) — no node package was
-  made for an app id that did not exist when the machine joined.
+- **Every check runs before any process changes**: the adapter registry, the bacnet rule, the
+  protected export of a Node, and in a deployment over several machines the Sentry tokens. In the
+  legacy local-web path VmsCfg signs a token for an instance's app id on request (`IssueAppToken`,
+  asked through the local web by deployment) — no node package was made for an app id that did not
+  exist when the machine joined. A Node importing its verified assignment never calls the web; a
+  missing pre-provisioned sidecar token is refused instead.
 - **No live reload.** A configuration change takes effect at the next `apply`; the UI says so.
 - **In dev**, `scripts/dev-up.sh --instances` (`scripts/dev-instances.py`) applies the same
   definitions by starting `dotnet <Adapter>.dll` and a `daprd` beside it, through the same port
@@ -569,9 +589,11 @@ active membership and session — socket state alone is not proof.
 
 `proto/vms_link.proto` defines the Node-initiated duplex control session: hello/welcome negotiate
 protocol version `[1, 1]`, exchange authority/member/membership/link ids and capabilities, carry
-applied generation/hash and stream cursors without requiring the not-yet-introduced generation or
-cursor features, and carry heartbeats (15 s default, three missed heartbeats make the session stale;
-reconnect uses exponential backoff with jitter clamped inside the configured 1–60 s bounds). Required
+the node's applied generation/hash and stream cursors, and carry heartbeats (15 s default, three
+missed heartbeats make the session stale; reconnect uses exponential backoff with jitter clamped
+inside the configured 1–60 s bounds). The welcome carries the Site's current declarative
+generation for the member (`authority_generation`), and heartbeats carry the node's applied
+generation and the Site's refreshed authority generation (see the 47d section below). Required
 capabilities for the currently linked methods (`fs`) are advertised in hello and welcome; a missing
 capability is a separate `incompatible` state, not an inactive member or an offline session. The
 handshake timeout starts before hello is written and covers waiting for welcome; stale-heartbeat
@@ -582,10 +604,15 @@ inconsistent fixture is reported as configuration error.
 The Site assigns a strictly higher session number inside one membership epoch; the highest number
 survives disconnect/removal and retired epochs are refused, while different membership epochs are
 not compared by number. A late older handshake is rejected without touching the newer session, and
-only the winner cancels the predecessor and its resources. There is no transport database:
-`VMS_LINK_MEMBERSHIP_FILE` is an explicit test fixture in 47c (in-memory session counters and
-maximum numbers) and 47d moves the maximum and allocation transaction to the owner API and adds
-restart checks on both sides; 47h replaces the fixture with the VmsCfg membership API.
+only the winner cancels the predecessor and its resources. Session numbers are durable in each
+side's own VmsCfg (`link_membership`, migration 0017): the Site reserves the next number through
+`ReserveLinkSession` before publishing the session and sending the welcome, and the Node records
+the accepted maximum through `RecordLinkSession` before installing the welcome; both require a
+current active membership row matching authority, member, membership and link ids, and a crash or
+restart never reissues a reserved number (skipping a number is allowed). `VMS_LINK_MEMBERSHIP_FILE`
+is still the 47c test fixture for the membership document, and its rows are written by test
+provisioning until 47h replaces them with the product join API; `FileLinkMembership` keeps the
+in-memory counter only for in-process transport tests.
 
 Each session's admission is bounded at handshake time by the certificates of both sides and the
 trusted chain: the earliest `notAfter` is the UTC boundary and the remaining duration on the
@@ -601,9 +628,11 @@ reason, session number/id, admission expiry, clock skew, capabilities, and rever
 bound to the current session id.
 
 Only explicitly allowlisted typed methods cross the link — currently
-`vms.fs.FsService/GetFsActivity`, `vms.fs.FsService/ReadArchiveTs` and the internal
+`vms.fs.FsService/GetFsActivity`, `vms.fs.FsService/ReadArchiveTs`, the internal
 `vms.fs.FsService/GetRecordingByUid` lookup used by `ReadArchiveTs` (never exposed on the Site's
-local Dapr listener). The Site rebuilds cross-contour metadata from an allowlist and never
+local Dapr listener), and `vms.fs.FsService/ListDirectories` restricted to the node's local
+storage-base tree (`storage_base_only = true`, within `VMS_STORAGE_BASE_PATH`) for the Site's
+storage inventory and root confirmation. The Site rebuilds cross-contour metadata from an allowlist and never
 forwards `dapr-app-id`, `dapr-stream`, API tokens or user credentials; the Node resolves the local
 app id only from its own `MEDIA_SERVER_PAIRS` entry and calls its local Dapr sidecar with fresh
 metadata. Target app ids are resolved strictly by the pair `(service kind of the LinkRoute, target
@@ -694,3 +723,293 @@ and bounded-handshake regressions in-process.
   PostgreSQL/RabbitMQ pair per installation and placement only on the Node slots. An
   equal-function legacy deployment for a strict metric comparison has not been built on this
   stand, so that comparison remains a recorded limitation.
+
+## Node configuration ownership, storage and generations (plan 47d, in progress)
+
+A Site storage row keeps the logical `storage_id` used by camera assignments and the UI, the
+physical owner `owner_server_id`, and the mapping `local_storage_id` to the UUID the owning node
+uses for the volume; the node's local configuration is the authority for the canonical path and
+physical limits. Migration `0018` scopes storage root uniqueness to the physical owner and checks
+overlap (equal or nested, normalized and case-insensitive) on that host the same way the installer
+checks host path reservations: two nodes may each use `/data/media_storage`, while one node cannot
+register equal or nested roots. The local UUID is assigned once, preserved across updates and
+never regenerated for an existing disk; legacy rows keep their historical storage UUID, and a
+volume stays with its owner when its last camera leaves instead of being reassigned. Storage
+assignment and default assignment validate the explicit owner, not inferred camera usage. The
+storage form picks the owning node and browses through its allowed storage base: VmsFs restricts
+`ListDirectories` with `storage_base_only` to `VMS_STORAGE_BASE_PATH` (refusing paths outside,
+including symlink escapes), the Site reaches it through the allowlisted typed link request, and
+`AddStorage`/a changed root is confirmed by the node's writable answer with the canonical path
+before the Site stores it. Disabling or re-reserving an existing storage stays possible while its
+node is offline.
+
+The Site's VmsCfg keeps a declarative configuration generation per addressable node `server_id`
+(`node_config_generation`, migration `0019`). Every write that changes what a node must apply
+appends one generation row in the same transaction as the declaration through database triggers:
+camera creation/update/move/delete (a move bumps both the new and the previous owner), streams,
+recording profiles and schedules, storage assignments/catalog changes, MediaMTX assignments and
+server rows, ONVIF/PTZ/device settings, device enable/disable/trash/delete, integration manifests,
+instances and placements, and the effective `armed` application. Shared dependencies resolve the
+affected nodes through indexed reverse references (`camera_stream(recording_profile_id,
+override_profile_id)`, `camera_schedule(schedule_id)`, `camera_setup(media_mtx_server_id)`,
+`camera_storage(storage_id)`, and the device integration/instance index); a rollback removes the
+generation rows with the declaration. `GetNodeConfigGeneration` exposes the current count for a
+node. `device-config-version` remains an invalidation key with a meaningless value, not this
+numeric generation. The link transport reports the node's applied generation in hello and
+heartbeats and the Site's authority generation in the welcome and heartbeats; both sides record
+lag in `LinkDirectionStatus`/`NodeLinkStatus`, the Site checks it at handshake and every minute
+(`LinkOptions.GenerationCheckInterval`, default 60 s) even when no configuration-change signal
+arrives, and the node refreshes its applied generation on heartbeats so a later apply converges
+without reconnecting. Until the slice application of §2 records the applied Site generation on the
+Node, a Node truthfully reports applied generation 0.
+
+MediaMTX destinations follow one declarative rule on the Site (plan 47d §1): an explicit
+`camera_setup.media_mtx_server_id` override, otherwise the video node's
+`media_server_node.media_mtx_server_id` default, otherwise no live destination — a missing or
+unavailable server is never substituted. `media_mtx_server.server_id` remains only the allowed-node
+restriction (NULL = shared in the Site), not a default selector. Writes and camera moves validate
+the selected server against the camera's node and the server's allowed-node scope; changing that
+scope while references remain is refused until the administrator replaces them. The legacy seed
+and first enrollment propose the locally created server as the node default once; old camera
+assignments are preserved by migration.
+
+Resolution is read-only: `GetCameraMediaMtxServer` (used by `VmsUtils`'s cache, `web_srv` and
+`CameraManager`) never writes an inherited result over NULL, and `CameraSetup`/`CameraSetupDto`
+carry explicit `media_mtx_server_id` and effective `effective_media_mtx_server_id` separately (the
+effective media router's STUN URL follows the effective choice). Changing the node default moves
+the config revisions of inheriting cameras only and announces those cameras by container; an
+independent override is untouched; returning a camera to inheritance is an ordinary camera write,
+and moving a camera names both the old and the new node. Changing a MediaMTX row's address or
+credentials moves every effective consumer (explicit overrides plus cameras inheriting a node
+default that names it) and announces only the affected cameras, raising `device-config-version`;
+node generations are bumped in the same transactions by the triggers. Deletion or scope narrowing
+while a camera override or a node default still names the server is refused; migration `0022`
+makes both foreign keys `RESTRICT` so an implicit `ON DELETE SET NULL` can never clear a remaining
+reference. The Site UI exposes the allowed-node scope in the server catalog, the node default
+picker in Deployment, and inheritance/override plus the resulting destination and its external
+network dependency in the camera form.
+
+Node configuration artifacts (plan 47d §1) are built by `NodeConfigArtifactService` from one
+`REPEATABLE READ` snapshot of the Site's `ta_cfg` for an active node and its active link
+membership. The canonical JSON payload contains only that node's declarative slice — pair and
+assignments, active devices/parts and `device_config`, cameras with ONVIF/RTSP, MediaMTX explicit
+and effective destinations, streams, manual override, effective `armed`, ONVIF filters and
+subscription, schedules with timezone and windows, owned storages and assignments, watches, PTZ,
+recording profiles, placed integration adapters/manifests and needed MediaMTX publish credentials —
+never computed `schedule_active`, alarm override deadlines, integration heartbeats, another node's
+secrets or read-only MediaMTX credentials. Migration `0021` stores only the envelope:
+`link_membership.recipient_public_key` wraps a random AES-256-GCM data key with RSA-OAEP-SHA256,
+and the encrypted payload is bound by associated data to authority, membership, server, generation,
+schema, length and plaintext SHA-256. One `(authority, membership, server, generation)` slot holds
+one immutable byte set via CAS; `PrepareNodeConfigArtifact` returns its descriptor (never
+plaintext) and `FetchNodeConfigArtifact` streams the ciphertext in at most 1 MiB chunks while the
+membership is active. Until plan 47h provisions real join keys, membership rows and recipient keys
+are written by test provisioning.
+
+Executable map slices for node rules (plan 47d §1, contract in `proto/vms_map.proto`) have a
+versioned VmsMap API: `GetNodeExecutableSlice` takes the node and VmsCfg input versions and returns
+an immutable `(revision, confirmed inputs, length, sha256)` descriptor; `FetchNodeExecutableSlice`
+streams that revision's bytes in at most 1 MiB chunks. VmsMap's `node_executable_slice` table
+(restricted to one saved byte set per `(server_id, revision)` through CAS, with older revisions
+pruned on publish) is owned by `NodeExecutableSliceService`; the real arming/rules assembler is
+connected in 47e, while 47d tests it with a revision fixture. The Site stores only the reference in
+`node_map_slice_reference` and raises the node's declarative generation in the same transaction
+when a new revision arrives. Artifact assembly reads VmsCfg input versions (device config
+revisions, effective camera armed flags and parts), asks VmsMap for a slice built for exactly
+those versions, downloads parts outside any database transaction under a reserved staging budget,
+then rechecks the inputs in a fresh repeatable-read snapshot under the map-reference lock before
+saving the reference and materializing/publishing the artifact through CAS. A changed input
+retries the build; a revision that disappears while being fetched restarts with the newer
+revision. A periodic revision comparison (`NodeMapSliceRefreshService`) catches missed map-config
+signals; `DAPR_MAP_APP_ID` is the optional VmsCfg source switch until 47e makes the map assembly
+and its installation wiring mandatory.
+
+Manual stream overrides and local alarm leases are separate (plan 47d §1):
+`camera_stream.override_profile_id` is the Site-owned manual intent and `override_revision`
+advances only when that intent actually changes — including an explicit `ClearStreamOverride`,
+which is a real command with NULL profile — while a repeated Set/Clear or an unrelated base
+profile change (`SetStreamRecordingProfile`, `SetCameraContinuousRecording`) keeps the revision and
+does not touch `alarm_override_until`. The artifact carries the manual profile and its revision
+(the local alarm deadline is not serialized); a local runtime clears its alarm lease only when it
+applies a newer manual revision, so a repeated artifact or unrelated edit cannot cancel an alarm.
+The Site's legacy alarm deadline is independent of the manual column and never overwrites or
+clears it.
+
+Applying a node configuration slice on the Node (plan 47d §2): migration `0025` adds
+`node_config_copy` (immutable encrypted artifact envelopes kept for recovery) and a single
+`node_config_state` row. `NodeConfigApplyService` verifies the descriptor (addressee, schema,
+length, hash, ciphertext size), decrypts with the Node's private key (`VMS_NODE_CONFIG_PRIVATE_KEY_FILE`
+until 47h provisions it), and validates the decrypted slice before any write: exact authority,
+membership, server and generation; the node's own pair from `MEDIA_SERVER_PAIRS`; complete
+profile/schedule/storage/MediaMTX/device/integration references; schedule timezones and windows;
+storage identity, overlap and enabled-root writability through `INodeStorageAccessProbe`; the
+MediaMTX explicit → node default → none rule; well-formed secrets (no NUL); and map-slice
+length/hash. The apply holds a per-server advisory transaction lock, rechecks the artifact
+membership active (`FOR SHARE`) and the active state row (`FOR UPDATE`), refuses a stale
+generation, returns the already saved copy for an identical generation and rejects a different
+byte set for the same generation. One transaction saves the immutable copy, materializes only
+declarative columns of existing `ta_cfg` tables through `NodeConfigMaterializer`, moves the active
+pointer and clears the Site generation trigger rows on the Node. Runtime/pending fields survive:
+`camera_stream.alarm_override_until` is cleared only when a newer manual `override_revision`
+arrives; `camera_storage_assignment_pending`, `alarm_override_expiry_pending`, adapter
+`version`/`last_seen_at`, `device.created_at`, MediaMTX read credentials, `media_server_node`
+`enrolled_at`/`configured` and membership rows are not overwritten. A camera absent from the full
+slice loses its local declaration while archive tables and other databases are untouched. Startup
+`InspectAsync` reports `unprovisioned` for a fresh Node and `corrupt` when the active copy is
+missing or mismatched; old copies stay stored but are never selected automatically. A rejected
+artifact leaves the active copy in place and records the reason in `node_config_state.detail`.
+
+Durable invalidation of the applied slice (plan 47d §2): the same apply transaction writes
+`node_config_invalidation_job` rows (migration `0026`) derived from the EF-tracked changes —
+local `device-config-version` and `schedule-version` keys, addressed `device-config-changed`
+events (kind/integration groups plus removed ids, integration and node row changes scoped by
+`container_ids`), `storage-config-changed` / `camera-storage-changed`, `recording-schedule-changed`,
+`camera-runtime-changed` for cameras touched by schedule definitions or assignments,
+`analytics-watch-changed` and `camera-state-changed`. After commit the apply service reloads the
+in-process schedule cache and calls `NodeConfigInvalidationDispatcher`, which delivers jobs in
+order (version key write or pub/sub publish) and marks each completed only after the call returned.
+A failure leaves the job pending with its error; a failed pass keeps order, and the hosted
+`NodeConfigInvalidationWorker` retries pending jobs every few seconds, including jobs left by a
+restart or a lost response. A session advisory lock keeps the post-commit attempt and the worker
+from sending the same job concurrently. `GetNodeConfigGeneration` on a Node returns the applied
+generation from `node_config_state` (0 when unprovisioned or corrupt), not the Site trigger rows
+that materialization clears, so consumers and the link heartbeat read what this Node actually
+applied.
+`NodeProfileWriteGuard` keeps the Node's VmsCfg read-only except reads and the narrow runtime
+calls (`ActivateAlarmOverride`, `RecordLinkSession`, `RegisterIntegration`, `Heartbeat`); it
+refuses administrative writes, enrollment/session reservation and Site artifact assembly.
+
+Local adapter registration on a Node (plan 47d §2): `IntegrationRegistry.RegisterAsync` still
+requires the `dapr-caller-app-id` match and a valid canonical manifest, then treats registration
+only as an observation of the applied slice. Under the same per-server apply lock it checks that
+the integration manifest exists locally with the same API version and canonical content and that
+the instance is placed on this Node; it updates only `version` and `last_seen_at`, without
+creating manifests or instances and without assigning any device. An absent manifest or
+unplaced instance answers `NOT_FOUND`, so an adapter starting on an unprovisioned Node keeps
+retrying instead of exiting; a manifest conflict remains `FAILED_PRECONDITION`. The applied
+definition still serves `GetIntegrationInstanceConfig`, and `ListDevices` by the adapter's own
+`instance_app_id` reads the applied assignments unchanged. The adapter SDK treats
+transport-shaped Dapr statuses (`Unavailable`, `DeadlineExceeded`, `Unknown`, `Internal`,
+`Aborted`) and the Node's `NOT_FOUND` as retryable and returns cleanly when the host stops, so
+an unavailable Site does not terminate an adapter.
+
+Each contour reads its own VmsCfg: the manifest materializer binds every service's
+`DAPR_CFG_APP_ID` to the `vmscfg` service planned inside that instance, never to a shared legacy
+value, so a Node's services resolve the Node's local VmsCfg through its contour's Dapr resolver.
+That local VmsCfg serves the read contract from the materialized tables — `ListDevices` /
+`GetDevice`, `ListMediaServers`, `GetCamState` / `GetCamStates`, `StorageService` and the recording
+schedules — while `NodeProfileWriteGuard` refuses administrative writes. `VmsFs` finds its node
+by matching its `APP_ID` (the paired `fs_id`) against `media_server_node.fs_id`, not against the
+video server id; `VmsOnvif` and `VmsAnalytics` match `OWN_SERVER_ID` against `server_id`. Blocking
+starts (`video_srv`, `VmsOnvif`'s pair registry, `VmsFs`'s own-node resolver, `VmsAnalytics`'s
+pair refresh) retry while the Node is unprovisioned and proceed once a slice is applied, and the
+fact writes a Node may make (`ActivateAlarmOverride`, `RegisterIntegration`, `Heartbeat`,
+`RecordLinkSession`) change only runtime/observation columns.
+
+Consumer confirmations and Site reporting of the applied slice (plan 47d §2): migration `0027`
+adds `node_config_consumer` on the Node and `node_config_report` /
+`node_config_report_consumer` on the Site. After reconciling its part of the applied slice, a
+consumer reports the generation it stayed on and an optional execution error through
+`ReportNodeConfigConsumer` (a narrow Node runtime write in `NodeProfileWriteGuard`). The local
+`node_config_consumer` row is monotonic per `consumer_id`: an older-generation report is ignored
+and cannot lower the confirmation or replace a newer execution error. `NodeConfigConsumerTracker`
+(new process first reads the generation from the local VmsCfg database) brackets every reconcile
+with generation reads, repeats when the generation moved between them, confirms only after a
+stable reconcile and reports the last confirmed generation with the error when reconciliation
+fails. `video_srv` confirms its full/partial/periodic reconciles and treats a new applied
+generation as a reason to re-read every camera even when `config_revision` did not move; `VmsFs`
+treats the invalidation of all its configuration caches as its reconciliation group; `VmsOnvif`
+confirms its subscription/pair reconcile; `VmsAnalytics` confirms its watch reconcile (or its
+pair refresh when no analytics workers are configured). Confirmation tracking is active only in a
+`TAVMS_ROLE=node` process; on a Site the same services reconcile without confirmation writes.
+`GetNodeConfigApplyState` serves the applied copy state, SHA-256 and consumer confirmations from
+the local database, so the apply report survives a lost response; repeating the same artifact
+still returns `AlreadyApplied`. `GetNodeConfigCommandAdmission` admits a command for a required
+generation only after every named consumer group confirmed at least that generation, leaving
+other groups and cameras independent; plan 47g's command path uses this contract.
+
+The link heartbeat and hello carry the Node's apply state and consumer confirmations in
+`NodeConfigExecutionState`; the Node's `ILinkConfigGeneration` reads the local VmsCfg's applied
+generation rather than a static placeholder. Site `VmsSingleton` persists the latest snapshot
+through `ReportNodeConfigStatus` in the Site's VmsCfg, which refuses the call on a Node profile.
+`ListNodes` exposes the Site's desired generation and the last observed status, applied
+generation and consumer rows; the Deployment panel shows configuration lag (Site desired versus
+Node applied and confirmed generations) separately from execution errors (for example a consumer
+reporting an unreachable camera while its snapshot generation is confirmed). A heartbeat replaces
+the whole consumer snapshot and an unregistered node cannot be reported.
+
+Local backup and restore on a Node (plan 47d §3, full contract in
+[site-backup.md](site-backup.md#node-local-backup-and-restore-plan-47d-3)): each Node's VmsSingleton
+runs a local backup schedule driven by its own VmsCfg (no wait for Site, no maintenance pause),
+proving consistency through coordinated owner marks — the applied configuration copy and storage
+bindings (must not move during the export), the `ta_fs` transactional change journal (snapshot
+mark plus a tail part replayed on restore), replaceable `state`/`analytics`, volume roots and the
+`.fs_ingest_outbox.jsonl` retry tails. A gap or changed mark aborts the backup without stopping
+recording. The Site owns per-node desired settings (`node_backup_settings`), carried in the node
+artifact and materialized locally; the Node verifies the target through the local installer task
+and reports executor/target/last-run state over the link (`NodeConfigExecutionState.node_backup`),
+which the Deployment UI shows. Restore runs through `ta-install restore --role node` (auto-detected
+for Node-only manifests), replays the journal tail, verifies disks/clips/ingest tails and reports
+missing files, and keeps `restore.pending` plus a separate read-only write-admission state
+(`node_write_admission`) until `ta-install restore-admit --confirm-isolation --confirm-assignments`;
+while read-only, artifact apply is rejected, VmsFs ingestion answers retryable (outbox keeps the
+clip) and `video_srv` starts no cameras. `video_srv`'s ingest outbox now persists closed clips
+before the first attempt and retries the identical path until acknowledged; VmsFs performs a
+startup storage reconciliation (unindexed files, unclosed segments, missing volumes, outbox tail)
+and blocks clip cleanup until it completes.
+
+Camera move operations and assignment fencing (plan 47d §3): moving a camera between nodes is a
+Site operation (`camera_move_operation`, migration `0028`), not a direct `UpdateDevice` write —
+the camera write paths refuse a server change with `BeginCameraMove`. Each camera carries a
+monotonic `camera_setup.assignment_revision`; a move validates the target node, a compatible
+target storage (chosen by the Site or named explicitly) and node-local PTZ/MediaMTX dependencies,
+allocates the next revision and enters `stopping_old`. The old Node's artifact then carries an
+`assignment_stop` at that revision and the camera stays declared but hidden from its read
+contract. Node-local `node_camera_assignment_fence` and `node_camera_assignment_stop` rows are
+durable across restarts: an old revision snapshot is rejected, while the immediately previous
+revision's facts are admitted only while the stop drains. Executors (`vms`, `vmsfs`, `vmsonvif`,
+`vmsanalytics`) reconcile the hidden camera, stop their work and report through
+`ReportCameraAssignmentStop`; the Node reports the aggregate over the link heartbeat. The Site
+switches `camera_setup.server_id`, target `camera_storage` rows and the new node generation only
+after every required executor's empty-error confirmation is stored; there is no timeout that
+releases the barrier. A newer camera declaration or a new move cancels an unfinished operation
+after inspecting its phase and advances the revision again so the old Node can resume safely.
+`camera_assignment_interval` keeps ownership by revision range (node, `fs_id`) without moving the
+physical archive; old storages, `fs_id`, policy snapshots and clips remain on the old Node. The
+control command and FS ingest fact carry the assignment revision, and clip rows persist it;
+ownership is fenced by revision rather than wall-clock timestamps, so a late edge import into an
+older time range is accepted under the current assignment. Web `ChangeCameraParent` starts the
+operation and the camera form shows the pending phase with a cancel action. The C++ runtime
+removes the stopped camera, closes its segment, cancels/blocks edge imports, waits for the
+camera's queued/in-flight/outbox ingest tail to drain and only then reports; VmsFs admits facts
+through the Node's `AdmitCameraAssignmentFact`, and its edge-job queue is cancelled or held back
+before confirming. The full metadata/ROI/log barrier and cross-owner deletion
+barriers remain for 47f/47i and plan 37.
+
+Device history purge barrier (plan 47d §3): permanent deletion stays in `deleting` until every
+known owner of the device's intervals and queues has stopped history writing. On the Site,
+`BeginDevicePurge` writes `device_purge_barrier` and `device_purge_owner` rows in the same
+transaction (migration `0029`): required owners are derived from `camera_assignment_interval` and
+the node pair (`server_id`, interval `fs_id`, `onvif_id`, `analytics_id`), carrying the highest
+revision each server owned. An active node confirms through its local VmsCfg and the link
+heartbeat (`DevicePurgeBarrierState`); an unreachable active node leaves the device deleting and
+the barrier incomplete. A node that permanently left the deployment (no active
+`media_server_node` row) cannot report: an administrator records `archive_deleted` /
+`archive_retained` / `archive_transferred` through `ConfirmDevicePurgeCarrier`, and only that
+disposition satisfies its owners. `CompleteDevicePurge` re-checks the barrier under its
+transaction; moving, trashing or removing a node never creates a barrier or starts a purge.
+
+The Node side keeps a durable tombstone (`node_device_purge_tombstone`, `node_device_purge_stop`).
+Its artifact carries `device_purges` for devices whose deleting barrier lists the node; the apply
+transaction writes the tombstone before local device rows disappear, hides the device from the
+local read contract, rejects a reissued old snapshot carrying the same device generation, and
+rejects delayed assignment facts for the purged camera. Only a genuinely new incarnation (a
+different device generation) lifts the barrier. Local services (`VmsFs`, `VmsOnvif`,
+`VmsAnalytics`, `video_srv`) stop their work, drain the camera ingest tail where applicable and
+report through `ReportDevicePurgeStop`; those confirmations travel to the Site over the link.
+`VmsSingleton`'s `DeviceHistoryPurgeService` waits for the Site barrier before asking the map and
+analytics owners to purge: `VmsMap` already sets a durable tombstone before deleting its subject
+and gates late events; `VmsAnalytics` writes `device_history_tombstone` before deleting and drops
+delayed detections until a new watch starts. Archive segments, the FS index and retention remain
+with the current recording policy (plans 37/49) — the purge deletes map and analytics history only.
+The trash UI lists the waiting owners and offers the carrier disposition for retired nodes.

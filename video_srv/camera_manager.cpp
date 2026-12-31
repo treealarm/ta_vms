@@ -27,9 +27,11 @@ bool camera_manager::configure_camera(
   const std::string& user,
   const std::string& pass,
   const std::vector<stream_config>& streams,
-  std::string& error)
+  std::string& error,
+  std::uint64_t assignment_revision)
 {
   std::scoped_lock lock(m_mutex);
+  m_assignment_revisions[camera_id] = assignment_revision;
 
   if (camera_id.empty())
   {
@@ -50,7 +52,7 @@ bool camera_manager::configure_camera(
     for (const auto& s : streams)
     {
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to add stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -95,7 +97,7 @@ bool camera_manager::configure_camera(
     {
       // New stream on an existing device.
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to add stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -123,7 +125,7 @@ bool camera_manager::configure_camera(
       std::string dummy;
       device->remove_stream(s.stream_name, dummy);
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to restart stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -138,28 +140,23 @@ bool camera_manager::configure_camera(
     }
 
     // Only the WebRTC publish settings changed — update in-place without RTSP reconnect.
-    // Use the stream's current streaming state, not s.web_rtc: VmsCfg does not store
-    // WebRTC-enabled state (that is owned by LiveController), so s.web_rtc is always
-    // false from reload_cameras and would incorrectly kill live video.
-    //
-    // transcode_hevc is compared too: it decides which processor compat_sink builds, so a change
-    // to it has to restart the publish or the router's new setting would not reach the stream
-    // until something else happened to restart it.
-    // The empty-URL guard covers the URL only. A deployment whose push target comes from
-    // VMS_WEBRTC_RTSP_BASE_URL always sends an empty one, and gating the whole comparison on it
-    // meant the router's transcode switch never reached the stream there; cam_stream keeps the
-    // URL it has.
+    // Compare the whole config, including the empty URL: a confirmed removal of the MediaMTX
+    // assignment must stop publishing to the old target, and a changed target must stop
+    // publishing to the previous address. Recording and analytics sinks are untouched.
     const auto& current = stream->get_webrtc_config();
-    const bool url_changed = !s.webrtc.rtsp_push_url.empty()
-      && current.rtsp_push_url != s.webrtc.rtsp_push_url;
-    if (url_changed || current.transcode_hevc != s.webrtc.transcode_hevc)
+    if (current != s.webrtc)
     {
-      std::string dummy;
-      stream->update_webrtc_publish(
-        s.webrtc, stream->is_web_rtc_streaming(), dummy);
-      logger::instance().info(std::format(
-        "Stream '{}' for camera '{}' WebRTC publish settings updated (transcode_hevc={})",
-        s.stream_name, camera_id, s.webrtc.transcode_hevc));
+      std::string publish_error;
+      stream->update_webrtc_publish(s.webrtc, publish_error);
+      if (!publish_error.empty())
+        logger::instance().warning(std::format(
+          "Stream '{}' for camera '{}' WebRTC publish update failed: {}",
+          s.stream_name, camera_id, publish_error));
+      else
+        logger::instance().info(std::format(
+          "Stream '{}' for camera '{}' WebRTC publish settings updated (assigned={}, transcode_hevc={})",
+          s.stream_name, camera_id, !s.webrtc.rtsp_push_url.empty(),
+          s.webrtc.transcode_hevc));
     }
 
     // Recording policy — hot-update, no reconnect needed.
@@ -268,6 +265,7 @@ bool camera_manager::set_camera_state(
   const std::string& stream_name,
   const recording_policy_spec& policy,
   std::optional<bool> web_rtc,
+  std::uint64_t assignment_revision,
   std::string& error)
 {
   std::scoped_lock lock(m_mutex);
@@ -277,6 +275,18 @@ bool camera_manager::set_camera_state(
   {
     error = "camera not found: " + camera_id;
     return false;
+  }
+  if (assignment_revision > 0)
+  {
+    const auto known = m_assignment_revisions.find(camera_id);
+    if (known != m_assignment_revisions.end() && known->second != 0
+        && known->second != assignment_revision)
+    {
+      error = std::format(
+        "stale assignment revision {} for camera '{}' (current {})",
+        assignment_revision, camera_id, known->second);
+      return false;
+    }
   }
 
   auto* stream = it->second->get_stream(stream_name);
@@ -483,7 +493,7 @@ std::vector<std::shared_ptr<cam_stream>> camera_manager::webrtc_streams_snapshot
   std::vector<std::shared_ptr<cam_stream>> result;
   for (const auto& [_, device] : m_cameras)
     for (const auto& [__, stream] : device->streams())
-      if (stream->is_web_rtc_enabled())
+      if (stream->is_web_rtc_enabled() && stream->has_webrtc_push_target())
         result.push_back(stream);
   return result;
 }

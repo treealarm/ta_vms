@@ -109,6 +109,8 @@ public record CameraSetupDto
   public required string CameraId { get; init; }
   public string Name { get; init; } = string.Empty;
   public string? ServerId { get; init; }
+  /// <summary>Monotonic camera assignment revision (read-only; moved by a Site move operation).</summary>
+  public ulong AssignmentRevision { get; init; }
   public bool Recording { get; init; }
   /// <summary>
   /// The camera's recording state: the strongest effective mode across its enabled streams that are
@@ -184,8 +186,11 @@ public record CameraSetupDto
   /// <summary>Specific stream_names currently retained (an alarm scoped to those streams).</summary>
   public IReadOnlyList<string>? RetainedStreams { get; init; }
   public IReadOnlyList<CameraStreamDto> Streams { get; init; } = [];
-  /// <summary>Assigned MediaMTX server ID (uuid).</summary>
+  /// <summary>Explicit per-camera MediaMTX override (uuid), or null to inherit the node default.</summary>
   public string? MediaMtxServerId { get; init; }
+  /// <summary>Read-only effective MediaMTX destination: explicit override, otherwise the node
+  /// default, otherwise null (no live destination). Never written back over the explicit value.</summary>
+  public string? EffectiveMediaMtxServerId { get; init; }
   /// <summary>Read-only mirror of the assigned media router's STUN URL, used by the browser to
   /// build its WHEP ICE config. null = no router assigned; empty = no STUN (LAN only).</summary>
   public string? EffectiveWebrtcStunUrl { get; init; }
@@ -211,4 +216,20 @@ public record CameraSetupDto
   /// SSE streams already hold two of the six connections a browser allows per origin, and a second
   /// poll per camera was enough to exhaust the rest. Only GetCameraState fills it in.
   public bool? Armed             { get; init; }
+}
+
+/// <summary>A Site-owned camera move operation, with its monotonic assignment revision and phase.</summary>
+public record CameraMoveDto
+{
+  public string MoveId { get; init; } = string.Empty;
+  public string CameraId { get; init; } = string.Empty;
+  public string FromServerId { get; init; } = string.Empty;
+  public string ToServerId { get; init; } = string.Empty;
+  public ulong AssignmentRevision { get; init; }
+  public IReadOnlyList<string> TargetStorageIds { get; init; } = [];
+  public IReadOnlyList<string> RequiredExecutors { get; init; } = [];
+  public string Phase { get; init; } = string.Empty;
+  public string Detail { get; init; } = string.Empty;
+  public DateTime? CompletedAt { get; init; }
+  public DateTime? CancelledAt { get; init; }
 }

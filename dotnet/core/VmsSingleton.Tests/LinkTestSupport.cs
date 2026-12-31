@@ -133,12 +133,17 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public TimeProvider NodeTime { get; }
   public LinkMembershipScope Scope { get; }
   public FakeFsInvokerFactory NodeInvokerFactory { get; } = new();
+  public TestLinkConfigGeneration SiteGeneration { get; } = new();
+  public TestLinkConfigGeneration NodeGeneration { get; } = new();
+  public TestNodeConfigReportSource NodeConfigReport { get; } = new();
+  public RecordingNodeConfigReportSink SiteConfigReports { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
   public NodeLinkState? NodeState => NodeHost?.Services.GetService<NodeLinkState>();
 
   private readonly TimeSpan _callTimeout;
+  private readonly TimeSpan _generationCheckInterval;
 
   public LinkTestWorld(
     LinkMembershipScope? scope = null,
@@ -146,8 +151,10 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     TimeProvider? nodeTime = null,
     DateTimeOffset? siteCertNotAfter = null,
     DateTimeOffset? nodeCertNotAfter = null,
-    TimeSpan? callTimeout = null)
+    TimeSpan? callTimeout = null,
+    TimeSpan? generationCheckInterval = null)
   {
+    _generationCheckInterval = generationCheckInterval ?? TimeSpan.FromMinutes(1);
     Scope = scope ?? new LinkMembershipScope
     {
       CameraIds = [LinkTestData.AllowedCamera],
@@ -198,6 +205,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       ReconnectMin = TimeSpan.FromMilliseconds(20),
       ReconnectMax = TimeSpan.FromMilliseconds(100),
       CallTimeout = _callTimeout,
+      GenerationCheckInterval = _generationCheckInterval,
     };
 
   public LinkMembershipDocument BuildDocument(
@@ -246,7 +254,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public async Task StartSiteAsync(ILinkMembership? membership = null)
   {
     SiteHost = await LinkTestHost.StartSiteAsync(
-      SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership);
+      SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership, SiteGeneration,
+      SiteConfigReports);
   }
 
   public async Task StartNodeAsync(ILinkMembership? membership = null)
@@ -254,7 +263,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     NodeHost = await LinkTestHost.StartNodeAsync(
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
-      NodeInvokerFactory, NodeTime, membership);
+      NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport);
   }
 
   public async Task StartBothAsync()
@@ -338,7 +347,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
 
   public static async Task<LinkTestHost> StartSiteAsync(
     LinkOptions options, LinkTlsMaterial material, string membershipPath,
-    TimeProvider? time = null, ILinkMembership? membership = null)
+    TimeProvider? time = null, ILinkMembership? membership = null,
+    ILinkConfigGeneration? generation = null,
+    ILinkNodeConfigReportSink? reportSink = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -349,6 +360,10 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton(material);
     builder.Services.AddSingleton(time ?? TimeProvider.System);
     builder.Services.AddSingleton<ILinkMembership>(_ => membership ?? new FileLinkMembership(membershipPath));
+    builder.Services.AddSingleton<ILinkConfigGeneration>(
+      _ => generation ?? new StaticLinkConfigGeneration());
+    if (reportSink is not null)
+      builder.Services.AddSingleton(reportSink);
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
@@ -372,7 +387,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
   public static async Task<LinkTestHost> StartNodeAsync(
     LinkOptions options, LinkTlsMaterial material, string membershipPath,
     ILocalServiceResolver localServices, IServiceInvokerFactory invokers,
-    TimeProvider? time = null, ILinkMembership? membership = null)
+    TimeProvider? time = null, ILinkMembership? membership = null,
+    ILinkConfigGeneration? generation = null,
+    ILinkNodeConfigReportSource? reportSource = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -383,6 +400,10 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton(material);
     builder.Services.AddSingleton(time ?? TimeProvider.System);
     builder.Services.AddSingleton<ILinkMembership>(_ => membership ?? new FileLinkMembership(membershipPath));
+    builder.Services.AddSingleton<ILinkConfigGeneration>(
+      _ => generation ?? new StaticLinkConfigGeneration());
+    if (reportSource is not null)
+      builder.Services.AddSingleton(reportSource);
     builder.Services.AddSingleton<NodeLinkState>();
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
@@ -446,6 +467,9 @@ internal sealed class FakeFsInvoker : CallInvoker
 
   public Func<GetRecordingByUidRequest, CallOptions, Task<GetRecordingByUidResponse>>? GetRecordingByUidHandler { get; set; }
 
+  public Func<ListDirectoriesRequest, CallOptions, Task<ListDirectoriesResponse>> ListDirectoriesHandler { get; set; } =
+    (_, _) => Task.FromResult(new ListDirectoriesResponse());
+
   public Func<ReadArchiveTsRequest, CallOptions, IAsyncEnumerator<ReadArchiveTsChunk>> ReadArchiveTsHandler { get; set; } =
     (_, _) => new ListEnumerator<ReadArchiveTsChunk>([]);
 
@@ -471,6 +495,25 @@ internal sealed class FakeFsInvoker : CallInvoker
         task = Task.FromException<GetFsActivityResponse>(ex);
       }
       return (AsyncUnaryCall<TResponse>)(object)new AsyncUnaryCall<GetFsActivityResponse>(
+        task,
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
+    }
+    if (method.Name == "ListDirectories")
+    {
+      var typed = (ListDirectoriesRequest)(object)request!;
+      Task<ListDirectoriesResponse> task;
+      try
+      {
+        task = ListDirectoriesHandler(typed, options);
+      }
+      catch (Exception ex)
+      {
+        task = Task.FromException<ListDirectoriesResponse>(ex);
+      }
+      return (AsyncUnaryCall<TResponse>)(object)new AsyncUnaryCall<ListDirectoriesResponse>(
         task,
         Task.FromResult(new Metadata()),
         () => Status.DefaultSuccess,
@@ -636,6 +679,51 @@ internal sealed class OffsetClock : TimeProvider
 
 /// <summary>Wraps a membership fixture and holds the first allocated session number before it
 /// returns to the caller, so two handshakes can complete in reverse order.</summary>
+internal sealed class TestLinkConfigGeneration : ILinkConfigGeneration
+{
+  private long _generation;
+
+  public ulong Generation
+  {
+    get => (ulong)Interlocked.Read(ref _generation);
+    set => Interlocked.Exchange(ref _generation, (long)value);
+  }
+
+  public Task<ulong> GetNodeGenerationAsync(string serverId, CancellationToken ct) =>
+    Task.FromResult(Generation);
+}
+
+internal sealed class TestNodeConfigReportSource : ILinkNodeConfigReportSource
+{
+  private NodeConfigExecutionReport? _report;
+
+  public NodeConfigExecutionReport? Report
+  {
+    get { lock (this) return _report; }
+    set { lock (this) _report = value; }
+  }
+
+  public Task<NodeConfigExecutionReport?> GetAsync(string serverId, CancellationToken ct) =>
+    Task.FromResult(Report);
+}
+
+internal sealed class RecordingNodeConfigReportSink : ILinkNodeConfigReportSink
+{
+  private readonly object _gate = new();
+  private readonly List<(string ServerId, NodeConfigExecutionReport Report)> _reports = [];
+
+  public IReadOnlyList<(string ServerId, NodeConfigExecutionReport Report)> Reports
+  {
+    get { lock (_gate) return _reports.ToList(); }
+  }
+
+  public Task ReportAsync(string serverId, NodeConfigExecutionReport report, CancellationToken ct)
+  {
+    lock (_gate) _reports.Add((serverId, report));
+    return Task.CompletedTask;
+  }
+}
+
 internal sealed class BarrierMembership(ILinkMembership inner) : ILinkMembership
 {
   private int _calls;
@@ -650,17 +738,26 @@ internal sealed class BarrierMembership(ILinkMembership inner) : ILinkMembership
   public Task<LinkMembershipSnapshot> WaitForChangeAsync(string knownRevision, CancellationToken ct) =>
     inner.WaitForChangeAsync(knownRevision, ct);
 
-  public async Task<ulong> NextSessionNumberAsync(string memberId, string membershipId, CancellationToken ct)
+  public async Task<ulong> NextSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId, CancellationToken ct)
   {
     if (Interlocked.Increment(ref _calls) == 1)
     {
-      var number = await inner.NextSessionNumberAsync(memberId, membershipId, ct);
+      var number = await inner.NextSessionNumberAsync(
+        authorityId, memberId, membershipId, linkId, ct);
       FirstAllocated.TrySetResult();
       await ReleaseFirst.Task.WaitAsync(ct);
       return number;
     }
-    return await inner.NextSessionNumberAsync(memberId, membershipId, ct);
+    return await inner.NextSessionNumberAsync(
+      authorityId, memberId, membershipId, linkId, ct);
   }
+
+  public Task AcceptSessionNumberAsync(
+    string authorityId, string memberId, string membershipId, string linkId,
+    ulong sessionNumber, CancellationToken ct) =>
+    inner.AcceptSessionNumberAsync(
+      authorityId, memberId, membershipId, linkId, sessionNumber, ct);
 }
 
 internal sealed class RawControlClient : IAsyncDisposable

@@ -1,5 +1,9 @@
 #include "cam_device.h"
 
+#include <format>
+
+#include "logger/logger.h"
+
 cam_device::cam_device(const std::string& camera_id)
   : m_camera_id(camera_id)
 {}
@@ -18,7 +22,8 @@ bool cam_device::add_stream(
   const recording_policy_spec& policy,
   bool web_rtc,
   std::string& error,
-  const webrtc_publish_config& webrtc)
+  const webrtc_publish_config& webrtc,
+  std::uint64_t assignment_revision)
 {
   auto it = m_streams.find(stream_name);
   if (it != m_streams.end())
@@ -29,13 +34,23 @@ bool cam_device::add_stream(
 
   try
   {
-    auto stream = std::make_shared<cam_stream>(rtsp_url, m_camera_id, stream_name, profile_token, user, pass, webrtc, web_rtc);
+    auto stream = std::make_shared<cam_stream>(rtsp_url, m_camera_id, stream_name, profile_token, user, pass, webrtc, web_rtc, assignment_revision);
     stream->apply_recording_policy(policy);
 
     if (web_rtc)
     {
-      if (!stream->start_web_rtc(error))
+      if (webrtc.rtsp_push_url.empty())
+      {
+        // No MediaMTX server is assigned: live view has nowhere to publish, but the camera must
+        // still record. Do not substitute an environment fallback, and leave the stream running.
+        logger::instance().warning(std::format(
+          "Camera '{}' stream '{}': WebRTC is enabled but no MediaMTX server is assigned; recording continues without WebRTC publish",
+          m_camera_id, stream_name));
+      }
+      else if (!stream->start_web_rtc(error))
+      {
         return false;
+      }
     }
 
     m_streams.emplace(stream_name, std::move(stream));

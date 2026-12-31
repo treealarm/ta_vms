@@ -79,7 +79,7 @@ public sealed class WhepProxyService(
     if (string.IsNullOrWhiteSpace(cameraId))
       return new WhepOfferResult(WhepProxyOutcome.InvalidPath);
 
-    var server = await _manager.GetOrAssignMediaMtxServer(cameraId, ct);
+    var server = await _manager.GetCameraMediaMtxServer(cameraId, ct);
     if (server is null || string.IsNullOrWhiteSpace(server.Host))
       return new WhepOfferResult(WhepProxyOutcome.CameraNotFound);
 
@@ -151,10 +151,10 @@ public sealed class WhepProxyService(
       return new WhepDeleteResult(WhepProxyOutcome.InvalidToken);
 
     // The address comes from the configured MediaMTX servers, never from the token, so the request
-    // can only ever reach a MediaMTX this deployment knows about. Looked up read-only on purpose:
-    // GetOrAssignMediaMtxServer would *assign* a server as a side effect, and this endpoint is
-    // reachable with nothing but a session token. The sealed path is then confined to the session's
-    // own camera, checked after normalization so "/cam1/../something" cannot climb out.
+    // can only ever reach a MediaMTX this deployment knows about. It is looked up read-only and
+    // must still address only the server the session was opened against. The sealed path is
+    // confined to the session's own camera, checked after normalization so "/cam1/../something"
+    // cannot climb out.
     var servers = await _manager.ListMediaMtxServers(ct);
     var server = servers.FirstOrDefault(s => string.Equals(s.Id, session.ServerId, StringComparison.Ordinal));
     if (server is null || string.IsNullOrWhiteSpace(server.Host))

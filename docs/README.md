@@ -25,7 +25,7 @@ runbooks for doing something rather than changing something.
 | [architecture/ta-deps.md](architecture/ta-deps.md) | changing the C++ base image, its packages or its ffmpeg build |
 | [architecture/roi-encoder-boundary.md](architecture/roi-encoder-boundary.md) | touching `roitrc`, live transcoding, `ta_roienc` or `video_a`'s worker |
 | [architecture/login.md](architecture/login.md) | authentication, Keycloak, roles and rights |
-| [architecture/site-backup.md](architecture/site-backup.md) | Site backup bundle format, maintenance pause and isolated restore |
+| [architecture/site-backup.md](architecture/site-backup.md) | backup bundle format, Site maintenance pause, Node local backup/restore and write admission |
 | [architecture/database.md](architecture/database.md) | adding a database |
 | [architecture/debug-entity-state.md](architecture/debug-entity-state.md) | the entity-state debug registry and its tab |
 | [ui-glossary.md](ui-glossary.md) | the English terms the interface uses for the product's entities, and the words it must not use for them |

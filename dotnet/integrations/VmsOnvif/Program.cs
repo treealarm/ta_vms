@@ -127,6 +127,87 @@ builder.Services.AddSingleton<OnvifFilterCache>();
 builder.Services.AddSingleton<CameraArmedCache>();
 builder.Services.AddSingleton<OnvifMetadataGateCache>();
 builder.Services.AddSingleton<ObservedTopicsStore>();
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeConfigConsumerTracker(
+    appId,
+    async ct => (await cfg.GetNodeConfigGenerationAsync(
+      new NodeConfigGenerationRequest { ServerId = ownServerId }, cancellationToken: ct)).Generation,
+    async (generation, error, ct) =>
+    {
+      var response = await cfg.ReportNodeConfigConsumerAsync(
+        new ReportNodeConfigConsumerRequest
+        {
+          ServerId = ownServerId,
+          ConsumerId = appId,
+          Generation = generation,
+          Error = error,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
+    enabled: NodeConfigConsumerTracker.IsNodeProcess());
+});
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeCameraAssignmentStopReporter(
+    appId,
+    async ct => (await cfg.ListCameraAssignmentStopsAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Stops.Select(s => new NodeAssignmentStop(
+        s.MoveId, s.CameraId, s.AssignmentRevision, s.ServerId, s.Complete,
+        s.RequiredExecutors.ToList(),
+        s.Executors.Select(e => new NodeAssignmentExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (stop, ct) =>
+    {
+      var response = await cfg.ReportCameraAssignmentStopAsync(
+        new ReportCameraAssignmentStopRequest
+        {
+          ServerId = stop.ServerId,
+          MoveId = stop.MoveId,
+          CameraId = stop.CameraId,
+          AssignmentRevision = stop.AssignmentRevision,
+          ExecutorId = appId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeCameraAssignmentStopReporter>>());
+});
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeDevicePurgeStopReporter(
+    appId,
+    async ct => (await cfg.ListDevicePurgeBarriersAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Barriers.Select(b => new NodeDevicePurgeBarrier(
+        b.DeviceId, b.Kind, b.ServerId, b.DeviceGeneration, b.AssignmentRevision,
+        b.RequiredExecutors.ToList(),
+        b.Executors.Select(e => new NodeDevicePurgeExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (barrier, ct) =>
+    {
+      var response = await cfg.ReportDevicePurgeStopAsync(
+        new ReportDevicePurgeStopRequest
+        {
+          ServerId = barrier.ServerId,
+          DeviceId = barrier.DeviceId,
+          ExecutorId = appId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeDevicePurgeStopReporter>>());
+});
 builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<CfgService.CfgServiceClient>(),
   sp.GetRequiredService<ServerPairRegistry>(),
@@ -136,8 +217,11 @@ builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<VmsOnvif.Onvif.OnvifLiveEventForwarder>(),
   sp.GetRequiredService<AlarmEpisodeTracker>(),
   ownServerId,
+  sp.GetRequiredService<NodeConfigConsumerTracker>(),
   sp.GetRequiredService<IOnvifLogger>(),
-  sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>()));
+  sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>(),
+  sp.GetRequiredService<NodeCameraAssignmentStopReporter>(),
+  sp.GetRequiredService<NodeDevicePurgeStopReporter>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OnvifEventSubscriptionService>());
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<Dapr.Messaging.PublishSubscribe.DaprPublishSubscribeClient>(),

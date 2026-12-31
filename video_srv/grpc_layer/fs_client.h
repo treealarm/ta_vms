@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -36,6 +38,7 @@ public:
     std::chrono::system_clock::time_point start_ts;
     std::optional<std::chrono::system_clock::time_point> end_ts;
     std::uint64_t size_bytes = 0;
+    std::uint64_t assignment_revision = 0;
   };
 
   struct storage_info
@@ -65,7 +68,8 @@ public:
     std::optional<std::chrono::system_clock::time_point> end_ts,
     std::uint64_t size_bytes,
     bool force_retained = false,
-    const std::string& origin = {});
+    const std::string& origin = {},
+    std::uint64_t assignment_revision = 0);
 
   struct liveness_entry
   {
@@ -90,6 +94,11 @@ public:
     std::string& clip_uid,
     std::string& error);
 
+  /// Waits until no queued, in-flight or outbox clip fact for the camera remains. Used before
+  /// confirming an assignment stop so the old revision's ingest tail is durable first.
+  bool wait_for_camera_ingest(
+    const std::string& camera_id, std::chrono::milliseconds timeout);
+
 private:
   fs_client();
   ~fs_client();
@@ -107,10 +116,32 @@ private:
     std::string reason;
   };
 
+  struct queue_item
+  {
+    vms::fs::IngestClipRequest request;
+    // The durable outbox line this item belongs to, when it came from (or was appended to) the
+    // outbox. The line is removed from disk only after a definitive answer from VmsFs; the
+    // in-memory identifier is only a handle to that line.
+    std::optional<std::uint64_t> outbox_id;
+  };
+
+  struct outbox_entry
+  {
+    std::uint64_t id = 0;
+    std::string line;
+    bool enqueued = false;
+  };
+
   void worker_loop();
   ingest_outcome ingest_clip_sync(const vms::fs::IngestClipRequest& request);
+  // Enqueues the next not-yet-enqueued outbox records in file (oldest-first) order. The outbox
+  // file is left intact: records stay on disk until VmsFs answers.
   bool load_outbox_chunk_locked(std::size_t max_records);
-  bool append_outbox_locked(const vms::fs::IngestClipRequest& request) const;
+  bool outbox_has_camera_locked(const std::string& camera_id) const;
+  std::optional<std::uint64_t> append_outbox_locked(const vms::fs::IngestClipRequest& request);
+  bool remove_outbox_entry_locked(std::uint64_t id);
+  bool rewrite_outbox_locked() const;
+  bool load_outbox_entries_locked();
   bool append_permanent_failure_locked(
     const vms::fs::IngestClipRequest& request,
     const std::string& reason) const;
@@ -133,7 +164,11 @@ private:
   std::mutex m_mutex;
   mutable std::mutex m_file_mutex;
   std::condition_variable m_cv;
-  std::queue<vms::fs::IngestClipRequest> m_queue;
+  std::deque<queue_item> m_queue;
+  std::unordered_map<std::string, int> m_queued_by_camera;
+  std::unordered_map<std::string, int> m_inflight_by_camera;
+  std::vector<outbox_entry> m_outbox_entries;
+  std::uint64_t m_next_outbox_id = 1;
   std::thread m_worker;
   bool m_stopping = false;
 

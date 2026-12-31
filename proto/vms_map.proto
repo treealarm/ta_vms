@@ -280,6 +280,12 @@ service MapService {
   rpc PutFile(stream FileUploadChunk) returns (FileInfo);
   rpc GetFile(FileRequest) returns (stream FileChunk);
   rpc GetFileInfo(FileRequest) returns (FileInfo);
+
+  // Versioned executable slice for one node (plan 47d §1): VmsMap owns the map-derived part of
+  // the node configuration and publishes immutable bytes for a given map revision and confirmed
+  // VmsCfg input versions. The Site assembly fetches the exact revision in chunks (at most 1 MiB).
+  rpc GetNodeExecutableSlice(GetNodeExecutableSliceRequest) returns (NodeExecutableSliceDescriptor);
+  rpc FetchNodeExecutableSlice(FetchNodeExecutableSliceRequest) returns (stream NodeExecutableSliceChunk);
 }
 
 message OperationStatus {
@@ -1889,4 +1895,38 @@ message DemoStatus {
   int32 version = 3;
   // How many rows the registry says the installed world owns.
   int32 entities = 4;
+}
+
+// ── Executable node slice (plan 47d §1) ──────────────────────────────────────
+
+message MapInputVersion {
+  string name = 1;
+  string version = 2;
+}
+
+message GetNodeExecutableSliceRequest {
+  string server_id = 1;
+  // VmsCfg-side dependency versions this slice must be built for.
+  repeated MapInputVersion input_versions = 2;
+}
+
+message NodeExecutableSliceDescriptor {
+  string server_id = 1;
+  // Immutable map slice revision; one revision names exactly one saved byte set.
+  uint64 revision = 2;
+  // The VmsCfg input versions confirmed in the slice (every name/version must match ta_cfg).
+  repeated MapInputVersion input_versions = 3;
+  uint64 length = 4;
+  string sha256 = 5;
+}
+
+message FetchNodeExecutableSliceRequest {
+  string server_id = 1;
+  uint64 revision = 2;
+}
+
+message NodeExecutableSliceChunk {
+  bytes data = 1;
+  uint64 offset = 2;
+  uint64 total_length = 3;
 }

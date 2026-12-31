@@ -36,14 +36,30 @@ builder.Services.AddSingleton<SingletonServiceImpl>();
 
 if (isNode)
 {
-  // A Node contour has no site-wide coordination: no map gateway, event router, schedules, backup
-  // or purge. It owns only its local service set and, when configured, NodeLink.
+  // A Node contour has no site-wide coordination: no map gateway, event router, schedules or
+  // purge. It owns its local service set, its own local backup schedule (driven against its local
+  // VmsCfg, never waiting for Site) and, when configured, NodeLink.
   builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
+  // The Node's own local VmsCfg is the durable owner of its membership record, accepted
+  // session-number maximum, applied slice, backup settings/status and write admission.
+  var nodeCfgAppId = Require("DAPR_CFG_APP_ID");
+  builder.Services.AddSingleton(_ =>
+    new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(nodeCfgAppId)));
+  builder.Services.AddSingleton<INodeBackupTaskRunner, ProcessBackupTaskRunner>();
+  builder.Services.AddHostedService<NodeBackupScheduler>();
   if (linkOptions is not null && linkMaterial is not null)
   {
     builder.Services.AddSingleton(linkOptions);
     builder.Services.AddSingleton(linkMaterial);
-    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(linkOptions.MembershipPath));
+    builder.Services.AddSingleton<ILinkMembership>(sp => new CfgLinkMembership(
+      new FileLinkMembership(linkOptions.MembershipPath),
+      sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    // Both the applied generation and the consumer confirmations come from this Node's local
+    // VmsCfg database, never from a static placeholder or the Site.
+    builder.Services.AddSingleton<ILinkConfigGeneration>(sp =>
+      new CfgLinkConfigGeneration(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<ILinkNodeConfigReportSource>(sp =>
+      new CfgLinkNodeConfigReportSource(sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<NodeLinkState>();
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
@@ -140,7 +156,14 @@ else
   {
     builder.Services.AddSingleton(linkOptions);
     builder.Services.AddSingleton(linkMaterial);
-    builder.Services.AddSingleton<ILinkMembership>(_ => new FileLinkMembership(linkOptions.MembershipPath));
+    // Session numbers are reserved durably through this Site's VmsCfg before any welcome is sent.
+    builder.Services.AddSingleton<ILinkMembership>(sp => new CfgLinkMembership(
+      new FileLinkMembership(linkOptions.MembershipPath),
+      sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<ILinkConfigGeneration>(sp =>
+      new CfgLinkConfigGeneration(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<ILinkNodeConfigReportSink>(sp =>
+      new CfgLinkNodeConfigReportSink(sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());

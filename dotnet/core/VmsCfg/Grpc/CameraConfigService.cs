@@ -1,3 +1,4 @@
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -70,6 +71,10 @@ public sealed class CameraConfigService(
       .Where(c => c.CameraId == request.CameraId)
       .Select(c => c.ServerId)
       .FirstOrDefaultAsync(ct);
+    if (existing is not null && !string.Equals(oldServer, request.ServerId, StringComparison.Ordinal))
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        "moving a camera between nodes is a Site move operation; use BeginCameraMove"));
 
     var stored = existing is null
       ? null
@@ -101,8 +106,20 @@ public sealed class CameraConfigService(
       await db.SaveChangesAsync(ct);
 
       // The FK from camera_setup to device needs the registry row before the raw upsert.
-      await storage.SetupCameraAsync(
-        normalized, Connection(db), Transaction(db), ct);
+      await SetupCameraAsync(storage, normalized, Connection(db), Transaction(db), ct);
+
+      // The default storage commits together with the camera when a volume is ready; otherwise
+      // the durable request stays and the repeatable completion finishes it later. MediaMTX is
+      // not required for recording and is not part of this decision.
+      var assigned = await storageDb.AssignDefaultStorageInCreateAsync(db, request.CameraId, ct);
+      if (assigned is null)
+      {
+        await storageDb.MarkDefaultStoragePendingAsync(
+          request.CameraId, Connection(db), Transaction(db), ct);
+        logger.LogWarning(
+          "Camera '{CameraId}' has no compatible enabled storage yet; default storage assignment stays pending",
+          request.CameraId);
+      }
 
       return new CameraWriteResult(
         existing, oldServer, normalized.ServerId ?? string.Empty,
@@ -120,13 +137,29 @@ public sealed class CameraConfigService(
 
     if (configChanged)
     {
-      await storage.SetupCameraAsync(
-        normalized, Connection(db), Transaction(db), ct);
+      await SetupCameraAsync(storage, normalized, Connection(db), Transaction(db), ct);
     }
 
     return new CameraWriteResult(
       existing, oldServer, normalized.ServerId ?? string.Empty,
       Created: false, Deleted: false, Camera: normalized);
+  }
+
+  // Storage and destination invariants (storage owner, explicit MediaMTX allowed on the camera's
+  // node) are checked by CameraStorage inside the caller's transaction; surface their refusal as a
+  // stated FailedPrecondition to gRPC callers instead of an unknown server error.
+  private static async Task SetupCameraAsync(
+    CameraStorage storage, CameraSetup camera, NpgsqlConnection connection, NpgsqlTransaction tx,
+    CancellationToken ct)
+  {
+    try
+    {
+      await storage.SetupCameraAsync(camera, connection, tx, ct);
+    }
+    catch (InvalidOperationException ex)
+    {
+      throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+    }
   }
 
   internal async Task<CameraWriteResult> SetEnabledAsync(
@@ -173,47 +206,43 @@ public sealed class CameraConfigService(
   internal async Task AfterCommitAsync(CameraWriteResult result, CancellationToken ct)
   {
     if (result.Created)
-      await EnsureCameraHasStorageAsync(result.Device.Id, ct);
+      await CompletePendingStorageAssignmentsAsync([result.Device.Id], ct);
   }
 
   /// <summary>
-  /// Gives a camera with no storage assignment the first non-disabled storage compatible with its
-  /// node: free, or already used only by cameras of the same node.
+  /// Completes the default storage assignment requested when a camera was created without a
+  /// compatible volume. Repeatable and safe after a restart: the assignment, the camera's new
+  /// configuration revision and the removal of the durable request commit in one transaction;
+  /// the announcement is best-effort and a lost signal is recovered by the periodic resync.
   /// </summary>
   /// <remarks>
-  /// A camera without one silently records nothing and cannot receive an archive import — the
-  /// failure only surfaces much later as "no writable storage", long after whoever added the
-  /// camera has moved on. An explicit assignment is still respected: this only fills a gap, and
-  /// only when a storage exists to fill it with. A storage belongs to one node, so picking the
-  /// globally first entry could name a disk another node already owns and leave the new camera
-  /// with nothing; the compatible selection and the ownership check share one transaction.
+  /// A camera without a storage records nothing and cannot receive an archive import — the failure
+  /// only surfaces much later as "no writable storage". An explicit assignment is still respected:
+  /// this only fills a gap, and only when a compatible enabled storage exists. A storage belongs to
+  /// one node, so the compatible selection and the ownership check share one transaction.
   /// </remarks>
-  internal async Task EnsureCameraHasStorageAsync(string cameraId, CancellationToken ct)
+  public async Task<IReadOnlyList<string>> CompletePendingStorageAssignmentsAsync(
+    IReadOnlyList<string>? cameraIds,
+    CancellationToken ct)
   {
     try
     {
-      var assigned = await storageDb.GetCameraStoragesAsync(cameraId, ct);
-      if (assigned.Count > 0)
-        return;
-
-      var fallback = await storageDb.AssignDefaultStorageAsync(cameraId, ct);
-      if (fallback is null)
+      var completed = await storageDb.CompletePendingStorageAssignmentsAsync(cameraIds, ct);
+      if (completed.Count > 0)
       {
-        logger.LogWarning(
-          "Camera '{CameraId}' has no storage assigned and no enabled storage is compatible with its node — it will record nothing",
-          cameraId);
-        return;
+        logger.LogInformation(
+          "Completed default storage assignment for camera(s) [{CameraIds}]",
+          string.Join(", ", completed));
+        await AnnounceCameraConfigAsync(completed, null, ct);
       }
-
-      logger.LogInformation(
-        "Camera '{CameraId}' had no storage assigned; defaulted it to '{StorageId}'",
-        cameraId, fallback);
+      return completed;
     }
     catch (Exception ex)
     {
-      // Never fail camera setup over this — the camera is still usable, just without a place to
-      // record until someone assigns one.
-      logger.LogWarning(ex, "Could not assign a default storage to camera '{CameraId}'", cameraId);
+      // Never fail a camera write over the post-commit completion — the durable request stays and
+      // the next sweep or restart retries it.
+      logger.LogWarning(ex, "Could not complete pending default storage assignments");
+      return [];
     }
   }
 
@@ -293,15 +322,26 @@ public sealed class CameraConfigService(
     return new OperationStatus { Success = removed };
   }
 
-  private async Task AnnounceCameraConfigAsync(string cameraId, CancellationToken ct)
+  internal Task AnnounceCameraConfigAsync(string cameraId, CancellationToken ct) =>
+    AnnounceCameraConfigAsync([cameraId], null, ct);
+
+  internal async Task AnnounceCameraConfigAsync(
+    IReadOnlyList<string> cameraIds,
+    IReadOnlyDictionary<string, string>? oldServerIdsByCamera,
+    CancellationToken ct)
   {
+    if (cameraIds.Count == 0)
+      return;
+
     try
     {
-      await deviceNotifier.NotifyCameraConfigAsync([cameraId], null, ct);
+      await deviceNotifier.NotifyCameraConfigAsync(cameraIds, oldServerIdsByCamera, ct);
     }
     catch (Exception ex)
     {
-      logger.LogWarning(ex, "Announcing camera configuration failed for '{CameraId}'", cameraId);
+      logger.LogWarning(
+        ex, "Announcing camera configuration failed for [{CameraIds}]",
+        string.Join(", ", cameraIds));
     }
   }
 }

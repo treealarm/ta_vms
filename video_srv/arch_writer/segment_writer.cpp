@@ -37,10 +37,12 @@ bool codec_parameters_differ(const AVCodecParameters& a, const AVCodecParameters
 
 segment_writer::segment_writer(
   const std::string& camera_id,
-  const std::string& stream_name)
+  const std::string& stream_name,
+  std::uint64_t assignment_revision)
   :
   m_camera_id(camera_id),
   m_stream_name(stream_name),
+  m_assignment_revision(assignment_revision),
   m_segment_duration(std::chrono::seconds(60)),
   m_packet_transcoder([]
     {
@@ -316,7 +318,10 @@ void segment_writer::open_new_segment(std::chrono::system_clock::time_point firs
     utf8_generic_string(m_segment_rel_path),
     m_segment_start_ts,
     std::nullopt,
-    0);
+    0,
+    false,
+    {},
+    m_assignment_revision);
 }
 
 void segment_writer::close_segment()
@@ -360,7 +365,10 @@ void segment_writer::close_segment()
         utf8_generic_string(m_segment_rel_path),
         m_segment_start_ts,
         segment_end_ts,
-        0);
+        0,
+        false,
+        {},
+        m_assignment_revision);
     }
     else
     {
@@ -375,7 +383,10 @@ void segment_writer::close_segment()
         utf8_generic_string(m_segment_rel_path),
         m_segment_start_ts,
         segment_end_ts,
-        size);
+        size,
+        false,
+        {},
+        m_assignment_revision);
     }
   }
 

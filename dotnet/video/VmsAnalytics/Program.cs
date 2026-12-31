@@ -15,6 +15,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddVmsLogging();
 
 var cfgAppId = Require("DAPR_CFG_APP_ID");
+var appId = Require("APP_ID");
 var ownServerId = Require("OWN_SERVER_ID");
 if (string.IsNullOrWhiteSpace(ownServerId))
   throw new InvalidOperationException("Environment variable 'OWN_SERVER_ID' must not be empty");
@@ -37,6 +38,87 @@ builder.Services.AddSingleton(_ =>
 builder.Services.AddSingleton(_ =>
   new StorageService.StorageServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
 builder.Services.AddSingleton<ServerPairRegistry>();
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeConfigConsumerTracker(
+    appId,
+    async ct => (await cfg.GetNodeConfigGenerationAsync(
+      new NodeConfigGenerationRequest { ServerId = ownServerId }, cancellationToken: ct)).Generation,
+    async (generation, error, ct) =>
+    {
+      var response = await cfg.ReportNodeConfigConsumerAsync(
+        new ReportNodeConfigConsumerRequest
+        {
+          ServerId = ownServerId,
+          ConsumerId = appId,
+          Generation = generation,
+          Error = error,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
+    enabled: NodeConfigConsumerTracker.IsNodeProcess());
+});
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeDevicePurgeStopReporter(
+    appId,
+    async ct => (await cfg.ListDevicePurgeBarriersAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Barriers.Select(b => new NodeDevicePurgeBarrier(
+        b.DeviceId, b.Kind, b.ServerId, b.DeviceGeneration, b.AssignmentRevision,
+        b.RequiredExecutors.ToList(),
+        b.Executors.Select(e => new NodeDevicePurgeExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (barrier, ct) =>
+    {
+      var response = await cfg.ReportDevicePurgeStopAsync(
+        new ReportDevicePurgeStopRequest
+        {
+          ServerId = barrier.ServerId,
+          DeviceId = barrier.DeviceId,
+          ExecutorId = appId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeDevicePurgeStopReporter>>());
+});
+builder.Services.AddSingleton(sp =>
+{
+  var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
+  return new NodeCameraAssignmentStopReporter(
+    appId,
+    async ct => (await cfg.ListCameraAssignmentStopsAsync(
+        new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: ct))
+      .Stops.Select(s => new NodeAssignmentStop(
+        s.MoveId, s.CameraId, s.AssignmentRevision, s.ServerId, s.Complete,
+        s.RequiredExecutors.ToList(),
+        s.Executors.Select(e => new NodeAssignmentExecutorStop(
+          e.ExecutorId, e.Error,
+          e.UpdatedAt?.ToDateTime() ?? DateTime.MinValue)).ToList())).ToList(),
+    async (stop, ct) =>
+    {
+      var response = await cfg.ReportCameraAssignmentStopAsync(
+        new ReportCameraAssignmentStopRequest
+        {
+          ServerId = stop.ServerId,
+          MoveId = stop.MoveId,
+          CameraId = stop.CameraId,
+          AssignmentRevision = stop.AssignmentRevision,
+          ExecutorId = appId,
+          Error = string.Empty,
+        }, cancellationToken: ct);
+      if (!response.Success)
+        throw new InvalidOperationException(response.Message);
+    },
+    sp.GetRequiredService<ILogger<NodeCameraAssignmentStopReporter>>());
+});
 builder.Services.AddSingleton<CameraStorageResolver>();
 builder.Services.AddSingleton<ICameraStorageLookup>(sp => sp.GetRequiredService<CameraStorageResolver>());
 builder.Services.AddSingleton<IStorageRootResolver>(sp => sp.GetRequiredService<CameraStorageResolver>());
@@ -45,6 +127,7 @@ builder.Services.AddSingleton<CameraServerCache>();
 // waits on it, and with no consumer registered it simply reports idle.
 builder.Services.AddSingleton<CameraProcessingGate>();
 builder.Services.AddSingleton<ICropFileCleanup, CropFileCleanup>();
+builder.Services.AddSingleton<DeviceHistoryTombstoneStore>();
 builder.Services.AddSingleton<DetectionHistoryPurger>();
 // Registered outside the "are there any analytics workers" block below: the ONVIF source reaches
 // AnalyticsServiceImpl regardless of whether a CV worker exists.
@@ -139,19 +222,49 @@ await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 // and then again whenever a node joins or leaves: VmsCfg keeps the nodes, and a node enrolled after
 // this started would otherwise have no FS here until a restart. Read again every 30 s, as web_srv does.
 var registry = app.Services.GetRequiredService<ServerPairRegistry>();
+var consumerTracker = app.Services.GetRequiredService<NodeConfigConsumerTracker>();
+var assignmentStops = app.Services.GetService<NodeCameraAssignmentStopReporter>();
+var devicePurgeStops = app.Services.GetService<NodeDevicePurgeStopReporter>();
 _ = Task.Run(async () =>
 {
   var loaded = false;
+  await consumerTracker.InitializeAsync(CancellationToken.None);
   while (true)
   {
-    try
+    // With workers the watch subscriber owns reconciliation and confirms its generation. With
+    // no workers there is no watch set to reconcile, so the pair refresh itself is the consumer's
+    // reconcile and confirms what the local VmsCfg applied.
+    if (workerAppIds.Length == 0)
     {
-      await registry.InitAsync();
-      loaded = true;
+      loaded = await consumerTracker.ReconcileAsync(async ct =>
+      {
+        try
+        {
+          await registry.InitAsync(ct);
+          if (assignmentStops is not null)
+            await assignmentStops.ConfirmPendingAsync(ct);
+          if (devicePurgeStops is not null)
+            await devicePurgeStops.ConfirmPendingAsync(ct);
+          return null;
+        }
+        catch (Exception ex)
+        {
+          Console.Error.WriteLine($"VmsAnalytics: reading the nodes from VmsCfg failed, retrying: {ex.Message}");
+          return ex.Message;
+        }
+      }, CancellationToken.None);
     }
-    catch (Exception ex)
+    else
     {
-      Console.Error.WriteLine($"VmsAnalytics: reading the nodes from VmsCfg failed, retrying: {ex.Message}");
+      try
+      {
+        await registry.InitAsync();
+        loaded = true;
+      }
+      catch (Exception ex)
+      {
+        Console.Error.WriteLine($"VmsAnalytics: reading the nodes from VmsCfg failed, retrying: {ex.Message}");
+      }
     }
     await Task.Delay(loaded ? 30_000 : 5_000);
   }

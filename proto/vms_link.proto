@@ -48,6 +48,7 @@ message SessionHello {
   string applied_hash = 9;
   uint32 connection_number = 10;
   repeated StreamCursor cursors = 11;
+  NodeConfigExecutionState node_config = 12;
 }
 
 message SessionWelcome {
@@ -60,10 +61,89 @@ message SessionWelcome {
   string membership_id = 7;
   string link_id = 8;
   repeated string capabilities = 9;
+  // The Site's current declarative generation for this member at handshake time; the Node
+  // compares it with the generation it has applied to detect lag.
+  uint64 authority_generation = 10;
 }
 
 message Heartbeat {
   uint64 sequence = 1;
   google.protobuf.Timestamp sent_at_utc = 2;
   google.protobuf.Timestamp received_at_utc = 3;
+  // Node -> Site: the declarative generation the Node has applied. Site checks it against its
+  // own current generation on receipt and at least once per minute even without a config signal.
+  uint64 applied_generation = 4;
+  // Site -> Node: the Site's current declarative generation, refreshed periodically.
+  uint64 authority_generation = 5;
+  // Node -> Site: apply state and consumer confirmations from the Node's local VmsCfg database.
+  // The Site persists the latest snapshot for its UI so lag and execution errors stay separate.
+  NodeConfigExecutionState node_config = 6;
+}
+
+message NodeConfigConsumerState {
+  string consumer_id = 1;
+  uint64 generation = 2;
+  string error = 3;
+}
+
+message LinkCameraAssignmentExecutorStopState {
+  string executor_id = 1;
+  string error = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message LinkCameraAssignmentStopState {
+  string move_id = 1;
+  string camera_id = 2;
+  uint64 assignment_revision = 3;
+  string server_id = 4;
+  bool complete = 5;
+  repeated LinkCameraAssignmentExecutorStopState executors = 6;
+  repeated string required_executors = 7;
+}
+
+message LinkDevicePurgeExecutorStopState {
+  string executor_id = 1;
+  string error = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message LinkDevicePurgeBarrierState {
+  string device_id = 1;
+  string kind = 2;
+  string server_id = 3;
+  string device_generation = 4;
+  uint64 assignment_revision = 5;
+  repeated string required_executors = 6;
+  repeated LinkDevicePurgeExecutorStopState executors = 7;
+}
+
+message NodeConfigExecutionState {
+  // unprovisioned, applied or corrupt.
+  string status = 1;
+  string detail = 2;
+  uint64 applied_generation = 3;
+  repeated NodeConfigConsumerState consumers = 4;
+  repeated LinkCameraAssignmentStopState assignment_stops = 5;
+  repeated LinkDevicePurgeBarrierState device_purges = 6;
+  NodeBackupExecutionState node_backup = 7;
+}
+
+message NodeBackupExecutionState {
+  bool enabled = 1;
+  int32 period_days = 2;
+  string target_path = 3;
+  string target_verified_path = 4;
+  google.protobuf.Timestamp target_verified_at = 5;
+  string executor_state = 6;
+  string executor_detail = 7;
+  string target_state = 8;
+  string target_detail = 9;
+  string last_period_key = 10;
+  string last_run_state = 11;
+  google.protobuf.Timestamp last_run_at = 12;
+  string last_bundle_path = 13;
+  string last_error = 14;
+  google.protobuf.Timestamp observed_at = 15;
+  bool ready = 16;
 }

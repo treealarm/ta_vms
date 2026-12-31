@@ -45,6 +45,8 @@ type Props = {
   titleKey?: string
   /** List files as well as directories, and let one be picked. */
   includeFiles?: boolean
+  /** Restrict browsing to the node's locally allowed storage base (a new storage root only). */
+  storageBaseOnly?: boolean
   /**
    * Where to start. A caller that already holds a path opens the browse where that path lives,
    * which is nearly always where the next one is too — starting at the volume roots would make
@@ -62,7 +64,7 @@ type Props = {
  */
 export default function StoragePathBrowserDialog({
   open, onClose, onPick, serverId: fixedServerId, requireWritable = true, titleKey,
-  includeFiles = false, initialPath,
+  includeFiles = false, storageBaseOnly = false, initialPath,
 }: Props) {
   const { t } = useTranslation()
   const servers = useAppSelector((state) => state.live.servers)
@@ -96,7 +98,8 @@ export default function StoragePathBrowserDialog({
       const response = await fetch(
         `/api/Storage/browse?serverId=${encodeURIComponent(targetServerId)}`
         + `&path=${encodeURIComponent(targetPath)}`
-        + (includeFiles ? '&includeFiles=true' : ''))
+        + (includeFiles ? '&includeFiles=true' : '')
+        + (storageBaseOnly ? '&storageBaseOnly=true' : ''))
       if (!response.ok) {
         const text = await response.text()
         let message = text
@@ -110,7 +113,7 @@ export default function StoragePathBrowserDialog({
     } finally {
       setLoading(false)
     }
-  }, [includeFiles])
+  }, [includeFiles, storageBaseOnly])
 
   useEffect(() => {
     if (!open || !serverId) return

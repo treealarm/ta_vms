@@ -22,7 +22,8 @@ public sealed class WatchReconciler(
   WatchGenerationTracker generations,
   AnalyticsDebounceSettings debounce,
   AnalyticsNode node,
-  ILogger<WatchReconciler> logger) : IHostedService
+  ILogger<WatchReconciler> logger,
+  DeviceHistoryTombstoneStore? tombstones = null) : IHostedService
 {
   private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(30);
   // Compensation RPCs must still reach the worker/media server when the reconcile pass has
@@ -299,6 +300,8 @@ public sealed class WatchReconciler(
       await StopWatchForFailedStartAsync(workerAppId, watch.CameraId);
       return null;
     }
+    if (tombstones is not null)
+      await tombstones.ClearAsync(watch.CameraId, ct);
     return new ActiveWatch(workerAppId, watch, serverId, listenUrl);
   }
 

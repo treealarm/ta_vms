@@ -16,6 +16,9 @@ public static class LinkRoutes
 {
   public const string GetFsActivity = "/vms.fs.FsService/GetFsActivity";
   public const string ReadArchiveTs = "/vms.fs.FsService/ReadArchiveTs";
+  // Storage-root inventory/confirmation for the Site's storage form. The request must stay
+  // within the node's locally configured storage base (VMS_STORAGE_BASE_PATH).
+  public const string ListDirectories = "/vms.fs.FsService/ListDirectories";
   // Internal lookup used by ReadArchiveTs on both boundaries to prove the clip's owner from the
   // FS index before any byte is read; it is not exposed on the Site's local Dapr listener.
   public const string GetRecordingByUid = "/vms.fs.FsService/GetRecordingByUid";
@@ -60,6 +63,7 @@ public static class LinkRoutes
       [GetFsActivity] = new(GetFsActivity, ServiceKindFs),
       [ReadArchiveTs] = new(ReadArchiveTs, ServiceKindFs),
       [GetRecordingByUid] = new(GetRecordingByUid, ServiceKindFs),
+      [ListDirectories] = new(ListDirectories, ServiceKindFs),
     };
 
   public static bool TryGetRoute(string? methodPath, out LinkRoute route)
@@ -137,6 +141,19 @@ public static class LinkRoutes
     var copy = request.Clone();
     copy.ClipUid = clipUid;
     return copy;
+  }
+
+  /// <summary>
+  /// A linked directory listing is an inventory lookup for a storage root, never a general remote
+  /// file browser: only the node's allowed storage-base tree may be listed across the link.
+  /// </summary>
+  public static ListDirectoriesRequest FilterListDirectoriesRequest(ListDirectoriesRequest request)
+  {
+    if (!request.StorageBaseOnly)
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied,
+        "link directory listings are restricted to the storage base"));
+    return request;
   }
 
   public static GetRecordingByUidRequest FilterGetRecordingByUidRequest(

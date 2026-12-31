@@ -142,6 +142,13 @@
     "server": "节点",
     "mediaMtxServer": "媒体服务器",
     "mediaMtxHelper": "用于 WebRTC 的视频流转发服务器",
+    "mediaMtxInherit": "继承节点默认值",
+    "mediaMtxShared": "共享",
+    "mediaMtxResultOverride": "结果：覆盖 {{name}}（{{host}}）",
+    "mediaMtxResultInherited": "结果：继承自节点 {{node}} — {{name}}（{{host}}）",
+    "mediaMtxResultNone": "结果：无直播目标（节点 {{node}} 没有默认值）；不影响录像",
+    "mediaMtxResultUnknown": "结果：所选服务器不在目录中",
+    "mediaMtxNetworkNote": "直播需要从浏览器到该服务器的网络路径。录像不依赖 MediaMTX。",
     "autoAssign": "— 自动分配 —",
     "ip": "IP",
     "port": "端口",
@@ -180,7 +187,9 @@
     "serverRequired": "请为摄像机选择节点。",
     "trashCamera": "移到回收站",
     "trashConfirmTitle": "将摄像机“{{name}}”移到回收站？",
-    "trashConfirmBody": "它将从地图上消失，适配器停止轮询，录像停止并关闭当前片段。配置、已录制的档案、日志和已关闭的报警会保留。可在“管理 → 设备 → 回收站”中恢复。"
+    "trashConfirmBody": "它将从地图上消失，适配器停止轮询，录像停止并关闭当前片段。配置、已录制的档案、日志和已关闭的报警会保留。可在“管理 → 设备 → 回收站”中恢复。",
+    "movePending": "正在将摄像机从 {{from}} 移动到 {{to}}：等待旧节点停止录制和监听（{{phase}}，操作 {{id}}）。",
+    "moveCancel": "取消迁移"
   },
   "objectSettings": {
     "armingElsewhere": "布防是对象的设置，而非摄像机的设置：请在 管理 → 逻辑树 或地图上编辑。",
@@ -214,6 +223,9 @@
     "title": "存储",
     "storageId": "存储 ID",
     "rootPath": "根路径",
+    "ownerServer": "节点",
+    "ownerServerHint": "拥有此存储磁盘的节点；由该节点的文件服务确认根路径",
+    "ownerRequired": "请选择此存储所属的节点",
     "reservedGb": "保留空间（GB）",
     "required": "必须填写存储 ID 和根路径",
     "noStorages": "未配置存储",
@@ -414,9 +426,9 @@
     "stunUrlEmptyHelper": "留空：无 STUN — 仅局域网播放（本地网络中最快）",
     "stunUrlClear": "清除：无 STUN，仅局域网",
     "stunUrlInvalid": "必须是 stun: 或 stuns: URL，例如 stun:stun.example.org:19302",
-    "nodeServerId": "节点（可选）",
+    "nodeServerId": "允许的节点（可选）",
     "nodeServerIdShared": "共享 — 任意节点",
-    "nodeServerIdHelper": "本媒体服务器为此节点的摄像机提供服务。共享服务器可为任意节点的摄像机提供服务；摄像机不会被分配其他节点的服务器，否则其视频流将跨越节点之间的链路。",
+    "nodeServerIdHelper": "限制哪些节点的相机可以使用此服务器（共享 = 任意节点）。这不是默认选择：节点默认值在“节点”中设置，相机覆盖在相机表单中设置。仍被相机覆盖或节点默认值引用的服务器必须先清除或替换引用才能删除。",
     "credentialsWarning": "这些凭据必须与此 MediaMTX 实例中的 authInternalUsers 一致。仅修改此表单会中断推流或实时播放。",
     "publishUser": "推流用户",
     "publishUserHelper": "video_srv 使用的 RTSP 推流账户。留空表示无需认证即可推流。",
@@ -436,7 +448,7 @@
     "transcodeHevc": "将 HEVC 转码为 H.264",
     "transcodeHevcHelper": "关闭：H.265 摄像机原样透传，MediaMTX 通过 WebRTC 将其传输给能够解码的浏览器 — 完全不重新编码。在观看端无法播放时开启：Firefox 的 WebRTC 不支持 HEVC，Chrome 取决于平台，而携带 B 帧的视频流无论浏览器支持如何都会被拒绝。",
     "confirmDeleteServer": "删除服务器「{{name}}」？",
-    "confirmDeleteServerMessage": "通过它推流的摄像机会被分配其他服务器。此操作无法撤销。"
+    "confirmDeleteServerMessage": "必须先清除或替换仍在使用此服务器的相机覆盖和节点默认值。没有引用的服务器可以删除；此操作无法撤销。"
   },
   "logs": {
     "title": "日志记录",
@@ -1767,6 +1779,12 @@
     "nameHelper": "小写字母、数字和「-」。其服务以它命名：vms-<name>、vmsfs-<name>、…",
     "addressHelper": "节点自身的地址，其他机器通过它访问该节点。",
     "nodeMediaMtx": "在节点上运行 MediaMTX，使其摄像机的实时视频留在节点本地",
+    "nodeDefaultMediaMtx": "默认 MediaMTX",
+    "nodeDefaultMediaMtxNone": "— 无默认值（无直播目标）—",
+    "nodeDefaultMediaMtxNoneHelper": "无默认值时，未覆盖的相机没有直播目标。录像仍会继续。",
+    "nodeDefaultMediaMtxResult": "结果：{{name}}（{{host}}）",
+    "nodeDefaultMediaMtxShared": "共享",
+    "nodeDefaultMediaMtxNetwork": "直播需要从查看端到该服务器的网络路径；录像不依赖它。更改默认值会更新继承它的相机，但不会影响有独立覆盖的相机。",
     "downloadPackage": "下载安装包",
     "packageWarning": "安装包包含核心的密码，任何机器都能以该节点身份加入。请像对待密码一样传递它，并在节点安装完成后删除。",
     "enrollmentOpen": "新节点无需密码即可加入",
@@ -1797,6 +1815,15 @@
     "state": "状态",
     "freshness": "新鲜度",
     "freshnessUnknown": "未知（尚无心跳）",
+    "configState": "已应用配置",
+    "configLag": "配置延迟",
+    "configLagUnknown": "未知（尚未收到节点报告）",
+    "configLagBehind": "落后：已应用 {{applied}}，节点代次 {{authority}}",
+    "configLagUnconfirmed": "已应用 {{applied}}，尚无消费者确认",
+    "configLagConsumers": "消费者落后：已确认 {{confirmed}}，已应用 {{applied}}",
+    "configLagSynced": "同步（代次 {{generation}}）",
+    "executionErrors": "执行错误",
+    "executionErrorsNone": "无",
     "loading": "加载中…",
     "loadError": "无法加载部署数据：{{error}}",
     "inactive": "已注册，未激活",
@@ -1834,6 +1861,14 @@
       },
       "lastChecked": "最近检查",
       "executorHelper": "启用计划前，本地安装程序备份任务必须就绪且目标已由其验证。"
+    },
+    "nodeBackup": {
+      "title": "节点本地备份",
+      "helper": "备份周期和目标由节点自身的备份任务验证并执行；Site 不可达时节点仍继续备份。",
+      "verifiedPath": "已验证目标：{{path}}",
+      "targetPathHelper": "节点上的绝对路径；启用计划前必须由节点验证该目标。",
+      "bundlePath": "最近的备份包：{{path}}",
+      "observedAt": "上报时间"
     }
   },
   "integrations": {
@@ -2176,6 +2211,20 @@
       "purge": "永久删除",
       "purgeConfirmTitle": "永久删除“{{name}}”？",
       "purgeConfirmBody": "其日志和已关闭的报警将在后台清除，设备将从回收站中消失。设备及其历史将无法恢复。",
+      "purgeBarrier": {
+        "title": "等待历史所有者的停止确认",
+        "waiting": "等待中",
+        "confirmed": "已停止",
+        "retired": "该节点已永久离开部署",
+        "disposition": "存储介质去向",
+        "confirmedBy": "确认人：{{user}}",
+        "confirm": "确认存储介质去向",
+        "options": {
+          "archive_deleted": "归档已删除",
+          "archive_retained": "归档保留在系统外",
+          "archive_transferred": "归档已移交"
+        }
+      },
       "events": "日志",
       "noEvents": "没有剩余的日志记录。",
       "closedAlarms": "已关闭的报警",

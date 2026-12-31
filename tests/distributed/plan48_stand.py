@@ -768,8 +768,6 @@ def node_b_env(app_id: str, lan: str) -> dict[str, str]:
             "DAPR_UTILS_APP_ID": "vmsutils",
             "DAPR_STATE_STORE_NAME": "statestore",
             "PUBSUB_NAME": "orderpubsub",
-            "VMS_WEBRTC_RTSP_BASE_URL":
-                f"rtsp://vms_publish:dev_publish_pass@{lan}:8554",
             "VMS_SOURCE_LIVENESS_PERIOD_SECONDS": "15",
             "VMS_STREAM_STATS_PERIOD_SECONDS": "15",
             "VMS_DEBUG_ENTITY_STATE_SECONDS": "0",

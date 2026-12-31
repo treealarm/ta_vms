@@ -187,6 +187,45 @@ public sealed class DeviceLifecycleService(
       ?? throw NotFound(request.Id);
     RequireStatus(current, DeviceStatuses.Active, "update");
 
+    if (string.Equals(descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+    {
+      await StorageLocks.AcquireCameraAsync(db, current.Id, ct);
+      var oldServer = await db.CameraSetups.AsNoTracking()
+        .Where(c => c.CameraId == current.Id)
+        .Select(c => c.ServerId)
+        .FirstOrDefaultAsync(ct) ?? string.Empty;
+      var requestedServer = request.ConfigCase == UpdateDeviceRequest.ConfigOneofCase.Camera
+        ? request.Camera?.ServerId ?? string.Empty
+        : oldServer;
+      if (!string.IsNullOrEmpty(requestedServer)
+          && !string.Equals(oldServer, requestedServer, StringComparison.Ordinal))
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "moving a camera between nodes is a Site move operation; use BeginCameraMove"));
+      var activeMoves = await db.CameraMoveOperations
+        .Where(m => m.CameraId == current.Id &&
+                    (m.Phase == CameraMovePhases.Preparing || m.Phase == CameraMovePhases.StoppingOld))
+        .ToListAsync(ct);
+      if (activeMoves.Count > 0)
+      {
+        var setup = await db.CameraSetups.SingleOrDefaultAsync(c => c.CameraId == current.Id, ct);
+        if (setup is not null)
+        {
+          var now = DateTime.UtcNow;
+          setup.AssignmentRevision = Math.Max(
+            setup.AssignmentRevision, activeMoves.Max(m => m.AssignmentRevision)) + 1;
+          foreach (var move in activeMoves)
+          {
+            move.Phase = CameraMovePhases.Cancelled;
+            move.Detail = "cancelled by a new camera declaration";
+            move.CancelledAt = now;
+            move.UpdatedAt = now;
+          }
+          await db.SaveChangesAsync(ct);
+        }
+      }
+    }
+
     // The read-modify-write caller (web_srv's partial PUT) read the config and is sending it back
     // whole; if anything moved in between, writing would silently drop that change.
     if (request.HasExpectedConfigRevision
@@ -285,10 +324,18 @@ public sealed class DeviceLifecycleService(
     var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
 
     if (string.Equals(current.Status, DeviceStatuses.Deleting, StringComparison.Ordinal))
+    {
+      // Legacy deleting rows from before the purge barrier existed get one lazily.
+      await DevicePurgeBarrierStorage.EnsureAsync(db, current, ct);
+      await db.SaveChangesAsync(ct);
+      await tx.CommitAsync(ct);
       return new OperationStatus { Success = true };
+    }
 
     RequireStatus(current, DeviceStatuses.Trashed, "delete it permanently");
     current.Status = DeviceStatuses.Deleting;
+    await db.SaveChangesAsync(ct);
+    await DevicePurgeBarrierStorage.EnsureAsync(db, current, ct);
     await db.SaveChangesAsync(ct);
     await tx.CommitAsync(ct);
 
@@ -301,11 +348,27 @@ public sealed class DeviceLifecycleService(
   {
     var rows = await storage.ListPendingPurgeAsync(ct);
     var response = new ListDevicesPendingPurgeResponse();
-    response.Devices.AddRange(rows.Select(row => new PendingPurgeDevice
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var ids = rows
+      .Where(row => Guid.TryParse(row.Id, out _))
+      .Select(row => Guid.Parse(row.Id))
+      .ToList();
+    var snapshots = await DevicePurgeBarrierStorage.GetSnapshotsAsync(db, ids, ct);
+    foreach (var row in rows)
     {
-      Id = row.Id,
-      Kind = row.Kind,
-    }));
+      var proto = new PendingPurgeDevice
+      {
+        Id = row.Id,
+        Kind = row.Kind,
+      };
+      if (Guid.TryParse(row.Id, out var id) && snapshots.TryGetValue(id, out var snapshot))
+      {
+        proto.BarrierReady = snapshot.Ready;
+        proto.DeviceGeneration = snapshot.DeviceGeneration;
+        proto.Owners.AddRange(snapshot.Owners.Select(ToOwnerProto));
+      }
+      response.Devices.Add(proto);
+    }
     return response;
   }
 
@@ -330,12 +393,17 @@ public sealed class DeviceLifecycleService(
     }
 
     RequireStatus(current, DeviceStatuses.Deleting, "finish deleting it");
+    // The history purge barrier is the durable gate: a device stays deleting until every known
+    // owner of its intervals and queues confirmed the stop (or a retired node's carrier fate was
+    // confirmed by an administrator). VmsCfg re-checks it here so a direct call cannot bypass it.
+    await DevicePurgeBarrierStorage.RequireReadyAsync(db, current, ct);
     var kind = await integrations.GetKindAsync(current.Kind, current.Integration, ct);
     if (kind is null)
     {
       // The integration was unregistered after the device entered the trash; the registry row is
       // still VmsCfg's and its foreign keys cascade the kind's detail tables.
       db.Devices.Remove(current);
+      await DevicePurgeBarrierStorage.RemoveAsync(db, ParseDeviceGuid(current.Id), ct);
       await db.SaveChangesAsync(ct);
       await tx.CommitAsync(ct);
       return new OperationStatus { Success = true };
@@ -343,6 +411,7 @@ public sealed class DeviceLifecycleService(
 
     var handler = Handler(kind.Value.Descriptor);
     var result = await handler.DeleteAsync(db, current, ct);
+    await DevicePurgeBarrierStorage.RemoveAsync(db, ParseDeviceGuid(current.Id), ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(result, ct);
     return new OperationStatus { Success = true };
@@ -367,20 +436,56 @@ public sealed class DeviceLifecycleService(
     ListTrashedDevicesRequest request, CancellationToken ct)
   {
     var page = await storage.ListTrashedAsync(request.PageSize, request.PageToken, ct);
-    var response = new ListTrashedDevicesResponse { NextPageToken = page.NextPageToken };
-    response.Devices.AddRange(page.Rows.Select(row => new TrashedDevice
+    var deletingIds = page.Rows
+      .Where(row => row.Status == DeviceStatuses.Deleting && Guid.TryParse(row.Id, out _))
+      .Select(row => Guid.Parse(row.Id))
+      .ToList();
+    IReadOnlyDictionary<Guid, DevicePurgeBarrierSnapshot> snapshots =
+      new Dictionary<Guid, DevicePurgeBarrierSnapshot>();
+    if (deletingIds.Count > 0)
     {
-      Id = row.Id,
-      Kind = row.Kind,
-      Integration = row.Integration,
-      Name = row.Name,
-      Status = row.Status,
-      TrashedAt = row.TrashedAt is { } at
-        ? Timestamp.FromDateTime(DateTime.SpecifyKind(at, DateTimeKind.Utc))
-        : null,
-    }));
+      await using var db = await dbFactory.CreateDbContextAsync(ct);
+      snapshots = await DevicePurgeBarrierStorage.GetSnapshotsAsync(db, deletingIds, ct);
+    }
+
+    var response = new ListTrashedDevicesResponse { NextPageToken = page.NextPageToken };
+    foreach (var row in page.Rows)
+    {
+      var proto = new TrashedDevice
+      {
+        Id = row.Id,
+        Kind = row.Kind,
+        Integration = row.Integration,
+        Name = row.Name,
+        Status = row.Status,
+        TrashedAt = row.TrashedAt is { } at
+          ? Timestamp.FromDateTime(DateTime.SpecifyKind(at, DateTimeKind.Utc))
+          : null,
+      };
+      if (row.Status == DeviceStatuses.Deleting && Guid.TryParse(row.Id, out var id)
+          && snapshots.TryGetValue(id, out var snapshot))
+      {
+        proto.PurgeReady = snapshot.Ready;
+        proto.PurgeOwners.AddRange(snapshot.Owners.Select(ToOwnerProto));
+      }
+      response.Devices.Add(proto);
+    }
     return response;
   }
+
+  private static Guid ParseDeviceGuid(string id) =>
+    Guid.TryParse(id, out var parsed) ? parsed : Guid.Empty;
+
+  private static DevicePurgeOwnerState ToOwnerProto(DevicePurgeOwnerSnapshot owner) => new()
+  {
+    ServerId = owner.ServerId,
+    ExecutorId = owner.ExecutorId,
+    Confirmed = owner.Confirmed,
+    Error = owner.Error,
+    Retired = owner.Retired,
+    Disposition = owner.Disposition,
+    ConfirmedBy = owner.ConfirmedBy,
+  };
 
   private async Task NotifyStatusChangeAsync(
     DbDevice row, DeviceKindDescriptor descriptor, CancellationToken ct)

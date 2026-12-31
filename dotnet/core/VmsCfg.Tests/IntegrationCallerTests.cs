@@ -11,6 +11,9 @@ namespace VmsCfg.Tests;
 // the body is only an assertion compared with it.
 public class IntegrationCallerTests
 {
+  private const string RequestedAppId = "vmstestsensor";
+  private const string OtherAppId = "another-adapter";
+
   [Fact]
   public void ACallerHeaderIsRequired()
   {
@@ -45,8 +48,10 @@ public class IntegrationCallerTests
       IntegrationCaller.FromContext(new FakeServerCallContext(headers)));
   }
 
-  [Fact]
-  public async Task TheCallerMustMatchTheRequestedAppId()
+  [Theory]
+  [InlineData(false)]
+  [InlineData(true)]
+  public async Task TheCallerMustMatchTheRequestedAppId(bool nodeProfile)
   {
     await using var source = new NpgsqlDataSourceBuilder(
       "Host=localhost;Database=none;Username=none;Password=none").Build();
@@ -54,19 +59,20 @@ public class IntegrationCallerTests
       source,
       new PooledDbContextFactory<VmsCfgDbContext>(
         new DbContextOptionsBuilder<VmsCfgDbContext>().UseNpgsql(source).Options),
-      NullLogger<IntegrationRegistry>.Instance);
+      NullLogger<IntegrationRegistry>.Instance,
+      nodeProfile ? DeploymentProfile.FromRole("node", null) : null);
 
     var request = new RegisterIntegrationRequest
     {
       IntegrationId = "test",
-      AppId = "vmstestsensor",
+      AppId = RequestedAppId,
       ApiVersion = 1,
       Version = "0.1.0",
       ManifestJson = "{}",
     };
 
     var error = await Assert.ThrowsAsync<RpcException>(() =>
-      registry.RegisterAsync(request, "another-adapter", CancellationToken.None));
+      registry.RegisterAsync(request, OtherAppId, CancellationToken.None));
 
     Assert.Equal(StatusCode.PermissionDenied, error.StatusCode);
   }

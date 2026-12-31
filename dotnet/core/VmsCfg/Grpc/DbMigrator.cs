@@ -71,6 +71,12 @@ public class DbMigrator(
 
   internal async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
   {
+    if (_profile.NodeProfile)
+    {
+      // A Node's local ta_cfg is filled only by an applied Site slice; startup must not import
+      // MEDIA_SERVER_PAIRS, seed a MediaMTX row, a storage or any local node of its own.
+      return;
+    }
     if (_profile.NewSiteProfile)
     {
       // A new Site owns its registry in the database and must not fabricate a node, a storage or
@@ -158,12 +164,22 @@ public class DbMigrator(
     // and the logs.
     const long defaultReservedBytes = 5L * 1024 * 1024 * 1024;
     // Storage ids are UUIDs; this well-known one names the volume the deployment started with, so
-    // a reinstall that recreates the database and seeds again lands on the same id.
+    // a reinstall that recreates the database and seeds again lands on the same id. On the
+    // legacy single-database layout the logical id and the node-local id are the same row, and
+    // the owner is the node this machine's configuration names.
+    const string defaultStorageId = "00000000-0000-0000-0000-0000000000d1";
+    var ownerServerId = await db.MediaServerNodes.AsNoTracking()
+      .Where(n => n.Configured)
+      .OrderBy(n => n.ServerId)
+      .Select(n => n.ServerId)
+      .FirstOrDefaultAsync(ct) ?? string.Empty;
     db.Storages.Add(new DbStorage
     {
-      StorageId = "00000000-0000-0000-0000-0000000000d1",
+      StorageId = defaultStorageId,
       RootPath = rootPath,
       ReservedBytes = defaultReservedBytes,
+      OwnerServerId = ownerServerId,
+      LocalStorageId = defaultStorageId,
     });
     await db.SaveChangesAsync(ct);
   }
