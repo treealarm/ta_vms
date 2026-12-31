@@ -19,6 +19,7 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     "Heartbeat",
     "ReportNodeConfigConsumer",
     "ReportCameraAssignmentStop",
+    "ReportCameraAssignmentTailDrained",
     "AdmitCameraAssignmentFact",
     // Local backup runtime: the Node's own scheduler reports executor/target verification and
     // claims/completes a backup period in its local backup_settings/backup_runs tables. The

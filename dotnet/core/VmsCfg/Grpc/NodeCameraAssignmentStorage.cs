@@ -15,6 +15,8 @@ public sealed record NodeCameraAssignmentStopView(
   IReadOnlyList<string> RequiredExecutors,
   IReadOnlyList<NodeCameraAssignmentExecutorStop> Executors);
 
+public sealed record NodeCameraAssignmentTailView(Guid CameraId, long AssignmentRevision);
+
 /// <summary>
 /// Durable Node-local camera assignment fences and stop confirmations (plan 47d §3). The highest
 /// assignment revision seen for a camera survives restarts and never decreases, so a reissued old
@@ -40,12 +42,32 @@ public sealed class NodeCameraAssignmentService(IDbContextFactory<VmsCfgDbContex
     return await NodeCameraAssignmentStorage.ListStopsAsync(db, state.ActiveServerId, ct);
   }
 
+  public async Task<IReadOnlyList<NodeCameraAssignmentTailView>> ListTailsAsync(
+    string? serverId, CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var state = await db.NodeConfigStates.AsNoTracking().SingleOrDefaultAsync(s => s.Id == 1, ct);
+    if (state is null
+        || state.Status != NodeConfigApplyStatuses.Applied
+        || string.IsNullOrWhiteSpace(state.ActiveServerId))
+      return [];
+    var server = (serverId ?? string.Empty).Trim();
+    if (server.Length > 0
+        && !string.Equals(server, state.ActiveServerId, StringComparison.Ordinal))
+      return [];
+    return await NodeCameraAssignmentStorage.ListTailsAsync(db, ct);
+  }
+
+  public Task<(bool Allowed, string Reason)> AdmitFactAsync(
+    string serverId, string cameraId, ulong assignmentRevision, CancellationToken ct) =>
+    AdmitFactAsync(serverId, cameraId, assignmentRevision, isFinal: true, ct);
+
   public async Task<(bool Allowed, string Reason)> AdmitFactAsync(
-    string serverId, string cameraId, ulong assignmentRevision, CancellationToken ct)
+    string serverId, string cameraId, ulong assignmentRevision, bool isFinal, CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     return await NodeCameraAssignmentStorage.AdmitFactAsync(
-      db, serverId, cameraId, assignmentRevision, ct);
+      db, serverId, cameraId, assignmentRevision, isFinal, ct);
   }
 
   public Task<OperationStatus> ReportAsync(
@@ -58,6 +80,11 @@ public sealed class NodeCameraAssignmentService(IDbContextFactory<VmsCfgDbContex
     CancellationToken ct) =>
     NodeCameraAssignmentStorage.ReportStopAsync(
       dbFactory, serverId, moveId, cameraId, assignmentRevision, executorId, error, ct);
+
+  public Task<OperationStatus> ReportTailDrainedAsync(
+    string serverId, string cameraId, ulong assignmentRevision, CancellationToken ct) =>
+    NodeCameraAssignmentStorage.ReportTailDrainedAsync(
+      dbFactory, serverId, cameraId, assignmentRevision, ct);
 }
 
 public static class NodeCameraAssignmentStorage
@@ -72,6 +99,17 @@ public static class NodeCameraAssignmentStorage
   {
     var existing = (await db.NodeCameraAssignmentFences.ToListAsync(ct))
       .ToDictionary(f => f.CameraId, StringComparer.Ordinal);
+    var existingSetups = (await db.CameraSetups.AsNoTracking().ToListAsync(ct))
+      .ToDictionary(c => c.CameraId, StringComparer.Ordinal);
+    var existingTails = (await db.NodeCameraAssignmentTails.AsNoTracking().ToListAsync(ct))
+      .Select(t => (t.CameraId, t.AssignmentRevision))
+      .ToHashSet();
+    var closedFenceRevisions = new Dictionary<string, long>(StringComparer.Ordinal);
+    foreach (var closed in content.AssignmentFences ?? [])
+    {
+      if (Guid.TryParse(closed.CameraId, out var closedId) && closed.AssignmentRevision <= long.MaxValue)
+        closedFenceRevisions[closedId.ToString("D")] = (long)closed.AssignmentRevision;
+    }
     var cameras = (content.Cameras ?? [])
       .ToDictionary(c => Uuid(c.CameraId, "camera id"), StringComparer.Ordinal);
     var now = DateTime.UtcNow;
@@ -86,6 +124,15 @@ public static class NodeCameraAssignmentStorage
         throw new NodeConfigApplyRejectedException(
           $"camera '{camera.CameraId}' belongs to node '{camera.ServerId}', not '{serverId}'");
       var revision = (long)camera.AssignmentRevision;
+      if (existingSetups.TryGetValue(cameraId, out var previousSetup)
+          && previousSetup.AssignmentRevision > 0
+          && previousSetup.AssignmentRevision != revision
+          && !(existing.TryGetValue(cameraId, out var previousFence)
+               && previousFence.StopMoveId is not null
+               && previousFence.StopRevision == previousSetup.AssignmentRevision))
+      {
+        AddTail(db, existingTails, cameraId, previousSetup.AssignmentRevision, now);
+      }
       if (existing.TryGetValue(cameraId, out var fence))
       {
         if (revision < fence.Revision)
@@ -116,6 +163,23 @@ public static class NodeCameraAssignmentStorage
           UpdatedAt = now,
         });
       }
+    }
+
+    foreach (var (cameraId, previousSetup) in existingSetups)
+    {
+      if (cameras.ContainsKey(cameraId) || previousSetup.AssignmentRevision <= 0)
+        continue;
+      if (Guid.TryParse(cameraId, out var cameraGuid)
+          && await NodeDevicePurgeStorage.IsTombstonedAsync(db, cameraGuid, ct))
+        continue;
+      if (existing.TryGetValue(cameraId, out var previousFence)
+          && previousFence.StopMoveId is not null
+          && previousFence.StopRevision == previousSetup.AssignmentRevision)
+        continue;
+      if (closedFenceRevisions.TryGetValue(cameraId, out var closedRevision)
+          && closedRevision >= previousSetup.AssignmentRevision)
+        continue;
+      AddTail(db, existingTails, cameraId, previousSetup.AssignmentRevision, now);
     }
 
     // Stop requests arrive with the camera still declared on this node at the newly allocated
@@ -256,11 +320,31 @@ public static class NodeCameraAssignmentStorage
     }).ToList();
   }
 
+  public static async Task<IReadOnlyList<NodeCameraAssignmentTailView>> ListTailsAsync(
+    VmsCfgDbContext db, CancellationToken ct)
+  {
+    var tails = await db.NodeCameraAssignmentTails.AsNoTracking()
+      .OrderBy(t => t.CameraId).ThenBy(t => t.AssignmentRevision)
+      .ToListAsync(ct);
+    return tails
+      .Select(t => new NodeCameraAssignmentTailView(Guid.Parse(t.CameraId), t.AssignmentRevision))
+      .ToList();
+  }
+
+  public static Task<(bool Allowed, string Reason)> AdmitFactAsync(
+    VmsCfgDbContext db,
+    string serverId,
+    string cameraId,
+    ulong assignmentRevision,
+    CancellationToken ct) =>
+    AdmitFactAsync(db, serverId, cameraId, assignmentRevision, isFinal: true, ct);
+
   public static async Task<(bool Allowed, string Reason)> AdmitFactAsync(
     VmsCfgDbContext db,
     string serverId,
     string cameraId,
     ulong assignmentRevision,
+    bool isFinal,
     CancellationToken ct)
   {
     var server = (serverId ?? string.Empty).Trim();
@@ -284,14 +368,22 @@ public static class NodeCameraAssignmentStorage
       .SingleOrDefaultAsync(f => f.CameraId == normalizedCamera, ct);
     var camera = await db.CameraSetups.AsNoTracking()
       .SingleOrDefaultAsync(c => c.CameraId == normalizedCamera, ct);
-
+    var isTail = await db.NodeCameraAssignmentTails.AsNoTracking()
+      .AnyAsync(t => t.CameraId == normalizedCamera && t.AssignmentRevision == revision, ct);
+    if (isTail)
+    {
+      // A recorded previous local revision is admitted only for its final closed facts while it
+      // drains; arbitrary old numbers are never admitted and a purge tombstone was checked first.
+      if (!isFinal)
+        return (false,
+          $"camera '{normalizedCamera}' revision {revision} is a draining assignment tail; " +
+          "only final facts are admitted");
+      return (true, string.Empty);
+    }
     if (fence is not null && fence.StopMoveId is not null)
     {
-      // While draining, the old assignment's tail facts (revision - 1) are accepted so recording
-      // and ingest can flush before the stop is confirmed. The new revision is not this node's.
-      if (fence.StopRevision is { } stopRevision && revision == stopRevision - 1)
-        return (true, string.Empty);
-      if (revision < fence.Revision - 1)
+      // The new stop revision is not this node's; only its recorded previous local tail above is.
+      if (revision < fence.Revision)
         return (false, $"camera '{normalizedCamera}' revision {revision} is older than local fence {fence.Revision}");
       return (false, $"camera '{normalizedCamera}' assignment is stopping");
     }
@@ -365,6 +457,55 @@ public static class NodeCameraAssignmentStorage
       existing.UpdatedAt = DateTime.UtcNow;
     }
     await db.SaveChangesAsync(ct);
+
+    var required = fence.RequiredExecutors ?? [];
+    if (detail.Length == 0 && required.Length > 0)
+    {
+      var confirmed = await db.NodeCameraAssignmentStops.AsNoTracking()
+        .Where(s => s.MoveId == moveId && s.CameraId == normalizedCamera && s.Error == string.Empty)
+        .Select(s => s.ExecutorId)
+        .ToListAsync(ct);
+      if (required.All(id => confirmed.Contains(id, StringComparer.Ordinal)))
+      {
+        await db.NodeCameraAssignmentTails
+          .Where(t => t.CameraId == normalizedCamera)
+          .ExecuteDeleteAsync(ct);
+      }
+    }
+    return new OperationStatus { Success = true };
+  }
+
+  public static async Task<OperationStatus> ReportTailDrainedAsync(
+    IDbContextFactory<VmsCfgDbContext> dbFactory,
+    string serverId,
+    string cameraIdText,
+    ulong assignmentRevision,
+    CancellationToken ct)
+  {
+    var server = (serverId ?? string.Empty).Trim();
+    if (server.Length == 0)
+      return Failure("server_id is required");
+    if (assignmentRevision == 0 || assignmentRevision > long.MaxValue)
+      return Failure("assignment_revision is required");
+    if (!Guid.TryParse(cameraIdText, out var cameraGuid))
+      return Failure("camera_id must be a UUID");
+    var normalizedCamera = cameraGuid.ToString("D");
+
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var state = await db.NodeConfigStates.AsNoTracking().SingleOrDefaultAsync(s => s.Id == 1, ct);
+    if (state is null
+        || state.Status != NodeConfigApplyStatuses.Applied
+        || !string.Equals(state.ActiveServerId, server, StringComparison.Ordinal))
+      return Failure($"node configuration for '{server}' is not applied");
+
+    var revision = (long)assignmentRevision;
+    var tail = await db.NodeCameraAssignmentTails.SingleOrDefaultAsync(
+      t => t.CameraId == normalizedCamera && t.AssignmentRevision == revision, ct);
+    if (tail is not null)
+    {
+      db.NodeCameraAssignmentTails.Remove(tail);
+      await db.SaveChangesAsync(ct);
+    }
     return new OperationStatus { Success = true };
   }
 
@@ -380,6 +521,23 @@ public static class NodeCameraAssignmentStorage
     var normalized = cameraGuid.ToString("D");
     return await db.NodeCameraAssignmentFences.AsNoTracking().AnyAsync(
       f => f.CameraId == normalized && f.StopMoveId != null, ct);
+  }
+
+  private static void AddTail(
+    VmsCfgDbContext db,
+    HashSet<(string CameraId, long AssignmentRevision)> existingTails,
+    string cameraId,
+    long assignmentRevision,
+    DateTime now)
+  {
+    if (assignmentRevision <= 0 || !existingTails.Add((cameraId, assignmentRevision)))
+      return;
+    db.NodeCameraAssignmentTails.Add(new DbNodeCameraAssignmentTail
+    {
+      CameraId = cameraId,
+      AssignmentRevision = assignmentRevision,
+      CreatedAt = now,
+    });
   }
 
   private static string Uuid(string? value, string what) =>

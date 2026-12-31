@@ -74,6 +74,9 @@ public sealed partial class FsServiceImpl(
           {
             CameraId = request.Clip.CameraId,
             AssignmentRevision = request.Clip.AssignmentRevision,
+            // An open-segment notification has no end_ts; only the closed clip fact is final and
+            // may drain a previous local revision's tail.
+            IsFinal = request.Clip.EndTs is not null,
           }, cancellationToken: context.CancellationToken);
         if (!admission.Allowed)
         {

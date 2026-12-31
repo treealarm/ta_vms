@@ -102,6 +102,8 @@ private:
   reconcile_result resync_cameras_core(std::string_view reason);
   bool apply_assignment_stops(std::string& error);
   bool apply_device_purge_barriers(std::string& error);
+  void drain_camera_assignment_tails(std::chrono::milliseconds wait_timeout);
+  void tail_drain_loop();
   std::unordered_set<std::string> m_blocked_assignment_cameras;
 
   camera_manager& m_cameras;
@@ -125,6 +127,15 @@ private:
   std::mutex               m_resync_wait_mutex;
   std::condition_variable  m_resync_wait;
   bool                     m_resync_stop = false;
+
+  // Previous local revisions whose final clip facts are still draining. The media server lists
+  // them from the local VmsCfg and confirms each after no queued/in-flight/outbox fact remains.
+  std::mutex               m_tail_drain_mutex;
+  std::atomic<bool>        m_tail_drain_pending{false};
+  std::thread              m_tail_drain_thread;
+  std::mutex               m_tail_drain_wait_mutex;
+  std::condition_variable  m_tail_drain_wait;
+  bool                     m_tail_drain_stop = false;
 
   static constexpr const char* k_device_topic = "device-config-changed";
   static constexpr const char* k_runtime_topic = "camera-runtime-changed";

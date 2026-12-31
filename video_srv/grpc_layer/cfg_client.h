@@ -105,6 +105,13 @@ public:
     const std::string& camera_id,
     std::uint64_t assignment_revision,
     const std::string& error);
+  /// Recorded previous local assignment revisions whose final clip facts are still draining.
+  bool list_camera_assignment_tails(
+    std::vector<vms::cfg::CameraAssignmentTailState>& tails);
+  /// Confirms the camera's ingest queue is empty for one recorded previous local revision.
+  bool report_camera_assignment_tail_drained(
+    const std::string& camera_id,
+    std::uint64_t assignment_revision);
   /// Durable device history purge barriers active on this Node, read from its local VmsCfg.
   bool list_device_purge_barriers(
     std::vector<vms::cfg::DevicePurgeBarrierState>& barriers);

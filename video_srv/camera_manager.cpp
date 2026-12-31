@@ -31,13 +31,23 @@ bool camera_manager::configure_camera(
   std::uint64_t assignment_revision)
 {
   std::scoped_lock lock(m_mutex);
-  m_assignment_revisions[camera_id] = assignment_revision;
 
   if (camera_id.empty())
   {
     error = "camera_id must not be empty";
     return false;
   }
+
+  // Compare the previous revision before replacing it: a skipped generation (for example a move
+  // cancelled before the old Node applied the stop slice) still requires replacing each stream's
+  // writer so a closed old segment carries the old revision and new files carry the new one.
+  const auto known_revision = m_assignment_revisions.find(camera_id);
+  const std::uint64_t previous_revision =
+    known_revision == m_assignment_revisions.end() ? 0 : known_revision->second;
+  const bool camera_revision_changed =
+    previous_revision != 0 && assignment_revision != 0 && assignment_revision != previous_revision;
+  if (assignment_revision > 0 || known_revision == m_assignment_revisions.end())
+    m_assignment_revisions[camera_id] = assignment_revision;
 
   auto existing = m_cameras.find(camera_id);
 
@@ -111,7 +121,10 @@ bool camera_manager::configure_camera(
       continue;
     }
 
-    // RTSP source / credentials changed — must reconnect.
+    // RTSP source / credentials / assignment revision changed — must reconnect. The writer owns
+    // the assignment revision stamped on every clip it emits, so a newer revision replaces the
+    // stream even when the URL is unchanged; removing the stream closes the old segment with the
+    // old revision before the replacement opens new files with the new one.
     // Only compare non-empty fields: VmsCfg stores "" for ONVIF cameras (URL is resolved
     // at runtime by LiveController via ONVIF discovery). An empty value in VmsCfg must
     // NOT be treated as "URL changed" — that would trigger a reconnect with an empty URL,
@@ -120,7 +133,9 @@ bool camera_manager::configure_camera(
     const bool token_changed   = !s.profile_token.empty() && stream->get_profile_token() != s.profile_token;
     const bool user_changed    = stream->get_user() != user;
     const bool pass_changed    = stream->get_pass() != pass;
-    if (source_changed || token_changed || user_changed || pass_changed)
+    const bool revision_changed = assignment_revision > 0
+      && (camera_revision_changed || stream->get_assignment_revision() != assignment_revision);
+    if (source_changed || token_changed || user_changed || pass_changed || revision_changed)
     {
       std::string dummy;
       device->remove_stream(s.stream_name, dummy);
@@ -134,7 +149,8 @@ bool camera_manager::configure_camera(
       else
       {
         logger::instance().info(std::format(
-          "Stream '{}' for camera '{}' restarted (source/credentials changed)", s.stream_name, camera_id));
+          "Stream '{}' for camera '{}' restarted (source/credentials/assignment revision changed)",
+          s.stream_name, camera_id));
       }
       continue;
     }

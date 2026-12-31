@@ -2014,6 +2014,205 @@ public sealed class NodeConfigApplyPostgresTests
   }
 
   [PostgresFact]
+  public async Task Skipped_revision_and_a_move_with_a_skipped_generation_admit_only_the_actual_local_tail()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    using var targetRoot = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var oldNodeDb = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    const string targetNodeId = "node-apply-target";
+    var targetIdentity = new NodeConfigLocalIdentity(
+      targetNodeId, targetNodeId + "-fs", targetNodeId + "-onvif", targetNodeId + "-logger",
+      string.Empty, string.Empty);
+    var targetStorageId = Guid.NewGuid();
+    var targetLocalStorageId = Guid.NewGuid();
+
+    await site.ExecAsync("""
+      INSERT INTO media_server_node (
+        server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, active, configured)
+      VALUES ($1, $2, $3, $4, '', '', $1, true, false);
+      INSERT INTO link_membership (
+        authority_id, member_id, membership_id, link_id, active, next_session_number,
+        accepted_session_number, recipient_public_key)
+      VALUES ($5, $1, $6, $7, true, 1, 0, $8);
+      INSERT INTO storage (
+        storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
+      VALUES ($9::uuid, $10, 1000, false, $1, $11::uuid);
+      INSERT INTO integration_instance (
+        integration_id, app_id, display_name, desired_state, managed_by)
+      VALUES ('onvif', $3, $1, 'running', 'builtin'),
+             ('onvif', $12, $13, 'running', 'builtin');
+      INSERT INTO integration_instance_placement (app_id, deployment_node)
+      VALUES ($3, $1), ($12, $13);
+      UPDATE device SET instance_app_id = $12 WHERE id = $14::uuid;
+      """, targetNodeId, targetIdentity.FsId, targetIdentity.OnvifId, targetIdentity.LoggerId,
+      AuthorityId, MembershipId, LinkId, publicKey, targetStorageId.ToString(), targetRoot.Path,
+      targetLocalStorageId.ToString(), fixture.Identity.OnvifId, NodeId, fixture.CameraId);
+    await site.ExecAsync(
+      "DELETE FROM ptz_slave_binding WHERE slave_camera_id = $1::uuid;", fixture.CameraId);
+
+    var oldNode = await NodeFixture.CreateAsync(oldNodeDb, fixture.Identity, privateKey);
+    var moves = new CameraMoveService(
+      site.Factory, new NoopDeviceConfigNotifier(), NullLogger<CameraMoveService>.Instance);
+    await oldNode.ApplyAsync(await fixture.PrepareAsync());
+
+    // rev1 -> rev3 with no stop slice applied in between: the cancelled move rev2 never reached
+    // the old Node, so its actual previous local revision is still 1.
+    var firstMove = await moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(2L, firstMove.AssignmentRevision);
+    var cancelledFirst = await moves.CancelAsync(firstMove.MoveId, CancellationToken.None);
+    Assert.Equal(CameraMovePhases.Cancelled, cancelledFirst.Phase);
+    var thirdArtifact = await fixture.PrepareAsync();
+    var thirdContent = await fixture.ContentAsync(thirdArtifact, privateKey);
+    var thirdCamera = Assert.Single(thirdContent.Cameras, c => c.CameraId == fixture.CameraId);
+    Assert.Equal(3UL, thirdCamera.AssignmentRevision);
+    Assert.Empty(thirdContent.AssignmentStops);
+    await oldNode.ApplyAsync(thirdArtifact);
+    Assert.Equal(3L, await oldNodeDb.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    var assignments = new NodeCameraAssignmentService(oldNodeDb.Factory);
+    var firstTail = Assert.Single(await assignments.ListTailsAsync(NodeId, CancellationToken.None));
+    Assert.Equal(Guid.Parse(fixture.CameraId), firstTail.CameraId);
+    Assert.Equal(1L, firstTail.AssignmentRevision);
+    Assert.True((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: true, CancellationToken.None)).Allowed);
+    var openTail = await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: false, CancellationToken.None);
+    Assert.False(openTail.Allowed);
+    Assert.Contains("only final facts", openTail.Reason);
+    Assert.False((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 2, isFinal: true, CancellationToken.None)).Allowed);
+    Assert.True((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 3, isFinal: false, CancellationToken.None)).Allowed);
+
+    Assert.True((await assignments.ReportTailDrainedAsync(
+      NodeId, fixture.CameraId, 1, CancellationToken.None)).Success);
+    Assert.Empty(await assignments.ListTailsAsync(NodeId, CancellationToken.None));
+    Assert.False((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: true, CancellationToken.None)).Allowed);
+
+    // Repeat the move with skipped generations: rev4 stop never applied, cancelled to rev5, then a
+    // new move at rev6. The old Node's writer still has rev3; rev5 is not this Node's fact.
+    var skippedFirst = await moves.BeginAsync(
+      fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(4L, skippedFirst.AssignmentRevision);
+    await moves.CancelAsync(skippedFirst.MoveId, CancellationToken.None);
+    var skippedMove = await moves.BeginAsync(
+      fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(6L, skippedMove.AssignmentRevision);
+    var stopArtifact = await fixture.PrepareAsync();
+    await oldNode.ApplyAsync(stopArtifact);
+
+    var secondTail = Assert.Single(await assignments.ListTailsAsync(NodeId, CancellationToken.None));
+    Assert.Equal(Guid.Parse(fixture.CameraId), secondTail.CameraId);
+    Assert.Equal(3L, secondTail.AssignmentRevision);
+    Assert.True((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 3, isFinal: true, CancellationToken.None)).Allowed);
+    var nonFinalSecondTail = await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 3, isFinal: false, CancellationToken.None);
+    Assert.False(nonFinalSecondTail.Allowed);
+    Assert.Contains("only final facts", nonFinalSecondTail.Reason);
+    Assert.False((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 5, isFinal: true, CancellationToken.None)).Allowed);
+    var stopping = await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 6, isFinal: true, CancellationToken.None);
+    Assert.False(stopping.Allowed);
+    Assert.Contains("stopping", stopping.Reason);
+
+    foreach (var executorId in skippedMove.RequiredExecutors)
+    {
+      Assert.True((await assignments.ReportAsync(
+        NodeId, skippedMove.MoveId, fixture.CameraId, 6, executorId, string.Empty,
+        CancellationToken.None)).Success);
+    }
+    Assert.Empty(await assignments.ListTailsAsync(NodeId, CancellationToken.None));
+    var oldAfterStop = await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 3, isFinal: true, CancellationToken.None);
+    Assert.False(oldAfterStop.Allowed);
+    Assert.Contains("older than", oldAfterStop.Reason);
+  }
+
+  [PostgresFact]
+  public async Task Trash_keeps_the_actual_local_revision_for_final_facts_until_drain_and_tombstone_wins()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    await nodeFixture.ApplyAsync(await fixture.PrepareAsync());
+    Assert.Equal(1L, await node.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    await CreateDevices(site).TrashAsync(fixture.CameraId, CancellationToken.None);
+    var trashArtifact = await fixture.PrepareAsync();
+    var trashContent = await fixture.ContentAsync(trashArtifact, privateKey);
+    Assert.DoesNotContain(trashContent.Cameras, c => c.CameraId == fixture.CameraId);
+    await nodeFixture.ApplyAsync(trashArtifact);
+    Assert.Equal(0L, await node.CountAsync(
+      "SELECT count(*) FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    var assignments = new NodeCameraAssignmentService(node.Factory);
+    var nodeCfg = NodeAssignmentCfg(assignments);
+    var listedTails = await nodeCfg.ListCameraAssignmentTails(
+      new Empty(), TestServerCallContext.Default);
+    var listedTail = Assert.Single(listedTails.Tails);
+    Assert.Equal(fixture.CameraId, listedTail.CameraId);
+    Assert.Equal(1UL, listedTail.AssignmentRevision);
+    var tail = Assert.Single(await assignments.ListTailsAsync(NodeId, CancellationToken.None));
+    Assert.Equal(Guid.Parse(fixture.CameraId), tail.CameraId);
+    Assert.Equal(1L, tail.AssignmentRevision);
+    Assert.True((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: true, CancellationToken.None)).Allowed);
+    var nonFinal = await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: false, CancellationToken.None);
+    Assert.False(nonFinal.Allowed);
+    Assert.Contains("only final facts", nonFinal.Reason);
+    Assert.False((await assignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 2, isFinal: true, CancellationToken.None)).Allowed);
+
+    // The waiting admission survives a restart; a purge tombstone takes priority over it.
+    var reopened = NodeFixture.Reopen(node, fixture.Identity, privateKey);
+    var reopenedAssignments = new NodeCameraAssignmentService(reopened.Db.Factory);
+    Assert.Single(await reopenedAssignments.ListTailsAsync(NodeId, CancellationToken.None));
+    Assert.True((await reopenedAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: true, CancellationToken.None)).Allowed);
+    await node.ExecAsync("""
+      INSERT INTO node_device_purge_tombstone (
+        device_id, kind, device_generation, assignment_revision, required_executors)
+      VALUES ($1::uuid, 'camera', $2::uuid, 1, ARRAY['node-apply']);
+      """, fixture.CameraId, Guid.NewGuid().ToString());
+    var purged = await reopenedAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: true, CancellationToken.None);
+    Assert.False(purged.Allowed);
+    Assert.Contains("purged", purged.Reason);
+    await node.ExecAsync(
+      "DELETE FROM node_device_purge_tombstone WHERE device_id = $1::uuid;", fixture.CameraId);
+    Assert.True((await reopenedAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: true, CancellationToken.None)).Allowed);
+
+    var drained = await NodeAssignmentCfg(reopenedAssignments).ReportCameraAssignmentTailDrained(
+      new ReportCameraAssignmentTailDrainedRequest
+      {
+        ServerId = NodeId,
+        CameraId = fixture.CameraId,
+        AssignmentRevision = 1,
+      }, TestServerCallContext.Default);
+    Assert.True(drained.Success);
+    Assert.Empty(await reopenedAssignments.ListTailsAsync(NodeId, CancellationToken.None));
+    Assert.False((await reopenedAssignments.AdmitFactAsync(
+      NodeId, fixture.CameraId, 1, isFinal: true, CancellationToken.None)).Allowed);
+    Assert.True((await reopenedAssignments.ReportTailDrainedAsync(
+      NodeId, fixture.CameraId, 1, CancellationToken.None)).Success);
+  }
+
+  [PostgresFact]
   public async Task Purge_barrier_reaches_every_interval_owner_and_fences_stale_snapshot_and_delayed_facts()
   {
     PostgresFactAttribute.RequireDsn();
@@ -2383,6 +2582,18 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Equal(NodeConfigApplyOutcome.Applied, applied.Outcome);
     Assert.Equal("next", await node.ScalarAsync(
       "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+  }
+
+  private static CfgServiceImpl NodeAssignmentCfg(NodeCameraAssignmentService assignments)
+  {
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    return new CfgServiceImpl(
+      null!, null!, null!, null!, null!, null!, null!, dapr,
+      new VmsCfgBusSettings("orderpubsub", "statestore"),
+      null!, null!, null!, null!, null!, null!, null!,
+      NullLogger<CfgServiceImpl>.Instance,
+      profile: DeploymentProfile.FromRole("node", null),
+      nodeAssignments: assignments);
   }
 
   private static CfgServiceImpl NodeConsumerCfg(

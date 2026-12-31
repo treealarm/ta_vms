@@ -435,6 +435,65 @@ bool cfg_client::report_camera_assignment_stop(
   return true;
 }
 
+bool cfg_client::list_camera_assignment_tails(
+  std::vector<vms::cfg::CameraAssignmentTailState>& tails)
+{
+  vms::cfg::CameraAssignmentTailList response;
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->ListCameraAssignmentTails(
+    &context, google::protobuf::Empty(), &response);
+  if (!status.ok())
+  {
+    logger::instance().debug(std::format(
+      "ListCameraAssignmentTails RPC via Dapr failed for app '{}': {}",
+      m_app_id, status.error_message()));
+    return false;
+  }
+  tails.clear();
+  tails.reserve(static_cast<std::size_t>(response.tails_size()));
+  for (const auto& tail : response.tails())
+    tails.push_back(tail);
+  return true;
+}
+
+bool cfg_client::report_camera_assignment_tail_drained(
+  const std::string& camera_id,
+  std::uint64_t assignment_revision)
+{
+  vms::cfg::ReportCameraAssignmentTailDrainedRequest request;
+  vms::cfg::OperationStatus response;
+  request.set_server_id(m_server_id);
+  request.set_camera_id(camera_id);
+  request.set_assignment_revision(assignment_revision);
+
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->ReportCameraAssignmentTailDrained(
+    &context, request, &response);
+  if (!status.ok())
+  {
+    logger::instance().warning(std::format(
+      "ReportCameraAssignmentTailDrained RPC via Dapr failed for app '{}': {}",
+      m_app_id, status.error_message()));
+    return false;
+  }
+  if (!response.success())
+  {
+    logger::instance().warning(std::format(
+      "ReportCameraAssignmentTailDrained was refused for '{}': {}",
+      m_server_id, response.message()));
+    return false;
+  }
+  return true;
+}
+
 bool cfg_client::list_device_purge_barriers(
   std::vector<vms::cfg::DevicePurgeBarrierState>& barriers)
 {

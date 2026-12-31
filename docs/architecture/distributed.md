@@ -1009,12 +1009,18 @@ the status changes, so the stop and the excluded camera can never diverge and in
 whole node slice. The old Node's artifact then carries an
 `assignment_stop` at that revision and the camera stays declared but hidden from its read
 contract. Node-local `node_camera_assignment_fence` and `node_camera_assignment_stop` rows are
-durable across restarts: an old revision snapshot is rejected, while the immediately previous
-revision's facts are admitted only while the stop drains. Executors (`vms`, `vmsfs`, `vmsonvif`,
-`vmsanalytics`) reconcile the hidden camera, stop their work and report through
-`ReportCameraAssignmentStop`; the Node reports the aggregate over the link heartbeat. The Site
-switches `camera_setup.server_id`, target `camera_storage` rows and the new node generation only
-after every required executor's empty-error confirmation is stored; there is no timeout that
+durable across restarts: an old revision snapshot is rejected, and `node_camera_assignment_tail`
+records the actual previous local assignment revision whenever an applied slice changes or removes
+the camera setup (a newer declaration with skipped generations, a stopped move, or trash). Tail
+admission accepts only final closed-clip facts of that recorded revision, never arbitrary old
+numbers or open-segment notifications, and a purge tombstone takes priority over it. The Node
+keeps waiting across restarts until the media server confirms no queued, in-flight or outbox clip
+fact for the camera remains (`ReportCameraAssignmentTailDrained`), and an active stop closes its
+tails once every required executor confirmed; after that the old fact is rejected. Executors
+(`vms`, `vmsfs`, `vmsonvif`, `vmsanalytics`) reconcile the hidden camera, stop their work and report
+through `ReportCameraAssignmentStop`; the Node reports the aggregate over the link heartbeat. The
+Site switches `camera_setup.server_id`, target `camera_storage` rows and the new node generation
+only after every required executor's empty-error confirmation is stored; there is no timeout that
 releases the barrier. A newer camera declaration or a new move cancels an unfinished operation
 after inspecting its phase and advances the revision again so the old Node can resume safely.
 `camera_assignment_interval` keeps ownership by revision range (node, `fs_id`) without moving the
@@ -1024,11 +1030,15 @@ ownership is fenced by revision rather than wall-clock timestamps, so a late edg
 older time range is accepted under the current assignment. Web `ChangeCameraParent` starts the
 operation and the camera form shows the pending phase or `failed` reason with a cancel action;
 cancelling a failed move advances the revision and leaves the source node the writer. The C++ runtime
-removes the stopped camera, closes its segment, cancels/blocks edge imports, waits for the
-camera's queued/in-flight/outbox ingest tail to drain and only then reports; VmsFs admits facts
-through the Node's `AdmitCameraAssignmentFact`, and its edge-job queue is cancelled or held back
-before confirming. The full metadata/ROI/log barrier and cross-owner deletion
-barriers remain for 47f/47i and plan 37.
+compares a camera's assignment revision before replacing it: a skipped generation closes the open
+old segment exactly once with its old revision and recreates the stream writer with the new
+revision even when the URL is unchanged (a same-second segment gets a distinct path rather than
+truncating the closed clip). It removes the stopped camera, closes its segment, cancels/blocks edge
+imports, waits for the camera's queued/in-flight/outbox ingest tail to drain and only then reports;
+VmsFs admits facts through the Node's `AdmitCameraAssignmentFact`, passing whether the clip is
+final, and its edge-job queue is cancelled or held back before confirming. Old clip files are
+never renamed and their stored assignment revision is never rewritten. The full metadata/ROI/log
+barrier and cross-owner deletion barriers remain for 47f/47i and plan 37.
 
 Device history purge barrier (plan 47d §3): permanent deletion stays in `deleting` until every
 known owner of the device's intervals and queues has stopped history writing. On the Site,

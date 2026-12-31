@@ -25,6 +25,7 @@ cam_stream::cam_stream(
   , m_profile_token(profile_token)
   , m_user(user)
   , m_pass(pass)
+  , m_assignment_revision(assignment_revision)
   , m_webrtc(webrtc)
   , m_web_rtc_enabled(web_rtc_enabled)
 {

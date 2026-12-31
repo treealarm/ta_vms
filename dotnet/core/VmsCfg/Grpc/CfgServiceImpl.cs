@@ -1881,6 +1881,28 @@ namespace VmsCfg
       return response;
     }
 
+    public override async Task<CameraAssignmentTailList> ListCameraAssignmentTails(
+      Empty request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera assignment tails are read by a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      var tails = await _nodeAssignments.ListTailsAsync(null, context.CancellationToken);
+      var response = new CameraAssignmentTailList();
+      foreach (var tail in tails)
+      {
+        response.Tails.Add(new CameraAssignmentTailState
+        {
+          CameraId = tail.CameraId.ToString("D"),
+          AssignmentRevision = tail.AssignmentRevision > 0 ? (ulong)tail.AssignmentRevision : 0,
+        });
+      }
+      return response;
+    }
+
     public override async Task<OperationStatus> ReportCameraAssignmentStop(
       ReportCameraAssignmentStopRequest request, ServerCallContext context)
     {
@@ -1899,6 +1921,21 @@ namespace VmsCfg
         request.ExecutorId, request.Error, context.CancellationToken);
     }
 
+    public override async Task<OperationStatus> ReportCameraAssignmentTailDrained(
+      ReportCameraAssignmentTailDrainedRequest request, ServerCallContext context)
+    {
+      if (_profile is not { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "camera assignment tails are confirmed only on a Node's local VmsCfg"));
+      if (_nodeAssignments is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node camera assignment storage is not configured on this VmsCfg"));
+      if (request.AssignmentRevision > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "assignment_revision is out of range"));
+      return await _nodeAssignments.ReportTailDrainedAsync(
+        request.ServerId, request.CameraId, request.AssignmentRevision, context.CancellationToken);
+    }
+
     public override async Task<CameraAssignmentFactAdmission> AdmitCameraAssignmentFact(
       CameraAssignmentFactRequest request, ServerCallContext context)
     {
@@ -1911,7 +1948,8 @@ namespace VmsCfg
       if (request.AssignmentRevision > long.MaxValue)
         return new CameraAssignmentFactAdmission { Allowed = false, Reason = "assignment_revision is out of range" };
       var (allowed, reason) = await _nodeAssignments.AdmitFactAsync(
-        request.ServerId, request.CameraId, request.AssignmentRevision, context.CancellationToken);
+        request.ServerId, request.CameraId, request.AssignmentRevision, request.IsFinal,
+        context.CancellationToken);
       return new CameraAssignmentFactAdmission { Allowed = allowed, Reason = reason };
     }
 

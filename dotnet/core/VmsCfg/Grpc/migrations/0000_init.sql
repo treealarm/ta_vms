@@ -753,6 +753,16 @@ CREATE TABLE node_camera_assignment_stop (
   PRIMARY KEY (move_id, executor_id)
 );
 
+-- Actual previous local assignment revisions whose final clip facts still drain after the Node's
+-- setup changed or was removed (cancelled move, newer declaration, trash). Rows survive restarts
+-- until the media server confirms the camera's ingest queue is empty.
+CREATE TABLE node_camera_assignment_tail (
+  camera_id           uuid        NOT NULL,
+  assignment_revision bigint      NOT NULL CHECK (assignment_revision > 0),
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (camera_id, assignment_revision)
+);
+
 -- Plan 47d §3: final history purge barrier. The Site keeps a barrier and per-owner rows until
 -- every known owner of the device's intervals and queues confirmed history writing stopped, or a
 -- retired node's carrier fate was confirmed by an administrator. A Node keeps its own durable

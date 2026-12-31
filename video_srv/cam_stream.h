@@ -56,6 +56,7 @@ public:
   std::string get_profile_token() const { return m_profile_token; }
   std::string get_user() const { return m_user; }
   std::string get_pass() const { return m_pass; }
+  std::uint64_t get_assignment_revision() const { return m_assignment_revision; }
   bool is_recording() const { return m_recording_policy_mode != recording_policy_mode::off; }
   bool is_web_rtc_streaming() const { return m_webrtc_output_sink != nullptr; }
   /// Which encoder the WebRTC path re-compresses this stream with, empty when it is not running or
@@ -94,6 +95,7 @@ private:
   std::string m_profile_token;
   std::string m_user;
   std::string m_pass;
+  std::uint64_t m_assignment_revision{0};
   webrtc_publish_config m_webrtc;
   bool        m_web_rtc_enabled{false};
 

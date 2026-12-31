@@ -69,6 +69,8 @@ public:
   std::uint64_t generation = 1;
   std::map<std::string, std::uint64_t> camera_revisions;
   std::map<std::string, std::uint64_t> assignment_revisions;
+  std::map<std::string, std::uint64_t> assignment_tails;
+  std::vector<std::pair<std::string, std::uint64_t>> reported_tails;
   std::map<std::string, std::uint64_t> confirmations;
   std::vector<report_entry> reports;
   std::vector<std::string> events;
@@ -255,6 +257,33 @@ public:
     std::lock_guard lock(mutex);
     if (fail_stops)
       return grpc::Status(grpc::StatusCode::UNAVAILABLE, "assignment stops rpc down");
+    return grpc::Status::OK;
+  }
+
+  grpc::Status ListCameraAssignmentTails(
+    grpc::ServerContext*, const google::protobuf::Empty*,
+    vms::cfg::CameraAssignmentTailList* response) override
+  {
+    std::lock_guard lock(mutex);
+    for (const auto& [camera_id, revision] : assignment_tails)
+    {
+      auto* tail = response->add_tails();
+      tail->set_camera_id(camera_id);
+      tail->set_assignment_revision(revision);
+    }
+    return grpc::Status::OK;
+  }
+
+  grpc::Status ReportCameraAssignmentTailDrained(
+    grpc::ServerContext*, const vms::cfg::ReportCameraAssignmentTailDrainedRequest* request,
+    vms::cfg::OperationStatus* response) override
+  {
+    std::lock_guard lock(mutex);
+    reported_tails.emplace_back(request->camera_id(), request->assignment_revision());
+    const auto it = assignment_tails.find(request->camera_id());
+    if (it != assignment_tails.end() && it->second == request->assignment_revision())
+      assignment_tails.erase(it);
+    response->set_success(true);
     return grpc::Status::OK;
   }
 
@@ -917,6 +946,24 @@ int main()
   check(!no_current_revision.success()
         && no_current_revision.message().find("no current assignment revision") != std::string::npos,
     "a camera with no current assignment revision in local configuration is refused");
+
+  // A recorded previous local revision with an empty ingest queue is confirmed drained by the
+  // media server's reconcile, closing the old fact admission for the next slice.
+  {
+    std::lock_guard lock(service.mutex);
+    service.assignment_tails[k_camera_a] = k_assignment_revision - 1;
+    service.reported_tails.clear();
+  }
+  subscriber.reload_cameras("tail-drain");
+  {
+    std::lock_guard lock(service.mutex);
+    check(service.assignment_tails.find(k_camera_a) == service.assignment_tails.end(),
+      "drained assignment tail is removed from the local admission list");
+    check(service.reported_tails.size() == 1
+          && service.reported_tails.front().first == k_camera_a
+          && service.reported_tails.front().second == k_assignment_revision - 1,
+      "reconcile reports the drained previous local revision");
+  }
 
   server->Shutdown();
   std::filesystem::remove_all(storage_base);

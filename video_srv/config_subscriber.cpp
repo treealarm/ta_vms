@@ -2,6 +2,7 @@
 #include "config_subscriber.h"
 
 #include <optional>
+#include <map>
 
 #include "edge_import/edge_import_manager.h"
 #include "grpc_layer/fs_client.h"
@@ -327,6 +328,9 @@ void config_subscriber::reconcile_with_generation(
       m_cfg.report_node_config_consumer(m_confirmed_generation, stop_error);
       return;
     }
+    // Close any drained previous-local-revision tail immediately; if facts remain queued or
+    // outboxed, the tail loop waits and retries across FS outages and process restarts.
+    drain_camera_assignment_tails(std::chrono::milliseconds(0));
 
     std::uint64_t after = 0;
     if (!m_cfg.get_node_config_generation(after))
@@ -471,6 +475,77 @@ bool config_subscriber::apply_device_purge_barriers(std::string& error)
     }
   }
   return true;
+}
+
+void config_subscriber::drain_camera_assignment_tails(std::chrono::milliseconds wait_timeout)
+{
+  if (!cfg_client::is_node_process())
+    return;
+  std::lock_guard drain_lock(m_tail_drain_mutex);
+  std::vector<vms::cfg::CameraAssignmentTailState> tails;
+  if (!m_cfg.list_camera_assignment_tails(tails))
+  {
+    m_tail_drain_pending.store(false);
+    return;
+  }
+  // Wait per camera rather than per row: one camera-wide drain makes every recorded previous
+  // revision final fact ingestible before their admissions close.
+  std::map<std::string, std::vector<std::uint64_t>> revisions_by_camera;
+  for (const auto& tail : tails)
+  {
+    if (!tail.camera_id().empty() && tail.assignment_revision() > 0)
+      revisions_by_camera[tail.camera_id()].push_back(tail.assignment_revision());
+  }
+  bool pending = false;
+  for (const auto& [camera_id, revisions] : revisions_by_camera)
+  {
+    if (!fs_client::instance().wait_for_camera_ingest(camera_id, wait_timeout))
+    {
+      logger::instance().debug(std::format(
+        "config_subscriber: ingest tail for camera '{}' did not drain; keeping assignment tail admission open",
+        camera_id));
+      pending = true;
+      continue;
+    }
+    for (const auto revision : revisions)
+    {
+      if (m_cfg.report_camera_assignment_tail_drained(camera_id, revision))
+      {
+        logger::instance().info(std::format(
+          "config_subscriber: confirmed assignment tail drained for camera '{}' revision {}",
+          camera_id, revision));
+      }
+      else
+      {
+        pending = true;
+      }
+    }
+  }
+  m_tail_drain_pending.store(pending);
+  if (pending)
+    m_tail_drain_wait.notify_one();
+}
+
+void config_subscriber::tail_drain_loop()
+{
+  while (true)
+  {
+    {
+      std::unique_lock lock(m_tail_drain_wait_mutex);
+      m_tail_drain_wait.wait(lock, [this] {
+        return m_tail_drain_stop || m_tail_drain_pending.load();
+      });
+      if (m_tail_drain_stop)
+        return;
+      m_tail_drain_pending.store(false);
+    }
+    drain_camera_assignment_tails(std::chrono::seconds(2));
+    std::unique_lock lock(m_tail_drain_wait_mutex);
+    if (!m_tail_drain_stop && m_tail_drain_pending.load())
+      m_tail_drain_wait.wait_for(lock, std::chrono::milliseconds(500), [this] {
+        return m_tail_drain_stop;
+      });
+  }
 }
 
 void config_subscriber::reload_cameras(std::string_view reason)
@@ -801,6 +876,14 @@ config_subscriber::reconcile_result config_subscriber::resync_cameras_core(std::
 
 void config_subscriber::start_periodic_resync()
 {
+  if (!m_tail_drain_thread.joinable())
+  {
+    {
+      std::lock_guard lock(m_tail_drain_wait_mutex);
+      m_tail_drain_stop = false;
+    }
+    m_tail_drain_thread = std::thread([this]() { tail_drain_loop(); });
+  }
   if (!k_periodic_resync_enabled || m_resync_thread.joinable())
     return;
 
@@ -824,6 +907,13 @@ void config_subscriber::start_periodic_resync()
 
 void config_subscriber::stop_periodic_resync()
 {
+  {
+    std::lock_guard lock(m_tail_drain_wait_mutex);
+    m_tail_drain_stop = true;
+  }
+  m_tail_drain_wait.notify_all();
+  if (m_tail_drain_thread.joinable())
+    m_tail_drain_thread.join();
   {
     std::lock_guard lock(m_resync_wait_mutex);
     m_resync_stop = true;

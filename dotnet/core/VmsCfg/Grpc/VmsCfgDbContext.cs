@@ -62,6 +62,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbCameraMoveStopConfirmation> CameraMoveStopConfirmations { get; set; }
   public DbSet<DbNodeCameraAssignmentFence> NodeCameraAssignmentFences { get; set; }
   public DbSet<DbNodeCameraAssignmentStop> NodeCameraAssignmentStops { get; set; }
+  public DbSet<DbNodeCameraAssignmentTail> NodeCameraAssignmentTails { get; set; }
   public DbSet<DbDevicePurgeBarrier> DevicePurgeBarriers { get; set; }
   public DbSet<DbDevicePurgeOwner> DevicePurgeOwners { get; set; }
   public DbSet<DbDevicePurgeCarrierDisposition> DevicePurgeCarrierDispositions { get; set; }
@@ -702,6 +703,15 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ExecutorId).HasColumnName("executor_id");
       e.Property(x => x.Error).HasColumnName("error");
       e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeCameraAssignmentTail>(e =>
+    {
+      e.ToTable("node_camera_assignment_tail");
+      e.HasKey(x => new { x.CameraId, x.AssignmentRevision });
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
     });
 
     modelBuilder.Entity<DbDevicePurgeBarrier>(e =>
@@ -1411,6 +1421,13 @@ public sealed class DbNodeCameraAssignmentStop
   public string ExecutorId { get; set; } = string.Empty;
   public string Error { get; set; } = string.Empty;
   public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class DbNodeCameraAssignmentTail
+{
+  public string CameraId { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public DateTime CreatedAt { get; set; }
 }
 
 public sealed class DbDevicePurgeBarrier

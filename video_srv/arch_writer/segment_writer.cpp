@@ -198,14 +198,16 @@ void segment_writer::open_new_segment(std::chrono::system_clock::time_point firs
     return;
   }
 
-  m_segment_rel_path = storage.make_segment_path(m_camera_id, m_stream_name, now);
+  const auto base_rel_path = storage.make_segment_path(m_camera_id, m_stream_name, now);
 
   fs_client::storage_info cam_storage;
   std::filesystem::path path;
+  std::filesystem::path selected_rel_path;
   bool dir_ready = false;
   for (const auto& s : cam_storages)
   {
-    std::filesystem::path candidate = path_from_utf8(s.root_path) / m_segment_rel_path;
+    std::filesystem::path candidate_rel = base_rel_path;
+    std::filesystem::path candidate = path_from_utf8(s.root_path) / candidate_rel;
     std::error_code ec;
     std::filesystem::create_directories(candidate.parent_path(), ec);
     if (ec)
@@ -215,8 +217,18 @@ void segment_writer::open_new_segment(std::chrono::system_clock::time_point firs
         s.storage_id, s.root_path, ec.message()));
       continue;
     }
+    // Segment paths are named by whole seconds. A revision replacement or a fast rotation inside
+    // one second must not truncate the just-closed clip (and rewrite its archive row): pick a
+    // suffixed name rather than touching the old file.
+    for (int suffix = 1; std::filesystem::exists(candidate, ec) && !ec; ++suffix)
+    {
+      const auto stem = base_rel_path.stem().string() + "_" + std::to_string(suffix);
+      candidate_rel = base_rel_path.parent_path() / (stem + base_rel_path.extension().string());
+      candidate = path_from_utf8(s.root_path) / candidate_rel;
+    }
     cam_storage = s;
     path = candidate;
+    selected_rel_path = candidate_rel;
     dir_ready = true;
     break;
   }
@@ -229,6 +241,7 @@ void segment_writer::open_new_segment(std::chrono::system_clock::time_point firs
   }
 
   m_segment_abs_path = path;
+  m_segment_rel_path = selected_rel_path;
   {
     std::lock_guard path_lock(m_segment_path_mutex);
     m_current_segment_path = path;

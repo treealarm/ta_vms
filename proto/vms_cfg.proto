@@ -245,9 +245,15 @@ service CfgService {
   // Node-local durable assignment stops and executor confirmations.
   rpc ListCameraAssignmentStops(google.protobuf.Empty) returns (CameraAssignmentStopList);
   rpc ReportCameraAssignmentStop(ReportCameraAssignmentStopRequest) returns (OperationStatus);
+  // Node-local durable assignment tails: the actual previous local revision whose closed clip
+  // facts remain admissible while the old writer drains its queue. The media server confirms a
+  // drained tail after no queued, in-flight or outbox clip fact for the camera remains.
+  rpc ListCameraAssignmentTails(google.protobuf.Empty) returns (CameraAssignmentTailList);
+  rpc ReportCameraAssignmentTailDrained(ReportCameraAssignmentTailDrainedRequest) returns (OperationStatus);
   // Node-local fact admission: a fact may name only the camera's current assignment revision, or
-  // the immediately previous revision while its stop barrier is draining the old owner. Ownership
-  // is fenced by revision, never by wall-clock time.
+  // a recorded previous local assignment revision while its tail or stop barrier drains. Only
+  // final (closed) facts of a tail are admitted. Ownership is fenced by revision, never by
+  // wall-clock time, and a purge tombstone always takes precedence.
   rpc AdmitCameraAssignmentFact(CameraAssignmentFactRequest) returns (CameraAssignmentFactAdmission);
   // Node-local durable device history purge barriers (tombstones) and executor stop confirmations.
   // The Site waits for every known owner of a device's intervals and queues before it purges.
@@ -2076,10 +2082,28 @@ message ReportDevicePurgeStopRequest {
   string error = 4;
 }
 
+message CameraAssignmentTailState {
+  string camera_id = 1;
+  uint64 assignment_revision = 2;
+}
+
+message CameraAssignmentTailList {
+  repeated CameraAssignmentTailState tails = 1;
+}
+
+message ReportCameraAssignmentTailDrainedRequest {
+  string server_id = 1;
+  string camera_id = 2;
+  uint64 assignment_revision = 3;
+}
+
 message CameraAssignmentFactRequest {
   string server_id = 1;
   string camera_id = 2;
   uint64 assignment_revision = 3;
+  // True for a closed clip fact (end_ts present). A previous local revision tail admits only
+  // closed final facts; open-segment notifications are never final.
+  bool is_final = 4;
 }
 
 message CameraAssignmentFactAdmission {

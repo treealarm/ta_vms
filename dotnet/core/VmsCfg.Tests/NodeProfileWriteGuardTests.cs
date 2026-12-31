@@ -22,6 +22,9 @@ public sealed class NodeProfileWriteGuardTests
   private const string ReportNodeConfigConsumer = "/vms.cfg.CfgService/ReportNodeConfigConsumer";
   private const string ReportCameraAssignmentStop = "/vms.cfg.CfgService/ReportCameraAssignmentStop";
   private const string ListCameraAssignmentStops = "/vms.cfg.CfgService/ListCameraAssignmentStops";
+  private const string ReportCameraAssignmentTailDrained =
+    "/vms.cfg.CfgService/ReportCameraAssignmentTailDrained";
+  private const string ListCameraAssignmentTails = "/vms.cfg.CfgService/ListCameraAssignmentTails";
   private const string GetNodeConfigApplyState = "/vms.cfg.CfgService/GetNodeConfigApplyState";
   private const string GetNodeConfigCommandAdmission = "/vms.cfg.CfgService/GetNodeConfigCommandAdmission";
   private const string ApplyNodeConfigArtifact = "/vms.cfg.CfgService/ApplyNodeConfigArtifact";
@@ -39,6 +42,7 @@ public sealed class NodeProfileWriteGuardTests
       ResolveIntegrationRoute, ActivateAlarmOverride, RecordLinkSession, RegisterIntegration,
       Heartbeat, ReportNodeConfigConsumer, GetNodeConfigApplyState, GetNodeConfigCommandAdmission,
       ReportCameraAssignmentStop, ListCameraAssignmentStops,
+      ReportCameraAssignmentTailDrained, ListCameraAssignmentTails,
     };
     foreach (var method in allowed)
     {
