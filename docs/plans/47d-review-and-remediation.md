@@ -17,9 +17,9 @@
 
 ## 02 · P0 · Запустить применение без внешнего процесса (§1–2)
 
-- [ ] `C/NodeConfigApplyService.cs:74` не вызывается поставляемым получателем. Соединить 01 с `ApplyAsync` через узкий локальный потоковый RPC `proto/vms_cfg.proto` → `C/CfgServiceImpl.cs`; разрешить в `NodeProfileWriteGuard` только на Node, проверить вызывающий локальный `VmsSingleton` и актуальность сессии/членства перед commit. Не разрешать административные записи. Закрытый ключ остаётся у VmsCfg: подать `VMS_NODE_CONFIG_PRIVATE_KEY_FILE` и парный публичный ключ в тестовом provisioning `ta_install` до 47h.
-- [ ] В `L/NodeLinkSessionWorker.cs` будить одну фоновую загрузку на welcome и при отставании на heartbeat (сверка ≤ минуты); учесть первый старт без копии. Не блокировать heartbeat. Объединять сигналы, после commit перечитать локальное поколение; при ошибке повтор с задержкой, при смене сессии отмена. Не считать скачивание применением. Оставить отчёты через `LinkNodeConfigReport`.
-- [ ] `LinkSessionLifecycleTests` + `NodeConfigApplyPostgresTests`: пропал сигнал, потерян ответ после commit, Site меняет версию во время загрузки, рестарт. На штатной паре пустой Node получает первую камеру, затем изменение профиля **без драйвера**, старый рабочий срез сохраняется при отказе.
+- [x] `C/NodeConfigApplyService.cs:74` не вызывается поставляемым получателем. Соединить 01 с `ApplyAsync` через узкий локальный потоковый RPC `proto/vms_cfg.proto` → `C/CfgServiceImpl.cs`; разрешить в `NodeProfileWriteGuard` только на Node, проверить вызывающий локальный `VmsSingleton` и актуальность сессии/членства перед commit. Не разрешать административные записи. Закрытый ключ остаётся у VmsCfg: подать `VMS_NODE_CONFIG_PRIVATE_KEY_FILE` и парный публичный ключ в тестовом provisioning `ta_install` до 47h.
+- [x] В `L/NodeLinkSessionWorker.cs` будить одну фоновую загрузку на welcome и при отставании на heartbeat (сверка ≤ минуты); учесть первый старт без копии. Не блокировать heartbeat. Объединять сигналы, после commit перечитать локальное поколение; при ошибке повтор с задержкой, при смене сессии отмена. Не считать скачивание применением. Оставить отчёты через `LinkNodeConfigReport`.
+- [x] `LinkSessionLifecycleTests` + `NodeConfigApplyPostgresTests`: пропал сигнал, потерян ответ после commit, Site меняет версию во время загрузки, рестарт. На штатной паре пустой Node получает первую камеру, затем изменение профиля **без драйвера**, старый рабочий срез сохраняется при отказе.
 
 ## 03 · P0 · Не писать и не чистить до допуска (§2–3)
 
@@ -87,3 +87,4 @@
 
 2026-12-31 | ревью исходников | `NodeProfileWriteGuardTests` 4/4, `WritableDirectoryBrowserTests` 5/5 — существующие тесты не покрывают случаи 09 и 11 | новые регрессии и живой прогон ещё не выполнялись.
 01 | 98f3017e | VmsSingleton.Tests 172/172 (LinkTransportTests + LinkScopeTests 50/50); приём байтов в staging без записи БД Node | —
+02 | 0b97b147 | VmsSingleton.Tests 177/177, VmsCfg.Tests 324/324 (VMS_CFG_TEST_DSN, чистая БД); локальный ApplyNodeConfigArtifact с проверкой VmsSingleton/loopback и сессии/членства под блокировкой, цикл загрузки→применения→перечитывания поколения, тесты LinkSessionLifecycleTests + NodeConfigApplyPostgresTests; ключи в тестовом provisioning ta_install 8481785 (полный compose-прогон не запускался) | —
