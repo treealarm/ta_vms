@@ -92,8 +92,11 @@ grpc::Status config_subscriber::ListTopicSubscriptions(
   const google::protobuf::Empty* /*request*/,
   dapr::proto::runtime::v1::ListTopicSubscriptionsResponse* response)
 {
-  if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
-  for (const char* topic : {k_device_topic, k_runtime_topic, k_storage_topic})
+  // Dapr does not attach APP_API_TOKEN to this discovery callback (it does to the event
+  // deliveries themselves, where OnTopicEvent still enforces it); rejecting it here leaves the
+  // sidecar with no subscriptions at all when the deployment sets app tokens.
+  (void)context;
+  for (const char* topic : {k_device_topic, k_runtime_topic, k_storage_topic, k_camera_storage_topic})
   {
     auto* sub = response->add_subscriptions();
     sub->set_pubsub_name(m_pubsub_name);
@@ -110,12 +113,14 @@ grpc::Status config_subscriber::OnTopicEvent(
   if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   response->set_status(dapr::proto::runtime::v1::TopicEventResponse::SUCCESS);
 
-  if (request->topic() == k_storage_topic)
+  if (request->topic() == k_storage_topic || request->topic() == k_camera_storage_topic)
   {
     // Nothing to filter on and nothing to reload: the storage answers are simply no longer
-    // trustworthy, and the next segment will ask again.
-    logger::instance().info(
-      "config_subscriber: storage configuration changed, dropping cached storage assignments");
+    // trustworthy, and the next segment will ask again. camera-storage-changed names one camera
+    // but the cache is tiny and clearing it drops every camera's next lookup together.
+    logger::instance().info(std::format(
+      "config_subscriber: {} changed, dropping cached storage assignments",
+      request->topic() == k_camera_storage_topic ? "camera storage" : "storage configuration"));
     fs_client::instance().invalidate_storage_cache();
     return grpc::Status::OK;
   }

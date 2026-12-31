@@ -113,6 +113,7 @@ private:
   static constexpr const char* k_device_topic = "device-config-changed";
   static constexpr const char* k_runtime_topic = "camera-runtime-changed";
   static constexpr const char* k_storage_topic = "storage-config-changed";
+  static constexpr const char* k_camera_storage_topic = "camera-storage-changed";
 
   static constexpr std::chrono::minutes k_resync_interval{5};
   // On by default: a missed event leaves video_srv with the old camera set until the next full
