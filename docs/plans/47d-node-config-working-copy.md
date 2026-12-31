@@ -174,7 +174,7 @@
   носителя. Само перемещение, корзина или detach не запускают purge.
   `DeviceHistoryPurgeService` удаляет историю карты и аналитики, **не** сегменты, индекс FS и
   retention (37/49). Здесь проверить контракт барьера на фикстуре; доставка и кропы — 47g/47f.
-- [ ] По формату 47b локально сохранять настройки, копию, ключи восстановления, `ta_fs`, runtime,
+- [x] По формату 47b локально сохранять настройки, копию, ключи восстановления, `ta_fs`, runtime,
   журналы, привязки томов и их контрольные отметки; последующие ветки добавляют свои источники.
   Локальное задание `VmsSingleton` Node не ждёт Site. В GUI Site задавать период и выбирать
   проверенную локальную цель узла, через CLI установки — восстановление без входа на Node.
@@ -809,6 +809,84 @@ PostgreSQL-БД `ta_cfg_test_47d_purge` (новые `PurgeBarrierWaitsForEveryOw
 Живой Compose-стенд в этой сессии не перезапускался: по плану контракт барьера проверен на
 фикстуре; реальная доставка истории и удаление кропов — 47g/47f. Ветка не мержилась и не
 пушилась; `.vscode/settings.json` и `.claude/env-profiles` не тронуты.
+
+**2026-12-31, §3 пункт 3 — локальный бэкап и восстановление Node (пункт закрыт, проверка на
+PostgreSQL и CLI).** В `../ta_install` потоковый формат v1 расширен для узла: `ownerKind=node`,
+`ownerId=server_id`, `siteId=""`, стабильное имя `node-<server_id>-<period>.tvmb`, отметки
+владельцев (`ownerMarks`, `ownersCoordinated`) вместо барьера Site; комплект без согласованных
+отметок отклоняется и писателем, и читателем, а Site-комплект по-прежнему требует барьер.
+`BackupTaskSupport` вынес общие части (ключ, БД, pg_dump/psql, настройки, схема), а
+`NodeBackupTask` сохраняет настройки, секреты (без `backup-recovery.key`; `BACKUP_RECOVERY_KEY`
+теперь генерируется и для Node-слотов), `db/<key>.sql` (`cfg`/`fs`/`state`/`analytics`),
+дескриптор применённой копии, привязки томов и их digest, хвосты `.fs_ingest_outbox.jsonl` и
+permanent failures с корней томов, `metadata/owner-marks.json`. Согласование среза: копия и
+привязки томов не должны меняться за время экспорта (иначе бэкап прерывается, запись не
+трогается); `ta_fs` получает транзакционный журнал изменений (миграция `0005`: `node_backup_mark`,
+`node_backup_journal`, триггеры на `clips`/`retention_events`/`source_outages`/`edge_import_jobs`),
+задача снимает snapshot-отметку в `REPEATABLE READ`-снимке и сохраняет хвост
+`journal/vmsfs-tail.jsonl` между snapshot- и final-отметкой (разрыв/неполнота прерывает бэкап);
+`state`/`analytics` помечены replaceable; журнал `ta_fs` подчищается после публикации и
+периодически (14 дней). Восстановление (`ta-install restore`, роль node определяется по
+манифесту или `--role node`) проверяет kind/owner/installation/layout (профиль, слот, БД,
+`serverId`, пара), загружает чистые БД, сверяет snapshot-сводку и версии схем, повторяет хвост
+журнала (идемпотентные upsert/delete и перенос журнальных строк, отметка доводится до final),
+возвращает хвосты outbox/permanent failures к корням (не перезаписывая другой существующий
+хвост), затем сверяет диски, клипы (отсутствующие файлы/тома, непроиндексированные файлы,
+незакрытые сегменты) и хвост ingest, пишет `restore-journal.json` без секретов и показывает
+`missingFiles` в JSON CLI; `restore.pending` снимается только после сверки. Снятие маркера не
+даёт допуск к записи: восстановление пишет отдельный `node-write-admission.json` и
+авторитетную строку `node_write_admission` (`read_only`) в восстановленной `cfg`; только
+`ta-install restore-admit --confirm-isolation --confirm-assignments` переводит её в `admitted`.
+В node-режиме `read_only` локальный `VmsCfg` отклоняет применение артефакта
+(`NodeConfigApplyService`), `VmsFs.IngestClip` отвечает `RetryableFailure` (клип остаётся в
+outbox), а `video_srv` при reconcile не запускает камеры (чтение архива доступно). Доставка
+уведомлений/команд и возобновление связи — 47h.
+В Site `VmsCfg` миграция `0031` добавляет `node_backup_settings` (период и проверенная цель узла,
+запись поднимает поколение узла), `node_backup_report` (наблюдение по link), `node_write_admission`;
+`NodeBackupService` отдаёт `GetNodeBackupSettings`/`UpdateNodeBackupSettings`/`ReportNodeBackupStatus`
+(включение разрешено только для цели, которую узел уже отчитал проверенной), артефакт несёт
+`backup_settings`, материализатор переносит их в локальную `backup_settings` и сбрасывает старую
+проверку при смене цели; в heartbeat `NodeConfigExecutionState` добавлен `node_backup`, который
+Node-источник собирает из локального `GetBackupSettings`/`GetBackupStatus`, а Site-sink сохраняет
+через `ReportNodeBackupStatus`. В Node-ветке `VmsSingleton` регистрируется `NodeBackupScheduler`:
+проверяет цель локальной задачей (`verify-target --role node`), отчитывается
+`ReportBackupExecutor`, захватывает период (`BeginBackupPeriod`), запускает `backup --role node`
+(без `--barrier-version`), фиксирует результат `CompleteNodeBackupPeriod` без барьерного флага и
+делает экспоненциальный backoff после отказа; `ProcessBackupTaskRunner`/спул/CLI понимают
+`--role node` и запрещают `--barrier-version` для узла. Systemd рендерит для Node-слотов тот же
+выделенный backup-пользователь/spool/units/права, что и для Site; Compose и Windows-упаковка
+локальной задачи остаются за 47i.
+Устойчивость ingest: `video_srv/grpc_layer/fs_client.cpp` пишет закрытый клип (`size_bytes > 0`)
+в `.fs_ingest_outbox.jsonl` до первой попытки `IngestClip` и держит запись на диске до успеха
+или постоянного отказа; kill в очереди или в полёте оставляет запись, новый запуск повторяет тот
+же запрос (тот же путь клипа, без нового UID) и удаляет запись из outbox только после ответа;
+постоянный отказ переносится в `.fs_ingest_permanent_failures.jsonl`; открытые сегменты в памяти.
+В `VmsFs` добавлена стартовая сверка `StorageReconciliation` (непроиндексированные файлы,
+незакрытые сегменты, отсутствующие файлы/тома/недоступные корни, хвост outbox/permanent failures),
+`ClipCleaner` и `StorageSpaceCleaner` не удаляют до её завершения; аномалии показываются, а не
+удаляются и не вписываются в индекс.
+Проверено: `../ta_install` `TaVmsHost.Tests` 233/233 на реальном PostgreSQL (новые
+`NodeBackupTaskTests`: экспорт с отметками владельцев и хвостом журнала, повтор периода без
+перезаписи, прерывание при смене конфигурации, отказ при пропавшем томе, восстановление с
+повтором хвоста и проверкой дисков/клипов/outbox, `missingFiles`, отказ по неверному ключу и
+обрезке, `restore.pending`, `read_only`→`admitted` только с двумя подтверждениями в файле и БД,
+CLI `verify-target --role node`/`restore-admit`, спул проверяет роль; systemd-фикстуры и планы
+пересобраны под backup-key узла и Node units). `ta_vms`: `VmsCfg.Tests` 320/320 на свежей
+`ta_cfg_test_47d_bk` (новые `Backup_settings_travel_in_the_artifact...`,
+`Read_only_write_admission_blocks_configuration_apply...`), `VmsSingleton.Tests` 160/160
+(`NodeBackupSchedulerTests` 5, link-тест несёт `node_backup`), `VmsFs.Tests` 133/133 на свежей
+`ta_fs_test_47d_bk` (включая стартовую сверку), `web_srv.Tests` 202/202 (новый `NodeBackupApiTests`),
+web-клиент 451/451, `tsc -b` и `vite build`; полная сборка `dotnet/ta_vms.sln`;
+`vms` собран `-j 4`; `scripts/tests/cpp-fs-outbox-test.sh` — все проверки (retryable + kill, успешный
+повтор того же запроса, kill в полёте, permanent failure). Оговорки: полный живой
+Compose/systemd-прогон расписания Node-бэкапа и восстановления в этой сессии не выполнялся
+(проверено на реальном PostgreSQL, реальном CLI `ta-install` и реальной файловой системе);
+доставка `node_backup` по живому link-сеансу проверена тестом транспорта с fake-sink, а не живым
+стендом; привязка `video_srv`/`VmsFs` к `read_only` проверена сборкой и модульно, не живым
+перезапуском после restore; Compose/Windows-задача бэкапа и упаковка `ta-install` остаются 47i;
+старая копия не оживляет снятое назначение через read-only допуск и подтверждения оператора,
+окончательная сверка назначений с Site — 47h. Ветка не мержилась и не пушилась;
+`.vscode/settings.json` и `.claude/env-profiles` не тронуты.
 
 ## Приёмка
 

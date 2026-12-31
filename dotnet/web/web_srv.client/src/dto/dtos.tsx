@@ -354,6 +354,27 @@ export type BackupStateDto = {
   lastAttemptBarrierConfirmed: boolean
 }
 
+export type NodeBackupStateDto = {
+  serverId: string
+  enabled: boolean
+  periodDays: number
+  targetPath: string
+  targetVerified: boolean
+  targetVerifiedPath: string
+  targetVerifiedAt: string | null
+  ready: boolean
+  executorState: string
+  executorDetail: string
+  targetState: string
+  targetDetail: string
+  lastPeriodKey: string
+  lastRunState: string
+  lastRunAt: string | null
+  lastBundlePath: string
+  lastError: string
+  observedAt: string | null
+}
+
 export type MediaServerNodeDto = {
   serverId: string
   status: string

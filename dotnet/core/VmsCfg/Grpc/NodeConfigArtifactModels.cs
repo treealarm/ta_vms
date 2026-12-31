@@ -40,6 +40,16 @@ public sealed record NodeConfigArtifactContent
   // of their intervals or queues. The Node writes its tombstone before removing local rows and
   // reports executor confirmations back over the link.
   [JsonPropertyName("device_purges")] public IReadOnlyList<NodeConfigDevicePurge> DevicePurges { get; init; } = [];
+  // Site-owned local backup schedule and target for this Node (plan 47d §3). The Node verifies
+  // the target locally and keeps the verification/executor state on its own side.
+  [JsonPropertyName("backup_settings")] public NodeConfigBackupSettings BackupSettings { get; init; } = new();
+}
+
+public sealed record NodeConfigBackupSettings
+{
+  [JsonPropertyName("enabled")] public bool Enabled { get; init; }
+  [JsonPropertyName("period_days")] public int PeriodDays { get; init; } = 7;
+  [JsonPropertyName("target_path")] public string TargetPath { get; init; } = string.Empty;
 }
 
 public sealed record NodeConfigDevicePurge

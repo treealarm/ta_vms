@@ -938,6 +938,26 @@ Node applied and confirmed generations) separately from execution errors (for ex
 reporting an unreachable camera while its snapshot generation is confirmed). A heartbeat replaces
 the whole consumer snapshot and an unregistered node cannot be reported.
 
+Local backup and restore on a Node (plan 47d §3, full contract in
+[site-backup.md](site-backup.md#node-local-backup-and-restore-plan-47d-3)): each Node's VmsSingleton
+runs a local backup schedule driven by its own VmsCfg (no wait for Site, no maintenance pause),
+proving consistency through coordinated owner marks — the applied configuration copy and storage
+bindings (must not move during the export), the `ta_fs` transactional change journal (snapshot
+mark plus a tail part replayed on restore), replaceable `state`/`analytics`, volume roots and the
+`.fs_ingest_outbox.jsonl` retry tails. A gap or changed mark aborts the backup without stopping
+recording. The Site owns per-node desired settings (`node_backup_settings`), carried in the node
+artifact and materialized locally; the Node verifies the target through the local installer task
+and reports executor/target/last-run state over the link (`NodeConfigExecutionState.node_backup`),
+which the Deployment UI shows. Restore runs through `ta-install restore --role node` (auto-detected
+for Node-only manifests), replays the journal tail, verifies disks/clips/ingest tails and reports
+missing files, and keeps `restore.pending` plus a separate read-only write-admission state
+(`node_write_admission`) until `ta-install restore-admit --confirm-isolation --confirm-assignments`;
+while read-only, artifact apply is rejected, VmsFs ingestion answers retryable (outbox keeps the
+clip) and `video_srv` starts no cameras. `video_srv`'s ingest outbox now persists closed clips
+before the first attempt and retries the identical path until acknowledged; VmsFs performs a
+startup storage reconciliation (unindexed files, unclosed segments, missing volumes, outbox tail)
+and blocks clip cleanup until it completes.
+
 Camera move operations and assignment fencing (plan 47d §3): moving a camera between nodes is a
 Site operation (`camera_move_operation`, migration `0028`), not a direct `UpdateDevice` write —
 the camera write paths refuse a server change with `BeginCameraMove`. Each camera carries a

@@ -22,10 +22,48 @@ internal static class NodeConfigMaterializer
     await NodeCameraAssignmentStorage.SyncAsync(db, content, serverId, ct);
     await SyncSharedAsync(db, content, serverId, tracker, ct);
     await SyncDevicesAsync(db, content, tracker, ct);
+    await SyncBackupSettingsAsync(db, content, tracker, ct);
     await SyncCamerasAsync(db, content, serverId, tracker, ct);
     await CleanupAsync(db, content, tracker, ct);
     await ClearLocalGenerationRowsAsync(db, ct);
     return tracker.Build(serverId);
+  }
+
+  private static async Task SyncBackupSettingsAsync(
+    VmsCfgDbContext db, NodeConfigArtifactContent content,
+    NodeConfigInvalidationTracker tracker, CancellationToken ct)
+  {
+    var desired = content.BackupSettings ?? new NodeConfigBackupSettings();
+    if (desired.PeriodDays is < 1 or > 365)
+      throw new NodeConfigApplyRejectedException(
+        $"backup period_days {desired.PeriodDays} is outside the supported range 1..365");
+    var target = (desired.TargetPath ?? string.Empty).Trim();
+    var row = await db.BackupSettings.SingleOrDefaultAsync(s => s.Id == 1, ct);
+    if (row is null)
+    {
+      row = new DbBackupSettings { Id = 1 };
+      db.BackupSettings.Add(row);
+    }
+    var targetChanged = !string.Equals(row.TargetPath, target, StringComparison.Ordinal);
+    var changed = targetChanged || row.Enabled != desired.Enabled || row.PeriodDays != desired.PeriodDays;
+    if (!changed) return;
+    row.Enabled = desired.Enabled;
+    row.PeriodDays = desired.PeriodDays;
+    row.TargetPath = target;
+    row.UpdatedAt = DateTime.UtcNow;
+    if (targetChanged)
+    {
+      // Verification of another path proves nothing about this one; the Node's own task must
+      // verify the new target before the schedule can run.
+      row.TargetVerifiedAt = null;
+      row.VerifiedPath = string.Empty;
+      row.TargetState = target.Length == 0
+        ? BackupStates.TargetNotConfigured
+        : BackupStates.TargetUnverified;
+      row.TargetDetail = string.Empty;
+      row.TargetCheckedAt = null;
+    }
+    await SaveAndTrackAsync(db, tracker, ct);
   }
 
   private static async Task SaveAndTrackAsync(

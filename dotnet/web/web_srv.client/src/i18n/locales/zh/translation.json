@@ -1861,6 +1861,14 @@
       },
       "lastChecked": "最近检查",
       "executorHelper": "启用计划前，本地安装程序备份任务必须就绪且目标已由其验证。"
+    },
+    "nodeBackup": {
+      "title": "节点本地备份",
+      "helper": "备份周期和目标由节点自身的备份任务验证并执行；Site 不可达时节点仍继续备份。",
+      "verifiedPath": "已验证目标：{{path}}",
+      "targetPathHelper": "节点上的绝对路径；启用计划前必须由节点验证该目标。",
+      "bundlePath": "最近的备份包：{{path}}",
+      "observedAt": "上报时间"
     }
   },
   "integrations": {

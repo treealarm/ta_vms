@@ -41,7 +41,16 @@ public interface IBackupTaskRunner
     TimeSpan timeout, CancellationToken ct);
 }
 
-public sealed class ProcessBackupTaskRunner(ILogger<ProcessBackupTaskRunner> logger) : IBackupTaskRunner
+/// <summary>Node-side runner: the same local task command with --role node and no Site barrier
+/// argument; the Node task proves consistency through its own owners' marks.</summary>
+public interface INodeBackupTaskRunner : IBackupTaskRunner
+{
+  Task<BackupTargetCheck> VerifyNodeTargetAsync(string targetPath, CancellationToken ct);
+  Task<BackupTaskResult> RunNodeAsync(
+    string targetPath, string periodKey, string attemptId, TimeSpan timeout, CancellationToken ct);
+}
+
+public sealed class ProcessBackupTaskRunner(ILogger<ProcessBackupTaskRunner> logger) : IBackupTaskRunner, INodeBackupTaskRunner
 {
   private static readonly TimeSpan VerifyTimeout = TimeSpan.FromSeconds(15);
 
@@ -73,14 +82,22 @@ public sealed class ProcessBackupTaskRunner(ILogger<ProcessBackupTaskRunner> log
     return new BackupExecutorProbe(BackupExecutorStates.Ready, "");
   }
 
-  public async Task<BackupTargetCheck> VerifyTargetAsync(string targetPath, CancellationToken ct)
+  public Task<BackupTargetCheck> VerifyTargetAsync(string targetPath, CancellationToken ct) =>
+    VerifyTargetCoreAsync(targetPath, "site", ct);
+
+  public Task<BackupTargetCheck> VerifyNodeTargetAsync(string targetPath, CancellationToken ct) =>
+    VerifyTargetCoreAsync(targetPath, "node", ct);
+
+  private async Task<BackupTargetCheck> VerifyTargetCoreAsync(
+    string targetPath, string role, CancellationToken ct)
   {
     var probe = Describe();
     if (probe.State != BackupExecutorStates.Ready)
       return new BackupTargetCheck(false, probe.Detail);
-    var outcome = await RunProcessAsync(
-      [ "verify-target", "--root", Root!, "--installation", InstallationId!, "--target", targetPath ],
-      VerifyTimeout, ct);
+    string[] arguments = role == "node"
+      ? [ "verify-target", "--root", Root!, "--installation", InstallationId!, "--target", targetPath, "--role", "node" ]
+      : [ "verify-target", "--root", Root!, "--installation", InstallationId!, "--target", targetPath ];
+    var outcome = await RunProcessAsync(arguments, VerifyTimeout, ct);
     if (outcome.StartError is not null)
       return new BackupTargetCheck(false, outcome.StartError);
     if (outcome.TimedOut)
@@ -99,19 +116,30 @@ public sealed class ProcessBackupTaskRunner(ILogger<ProcessBackupTaskRunner> log
     return new BackupTargetCheck(true, "");
   }
 
-  public async Task<BackupTaskResult> RunAsync(
+  public Task<BackupTaskResult> RunAsync(
     string targetPath, string periodKey, string attemptId, ulong barrierVersion,
-    TimeSpan timeout, CancellationToken ct)
+    TimeSpan timeout, CancellationToken ct) =>
+    RunCoreAsync(
+      [ "backup", "--root", Root!, "--installation", InstallationId!, "--target", targetPath,
+        "--period", periodKey, "--attempt", attemptId, "--barrier-version",
+        barrierVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) ],
+      timeout, ct);
+
+  public Task<BackupTaskResult> RunNodeAsync(
+    string targetPath, string periodKey, string attemptId, TimeSpan timeout, CancellationToken ct) =>
+    RunCoreAsync(
+      [ "backup", "--root", Root!, "--installation", InstallationId!, "--target", targetPath,
+        "--period", periodKey, "--attempt", attemptId, "--role", "node" ],
+      timeout, ct);
+
+  private async Task<BackupTaskResult> RunCoreAsync(
+    IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct)
   {
     var probe = Describe();
     if (probe.State != BackupExecutorStates.Ready)
       return new BackupTaskResult(false, "", $"backup task is not configured: {probe.Detail}");
 
-    var outcome = await RunProcessAsync(
-      [ "backup", "--root", Root!, "--installation", InstallationId!, "--target", targetPath,
-        "--period", periodKey, "--attempt", attemptId, "--barrier-version",
-        barrierVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) ],
-      timeout, ct);
+    var outcome = await RunProcessAsync(arguments, timeout, ct);
     if (outcome.StartError is not null)
     {
       logger.LogError("Starting backup task failed: {Error}", outcome.StartError);

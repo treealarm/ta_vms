@@ -20,6 +20,12 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     "ReportNodeConfigConsumer",
     "ReportCameraAssignmentStop",
     "AdmitCameraAssignmentFact",
+    // Local backup runtime: the Node's own scheduler reports executor/target verification and
+    // claims/completes a backup period in its local backup_settings/backup_runs tables. The
+    // declarative schedule/target still comes only from the applied Site artifact.
+    "BeginBackupPeriod",
+    "CompleteNodeBackupPeriod",
+    "ReportBackupExecutor",
   };
 
   private static readonly HashSet<string> NodeDeniedReads = new(StringComparer.Ordinal)

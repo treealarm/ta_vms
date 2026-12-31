@@ -7,7 +7,8 @@ import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../store'
 import {
   backupExecutorKey, backupTargetKey, deploymentView, downloadNodePackage, loadBackup, loadDeployment,
-  loadNodes, removeNode, saveBackup, setEnrollmentOpen, setNodeMediaMtxServer,
+  loadNodeBackup, loadNodes, removeNode, saveBackup, saveNodeBackup, setEnrollmentOpen,
+  setNodeMediaMtxServer,
 } from '../store/deploymentSlice'
 import { loadMediaMtxServers } from '../store/mediaMtxSlice'
 import type { DeploymentNodeDto } from '../dto/dtos'
@@ -33,6 +34,13 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
   const initialDefault = node.mediaMtxServerId ?? ''
   const [defaultMediaMtxId, setDefaultMediaMtxId] = useState(initialDefault)
   const [savedDefaultMtxId, setSavedDefaultMtxId] = useState(initialDefault)
+  const nodeBackup = useAppSelector((s) => s.deployment.nodeBackups[node.serverId])
+  const nodeBackupStatus = useAppSelector((s) => s.deployment.nodeBackupStatus[node.serverId])
+  const nodeBackupError = useAppSelector((s) => s.deployment.nodeBackupError[node.serverId])
+  const [backupEnabled, setBackupEnabled] = useState(false)
+  const [backupPeriod, setBackupPeriod] = useState('7')
+  const [backupTarget, setBackupTarget] = useState('')
+  const [savedBackup, setSavedBackup] = useState({ enabled: false, periodDays: 7, targetPath: '' })
 
   useEffect(() => {
     const next = node.mediaMtxServerId ?? ''
@@ -40,11 +48,36 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
     setSavedDefaultMtxId(next)
   }, [node.serverId, node.mediaMtxServerId])
 
+  useEffect(() => {
+    void dispatch(loadNodeBackup(node.serverId))
+  }, [dispatch, node.serverId])
+
+  const backupInitialized = useRef<string | null>(null)
+  useEffect(() => {
+    if (!nodeBackup || backupInitialized.current === node.serverId) return
+    backupInitialized.current = node.serverId
+    const snapshot = {
+      enabled: nodeBackup.enabled,
+      periodDays: nodeBackup.periodDays,
+      targetPath: nodeBackup.targetPath,
+    }
+    setSavedBackup(snapshot)
+    setBackupEnabled(snapshot.enabled)
+    setBackupPeriod(String(snapshot.periodDays))
+    setBackupTarget(snapshot.targetPath)
+  }, [nodeBackup, node.serverId])
+
   const allowedMtx = mtxServers.filter((s) =>
     !s.serverId || s.serverId === node.serverId
     || s.id === savedDefaultMtxId || s.id === defaultMediaMtxId)
   const selectedMtx = mtxServers.find((s) => s.id === defaultMediaMtxId)
-  const dirty = defaultMediaMtxId !== savedDefaultMtxId
+  const backupPeriodNumber = Number(backupPeriod)
+  const backupPeriodValid = Number.isInteger(backupPeriodNumber)
+    && backupPeriodNumber >= 1 && backupPeriodNumber <= 365
+  const backupDirty = backupEnabled !== savedBackup.enabled
+    || backupPeriod.trim() !== String(savedBackup.periodDays)
+    || backupTarget.trim() !== savedBackup.targetPath
+  const dirty = defaultMediaMtxId !== savedDefaultMtxId || (backupDirty && backupPeriodValid)
 
   const lag = nodeConfigLag(node)
   const configLag = lag.kind === 'unknown'
@@ -59,13 +92,37 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
   const executionErrors = nodeConfigExecutionErrors(node)
 
   const handleSaveDefault = async () => {
-    const result = await dispatch(setNodeMediaMtxServer({
-      serverId: node.serverId,
-      mediaMtxServerId: defaultMediaMtxId,
-    }))
-    if (setNodeMediaMtxServer.rejected.match(result)) return
-    setSavedDefaultMtxId(defaultMediaMtxId)
+    if (defaultMediaMtxId !== savedDefaultMtxId) {
+      const result = await dispatch(setNodeMediaMtxServer({
+        serverId: node.serverId,
+        mediaMtxServerId: defaultMediaMtxId,
+      }))
+      if (setNodeMediaMtxServer.rejected.match(result)) return
+      setSavedDefaultMtxId(defaultMediaMtxId)
+    }
+    if (backupDirty && backupPeriodValid) {
+      const result = await dispatch(saveNodeBackup({
+        serverId: node.serverId,
+        enabled: backupEnabled,
+        periodDays: backupPeriodNumber,
+        targetPath: backupTarget.trim(),
+      }))
+      if (saveNodeBackup.rejected.match(result)) return
+      setSavedBackup({
+        enabled: backupEnabled,
+        periodDays: backupPeriodNumber,
+        targetPath: backupTarget.trim(),
+      })
+    }
     await dispatch(loadNodes())
+    await dispatch(loadNodeBackup(node.serverId))
+  }
+
+  const handleCancel = () => {
+    setDefaultMediaMtxId(savedDefaultMtxId)
+    setBackupEnabled(savedBackup.enabled)
+    setBackupPeriod(String(savedBackup.periodDays))
+    setBackupTarget(savedBackup.targetPath)
   }
 
   const handleRemove = async () => {
@@ -91,7 +148,7 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
         dirty={dirty}
         busy={isBusy}
         onApply={() => void handleSaveDefault()}
-        onCancel={() => setDefaultMediaMtxId(savedDefaultMtxId)}
+        onCancel={handleCancel}
         onDelete={node.configured ? undefined : () => void handleRemove()}
         deleteLabel={t('deployment.removeNode')}
         extra={<Chip size="small" label={node.status} color={node.status === 'online' ? 'success' : 'default'} />}
@@ -149,6 +206,92 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
           <Typography variant="caption" color="text.secondary">
             {t('deployment.nodeDefaultMediaMtxNetwork')}
           </Typography>
+          <Typography variant="subtitle2" sx={{ pt: 1.5 }}>{t('deployment.nodeBackup.title')}</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {t('deployment.nodeBackup.helper')}
+          </Typography>
+          {nodeBackupStatus === 'loading' && (
+            <Alert severity="info">{t('deployment.loading')}</Alert>
+          )}
+          {nodeBackupError && (
+            <Alert severity="error">{nodeBackupError}</Alert>
+          )}
+          {nodeBackup && (
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Typography variant="body2">{t('deployment.backup.executor')}:</Typography>
+              <Chip
+                size="small"
+                label={t(`deployment.backup.executorStates.${backupExecutorKey(nodeBackup.executorState)}`)}
+                color={nodeBackup.executorState === 'ready' ? 'success'
+                  : nodeBackup.executorState === 'error' ? 'error' : 'default'}
+              />
+              <Typography variant="body2">{t('deployment.backup.targetPath')}:</Typography>
+              <Chip
+                size="small"
+                label={t(`deployment.backup.targetStates.${backupTargetKey(nodeBackup.targetState)}`)}
+                color={nodeBackup.targetState === 'verified' ? 'success'
+                  : nodeBackup.targetState === 'error' ? 'error' : 'default'}
+              />
+            </Stack>
+          )}
+          {nodeBackup?.targetVerifiedPath && (
+            <Typography variant="caption" color="text.secondary">
+              {t('deployment.nodeBackup.verifiedPath', { path: nodeBackup.targetVerifiedPath })}
+            </Typography>
+          )}
+          {nodeBackup?.targetDetail && (
+            <Typography variant="caption" color="error.main">{nodeBackup.targetDetail}</Typography>
+          )}
+          {nodeBackup?.executorDetail && (
+            <Typography variant="caption" color="text.secondary">{nodeBackup.executorDetail}</Typography>
+          )}
+          <FormControlLabel
+            control={<Switch checked={backupEnabled} onChange={(e) => setBackupEnabled(e.target.checked)} />}
+            label={t('deployment.backup.enable')}
+          />
+          <TextField
+            label={t('deployment.backup.periodDays')}
+            value={backupPeriod}
+            size="small"
+            type="number"
+            inputProps={{ min: 1, max: 365 }}
+            error={!backupPeriodValid}
+            helperText={t('deployment.backup.periodDaysHelper')}
+            onChange={(e) => setBackupPeriod(e.target.value)}
+          />
+          <TextField
+            label={t('deployment.backup.targetPath')}
+            value={backupTarget}
+            size="small"
+            helperText={t('deployment.nodeBackup.targetPathHelper')}
+            onChange={(e) => setBackupTarget(e.target.value)}
+          />
+          {nodeBackup && (
+            <Stack spacing={0.25}>
+              <Typography variant="caption" color="text.secondary">
+                {t('deployment.backup.lastAttempt')}:{' '}
+                {nodeBackup.lastPeriodKey
+                  ? `${nodeBackup.lastPeriodKey} · ${nodeBackup.lastRunState} · ${
+                    nodeBackup.lastRunAt ? new Date(nodeBackup.lastRunAt).toLocaleString() : '—'}`
+                  : t('deployment.backup.noAttempt')}
+              </Typography>
+              {nodeBackup.lastBundlePath && (
+                <Typography variant="caption" color="text.secondary">
+                  {t('deployment.nodeBackup.bundlePath', { path: nodeBackup.lastBundlePath })}
+                </Typography>
+              )}
+              {nodeBackup.lastError && (
+                <Typography variant="caption" color="error.main">
+                  {t('deployment.backup.error')}: {nodeBackup.lastError}
+                </Typography>
+              )}
+              {nodeBackup.observedAt && (
+                <Typography variant="caption" color="text.secondary">
+                  {t('deployment.nodeBackup.observedAt')}: {new Date(nodeBackup.observedAt).toLocaleString()}
+                </Typography>
+              )}
+            </Stack>
+          )}
           {!node.configured && row(t('deployment.enrolledAt'), new Date(node.enrolledAt).toLocaleString())}
           {node.configured && <Alert severity="info">{t('deployment.configuredHelper')}</Alert>}
           {!node.configured && (

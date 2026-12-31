@@ -1877,6 +1877,14 @@
       },
       "lastChecked": "Last checked",
       "executorHelper": "The local installer backup task must be ready and the target verified by it before the schedule can be enabled."
+    },
+    "nodeBackup": {
+      "title": "Local backup (Node task)",
+      "helper": "Period and target are verified and executed by the node's own backup task; a node can keep backing up while Site is unreachable.",
+      "verifiedPath": "Verified target: {{path}}",
+      "targetPathHelper": "Absolute path on the node; it must be verified by the node before the schedule can be enabled.",
+      "bundlePath": "Last bundle: {{path}}",
+      "observedAt": "Reported at"
     }
   },
   "integrations": {

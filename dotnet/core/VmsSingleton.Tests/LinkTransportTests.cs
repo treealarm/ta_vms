@@ -191,6 +191,11 @@ public sealed class LinkTransportTests
           ["vms", "vmsfs"],
           [new LinkDevicePurgeExecutorStop("vms", string.Empty, null)]),
       ],
+      NodeBackup = new NodeBackupExecutionReport(
+        true, 3, "/backup/node", "/backup/node", new DateTime(2026, 12, 31, 10, 0, 0, DateTimeKind.Utc),
+        "ready", "", "verified", "", "p3-7", "succeeded",
+        new DateTime(2026, 12, 31, 10, 1, 0, DateTimeKind.Utc), "/backup/node/node-vms-p3-7.tvmb", "",
+        new DateTime(2026, 12, 31, 10, 2, 0, DateTimeKind.Utc), true),
     };
     await world.StartBothAsync();
 
@@ -219,6 +224,13 @@ public sealed class LinkTransportTests
     Assert.Equal(3UL, purge.AssignmentRevision);
     Assert.Equal(["vms", "vmsfs"], purge.RequiredExecutors);
     Assert.Equal("vms", Assert.Single(purge.Executors).ExecutorId);
+    Assert.NotNull(first.Report.NodeBackup);
+    Assert.True(first.Report.NodeBackup!.Enabled);
+    Assert.Equal(3, first.Report.NodeBackup.PeriodDays);
+    Assert.Equal("/backup/node", first.Report.NodeBackup.TargetVerifiedPath);
+    Assert.Equal("succeeded", first.Report.NodeBackup.LastRunState);
+    Assert.Equal("/backup/node/node-vms-p3-7.tvmb", first.Report.NodeBackup.LastBundlePath);
+    Assert.True(first.Report.NodeBackup.Ready);
 
     // The confirmation advances on a later heartbeat and the whole snapshot replaces the old one.
     world.NodeConfigReport.Report = new NodeConfigExecutionReport(

@@ -37,7 +37,8 @@ namespace VmsCfg
     NodeCameraAssignmentService? nodeAssignments = null,
     CameraMoveService? cameraMoves = null,
     DevicePurgeBarrierService? devicePurges = null,
-    NodeDevicePurgeService? nodeDevicePurges = null) : CfgService.CfgServiceBase
+    NodeDevicePurgeService? nodeDevicePurges = null,
+    NodeBackupService? nodeBackup = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -52,6 +53,7 @@ namespace VmsCfg
     private readonly CameraMoveService? _cameraMoves = cameraMoves;
     private readonly DevicePurgeBarrierService? _devicePurges = devicePurges;
     private readonly NodeDevicePurgeService? _nodeDevicePurges = nodeDevicePurges;
+    private readonly NodeBackupService? _nodeBackup = nodeBackup;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -417,6 +419,53 @@ namespace VmsCfg
     public override Task<OperationStatus> ReportBackupExecutor(
       BackupExecutorReport request, ServerCallContext context) =>
       Backup.ReportExecutorAsync(request, context.CancellationToken);
+
+    private NodeBackupService NodeBackup => _nodeBackup ?? throw new RpcException(new Status(
+      StatusCode.Unavailable, "node backup service is not configured in this process"));
+
+    public override Task<NodeBackupSettingsState> GetNodeBackupSettings(
+      NodeBackupSettingsRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup settings are owned by the Site's VmsCfg"));
+      return NodeBackup.GetSettingsAsync(request.ServerId, context.CancellationToken);
+    }
+
+    public override Task<NodeBackupSettingsState> UpdateNodeBackupSettings(
+      UpdateNodeBackupSettingsRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup settings are owned by the Site's VmsCfg"));
+      return NodeBackup.UpdateSettingsAsync(
+        request.ServerId, request.Enabled, request.PeriodDays, request.TargetPath,
+        context.CancellationToken);
+    }
+
+    public override Task<OperationStatus> ReportNodeBackupStatus(
+      ReportNodeBackupStatusRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup observations are recorded on the Site"));
+      return NodeBackup.ReportStatusAsync(request.ServerId, request.State, context.CancellationToken);
+    }
+
+    public override Task<OperationStatus> CompleteNodeBackupPeriod(
+      CompleteBackupPeriodRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: false })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "node backup period completion is accepted only by a Node's local VmsCfg"));
+      return Backup.CompleteNodePeriodAsync(
+        request.PeriodKey, request.AttemptId, request.Success, request.BundlePath, request.Error,
+        context.CancellationToken);
+    }
+
+    public override Task<NodeWriteAdmissionState> GetNodeWriteAdmission(
+      Empty request, ServerCallContext context) =>
+      NodeBackup.GetWriteAdmissionAsync(context.CancellationToken);
 
     private static DeploymentNode ToProto(DbMediaServerNode n) => new()
     {

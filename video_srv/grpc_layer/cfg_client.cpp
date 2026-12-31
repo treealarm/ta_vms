@@ -231,6 +231,24 @@ bool cfg_client::get_node_config_generation(std::uint64_t& generation)
   return true;
 }
 
+bool cfg_client::get_node_write_admission(bool& admitted)
+{
+  vms::cfg::NodeWriteAdmissionState response;
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+  const grpc::Status status = m_stub->GetNodeWriteAdmission(&context, {}, &response);
+  if (!status.ok())
+  {
+    logger::instance().debug(std::format(
+      "GetNodeWriteAdmission RPC via Dapr failed for app '{}': {}", m_app_id, status.error_message()));
+    return false;
+  }
+  admitted = response.state() != "read_only";
+  return true;
+}
+
 bool cfg_client::report_node_config_consumer(std::uint64_t generation, const std::string& error)
 {
   vms::cfg::ReportNodeConfigConsumerRequest request;

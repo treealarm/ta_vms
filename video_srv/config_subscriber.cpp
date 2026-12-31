@@ -1,6 +1,8 @@
 #include "../shared/cpp/dapr_auth.h"
 #include "config_subscriber.h"
 
+#include <optional>
+
 #include "edge_import/edge_import_manager.h"
 #include "grpc_layer/fs_client.h"
 #include "interfaces/web_rtc_utils.h"
@@ -434,8 +436,25 @@ void config_subscriber::reload_cameras(std::string_view reason)
   reconcile_with_generation(reason, [this, reason]() { return reload_cameras_core(reason); });
 }
 
+std::optional<std::string> config_subscriber::write_admission_block(std::string_view reason)
+{
+  bool admitted = true;
+  if (!m_cfg.get_node_write_admission(admitted) || admitted)
+    return std::nullopt;
+  int removed = 0;
+  for (const auto& camera_info : m_cameras.list_cameras())
+    remove_camera_locked(camera_info.camera_id, "write admission is read-only after restore", removed);
+  m_revisions.clear();
+  logger::instance().warning(std::format(
+    "config_subscriber: {}: write admission is read-only after a restore; cameras are not started",
+    reason));
+  return std::string("write admission is read-only after restore");
+}
+
 std::string config_subscriber::reload_cameras_core(std::string_view reason)
 {
+  if (auto blocked = write_admission_block(reason))
+    return *blocked;
   camera_list loaded;
   if (!m_cfg.list_cameras(loaded))
   {
@@ -611,6 +630,9 @@ std::string config_subscriber::resync_cameras_core(std::string_view reason)
   // config_revision: not every declarative change is reflected in a camera revision.
   if (m_reconcile_generation != m_confirmed_generation)
     m_revisions.clear();
+
+  if (auto blocked = write_admission_block(reason))
+    return *blocked;
 
   std::vector<camera_summary> summaries;
   if (!m_cfg.list_camera_summaries(summaries))

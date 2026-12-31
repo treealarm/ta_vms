@@ -126,4 +126,24 @@ message NodeConfigExecutionState {
   repeated NodeConfigConsumerState consumers = 4;
   repeated LinkCameraAssignmentStopState assignment_stops = 5;
   repeated LinkDevicePurgeBarrierState device_purges = 6;
+  NodeBackupExecutionState node_backup = 7;
+}
+
+message NodeBackupExecutionState {
+  bool enabled = 1;
+  int32 period_days = 2;
+  string target_path = 3;
+  string target_verified_path = 4;
+  google.protobuf.Timestamp target_verified_at = 5;
+  string executor_state = 6;
+  string executor_detail = 7;
+  string target_state = 8;
+  string target_detail = 9;
+  string last_period_key = 10;
+  string last_run_state = 11;
+  google.protobuf.Timestamp last_run_at = 12;
+  string last_bundle_path = 13;
+  string last_error = 14;
+  google.protobuf.Timestamp observed_at = 15;
+  bool ready = 16;
 }

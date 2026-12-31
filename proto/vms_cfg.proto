@@ -44,6 +44,14 @@ service CfgService {
   // verifies the target from its own process identity and never enables a schedule without a
   // verified executor and target.
   rpc ReportBackupExecutor(BackupExecutorReport) returns (OperationStatus);
+  // Node local backup (plan 47d §3): the Site stores the desired schedule/target per node and
+  // the Node reports local verification/execution state over the link; a Node's VmsCfg accepts
+  // only the local runtime calls (executor report, period claim/completion, write admission).
+  rpc GetNodeBackupSettings(NodeBackupSettingsRequest) returns (NodeBackupSettingsState);
+  rpc UpdateNodeBackupSettings(UpdateNodeBackupSettingsRequest) returns (NodeBackupSettingsState);
+  rpc ReportNodeBackupStatus(ReportNodeBackupStatusRequest) returns (OperationStatus);
+  rpc CompleteNodeBackupPeriod(CompleteBackupPeriodRequest) returns (OperationStatus);
+  rpc GetNodeWriteAdmission(google.protobuf.Empty) returns (NodeWriteAdmissionState);
   rpc ListRecordingProfiles(ListRecordingProfilesRequest) returns (ListRecordingProfilesResponse);
   rpc UpsertRecordingProfile(RecordingProfile) returns (OperationStatus);
   rpc RemoveRecordingProfile(RecordingProfileRequest) returns (OperationStatus);
@@ -644,6 +652,64 @@ message BackupExecutorReport {
   string target_state = 4;
   string target_detail = 5;
   google.protobuf.Timestamp checked_at = 6;
+}
+
+message NodeBackupSettingsRequest {
+  string server_id = 1;
+}
+
+message NodeBackupSettingsState {
+  string server_id = 1;
+  bool enabled = 2;
+  int32 period_days = 3;
+  string target_path = 4;
+  // Last state reported by the Node over the link, when one has arrived.
+  NodeBackupExecutionState report = 5;
+}
+
+message UpdateNodeBackupSettingsRequest {
+  string server_id = 1;
+  bool enabled = 2;
+  int32 period_days = 3;
+  string target_path = 4;
+}
+
+message ReportNodeBackupStatusRequest {
+  string server_id = 1;
+  NodeBackupExecutionState state = 2;
+}
+
+message NodeBackupExecutionState {
+  bool enabled = 1;
+  int32 period_days = 2;
+  string target_path = 3;
+  string target_verified_path = 4;
+  google.protobuf.Timestamp target_verified_at = 5;
+  string executor_state = 6;
+  string executor_detail = 7;
+  string target_state = 8;
+  string target_detail = 9;
+  string last_period_key = 10;
+  string last_run_state = 11;
+  google.protobuf.Timestamp last_run_at = 12;
+  string last_bundle_path = 13;
+  string last_error = 14;
+  google.protobuf.Timestamp observed_at = 15;
+  // True only when the executor is ready and this exact target path was verified locally.
+  bool ready = 16;
+}
+
+message NodeWriteAdmissionState {
+  // admitted or read_only. A verified restore starts read_only until the operator confirms
+  // physical isolation of the previous executor and assignment freshness.
+  string state = 1;
+  string detail = 2;
+  google.protobuf.Timestamp updated_at = 3;
+  string restore_attempt_id = 4;
+  string bundle_owner_id = 5;
+  string bundle_period_key = 6;
+  uint64 active_generation = 7;
+  string active_sha256 = 8;
 }
 
 message UpdateBackupSettingsRequest {

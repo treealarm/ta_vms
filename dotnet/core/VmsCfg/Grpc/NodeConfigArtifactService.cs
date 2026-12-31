@@ -891,9 +891,18 @@ public sealed class NodeConfigArtifactService(
       })
       .ToList();
 
+    var backupSettings = await db.NodeBackupSettings.AsNoTracking()
+      .SingleOrDefaultAsync(s => s.ServerId == serverId, ct);
+
     return new NodeConfigArtifactContent
     {
       SchemaVersion = SchemaVersion,
+      BackupSettings = new NodeConfigBackupSettings
+      {
+        Enabled = backupSettings?.Enabled ?? false,
+        PeriodDays = backupSettings?.PeriodDays ?? 7,
+        TargetPath = backupSettings?.TargetPath ?? string.Empty,
+      },
       AuthorityId = membership.AuthorityId,
       MembershipId = membership.MembershipId,
       ServerId = serverId,

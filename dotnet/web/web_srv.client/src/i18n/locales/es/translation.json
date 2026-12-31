@@ -1893,6 +1893,14 @@
       },
       "lastChecked": "Última comprobación",
       "executorHelper": "La tarea local del instalador debe estar lista y el destino verificado por ella antes de activar el horario."
+    },
+    "nodeBackup": {
+      "title": "Copia local (tarea del Node)",
+      "helper": "El periodo y el destino los verifica y ejecuta la propia tarea de copia del nodo; el nodo sigue copiando aunque Site no esté disponible.",
+      "verifiedPath": "Destino verificado: {{path}}",
+      "targetPathHelper": "Ruta absoluta en el nodo; debe estar verificada por el nodo antes de activar la programación.",
+      "bundlePath": "Último paquete: {{path}}",
+      "observedAt": "Informado el"
     }
   },
   "integrations": {

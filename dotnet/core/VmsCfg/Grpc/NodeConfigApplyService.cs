@@ -83,6 +83,11 @@ public sealed class NodeConfigApplyService(
     var descriptor = artifact.Descriptor;
     try
     {
+      if (await IsWriteAdmissionReadOnlyAsync(ct))
+        throw new NodeConfigApplyRejectedException(
+          "node write admission is read-only after a restore; the operator must confirm " +
+          "physical isolation of the previous executor and current assignments " +
+          "(ta-install restore-admit --confirm-isolation --confirm-assignments)");
       var identity = ResolveLocalIdentity();
       NodeConfigValidator.ValidateDescriptor(descriptor, identity, artifact.Ciphertext);
       var privateKey = ResolvePrivateKey();
@@ -137,6 +142,23 @@ public sealed class NodeConfigApplyService(
   /// copy. A Node without a valid copy is unprovisioned or corrupt, never a successful empty
   /// slice; an inactive older copy is kept but never selected automatically.
   /// </summary>
+  private async Task<bool> IsWriteAdmissionReadOnlyAsync(CancellationToken ct)
+  {
+    await using var db = await _dbFactory.CreateDbContextAsync(ct);
+    if (!await db.Database.CanConnectAsync(ct)) return false;
+    try
+    {
+      var state = await db.NodeWriteAdmissions.AsNoTracking()
+        .Where(a => a.Id == 1).Select(a => a.State).SingleOrDefaultAsync(ct);
+      return string.Equals(state, "read_only", StringComparison.Ordinal);
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or Npgsql.PostgresException)
+    {
+      // Older schema without the admission table has not been restored: admitted by default.
+      return false;
+    }
+  }
+
   public async Task<NodeConfigApplyState> InspectAsync(CancellationToken ct)
   {
     await using var db = await _dbFactory.CreateDbContextAsync(ct);

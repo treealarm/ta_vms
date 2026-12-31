@@ -48,6 +48,20 @@ public sealed partial class FsServiceImpl(
     {
       if (NodeConfigConsumerTracker.IsNodeProcess() && cfgClient is not null)
       {
+        var writeAdmission = await cfgClient.GetNodeWriteAdmissionAsync(
+          new Google.Protobuf.WellKnownTypes.Empty(), cancellationToken: context.CancellationToken);
+        if (string.Equals(writeAdmission.State, "read_only", StringComparison.Ordinal))
+        {
+          // A verified offline restore stays read-only until the operator confirms executor
+          // isolation and assignment freshness. RetryableFailure keeps the clip in the ingest
+          // outbox instead of losing it while no writer is admitted.
+          return new OperationStatus
+          {
+            Status = OperationStatus.Types.Status.RetryableFailure,
+            Message = "node write admission is read-only after restore; " +
+                      "operator confirmation (restore-admit) is required before ingestion",
+          };
+        }
         var admission = await cfgClient.AdmitCameraAssignmentFactAsync(
           new Vms.Cfg.CameraAssignmentFactRequest
           {

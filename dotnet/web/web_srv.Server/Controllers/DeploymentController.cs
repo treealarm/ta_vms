@@ -123,6 +123,84 @@ public class DeploymentController(
         c.ConsumerId, c.Generation, c.Error, c.UpdatedAt?.ToDateTime())).ToList())));
   }
 
+  [HttpGet("nodes/{serverId}/backup")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> GetNodeBackup(string serverId, CancellationToken ct)
+  {
+    try
+    {
+      var settings = await cfg.GetNodeBackupSettingsAsync(
+        new NodeBackupSettingsRequest { ServerId = serverId }, Options(ct));
+      return Ok(ToNodeBackupDto(settings));
+    }
+    catch (RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.InvalidArgument)
+    {
+      return BadRequest(new { error = ex.Status.Detail });
+    }
+  }
+
+  [HttpPut("nodes/{serverId}/backup")]
+  [Authorize(Policy = AuthPolicies.AdminOnly)]
+  public async Task<IActionResult> UpdateNodeBackup(
+    string serverId, BackupSettingsRequestDto body, CancellationToken ct)
+  {
+    try
+    {
+      var settings = await cfg.UpdateNodeBackupSettingsAsync(new UpdateNodeBackupSettingsRequest
+      {
+        ServerId = serverId,
+        Enabled = body.Enabled,
+        PeriodDays = body.PeriodDays,
+        TargetPath = (body.TargetPath ?? string.Empty).Trim(),
+      }, Options(ct));
+      logger.LogInformation(
+        "Node '{ServerId}' backup settings updated by '{User}': enabled={Enabled}, periodDays={PeriodDays}",
+        serverId, User.Identity?.Name, settings.Enabled, settings.PeriodDays);
+      return Ok(ToNodeBackupDto(settings));
+    }
+    catch (RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.InvalidArgument)
+    {
+      return BadRequest(new { error = ex.Status.Detail });
+    }
+    catch (RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.NotFound)
+    {
+      return NotFound(new { error = ex.Status.Detail });
+    }
+    catch (RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.FailedPrecondition)
+    {
+      return Conflict(new { error = ex.Status.Detail });
+    }
+  }
+
+  private static NodeBackupStateDto ToNodeBackupDto(NodeBackupSettingsState settings)
+  {
+    var report = settings.Report;
+    var verified = report is not null &&
+      report.TargetVerifiedAt is not null &&
+      report.TargetState == "verified" &&
+      !string.IsNullOrEmpty(report.TargetVerifiedPath) &&
+      string.Equals(report.TargetVerifiedPath, settings.TargetPath, StringComparison.Ordinal);
+    return new NodeBackupStateDto(
+      settings.ServerId,
+      settings.Enabled,
+      settings.PeriodDays,
+      settings.TargetPath,
+      report is not null && verified,
+      report?.TargetVerifiedPath ?? string.Empty,
+      report?.TargetVerifiedAt?.ToDateTime(),
+      report?.Ready ?? false,
+      report?.ExecutorState ?? "unknown",
+      report?.ExecutorDetail ?? string.Empty,
+      report?.TargetState ?? "not_configured",
+      report?.TargetDetail ?? string.Empty,
+      report?.LastPeriodKey ?? string.Empty,
+      report?.LastRunState ?? string.Empty,
+      report?.LastRunAt?.ToDateTime(),
+      report?.LastBundlePath ?? string.Empty,
+      report?.LastError ?? string.Empty,
+      report?.ObservedAt?.ToDateTime());
+  }
+
   [HttpPut("nodes/{serverId}/media-mtx")]
   [Authorize(Policy = AuthPolicies.AdminOnly)]
   public async Task<IActionResult> SetNodeMediaMtx(string serverId, NodeMediaMtxDto body, CancellationToken ct)
@@ -284,3 +362,9 @@ public record DeploymentNodeDto(
 public record DeploymentNodeConsumerDto(
   string ConsumerId, ulong Generation, string Error, DateTime? UpdatedAt);
 public record NodeMediaMtxDto(string? MediaMtxServerId);
+public record NodeBackupStateDto(
+  string ServerId, bool Enabled, int PeriodDays, string TargetPath,
+  bool TargetVerified, string TargetVerifiedPath, DateTime? TargetVerifiedAt, bool Ready,
+  string ExecutorState, string ExecutorDetail, string TargetState, string TargetDetail,
+  string LastPeriodKey, string LastRunState, DateTime? LastRunAt, string LastBundlePath,
+  string LastError, DateTime? ObservedAt);

@@ -1,5 +1,5 @@
 import { type AnyAction, createAsyncThunk, createSlice } from '@reduxjs/toolkit'
-import type { ApiResponseDto, BackupStateDto, DeploymentDto, DeploymentNodeDto } from '../dto/dtos'
+import type { ApiResponseDto, BackupStateDto, DeploymentDto, DeploymentNodeDto, NodeBackupStateDto } from '../dto/dtos'
 import { parseJson } from './api'
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -15,6 +15,9 @@ export type DeploymentState = {
   backupStatus: LoadStatus
   backupError: string | null
   backupSaveError: string | null
+  nodeBackups: Record<string, NodeBackupStateDto>
+  nodeBackupStatus: Record<string, LoadStatus>
+  nodeBackupError: Record<string, string | null>
   isBusy: boolean
   status: string
 }
@@ -30,6 +33,9 @@ const initialState: DeploymentState = {
   backupStatus: 'idle',
   backupError: null,
   backupSaveError: null,
+  nodeBackups: {},
+  nodeBackupStatus: {},
+  nodeBackupError: {},
   isBusy: false,
   status: 'Ready',
 }
@@ -77,6 +83,41 @@ export const saveBackup = createAsyncThunk(
     if (!response.ok) await failure(response)
     return response.json() as Promise<BackupStateDto>
   }
+)
+
+export const loadNodeBackup = createAsyncThunk(
+  'deployment/loadNodeBackup',
+  async (serverId: string) => {
+    const response = await fetch(`/api/deployment/nodes/${encodeURIComponent(serverId)}/backup`)
+    return parseJson<NodeBackupStateDto>(response)
+  },
+)
+
+export const saveNodeBackup = createAsyncThunk(
+  'deployment/saveNodeBackup',
+  async (
+    payload: { serverId: string; enabled: boolean; periodDays: number; targetPath: string },
+    { rejectWithValue },
+  ) => {
+    const response = await fetch(
+      `/api/deployment/nodes/${encodeURIComponent(payload.serverId)}/backup`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: payload.enabled,
+          periodDays: payload.periodDays,
+          targetPath: payload.targetPath,
+        }),
+      },
+    )
+    if (!response.ok) {
+      try { await failure(response) } catch (error) {
+        return rejectWithValue(errorMessage(error))
+      }
+    }
+    return response.json() as Promise<NodeBackupStateDto>
+  },
 )
 
 export const setEnrollmentOpen = createAsyncThunk('deployment/setEnrollment', async (open: boolean) => {
@@ -190,6 +231,30 @@ const deploymentSlice = createSlice({
       .addCase(saveBackup.rejected, (state, action) => {
         // A refused save keeps the form's input and the last known settings untouched.
         state.backupSaveError = errorMessage(action.error)
+      })
+      .addCase(loadNodeBackup.pending, (state, action) => {
+        state.nodeBackupStatus[action.meta.arg] = 'loading'
+        state.nodeBackupError[action.meta.arg] = null
+      })
+      .addCase(loadNodeBackup.fulfilled, (state, action) => {
+        state.nodeBackups[action.payload.serverId] = action.payload
+        state.nodeBackupStatus[action.payload.serverId] = 'ready'
+        state.nodeBackupError[action.payload.serverId] = null
+      })
+      .addCase(loadNodeBackup.rejected, (state, action) => {
+        state.nodeBackupStatus[action.meta.arg] = 'error'
+        state.nodeBackupError[action.meta.arg] = errorMessage(action.error)
+      })
+      .addCase(saveNodeBackup.fulfilled, (state, action) => {
+        state.nodeBackups[action.payload.serverId] = action.payload
+        state.nodeBackupStatus[action.payload.serverId] = 'ready'
+        state.nodeBackupError[action.payload.serverId] = null
+      })
+      .addCase(saveNodeBackup.rejected, (state, action) => {
+        const serverId = action.meta.arg.serverId
+        state.nodeBackupError[serverId] = typeof action.payload === 'string'
+          ? action.payload
+          : errorMessage(action.error)
       })
       .addCase(downloadNodePackage.fulfilled, (state, action) => {
         state.status = `OK: node-${action.payload}.tar.gz`

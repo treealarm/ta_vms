@@ -2107,6 +2107,104 @@ public sealed class NodeConfigApplyPostgresTests
     }
   }
 
+  [PostgresFact]
+  public async Task Backup_settings_travel_in_the_artifact_and_node_report_drives_site_enable()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    await nodeFixture.ApplyAsync(await fixture.PrepareAsync());
+    Assert.Equal(false, await node.ScalarAsync("SELECT enabled FROM backup_settings WHERE id = 1;"));
+    Assert.Equal(7L, await node.CountAsync("SELECT period_days FROM backup_settings WHERE id = 1;"));
+    Assert.Equal("", await node.ScalarAsync("SELECT target_path FROM backup_settings WHERE id = 1;"));
+
+    // The Site stores the desired schedule/target per Node; a write bumps that node's generation
+    // and the next artifact materializes it into the local backup_settings row.
+    await site.ExecAsync("""
+      INSERT INTO node_backup_settings (server_id, enabled, period_days, target_path)
+      VALUES ($1, true, 1, '/mnt/node-backups');
+      """, NodeId);
+    var withSettings = await fixture.PrepareAsync();
+    await nodeFixture.ApplyAsync(withSettings);
+    Assert.Equal(true, await node.ScalarAsync("SELECT enabled FROM backup_settings WHERE id = 1;"));
+    Assert.Equal(1L, await node.CountAsync("SELECT period_days FROM backup_settings WHERE id = 1;"));
+    Assert.Equal("/mnt/node-backups", await node.ScalarAsync("SELECT target_path FROM backup_settings WHERE id = 1;"));
+    Assert.Equal("unverified", await node.ScalarAsync("SELECT target_state FROM backup_settings WHERE id = 1;"));
+
+    // Changing the target clears the previous verification: another path proves nothing.
+    await node.ExecAsync("""
+      UPDATE backup_settings SET verified_path = '/mnt/node-backups', target_state = 'verified',
+        target_verified_at = now() WHERE id = 1;
+      """);
+    await site.ExecAsync(
+      "UPDATE node_backup_settings SET target_path = '/mnt/other' WHERE server_id = $1;", NodeId);
+    await nodeFixture.ApplyAsync(await fixture.PrepareAsync());
+    Assert.Equal("/mnt/other", await node.ScalarAsync("SELECT target_path FROM backup_settings WHERE id = 1;"));
+    Assert.Equal("unverified", await node.ScalarAsync("SELECT target_state FROM backup_settings WHERE id = 1;"));
+    Assert.Equal("", await node.ScalarAsync("SELECT verified_path FROM backup_settings WHERE id = 1;"));
+    Assert.Equal(false, await node.ScalarAsync("SELECT target_verified_at IS NOT NULL FROM backup_settings WHERE id = 1;"));
+
+    // Site side: enabling requires the node's own report to have verified exactly this target.
+    var service = new NodeBackupService(site.Factory, NullLogger<NodeBackupService>.Instance);
+    await Assert.ThrowsAsync<RpcException>(() => service.UpdateSettingsAsync(
+      NodeId, enabled: true, periodDays: 1, targetPath: "/mnt/other", CancellationToken.None));
+    var report = new Vms.Cfg.NodeBackupExecutionState
+    {
+      Enabled = true,
+      PeriodDays = 1,
+      TargetPath = "/mnt/other",
+      TargetVerifiedPath = "/mnt/other",
+      TargetVerifiedAt = Timestamp.FromDateTime(DateTime.UtcNow),
+      ExecutorState = "ready",
+      TargetState = "verified",
+      Ready = true,
+    };
+    Assert.True((await service.ReportStatusAsync(NodeId, report, CancellationToken.None)).Success);
+    var updated = await service.UpdateSettingsAsync(
+      NodeId, enabled: true, periodDays: 1, targetPath: "/mnt/other", CancellationToken.None);
+    Assert.True(updated.Enabled);
+    Assert.Equal("/mnt/other", updated.TargetPath);
+    Assert.True(updated.Report.Ready);
+    var state = await service.GetSettingsAsync(NodeId, CancellationToken.None);
+    Assert.Equal(1, state.PeriodDays);
+    Assert.Equal("/mnt/other", state.Report.TargetVerifiedPath);
+  }
+
+  [PostgresFact]
+  public async Task Read_only_write_admission_blocks_configuration_apply_until_admitted()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    var first = await fixture.PrepareAsync();
+    await nodeFixture.ApplyAsync(first);
+    await node.ExecAsync("""
+      UPDATE node_write_admission SET state = 'read_only',
+        detail = 'operator confirmation required' WHERE id = 1;
+      """);
+    await site.ExecAsync("UPDATE camera_setup SET name = 'newer' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    await AssertRejected(() => nodeFixture.ApplyAsync(second), "write admission is read-only");
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    await node.ExecAsync("UPDATE node_write_admission SET state = 'admitted' WHERE id = 1;");
+    var applied = await nodeFixture.ApplyAsync(second);
+    Assert.Equal(NodeConfigApplyOutcome.Applied, applied.Outcome);
+    Assert.Equal("newer", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+  }
+
   private sealed class NodeFixture : IAsyncDisposable
   {
     private NodeFixture(TempDatabase db, NodeConfigLocalIdentity identity, string privateKey)

@@ -36,16 +36,19 @@ builder.Services.AddSingleton<SingletonServiceImpl>();
 
 if (isNode)
 {
-  // A Node contour has no site-wide coordination: no map gateway, event router, schedules, backup
-  // or purge. It owns only its local service set and, when configured, NodeLink.
+  // A Node contour has no site-wide coordination: no map gateway, event router, schedules or
+  // purge. It owns its local service set, its own local backup schedule (driven against its local
+  // VmsCfg, never waiting for Site) and, when configured, NodeLink.
   builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
+  // The Node's own local VmsCfg is the durable owner of its membership record, accepted
+  // session-number maximum, applied slice, backup settings/status and write admission.
+  var nodeCfgAppId = Require("DAPR_CFG_APP_ID");
+  builder.Services.AddSingleton(_ =>
+    new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(nodeCfgAppId)));
+  builder.Services.AddSingleton<INodeBackupTaskRunner, ProcessBackupTaskRunner>();
+  builder.Services.AddHostedService<NodeBackupScheduler>();
   if (linkOptions is not null && linkMaterial is not null)
   {
-    // The Node's own local VmsCfg is the durable owner of its membership record and accepted
-    // session-number maximum; the membership document still comes from the 47c test fixture.
-    var nodeCfgAppId = Require("DAPR_CFG_APP_ID");
-    builder.Services.AddSingleton(_ =>
-      new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(nodeCfgAppId)));
     builder.Services.AddSingleton(linkOptions);
     builder.Services.AddSingleton(linkMaterial);
     builder.Services.AddSingleton<ILinkMembership>(sp => new CfgLinkMembership(

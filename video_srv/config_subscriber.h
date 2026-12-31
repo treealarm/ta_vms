@@ -75,6 +75,8 @@ private:
   bool configure_entry(const camera_entry& entry, const mtx_publish_map& mtx_publish_by_id,
     std::string& error);
   void remove_camera_locked(const std::string& camera_id, std::string_view why, int& removed);
+  // A restored Node copy waits for the operator's write admission: no camera is started from it.
+  std::optional<std::string> write_admission_block(std::string_view reason);
 
   // Runs one reconcile under a stable applied generation: reads the generation before and after,
   // repeats when it moved, confirms on success and reports the last confirmed generation with the

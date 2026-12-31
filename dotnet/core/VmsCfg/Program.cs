@@ -37,6 +37,7 @@ builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
 builder.Services.AddSingleton<IMaintenanceStatePublisher, DaprMaintenanceStatePublisher>();
 builder.Services.AddSingleton<SiteBackupService>();
+builder.Services.AddSingleton<NodeBackupService>();
 builder.Services.AddHostedService<BackupBarrierMonitor>();
 builder.Services.AddSingleton<IntegrationRegistry>();
 builder.Services.AddSingleton<StorageDb>();

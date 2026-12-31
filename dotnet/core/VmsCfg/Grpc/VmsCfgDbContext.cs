@@ -67,6 +67,9 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbDevicePurgeCarrierDisposition> DevicePurgeCarrierDispositions { get; set; }
   public DbSet<DbNodeDevicePurgeTombstone> NodeDevicePurgeTombstones { get; set; }
   public DbSet<DbNodeDevicePurgeStop> NodeDevicePurgeStops { get; set; }
+  public DbSet<DbNodeBackupSettings> NodeBackupSettings { get; set; }
+  public DbSet<DbNodeBackupReport> NodeBackupReports { get; set; }
+  public DbSet<DbNodeWriteAdmission> NodeWriteAdmissions { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -584,6 +587,54 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
     });
 
+    modelBuilder.Entity<DbNodeBackupSettings>(e =>
+    {
+      e.ToTable("node_backup_settings");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Enabled).HasColumnName("enabled");
+      e.Property(x => x.PeriodDays).HasColumnName("period_days");
+      e.Property(x => x.TargetPath).HasColumnName("target_path");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
+    modelBuilder.Entity<DbNodeBackupReport>(e =>
+    {
+      e.ToTable("node_backup_report");
+      e.HasKey(x => x.ServerId);
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.Enabled).HasColumnName("enabled");
+      e.Property(x => x.PeriodDays).HasColumnName("period_days");
+      e.Property(x => x.TargetPath).HasColumnName("target_path");
+      e.Property(x => x.TargetVerifiedPath).HasColumnName("target_verified_path");
+      e.Property(x => x.TargetVerifiedAt).HasColumnName("target_verified_at");
+      e.Property(x => x.ExecutorState).HasColumnName("executor_state");
+      e.Property(x => x.ExecutorDetail).HasColumnName("executor_detail");
+      e.Property(x => x.TargetState).HasColumnName("target_state");
+      e.Property(x => x.TargetDetail).HasColumnName("target_detail");
+      e.Property(x => x.LastPeriodKey).HasColumnName("last_period_key");
+      e.Property(x => x.LastRunState).HasColumnName("last_run_state");
+      e.Property(x => x.LastRunAt).HasColumnName("last_run_at");
+      e.Property(x => x.LastBundlePath).HasColumnName("last_bundle_path");
+      e.Property(x => x.LastError).HasColumnName("last_error");
+      e.Property(x => x.ObservedAt).HasColumnName("observed_at");
+    });
+
+    modelBuilder.Entity<DbNodeWriteAdmission>(e =>
+    {
+      e.ToTable("node_write_admission");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.State).HasColumnName("state");
+      e.Property(x => x.Detail).HasColumnName("detail");
+      e.Property(x => x.RestoreAttemptId).HasColumnName("restore_attempt_id");
+      e.Property(x => x.BundleOwnerId).HasColumnName("bundle_owner_id");
+      e.Property(x => x.BundlePeriodKey).HasColumnName("bundle_period_key");
+      e.Property(x => x.ActiveGeneration).HasColumnName("active_generation");
+      e.Property(x => x.ActiveSha256).HasColumnName("active_sha256");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+    });
+
 
     modelBuilder.Entity<DbCameraAssignmentInterval>(e =>
     {
@@ -920,6 +971,48 @@ public sealed class DbNodeConfigReport
   public string Detail { get; set; } = string.Empty;
   public long AppliedGeneration { get; set; }
   public DateTime ObservedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeBackupSettings
+{
+  public string ServerId { get; set; } = string.Empty;
+  public bool Enabled { get; set; }
+  public int PeriodDays { get; set; } = 7;
+  public string TargetPath { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeBackupReport
+{
+  public string ServerId { get; set; } = string.Empty;
+  public bool Enabled { get; set; }
+  public int PeriodDays { get; set; } = 7;
+  public string TargetPath { get; set; } = string.Empty;
+  public string TargetVerifiedPath { get; set; } = string.Empty;
+  public DateTime? TargetVerifiedAt { get; set; }
+  public string ExecutorState { get; set; } = BackupStates.ExecutorUnknown;
+  public string ExecutorDetail { get; set; } = string.Empty;
+  public string TargetState { get; set; } = BackupStates.TargetNotConfigured;
+  public string TargetDetail { get; set; } = string.Empty;
+  public string LastPeriodKey { get; set; } = string.Empty;
+  public string LastRunState { get; set; } = string.Empty;
+  public DateTime? LastRunAt { get; set; }
+  public string LastBundlePath { get; set; } = string.Empty;
+  public string LastError { get; set; } = string.Empty;
+  public DateTime ObservedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeWriteAdmission
+{
+  public int Id { get; set; } = 1;
+  public string State { get; set; } = "admitted";
+  public string Detail { get; set; } = string.Empty;
+  public string RestoreAttemptId { get; set; } = string.Empty;
+  public string BundleOwnerId { get; set; } = string.Empty;
+  public string BundlePeriodKey { get; set; } = string.Empty;
+  public long? ActiveGeneration { get; set; }
+  public string ActiveSha256 { get; set; } = string.Empty;
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class DbNodeConfigReportConsumer

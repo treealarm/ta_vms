@@ -1877,6 +1877,14 @@
       },
       "lastChecked": "Zuletzt geprüft",
       "executorHelper": "Die lokale Installationsaufgabe muss bereit sein und das Ziel geprüft haben, bevor der Zeitplan aktiviert werden kann."
+    },
+    "nodeBackup": {
+      "title": "Lokale Sicherung (Node-Aufgabe)",
+      "helper": "Zeitraum und Ziel werden von der eigenen Sicherungsaufgabe des Knotens geprüft und ausgeführt; der Knoten sichert auch weiter, wenn Site nicht erreichbar ist.",
+      "verifiedPath": "Geprüftes Ziel: {{path}}",
+      "targetPathHelper": "Absoluter Pfad auf dem Knoten; das Ziel muss vom Knoten geprüft sein, bevor der Zeitplan aktiviert werden kann.",
+      "bundlePath": "Letztes Paket: {{path}}",
+      "observedAt": "Gemeldet am"
     }
   },
   "integrations": {

@@ -31,6 +31,25 @@ public sealed record LinkDevicePurgeBarrier(
   IReadOnlyList<string> RequiredExecutors,
   IReadOnlyList<LinkDevicePurgeExecutorStop> Executors);
 
+/// <summary>The Node's local backup state as observed over the link (plan 47d §3).</summary>
+public sealed record NodeBackupExecutionReport(
+  bool Enabled,
+  int PeriodDays,
+  string TargetPath,
+  string TargetVerifiedPath,
+  DateTime? TargetVerifiedAt,
+  string ExecutorState,
+  string ExecutorDetail,
+  string TargetState,
+  string TargetDetail,
+  string LastPeriodKey,
+  string LastRunState,
+  DateTime? LastRunAt,
+  string LastBundlePath,
+  string LastError,
+  DateTime ObservedAt,
+  bool Ready);
+
 /// <summary>The Node's apply state, consumer confirmations and assignment stops as observed by the link transport.</summary>
 public sealed record NodeConfigExecutionReport(
   string Status,
@@ -40,6 +59,7 @@ public sealed record NodeConfigExecutionReport(
   IReadOnlyList<LinkAssignmentStop> AssignmentStops)
 {
   public IReadOnlyList<LinkDevicePurgeBarrier> DevicePurges { get; init; } = [];
+  public NodeBackupExecutionReport? NodeBackup { get; init; }
 
   public NodeConfigExecutionState ToProto()
   {
@@ -108,6 +128,32 @@ public sealed record NodeConfigExecutionReport(
       }
       state.DevicePurges.Add(proto);
     }
+    if (NodeBackup is { } backup)
+    {
+      state.NodeBackup = new Vms.Link.NodeBackupExecutionState
+      {
+        Enabled = backup.Enabled,
+        PeriodDays = backup.PeriodDays,
+        TargetPath = backup.TargetPath,
+        TargetVerifiedPath = backup.TargetVerifiedPath,
+        ExecutorState = backup.ExecutorState,
+        ExecutorDetail = backup.ExecutorDetail,
+        TargetState = backup.TargetState,
+        TargetDetail = backup.TargetDetail,
+        LastPeriodKey = backup.LastPeriodKey,
+        LastRunState = backup.LastRunState,
+        LastBundlePath = backup.LastBundlePath,
+        LastError = backup.LastError,
+        ObservedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(backup.ObservedAt, DateTimeKind.Utc)),
+        Ready = backup.Ready,
+      };
+      if (backup.TargetVerifiedAt is { } verifiedAt)
+        state.NodeBackup.TargetVerifiedAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(verifiedAt, DateTimeKind.Utc));
+      if (backup.LastRunAt is { } ranAt)
+        state.NodeBackup.LastRunAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(ranAt, DateTimeKind.Utc));
+    }
     return state;
   }
 
@@ -131,6 +177,14 @@ public sealed record NodeConfigExecutionReport(
             p.Executors.Select(e => new LinkDevicePurgeExecutorStop(
               e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
           .ToList(),
+        NodeBackup = state.NodeBackup is { } backup
+          ? new NodeBackupExecutionReport(
+            backup.Enabled, backup.PeriodDays, backup.TargetPath, backup.TargetVerifiedPath,
+            backup.TargetVerifiedAt?.ToDateTime(), backup.ExecutorState, backup.ExecutorDetail,
+            backup.TargetState, backup.TargetDetail, backup.LastPeriodKey, backup.LastRunState,
+            backup.LastRunAt?.ToDateTime(), backup.LastBundlePath, backup.LastError,
+            backup.ObservedAt?.ToDateTime() ?? DateTime.UtcNow, backup.Ready)
+          : null,
       };
 }
 
@@ -146,6 +200,26 @@ public sealed class CfgLinkNodeConfigReportSource(CfgService.CfgServiceClient cf
   public async Task<NodeConfigExecutionReport?> GetAsync(string serverId, CancellationToken ct)
   {
     var state = await cfgClient.GetNodeConfigApplyStateAsync(new Empty(), cancellationToken: ct);
+    var settings = await cfgClient.GetBackupSettingsAsync(new Empty(), cancellationToken: ct);
+    var status = await cfgClient.GetBackupStatusAsync(new Empty(), cancellationToken: ct);
+    var attempt = status.LastAttempt;
+    var backup = new NodeBackupExecutionReport(
+      settings.Enabled,
+      settings.PeriodDays,
+      settings.TargetPath,
+      settings.TargetVerified ? settings.TargetPath : string.Empty,
+      settings.TargetVerifiedAt?.ToDateTime(),
+      settings.ExecutorState,
+      settings.ExecutorDetail,
+      settings.TargetState,
+      settings.TargetDetail,
+      attempt?.PeriodKey ?? string.Empty,
+      attempt?.State ?? string.Empty,
+      (attempt?.FinishedAt ?? attempt?.StartedAt)?.ToDateTime(),
+      attempt?.BundlePath ?? string.Empty,
+      attempt?.Error ?? string.Empty,
+      DateTime.UtcNow,
+      settings.Ready);
     return new NodeConfigExecutionReport(
       state.Status,
       state.Detail,
@@ -168,6 +242,7 @@ public sealed class CfgLinkNodeConfigReportSource(CfgService.CfgServiceClient cf
             p.Executors.Select(e => new LinkDevicePurgeExecutorStop(
               e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
           .ToList(),
+        NodeBackup = backup,
       };
   }
 }
@@ -254,5 +329,36 @@ public sealed class CfgLinkNodeConfigReportSink(CfgService.CfgServiceClient cfgC
     if (!response.Success)
       throw new InvalidOperationException(
         $"Site VmsCfg refused the node configuration report for '{serverId}': {response.Message}");
+    if (report.NodeBackup is { } backup)
+    {
+      var state = new Vms.Cfg.NodeBackupExecutionState
+      {
+        Enabled = backup.Enabled,
+        PeriodDays = backup.PeriodDays,
+        TargetPath = backup.TargetPath,
+        TargetVerifiedPath = backup.TargetVerifiedPath,
+        ExecutorState = backup.ExecutorState,
+        ExecutorDetail = backup.ExecutorDetail,
+        TargetState = backup.TargetState,
+        TargetDetail = backup.TargetDetail,
+        LastPeriodKey = backup.LastPeriodKey,
+        LastRunState = backup.LastRunState,
+        LastBundlePath = backup.LastBundlePath,
+        LastError = backup.LastError,
+        ObservedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(backup.ObservedAt, DateTimeKind.Utc)),
+        Ready = backup.Ready,
+      };
+      if (backup.TargetVerifiedAt is { } verifiedAt)
+        state.TargetVerifiedAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(verifiedAt, DateTimeKind.Utc));
+      if (backup.LastRunAt is { } ranAt)
+        state.LastRunAt = Timestamp.FromDateTime(DateTime.SpecifyKind(ranAt, DateTimeKind.Utc));
+      var backupResponse = await cfgClient.ReportNodeBackupStatusAsync(
+        new ReportNodeBackupStatusRequest { ServerId = serverId, State = state },
+        cancellationToken: ct);
+      if (!backupResponse.Success)
+        throw new InvalidOperationException(
+          $"Site VmsCfg refused the node backup report for '{serverId}': {backupResponse.Message}");
+    }
   }
 }
