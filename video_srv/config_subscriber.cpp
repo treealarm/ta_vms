@@ -56,23 +56,6 @@ bool parse_event(const dapr::proto::runtime::v1::TopicEventRequest* request,
   return true;
 }
 
-bool is_node_process()
-{
-  const char* role = std::getenv("TAVMS_ROLE");
-  if (!role)
-    return false;
-  std::string value(role);
-  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
-    value.pop_back();
-  std::size_t start = 0;
-  while (start < value.size() && std::isspace(static_cast<unsigned char>(value[start])))
-    ++start;
-  value = value.substr(start);
-  std::transform(value.begin(), value.end(), value.begin(),
-    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return value == "node";
-}
-
 }  // namespace
 
 config_subscriber::config_subscriber(
@@ -257,7 +240,7 @@ void config_subscriber::remove_camera_locked(
 
 void config_subscriber::initialize_generation()
 {
-  if (!is_node_process())
+  if (!cfg_client::is_node_process())
     return;
   std::uint64_t generation = 0;
   if (m_cfg.get_node_config_generation(generation))
@@ -273,15 +256,15 @@ void config_subscriber::initialize_generation()
 }
 
 void config_subscriber::reconcile_with_generation(
-  std::string_view reason, const std::function<std::string()>& action)
+  std::string_view reason, const std::function<reconcile_result()>& action)
 {
   std::lock_guard lock(m_reconcile_mutex);
-  if (!is_node_process())
+  if (!cfg_client::is_node_process())
   {
-    const std::string error = action();
-    if (!error.empty())
+    const reconcile_result result = action();
+    if (!result.error.empty())
       logger::instance().warning(std::format(
-        "config_subscriber: {} reconcile error: {}", reason, error));
+        "config_subscriber: {} reconcile error: {}", reason, result.error));
     return;
   }
 
@@ -305,30 +288,69 @@ void config_subscriber::reconcile_with_generation(
     }
 
     m_reconcile_generation = before;
-    const std::string error = action();
-    if (!error.empty())
+    // A new applied generation changes the whole local slice, not only the cameras an addressed
+    // event named; a partial update must therefore run the full reload before confirming.
+    const bool full_reconcile = before != m_confirmed_generation || m_full_reconcile_required;
+    reconcile_result result;
+    if (full_reconcile)
     {
-      // Keep the previously confirmed generation: a failed reconcile must not look confirmed.
-      m_cfg.report_node_config_consumer(m_confirmed_generation, error);
+      fs_client::instance().invalidate_storage_cache();
+      result = reload_cameras_core(reason);
+    }
+    else
+    {
+      result = action();
+    }
+
+    if (!result.read_ok)
+    {
+      // Keep the previously confirmed generation: a failed configuration read must not look
+      // confirmed, and the execution error of one camera is not this failure.
+      logger::instance().warning(std::format(
+        "config_subscriber: {} reconcile read error: {}", reason, result.error));
+      m_cfg.report_node_config_consumer(m_confirmed_generation, result.error);
       return;
     }
-    apply_assignment_stops();
-    apply_device_purge_barriers();
+
+    std::string stop_error;
+    if (!apply_assignment_stops(stop_error))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: {} reconcile read error: {}", reason, stop_error));
+      m_cfg.report_node_config_consumer(m_confirmed_generation, stop_error);
+      return;
+    }
+    if (!apply_device_purge_barriers(stop_error))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: {} reconcile read error: {}", reason, stop_error));
+      m_cfg.report_node_config_consumer(m_confirmed_generation, stop_error);
+      return;
+    }
 
     std::uint64_t after = 0;
     if (!m_cfg.get_node_config_generation(after))
+    {
+      const std::string error =
+        "could not read the applied configuration generation after reconciliation";
+      logger::instance().warning(std::format(
+        "config_subscriber: {} reconcile error: {}", reason, error));
+      m_cfg.report_node_config_consumer(m_confirmed_generation, error);
       return;
+    }
     if (after != before)
     {
       logger::instance().info(std::format(
-        "config_subscriber: generation moved {} -> {} during {}, repeating",
+        "config_subscriber: generation moved {} -> {} during {}, repeating full reconcile",
         before, after, reason));
+      // m_confirmed_generation stays on the old value, so the next attempt is a full reconcile.
       continue;
     }
 
     m_confirmed_generation = after;
+    m_full_reconcile_required = false;
     if (after > 0)
-      m_cfg.report_node_config_consumer(after, "");
+      m_cfg.report_node_config_consumer(after, result.error);
     return;
   }
 
@@ -336,13 +358,16 @@ void config_subscriber::reconcile_with_generation(
     m_confirmed_generation, "configuration generation changed during reconciliation");
 }
 
-void config_subscriber::apply_assignment_stops()
+bool config_subscriber::apply_assignment_stops(std::string& error)
 {
-  if (!is_node_process())
-    return;
+  if (!cfg_client::is_node_process())
+    return true;
   std::vector<vms::cfg::CameraAssignmentStopState> stops;
   if (!m_cfg.list_camera_assignment_stops(stops))
-    return;
+  {
+    error = "failed to list camera assignment stops from local VmsCfg";
+    return false;
+  }
   std::unordered_set<std::string> active;
   for (const auto& stop : stops)
   {
@@ -386,15 +411,19 @@ void config_subscriber::apply_assignment_stops()
       edge_import_manager::instance().unblock_camera(camera_id);
   }
   m_blocked_assignment_cameras = std::move(active);
+  return true;
 }
 
-void config_subscriber::apply_device_purge_barriers()
+bool config_subscriber::apply_device_purge_barriers(std::string& error)
 {
-  if (!is_node_process())
-    return;
+  if (!cfg_client::is_node_process())
+    return true;
   std::vector<vms::cfg::DevicePurgeBarrierState> barriers;
   if (!m_cfg.list_device_purge_barriers(barriers))
-    return;
+  {
+    error = "failed to list device purge barriers from local VmsCfg";
+    return false;
+  }
   for (const auto& barrier : barriers)
   {
     bool required = false;
@@ -441,6 +470,7 @@ void config_subscriber::apply_device_purge_barriers()
         device_id, barrier.kind()));
     }
   }
+  return true;
 }
 
 void config_subscriber::reload_cameras(std::string_view reason)
@@ -459,6 +489,9 @@ std::optional<std::string> config_subscriber::write_gate_block(std::string_view 
     for (const auto& camera_info : m_cameras.list_cameras())
       remove_camera_locked(camera_info.camera_id, "node write admission is not granted", removed);
     m_revisions.clear();
+    // Nothing runs for the previously confirmed generation now; re-admission must reconcile the
+    // whole local slice instead of trusting an old confirmation.
+    m_full_reconcile_required = true;
     logger::instance().warning(std::format(
       "config_subscriber: {}: {}; stopped {} camera(s)", reason, gate.reason, removed));
     return gate.reason;
@@ -470,22 +503,33 @@ std::optional<std::string> config_subscriber::write_gate_block(std::string_view 
   return gate.reason;
 }
 
-std::string config_subscriber::reload_cameras_core(std::string_view reason)
+config_subscriber::reconcile_result config_subscriber::reload_cameras_core(std::string_view reason)
 {
   camera_list loaded;
   if (!m_cfg.list_cameras(loaded))
   {
     logger::instance().warning(std::format(
       "config_subscriber: failed to list cameras from VmsCfg ({})", reason));
-    return "failed to list cameras from VmsCfg";
+    return { false, "failed to list cameras from VmsCfg" };
   }
   const auto& cfg_list = loaded.entries;
+  bool read_ok = true;
+  std::string read_error;
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
   if (!mtx_publish_by_id)
   {
+    read_ok = false;
+    read_error = "failed to list MediaMTX servers";
     logger::instance().warning(std::format(
       "config_subscriber: failed to list MediaMTX servers ({}) — keeping current camera config",
       reason));
+  }
+  if (!loaded.rpc_failed_ids.empty())
+  {
+    read_ok = false;
+    if (!read_error.empty())
+      read_error += "; ";
+    read_error += std::format("GetDevice failed for {} camera(s)", loaded.rpc_failed_ids.size());
   }
 
   // Build set of camera IDs that should be running on this server. Cameras whose GetDevice RPC
@@ -505,10 +549,7 @@ std::string config_subscriber::reload_cameras_core(std::string_view reason)
     expected_ids.insert(c.camera_id());
 
     if (!mtx_publish_by_id)
-    {
-      ++failed;
       continue;
-    }
 
     if (configure_entry(entry, *mtx_publish_by_id, error))
     {
@@ -536,22 +577,11 @@ std::string config_subscriber::reload_cameras_core(std::string_view reason)
     "config_subscriber: full reload ({}): {} camera(s) configured, {} removed, {} failed",
     reason, configured, removed, failed));
 
-  std::string result;
-  if (!mtx_publish_by_id)
-    result = "failed to list MediaMTX servers";
-  if (!loaded.rpc_failed_ids.empty())
-  {
-    if (!result.empty())
-      result += "; ";
-    result += std::format("GetDevice failed for {} camera(s)", loaded.rpc_failed_ids.size());
-  }
+  if (!read_ok)
+    return { false, read_error };
   if (failed > 0)
-  {
-    if (!result.empty())
-      result += "; ";
-    result += std::format("{} camera(s) failed to configure", failed);
-  }
-  return result;
+    return { true, std::format("{} camera(s) failed to configure", failed) };
+  return {};
 }
 
 void config_subscriber::update_cameras(
@@ -561,12 +591,16 @@ void config_subscriber::update_cameras(
     reason, [this, &camera_ids, reason]() { return update_cameras_core(camera_ids, reason); });
 }
 
-std::string config_subscriber::update_cameras_core(
+config_subscriber::reconcile_result config_subscriber::update_cameras_core(
   const std::vector<std::string>& camera_ids, std::string_view reason)
 {
+  bool read_ok = true;
+  std::string read_error;
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
   if (!mtx_publish_by_id)
   {
+    read_ok = false;
+    read_error = "failed to list MediaMTX servers";
     logger::instance().warning(std::format(
       "config_subscriber: failed to list MediaMTX servers ({}) — keeping current camera config",
       reason));
@@ -583,7 +617,10 @@ std::string config_subscriber::update_cameras_core(
     {
       // Leave the current configuration in place: an RPC failure is not a removal. Forget the
       // revision so the periodic resync retries even when the event did not move it.
-      ++failed;
+      read_ok = false;
+      if (!read_error.empty())
+        read_error += "; ";
+      read_error += error;
       m_revisions.erase(camera_id);
       logger::instance().warning(std::format(
         "config_subscriber: {}: {}", reason, error));
@@ -601,7 +638,6 @@ std::string config_subscriber::update_cameras_core(
 
     if (!mtx_publish_by_id)
     {
-      ++failed;
       m_revisions.erase(camera_id);
       continue;
     }
@@ -624,16 +660,11 @@ std::string config_subscriber::update_cameras_core(
     "config_subscriber: {} event: {} camera(s) configured, {} removed, {} failed",
     reason, configured, removed, failed));
 
-  std::string result;
-  if (!mtx_publish_by_id)
-    result = "failed to list MediaMTX servers";
+  if (!read_ok)
+    return { false, read_error };
   if (failed > 0)
-  {
-    if (!result.empty())
-      result += "; ";
-    result += std::format("{} camera(s) failed to configure", failed);
-  }
-  return result;
+    return { true, std::format("{} camera(s) failed to configure", failed) };
+  return {};
 }
 
 void config_subscriber::resync_cameras(std::string_view reason)
@@ -641,7 +672,7 @@ void config_subscriber::resync_cameras(std::string_view reason)
   reconcile_with_generation(reason, [this, reason]() { return resync_cameras_core(reason); });
 }
 
-std::string config_subscriber::resync_cameras_core(std::string_view reason)
+config_subscriber::reconcile_result config_subscriber::resync_cameras_core(std::string_view reason)
 {
   // A new applied generation is a reason to re-read every camera even when the Site kept its
   // config_revision: not every declarative change is reflected in a camera revision.
@@ -653,12 +684,16 @@ std::string config_subscriber::resync_cameras_core(std::string_view reason)
   {
     logger::instance().warning(std::format(
       "config_subscriber: resync ({}) failed to list camera summaries", reason));
-    return "failed to list camera summaries";
+    return { false, "failed to list camera summaries" };
   }
 
+  bool read_ok = true;
+  std::string read_error;
   const auto mtx_publish_by_id = build_media_mtx_publish_map();
   if (!mtx_publish_by_id)
   {
+    read_ok = false;
+    read_error = "failed to list MediaMTX servers";
     logger::instance().warning(std::format(
       "config_subscriber: failed to list MediaMTX servers ({}) — keeping current camera config",
       reason));
@@ -697,7 +732,10 @@ std::string config_subscriber::resync_cameras_core(std::string_view reason)
     std::string error;
     if (!m_cfg.get_camera(summary.id, entry, error))
     {
-      ++failed;
+      read_ok = false;
+      if (!read_error.empty())
+        read_error += "; ";
+      read_error += error;
       logger::instance().warning(std::format(
         "config_subscriber: resync: {}", error));
       continue;
@@ -713,10 +751,7 @@ std::string config_subscriber::resync_cameras_core(std::string_view reason)
     }
 
     if (!mtx_publish_by_id)
-    {
-      ++failed;
       continue;
-    }
 
     if (configure_entry(entry, *mtx_publish_by_id, error))
     {
@@ -757,16 +792,11 @@ std::string config_subscriber::resync_cameras_core(std::string_view reason)
       "config_subscriber: resync ({}): no changes across {} camera(s)", reason, summaries.size()));
   }
 
-  std::string result;
-  if (!mtx_publish_by_id)
-    result = "failed to list MediaMTX servers";
+  if (!read_ok)
+    return { false, read_error };
   if (failed > 0)
-  {
-    if (!result.empty())
-      result += "; ";
-    result += std::format("{} camera(s) failed to reconcile", failed);
-  }
-  return result;
+    return { true, std::format("{} camera(s) failed to reconcile", failed) };
+  return {};
 }
 
 void config_subscriber::start_periodic_resync()

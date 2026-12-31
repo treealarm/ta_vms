@@ -83,6 +83,15 @@ public class CameraManager : ICameraManager
     return response.Success;
   }
 
+  public async Task<ulong> GetNodeConfigGeneration(string serverId, CancellationToken ct = default)
+  {
+    if (string.IsNullOrWhiteSpace(serverId))
+      return 0;
+    var response = await _cfgClient.GetNodeConfigGenerationAsync(
+      new NodeConfigGenerationRequest { ServerId = serverId }, CfgOptions(ct));
+    return response.Generation;
+  }
+
   public async Task<List<CameraSetupDto>> List(CancellationToken ct = default)
   {
     var cameras = new List<CameraSetupDto>();

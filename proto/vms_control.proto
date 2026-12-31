@@ -66,6 +66,10 @@ message EdgeImportRequest {
   uint32 export_chunk_seconds = 10;
   // Assignment revision the import belongs to; a stale revision is refused after a move fence.
   uint64 assignment_revision = 13;
+  // Declarative configuration generation this command depends on. A Node admits it only after
+  // its media-server consumer confirmed that generation (or the current applied generation when
+  // this is 0).
+  uint64 required_generation = 14;
 }
 
 message EdgeImportJobKey {
@@ -123,6 +127,10 @@ message CameraState {
   // Camera assignment revision this command is addressed to; a stale command from an old
   // assignment is refused by the runtime.
   uint64 assignment_revision    = 8;
+  // Declarative configuration generation this command depends on. A Node admits it only after
+  // its media-server consumer confirmed that generation (or the current applied generation when
+  // this is 0).
+  uint64 required_generation    = 9;
 }
 
 

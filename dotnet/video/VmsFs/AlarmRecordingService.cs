@@ -14,7 +14,8 @@ namespace VmsFs;
 public sealed class AlarmRecordingService(
   CfgService.CfgServiceClient cfgClient,
   CameraSetupCache setupCache,
-  ILogger<AlarmRecordingService> logger)
+  ILogger<AlarmRecordingService> logger,
+  NodeConfigConsumerTracker? consumerTracker = null)
 {
   private static readonly TimeSpan CfgCallTimeout = TimeSpan.FromSeconds(5);
   private static readonly TimeSpan MediaCallTimeout = TimeSpan.FromSeconds(5);
@@ -77,6 +78,8 @@ public sealed class AlarmRecordingService(
         CameraId      = cameraId,
         StreamName    = stream.StreamName,
         RecordingMode = RecordingMode.RecordingContinuous,
+        AssignmentRevision = setup.AssignmentRevision,
+        RequiredGeneration = consumerTracker?.ConfirmedGeneration ?? 0,
       };
 
       try

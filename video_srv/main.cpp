@@ -147,7 +147,7 @@ int main(int argc, char** argv)
 
   camera_manager manager;
   cfg_client c_client;
-  camera_control_service service(manager);
+  camera_control_service service(manager, c_client);
   config_subscriber cfg_sub(manager, c_client,
     std::getenv("PUBSUB_NAME") ? std::getenv("PUBSUB_NAME") : "orderpubsub");
 

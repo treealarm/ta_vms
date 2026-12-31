@@ -69,6 +69,15 @@ public:
 private:
   using mtx_publish_map = std::unordered_map<std::string, webrtc_publish_config>;
 
+  // A reconcile either completed the configuration read or not. A read failure is not confirmed;
+  // a per-camera execution failure after a complete read still confirms the generation with the
+  // error attached so configuration lag and execution errors stay distinct.
+  struct reconcile_result
+  {
+    bool read_ok = true;
+    std::string error;
+  };
+
   // False when ListMediaMtxServers failed: callers must not apply a camera configuration with an
   // empty publish map, because that would drop the router's push target and transcode setting.
   std::optional<mtx_publish_map> build_media_mtx_publish_map();
@@ -82,15 +91,17 @@ private:
 
   // Runs one reconcile under a stable applied generation: reads the generation before and after,
   // repeats when it moved, confirms on success and reports the last confirmed generation with the
-  // error on failure. Holds m_reconcile_mutex across the whole attempt.
+  // error on failure. A new generation on a Node always runs the full local reload before ack,
+  // including dropping the cached fs_client storage assignments; the supplied partial action is
+  // kept for the generation already confirmed. Holds m_reconcile_mutex across the whole attempt.
   void reconcile_with_generation(
-    std::string_view reason, const std::function<std::string()>& action);
-  std::string reload_cameras_core(std::string_view reason);
-  std::string update_cameras_core(
+    std::string_view reason, const std::function<reconcile_result()>& action);
+  reconcile_result reload_cameras_core(std::string_view reason);
+  reconcile_result update_cameras_core(
     const std::vector<std::string>& camera_ids, std::string_view reason);
-  std::string resync_cameras_core(std::string_view reason);
-  void apply_assignment_stops();
-  void apply_device_purge_barriers();
+  reconcile_result resync_cameras_core(std::string_view reason);
+  bool apply_assignment_stops(std::string& error);
+  bool apply_device_purge_barriers(std::string& error);
   std::unordered_set<std::string> m_blocked_assignment_cameras;
 
   camera_manager& m_cameras;
@@ -106,6 +117,9 @@ private:
   std::uint64_t m_confirmed_generation = 0;
   // Generation observed at the start of the reconcile currently holding m_reconcile_mutex.
   std::uint64_t m_reconcile_generation = 0;
+  // Set when a refusal stopped every camera (or the configuration was replaced), so the next
+  // admitted reconcile must run the full reload even if the applied generation did not change.
+  bool m_full_reconcile_required = false;
 
   std::thread              m_resync_thread;
   std::mutex               m_resync_wait_mutex;

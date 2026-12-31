@@ -11,6 +11,7 @@ public sealed record CameraStreamSetup(
 
 public sealed record CameraSetup(
   string ServerId,
+  ulong AssignmentRevision,
   IReadOnlyList<CameraStreamSetup> Streams,
   Credentials? Cred,
   bool RoiTranscode,
@@ -45,6 +46,7 @@ public sealed class CameraSetupCache(CfgService.CfgServiceClient cfgClient)
 
     var setup = new CameraSetup(
       device.Setup.ServerId,
+      device.Setup.AssignmentRevision,
       device.Setup.Streams
         .Select(s => new CameraStreamSetup(s.StreamName, s.ProfileToken, s.Path, s.WebRtc))
         .ToList(),

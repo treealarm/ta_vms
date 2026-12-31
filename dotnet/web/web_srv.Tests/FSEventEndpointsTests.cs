@@ -173,6 +173,7 @@ public sealed class FSEventEndpointsTests
     public Task<(bool Success, string Message)> UpsertMediaMtxServer(MediaMtxServerDto dto, CancellationToken ct = default) => throw new NotSupportedException();
     public Task<(bool Success, string Message)> RemoveMediaMtxServer(string id, CancellationToken ct = default) => throw new NotSupportedException();
     public Task<MediaMtxServerDto?> GetCameraMediaMtxServer(string cameraId, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<ulong> GetNodeConfigGeneration(string serverId, CancellationToken ct = default) => Task.FromResult(0UL);
   }
 
   private sealed class FakeRights(RightsScope scope) : IRightsService

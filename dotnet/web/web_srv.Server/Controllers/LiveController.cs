@@ -53,7 +53,8 @@ public class LiveController(
                                               : $"Media server error: {ex.Status.Detail}"
   };
 
-  private static IReadOnlyList<CameraState> ToControlStates(CameraSetupDto request)
+  private static IReadOnlyList<CameraState> ToControlStates(
+    CameraSetupDto request, ulong requiredGeneration)
   {
     var streams = request.Streams;
     if (streams == null || streams.Count == 0)
@@ -64,6 +65,7 @@ public class LiveController(
         CameraId = request.CameraId,
         WebRtc   = request.WebRtc,
         AssignmentRevision = request.AssignmentRevision,
+        RequiredGeneration = requiredGeneration,
       }];
     }
 
@@ -84,6 +86,7 @@ public class LiveController(
         WebRtc        = stream.WebRtc,
         RecordingMode = recordingMode,
         AssignmentRevision = request.AssignmentRevision,
+        RequiredGeneration = requiredGeneration,
       };
 
       if (recordingMode == RecordingMode.RecordingPrealarm && profile != null)
@@ -320,6 +323,19 @@ public class LiveController(
     // Config is the source of truth — save first.
     await _manager.SetSetup(normalized, ct);
 
+    // The command depends on the configuration generation written above; a Node may execute it
+    // only once its local media server confirmed that generation.
+    ulong requiredGeneration = 0;
+    try
+    {
+      requiredGeneration = await _manager.GetNodeConfigGeneration(targetServerId, ct);
+    }
+    catch (RpcException ex)
+    {
+      Console.Error.WriteLine(
+        $"LiveController: GetNodeConfigGeneration failed for server '{targetServerId}': {ex.Status.Detail}");
+    }
+
     // Push recording state + WebRTC flag directly to video_srv (best-effort fast path).
     // Config (rtsp_url, push URL, credentials) is not sent here — config_subscriber handles
     // that via pub/sub. Only state (recording policy + web_rtc) is set here for immediacy.
@@ -327,7 +343,7 @@ public class LiveController(
     try
     {
       var stateClient = GetMediaClient(targetServerId);
-      foreach (var controlState in ToControlStates(normalized))
+      foreach (var controlState in ToControlStates(normalized, requiredGeneration))
       {
         lastResponse = await stateClient.SetCameraStateAsync(controlState, BestEffortCallOptions(ct));
         if (!lastResponse.Success) break;

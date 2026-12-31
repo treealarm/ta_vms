@@ -33,6 +33,17 @@ public sealed class StreamStateService(ICameraManager manager, ServerPairRegistr
       stream.OverrideProfile is null ? null : RecordingRules.Parse(stream.OverrideProfile.Mode),
       stream.RecordingProfile is null ? null : RecordingRules.Parse(stream.RecordingProfile.Mode)));
 
+    ulong requiredGeneration = 0;
+    try
+    {
+      requiredGeneration = await manager.GetNodeConfigGeneration(camera.ServerId, ct);
+    }
+    catch (RpcException ex)
+    {
+      Console.Error.WriteLine(
+        $"StreamStateService: GetNodeConfigGeneration failed for server '{camera.ServerId}': {ex.Status.Detail}");
+    }
+
     // WebRtc deliberately left unset: this is a recording-state push only, and setting it
     // would stop a MediaMTX push started on demand (live view, analytics).
     var state = new CameraState
@@ -40,6 +51,8 @@ public sealed class StreamStateService(ICameraManager manager, ServerPairRegistr
       CameraId      = cameraId,
       StreamName    = streamName,
       RecordingMode = recordingMode,
+      AssignmentRevision = camera.AssignmentRevision,
+      RequiredGeneration = requiredGeneration,
     };
 
     if (recordingMode == RecordingMode.RecordingPrealarm && profile != null)

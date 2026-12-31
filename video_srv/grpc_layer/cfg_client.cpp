@@ -1,6 +1,8 @@
 #include "../../shared/cpp/dapr_auth.h"
 #include "cfg_client.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <format>
 #include <utility>
@@ -30,6 +32,23 @@ cfg_client::cfg_client()
     m_channel(grpc::CreateChannel("127.0.0.1:" + require_env("DAPR_GRPC_PORT"), grpc::InsecureChannelCredentials())),
     m_stub(vms::cfg::CfgService::NewStub(m_channel))
 {
+}
+
+bool cfg_client::is_node_process()
+{
+  const char* role = std::getenv("TAVMS_ROLE");
+  if (!role)
+    return false;
+  std::string value(role);
+  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
+    value.pop_back();
+  std::size_t start = 0;
+  while (start < value.size() && std::isspace(static_cast<unsigned char>(value[start])))
+    ++start;
+  value = value.substr(start);
+  std::transform(value.begin(), value.end(), value.begin(),
+    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return value == "node";
 }
 
 bool cfg_client::list_cameras(camera_list& result)
@@ -309,6 +328,46 @@ bool cfg_client::report_node_config_consumer(std::uint64_t generation, const std
   {
     logger::instance().warning(std::format(
       "ReportNodeConfigConsumer was refused for '{}': {}", m_server_id, response.message()));
+    return false;
+  }
+  return true;
+}
+
+bool cfg_client::admit_node_config_command(
+  std::uint64_t required_generation,
+  const std::vector<std::string>& consumer_ids,
+  std::string& reason)
+{
+  vms::cfg::NodeConfigCommandAdmissionRequest request;
+  request.set_server_id(m_server_id);
+  request.set_required_generation(required_generation);
+  for (const auto& consumer_id : consumer_ids)
+  {
+    if (!consumer_id.empty())
+      request.add_consumer_ids(consumer_id);
+  }
+
+  vms::cfg::NodeConfigCommandAdmission response;
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  context.AddMetadata("dapr-app-id", m_app_id);
+
+  const grpc::Status status = m_stub->GetNodeConfigCommandAdmission(&context, request, &response);
+  if (!status.ok())
+  {
+    reason = std::format(
+      "local VmsCfg GetNodeConfigCommandAdmission RPC failed: {}", status.error_message());
+    logger::instance().warning(std::format(
+      "GetNodeConfigCommandAdmission RPC via Dapr failed for app '{}': {}",
+      m_app_id, status.error_message()));
+    return false;
+  }
+  if (!response.allowed())
+  {
+    reason = response.reason().empty()
+      ? "node configuration command admission was denied"
+      : response.reason();
     return false;
   }
   return true;

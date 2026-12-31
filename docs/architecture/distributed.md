@@ -925,17 +925,32 @@ and cannot lower the confirmation or replace a newer execution error. `NodeConfi
 (new process first reads the generation from the local VmsCfg database) brackets every reconcile
 with generation reads, repeats when the generation moved between them, confirms only after a
 stable reconcile and reports the last confirmed generation with the error when reconciliation
-fails. `video_srv` confirms its full/partial/periodic reconciles and treats a new applied
-generation as a reason to re-read every camera even when `config_revision` did not move; `VmsFs`
-treats the invalidation of all its configuration caches as its reconciliation group; `VmsOnvif`
-confirms its subscription/pair reconcile; `VmsAnalytics` confirms its watch reconcile (or its
-pair refresh when no analytics workers are configured). Confirmation tracking is active only in a
-`TAVMS_ROLE=node` process; on a Site the same services reconcile without confirmation writes.
-`GetNodeConfigApplyState` serves the applied copy state, SHA-256 and consumer confirmations from
-the local database, so the apply report survives a lost response; repeating the same artifact
-still returns `AlreadyApplied`. `GetNodeConfigCommandAdmission` admits a command for a required
-generation only after every named consumer group confirmed at least that generation, leaving
-other groups and cameras independent; plan 47g's command path uses this contract.
+fails. `video_srv` confirms its full/partial/periodic reconciles. A new applied generation on a Node
+always runs the full local reconcile before the ack, including dropping `fs_client`'s cached
+storage assignments, whether the triggering event was addressed to one camera or all of them; the
+partial path serves only the already confirmed generation. When the generation moves during a
+reconcile, the full reconcile repeats and only the stable later generation is confirmed. A
+configuration read failure — camera list, device read, MediaMTX list, assignment-stop or device-
+purge list, or generation read — reports the last confirmed generation with the error and never
+confirms a new one. A failure to configure one camera after a complete read is an execution error:
+the generation is confirmed with that error attached, and a later clean reconcile clears it.
+`VmsFs` treats the invalidation of all its configuration caches as its reconciliation group;
+`VmsOnvif` confirms its subscription/pair reconcile; `VmsAnalytics` confirms its watch reconcile
+(or its pair refresh when no analytics workers are configured). Confirmation tracking is active
+only in a `TAVMS_ROLE=node` process; on a Site the same services reconcile without confirmation
+writes. `GetNodeConfigApplyState` serves the applied copy state, SHA-256 and consumer
+confirmations from the local database, so the apply report survives a lost response; repeating
+the same artifact still returns `AlreadyApplied`. `GetNodeConfigCommandAdmission` admits a
+command for a required generation only after every named consumer group confirmed at least that
+generation, leaving other groups and cameras independent. The media server's `SetCameraState` and
+`StartEdgeImport` check it on a Node before execution, requiring only the media server's own
+consumer group at the `required_generation` carried by the command (the current applied
+generation when the sender leaves it 0); the same check reads the camera's current assignment
+revision from local VmsCfg and refuses a zero or stale revision instead of trusting only the
+in-memory map. `VmsFs` stamps its confirmed generation and the camera revision on alarm
+recording and edge-import commands; `web_srv` stamps the node configuration generation and
+assignment revision it read from VmsCfg. Independent consumer groups and other cameras are not
+blocked.
 
 The link heartbeat and hello carry the Node's apply state and consumer confirmations in
 `NodeConfigExecutionState`; the Node's `ILinkConfigGeneration` reads the local VmsCfg's applied

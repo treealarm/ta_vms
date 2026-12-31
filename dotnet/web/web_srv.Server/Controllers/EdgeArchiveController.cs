@@ -331,6 +331,19 @@ public sealed class EdgeArchiveController(
     if (string.IsNullOrWhiteSpace(streamName))
       return BadRequest(new { message = "streamName is required (camera has no configured streams)" });
 
+    // Read before resolving the single-use replay URI: a node whose media server has not yet
+    // confirmed this generation should refuse the command without consuming the camera's URI.
+    ulong requiredGeneration = 0;
+    try
+    {
+      requiredGeneration = await manager.GetNodeConfigGeneration(camera.ServerId, ct);
+    }
+    catch (RpcException ex)
+    {
+      logger.LogWarning(ex,
+        "GetNodeConfigGeneration failed for server '{ServerId}'", camera.ServerId);
+    }
+
     // Resolved here rather than cached: many devices hand out single-use replay URIs.
     var replay = await (await router.OnvifAsync(cameraId, ct)).GetEdgeReplayUriAsync(new EdgeReplayUriRequest
     {
@@ -365,6 +378,8 @@ public sealed class EdgeArchiveController(
       ExportToFile = body.ExportToFile,
       SegmentSeconds = body.SegmentSeconds,
       ExportChunkSeconds = ExportChunkSeconds,
+      AssignmentRevision = camera.AssignmentRevision,
+      RequiredGeneration = requiredGeneration,
     };
     if (camera.Cred is { } cred)
       request.Cred = new Vms.Control.Credentials { User = cred.User ?? string.Empty, Pass = cred.Pass ?? string.Empty };

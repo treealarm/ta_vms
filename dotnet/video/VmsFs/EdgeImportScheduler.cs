@@ -33,7 +33,8 @@ public sealed class EdgeImportScheduler(
   CfgService.CfgServiceClient cfg,
   ClipStorage clips,
   ILogger<EdgeImportScheduler> logger,
-  INodeWriteGate? writeGate = null) : IHostedService, IDisposable
+  INodeWriteGate? writeGate = null,
+  NodeConfigConsumerTracker? consumerTracker = null) : IHostedService, IDisposable
 {
   private static TimeSpan EnvSeconds(string name, int fallback) =>
     TimeSpan.FromSeconds(
@@ -511,6 +512,7 @@ public sealed class EdgeImportScheduler(
       SeekEndUnixMs = ToUnixMs(end + offset),
       ExportToFile = false,
       AssignmentRevision = setup.AssignmentRevision,
+      RequiredGeneration = consumerTracker?.ConfirmedGeneration ?? 0,
     };
     if (setup.Cred is { } cred)
       request.Cred = new Vms.Control.Credentials

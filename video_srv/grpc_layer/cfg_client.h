@@ -64,6 +64,8 @@ class cfg_client
 {
 public:
   cfg_client();
+  /// True in a Node process (TAVMS_ROLE=node, trimmed and case-insensitive).
+  static bool is_node_process();
   const std::string& server_id() const { return m_server_id; }
   bool list_cameras(camera_list& result);
   /// Reads the camera summaries on this server (no configuration payloads), for the resync that
@@ -87,6 +89,13 @@ public:
   /// Confirms the generation this process reconciled (or reports an execution error at the last
   /// confirmed generation). One reconciliation reads one generation; the report is monotonic.
   bool report_node_config_consumer(std::uint64_t generation, const std::string& error);
+  /// Node-local admission for commands of a configuration generation. Independent consumers are
+  /// not checked: only the named consumer groups must have confirmed at least
+  /// required_generation, and the node must have applied that generation.
+  bool admit_node_config_command(
+    std::uint64_t required_generation,
+    const std::vector<std::string>& consumer_ids,
+    std::string& reason);
   /// Assignment stop barriers active on this Node, read from its local VmsCfg.
   bool list_camera_assignment_stops(
     std::vector<vms::cfg::CameraAssignmentStopState>& stops);

@@ -33,5 +33,11 @@ namespace web_srv
     Task<(bool Success, string Message)> RemoveMediaMtxServer(string id, CancellationToken ct = default);
     /// <summary>Read-only effective MediaMTX destination: explicit override -> node default -> null.</summary>
     Task<MediaMtxServerDto?> GetCameraMediaMtxServer(string cameraId, CancellationToken ct = default);
+    /// <summary>
+    /// Declarative configuration generation a command for this node depends on. On the Site this is
+    /// the desired generation; on a Node its applied generation. Forwarded in control commands so
+    /// the Node can gate them on its local media-server consumer.
+    /// </summary>
+    Task<ulong> GetNodeConfigGeneration(string serverId, CancellationToken ct = default);
   }
 }

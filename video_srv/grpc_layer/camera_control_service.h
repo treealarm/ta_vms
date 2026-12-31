@@ -3,13 +3,14 @@
 #include <grpcpp/grpcpp.h>
 
 #include "camera_manager.h"
+#include "grpc_layer/cfg_client.h"
 #include "reader/archive_frame_jpeg_reader.h"
 #include "vms_control.grpc.pb.h"
 
 class camera_control_service final : public vms::control::CameraControlService::Service
 {
 public:
-  explicit camera_control_service(camera_manager& manager);
+  camera_control_service(camera_manager& manager, cfg_client& cfg);
 
   grpc::Status RemoveCamera(grpc::ServerContext* context,
                             const vms::control::SourceRequest* request,
@@ -52,4 +53,5 @@ public:
 
 private:
   camera_manager& m_manager;
+  cfg_client& m_cfg;
 };

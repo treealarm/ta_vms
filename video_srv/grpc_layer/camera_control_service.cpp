@@ -1,13 +1,81 @@
 #include "../../shared/cpp/dapr_auth.h"
 #include <chrono>
+#include <format>
+#include <string>
 #include <vector>
 
 #include "camera_control_service.h"
 #include "edge_import/edge_import_manager.h"
 #include "proto_mapper.h"
 
-camera_control_service::camera_control_service(camera_manager& manager)
-    : m_manager(manager) {}
+namespace {
+
+// A command must target the camera's current applied assignment revision, not only the in-memory
+// map of the media server: that map can be empty or stale across a restart. On a Node the command
+// also waits until the media-server consumer confirmed the applied configuration generation it
+// depends on; unrelated consumer groups are deliberately not required.
+bool admit_camera_command(
+  cfg_client& cfg,
+  const std::string& camera_id,
+  std::uint64_t assignment_revision,
+  std::uint64_t required_generation,
+  std::string& error)
+{
+  camera_entry entry;
+  std::string cfg_error;
+  if (!cfg.get_camera(camera_id, entry, cfg_error))
+  {
+    error = cfg_error;
+    return false;
+  }
+  if (!entry.found)
+  {
+    error = std::format("camera '{}' not found in the applied configuration", camera_id);
+    return false;
+  }
+  if (entry.assignment_revision == 0)
+  {
+    error = std::format(
+      "camera '{}' has no current assignment revision in the applied configuration", camera_id);
+    return false;
+  }
+  if (assignment_revision == 0)
+  {
+    error = std::format("assignment_revision is required for camera '{}'", camera_id);
+    return false;
+  }
+  if (assignment_revision != entry.assignment_revision)
+  {
+    error = std::format(
+      "stale assignment revision {} for camera '{}' (current {})",
+      assignment_revision, camera_id, entry.assignment_revision);
+    return false;
+  }
+
+  if (!cfg_client::is_node_process())
+    return true;
+
+  std::uint64_t generation = required_generation;
+  if (generation == 0)
+  {
+    if (!cfg.get_node_config_generation(generation))
+    {
+      error = "could not read the applied configuration generation from local VmsCfg";
+      return false;
+    }
+  }
+  if (generation == 0)
+  {
+    error = "the node has no applied configuration generation";
+    return false;
+  }
+  return cfg.admit_node_config_command(generation, { cfg.server_id() }, error);
+}
+
+}  // namespace
+
+camera_control_service::camera_control_service(camera_manager& manager, cfg_client& cfg)
+    : m_manager(manager), m_cfg(cfg) {}
 
 grpc::Status camera_control_service::RemoveCamera(
     grpc::ServerContext* context,
@@ -28,6 +96,14 @@ grpc::Status camera_control_service::SetCameraState(
 {
   if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
   std::string error;
+  if (!admit_camera_command(
+        m_cfg, request->camera_id(), request->assignment_revision(),
+        request->required_generation(), error))
+  {
+    response->set_success(false);
+    response->set_message(error);
+    return grpc::Status::OK;
+  }
   const auto policy = proto_mapper::recording_policy_for_media(
     request->recording_mode(),
     proto_mapper::prealarm_segment_seconds(*request));
@@ -175,6 +251,13 @@ grpc::Status camera_control_service::StartEdgeImport(
   vms::control::EdgeImportJob* response)
 {
   if (auto denied = dapr_auth::check_app_token(context); !denied.ok()) return denied;
+  std::string error;
+  if (!admit_camera_command(
+        m_cfg, request->camera_id(), request->assignment_revision(),
+        request->required_generation(), error))
+  {
+    return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, error);
+  }
   edge_import_settings settings;
   settings.camera_id = request->camera_id();
   settings.stream_name = request->stream_name();
@@ -207,7 +290,6 @@ grpc::Status camera_control_service::StartEdgeImport(
                                         : request->segment_seconds());
   settings.assignment_revision = request->assignment_revision();
 
-  std::string error;
   const auto started = edge_import_manager::instance().start(std::move(settings), error);
   if (!started)
   {
