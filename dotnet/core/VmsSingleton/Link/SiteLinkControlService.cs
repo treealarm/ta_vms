@@ -18,11 +18,18 @@ public sealed class SiteLinkControlService(
   ILinkConfigGeneration generation,
   SiteLinkState state,
   SiteLinkService linkService,
+  SiteLinkAuthenticator authenticator,
   TimeProvider time,
   ILogger<SiteLinkControlService> logger,
-  ILinkNodeConfigReportSink? reportSink = null) : LinkControl.LinkControlBase
+  ILinkNodeConfigReportSink? reportSink = null,
+  ILinkNodeConfigArtifactSource? artifactSource = null) : LinkControl.LinkControlBase
 {
   public const uint ProtocolVersion = 1;
+
+  // The descriptor the Site fixed for each open session. Fetch serves only the artifact this
+  // exact descriptor names; a session without a successful Prepare cannot start a download.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LinkNodeConfigArtifactDescriptor>
+    _preparedDescriptors = new(StringComparer.Ordinal);
 
   public override async Task OpenSession(
     IAsyncStreamReader<LinkFrame> requestStream,
@@ -344,7 +351,115 @@ public sealed class SiteLinkControlService(
       await AwaitTasks(readTask, writeTask, generationTask, monitorTask);
       state.Remove(member.ServerId, sessionId, closeReason);
       session.Close(closeReason);
+      _preparedDescriptors.TryRemove(sessionId, out _);
     }
+  }
+
+  private ILinkNodeConfigArtifactSource RequireArtifactSource() =>
+    artifactSource ?? throw new RpcException(new Status(
+      StatusCode.Unavailable, "node config artifact source is not configured on this Site"));
+
+  public override async Task<LinkNodeConfigArtifactDescriptor> PrepareNodeConfigArtifact(
+    LinkNodeConfigArtifactRequest request, ServerCallContext context)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await authenticator.AuthenticateAsync(context, budget.Token);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
+    var source = RequireArtifactSource();
+    Vms.Cfg.NodeConfigArtifactDescriptor local;
+    try
+    {
+      local = await source.PrepareAsync(admitted.Member.ServerId, lease.Token);
+    }
+    catch (Exception ex)
+    {
+      throw MapArtifactFailure(ex, admitted.Session, budget, context, "prepare");
+    }
+    var descriptor = NodeConfigArtifactRules.ToLink(local);
+    try
+    {
+      NodeConfigArtifactRules.ValidateScope(
+        descriptor, admitted.Document.AuthorityId, admitted.Member);
+    }
+    catch (NodeConfigArtifactInvalidException ex)
+    {
+      logger.LogWarning(
+        ex, "Site VmsCfg prepared a node config artifact outside the scope of '{ServerId}'",
+        admitted.Member.ServerId);
+      throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+    }
+    _preparedDescriptors[admitted.Session.SessionId] = descriptor;
+    return descriptor;
+  }
+
+  public override async Task FetchNodeConfigArtifact(
+    LinkNodeConfigArtifactFetchRequest request,
+    IServerStreamWriter<LinkNodeConfigArtifactChunk> responseStream,
+    ServerCallContext context)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await authenticator.AuthenticateAsync(context, budget.Token);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
+    var descriptor = request.Artifact
+      ?? throw new RpcException(new Status(StatusCode.InvalidArgument, "artifact descriptor is required"));
+    if (!_preparedDescriptors.TryGetValue(admitted.Session.SessionId, out var prepared))
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, "node config artifact must be prepared in this session first"));
+    if (!NodeConfigArtifactRules.SameDescriptor(prepared, descriptor))
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition, "node config artifact descriptor does not match the prepared artifact"));
+    var source = RequireArtifactSource();
+    ulong transferred = 0;
+    try
+    {
+      await using var stream = source.FetchAsync(
+          prepared.AuthorityId, prepared.MembershipId, admitted.Member.ServerId,
+          prepared.Generation, lease.Token)
+        .GetAsyncEnumerator(lease.Token);
+      while (await stream.MoveNextAsync())
+      {
+        var chunk = stream.Current;
+        var part = new LinkNodeConfigArtifactChunk
+        {
+          Data = chunk.Data,
+          Offset = chunk.Offset,
+          TotalLength = chunk.TotalLength,
+        };
+        NodeConfigArtifactRules.ValidateChunk(part, transferred, prepared.CiphertextLength);
+        await responseStream.WriteAsync(part, lease.Token);
+        transferred += (ulong)part.Data.Length;
+      }
+      if (transferred != prepared.CiphertextLength)
+        throw new RpcException(new Status(
+          StatusCode.Aborted, "node config artifact stream ended before its declared length"));
+    }
+    catch (Exception ex)
+    {
+      throw MapArtifactFailure(ex, admitted.Session, budget, context, "fetch");
+    }
+  }
+
+  private RpcException MapArtifactFailure(
+    Exception ex, LinkSession session, LinkCallBudget budget, ServerCallContext context, string operation)
+  {
+    if (ex is RpcException rpc)
+      return new RpcException(new Status(rpc.StatusCode, rpc.Status.Detail), LinkCallHelper.FilterTrailers(rpc.Trailers));
+    if (ex is NodeConfigArtifactInvalidException or NodeConfigArtifactStagingLimitException)
+      return new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+    if (ex is OperationCanceledException)
+    {
+      if (session.IsClosed)
+        return session.ClosedException();
+      if (budget.Expired)
+        return new RpcException(new Status(StatusCode.DeadlineExceeded, "link call deadline exceeded"));
+      return new RpcException(new Status(
+        StatusCode.Cancelled, context.CancellationToken.IsCancellationRequested ? "call cancelled" : "link session closed"));
+    }
+    logger.LogWarning(
+      ex, "Site node config artifact {Operation} for '{ServerId}' failed", operation, session.ServerId);
+    return new RpcException(new Status(StatusCode.Unavailable, $"node config artifact {operation} failed"));
   }
 
   private async Task ReportNodeConfigAsync(

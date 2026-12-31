@@ -74,6 +74,8 @@ if (isNode)
     });
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
+    builder.Services.AddSingleton<NodeConfigArtifactStaging>();
+    builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
     builder.Services.AddHostedService<NodeLinkSessionWorker>();
   }
 }
@@ -168,6 +170,8 @@ else
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
     builder.Services.AddSingleton<SiteLinkFsGateway>();
+    builder.Services.AddSingleton<ILinkNodeConfigArtifactSource, CfgLinkNodeConfigArtifactSource>();
+    builder.Services.AddSingleton<SiteLinkAuthenticator>();
     builder.Services.AddSingleton<SiteLinkControlService>();
   }
 }

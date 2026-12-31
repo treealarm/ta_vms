@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Google.Protobuf;
@@ -638,6 +639,329 @@ public sealed class LinkTransportTests
       async () => await call.ResponseStream.MoveNext(CancellationToken.None));
     Assert.Equal(StatusCode.Unauthenticated, ex.StatusCode);
     anotherNode.Dispose();
+  }
+
+  [Fact]
+  public async Task Node_downloads_config_artifact_in_parts_and_stages_it_without_touching_the_database()
+  {
+    const ulong generation = 3;
+    const int tailBytes = 123;
+    var partBytes = NodeConfigArtifactRules.MaxChunkBytes;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(partBytes * 2 + tailBytes);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, generation, ciphertext);
+    var expectedParts = (ciphertext.Length + partBytes - 1) / partBytes;
+    var partsServed = 0;
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = generation;
+    world.SiteArtifacts.PrepareHandler = (serverId, _) =>
+    {
+      Assert.Equal(LinkTestData.MemberServerId, serverId);
+      return Task.FromResult(descriptor);
+    };
+    world.SiteArtifacts.FetchHandler = (authorityId, membershipId, serverId, requestedGeneration, ct) =>
+    {
+      Assert.Equal(LinkTestData.AuthorityId, authorityId);
+      Assert.Equal(LinkTestData.MembershipId, membershipId);
+      Assert.Equal(LinkTestData.MemberServerId, serverId);
+      Assert.Equal(generation, requestedGeneration);
+      return TestNodeConfigArtifacts.Stream(
+        TestNodeConfigArtifacts.Chunk(ciphertext), ct, () => Interlocked.Increment(ref partsServed));
+    };
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    Assert.True(await WaitUntilAsync(() => staging.Latest?.Descriptor.Generation == generation));
+
+    Assert.Equal(ciphertext, staging.Latest!.Ciphertext);
+    Assert.Equal(descriptor.Sha256, staging.Latest.Descriptor.Sha256);
+    Assert.Equal(expectedParts, Volatile.Read(ref partsServed));
+    Assert.Contains(LinkTestData.MemberServerId, world.SiteArtifacts.PreparedServerIds);
+    Assert.All(
+      world.SiteArtifacts.PreparedServerIds,
+      id => Assert.Equal(LinkTestData.MemberServerId, id));
+    Assert.Equal(
+      [LinkTestData.MemberServerId],
+      world.SiteArtifacts.Fetches.Select(fetch => fetch.ServerId).Distinct().ToArray());
+  }
+
+  [Fact]
+  public async Task Broken_artifact_stream_discards_the_partial_assembly_and_a_retry_completes()
+  {
+    const ulong generation = 2;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(NodeConfigArtifactRules.MaxChunkBytes + 512);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, generation, ciphertext);
+    var fetchCalls = 0;
+    var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    async IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> BrokenStream(
+      [EnumeratorCancellation] CancellationToken ct)
+    {
+      await Task.Yield();
+      var parts = TestNodeConfigArtifacts.Chunk(ciphertext).ToList();
+      yield return parts[0];
+      await Task.Yield();
+      if (parts.Count > 0)
+        throw new RpcException(new Status(StatusCode.Unavailable, "connection reset"));
+    }
+
+    async IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> GatedStream(
+      [EnumeratorCancellation] CancellationToken ct)
+    {
+      await releaseSecond.Task.WaitAsync(ct);
+      foreach (var part in TestNodeConfigArtifacts.Chunk(ciphertext))
+      {
+        ct.ThrowIfCancellationRequested();
+        yield return part;
+      }
+    }
+
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = generation;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+    {
+      if (Interlocked.Increment(ref fetchCalls) == 1)
+        return BrokenStream(ct);
+      secondStarted.TrySetResult();
+      return GatedStream(ct);
+    };
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    Assert.True(await WaitUntilAsync(() => secondStarted.Task.IsCompleted));
+    Assert.Null(staging.Latest);
+
+    releaseSecond.SetResult();
+    Assert.True(await WaitUntilAsync(() => staging.Latest?.Descriptor.Generation == generation));
+    Assert.Equal(ciphertext, staging.Latest!.Ciphertext);
+    Assert.Equal(2, Volatile.Read(ref fetchCalls));
+  }
+
+  [Fact]
+  public async Task Session_replacement_discards_the_incomplete_artifact_and_the_new_session_downloads_it()
+  {
+    const ulong generation = 1;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(NodeConfigArtifactRules.MaxChunkBytes + 256);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, generation, ciphertext);
+    var firstChunkRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var firstStreamCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var fetchCalls = 0;
+    async IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> HungStream(
+      [EnumeratorCancellation] CancellationToken ct)
+    {
+      var parts = TestNodeConfigArtifacts.Chunk(ciphertext).ToList();
+      yield return parts[0];
+      firstChunkRead.TrySetResult();
+      try
+      {
+        await Task.Delay(Timeout.Infinite, ct);
+      }
+      catch (OperationCanceledException)
+      {
+        firstStreamCancelled.TrySetResult();
+        throw;
+      }
+    }
+
+    await using var world = new LinkTestWorld(callTimeout: TimeSpan.FromSeconds(30));
+    world.SiteGeneration.Generation = generation;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      Interlocked.Increment(ref fetchCalls) == 1
+        ? HungStream(ct)
+        : TestNodeConfigArtifacts.Stream(TestNodeConfigArtifacts.Chunk(ciphertext), ct);
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    await firstChunkRead.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert.Null(staging.Latest);
+
+    using var secondChannel = world.CreateSiteLinkChannelFromNode();
+    var control = new LinkControl.LinkControlClient(secondChannel);
+    using var second = control.OpenSession();
+    await second.RequestStream.WriteAsync(new LinkFrame
+    {
+      Hello = new SessionHello
+      {
+        AuthorityId = LinkTestData.AuthorityId,
+        MemberId = LinkTestData.MemberServerId,
+        MembershipId = LinkTestData.MembershipId,
+        LinkId = LinkTestData.LinkId,
+        ProtocolMin = SiteLinkControlService.ProtocolVersion,
+        ProtocolMax = SiteLinkControlService.ProtocolVersion,
+        Capabilities = { LinkRoutes.ServiceKindFs },
+        ConnectionNumber = 2,
+      },
+    });
+    Assert.True(await second.ResponseStream.MoveNext(CancellationToken.None));
+    Assert.Equal(LinkFrame.BodyOneofCase.Welcome, second.ResponseStream.Current.BodyCase);
+
+    await firstStreamCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert.True(await WaitUntilAsync(() => staging.Latest?.Descriptor.Generation == generation));
+    Assert.Equal(ciphertext, staging.Latest!.Ciphertext);
+    Assert.True(Volatile.Read(ref fetchCalls) >= 2);
+  }
+
+  [Fact]
+  public async Task Disappeared_artifact_version_is_prepared_again_before_download()
+  {
+    var firstBytes = TestNodeConfigArtifacts.Pattern(64, seed: 1);
+    var secondBytes = TestNodeConfigArtifacts.Pattern(96, seed: 2);
+    var firstDescriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, 1, firstBytes);
+    var secondDescriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, 2, secondBytes);
+    var prepareCalls = 0;
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 2;
+    world.SiteArtifacts.PrepareHandler = (_, _) =>
+      Task.FromResult(Interlocked.Increment(ref prepareCalls) == 1 ? firstDescriptor : secondDescriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, generation, ct) =>
+      generation == 1
+        ? TestNodeConfigArtifacts.Fail(new RpcException(new Status(StatusCode.NotFound, "artifact does not exist")))
+        : TestNodeConfigArtifacts.Stream(TestNodeConfigArtifacts.Chunk(secondBytes), ct);
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    Assert.True(await WaitUntilAsync(() => staging.Latest?.Descriptor.Generation == 2));
+    Assert.Equal(secondBytes, staging.Latest!.Ciphertext);
+    Assert.Equal(2, Volatile.Read(ref prepareCalls));
+    Assert.Equal(
+      [1UL, 2UL],
+      world.SiteArtifacts.Fetches.Select(fetch => fetch.Generation).ToArray());
+  }
+
+  [Fact]
+  public async Task Artifact_above_the_staging_limit_is_refused_before_fetch()
+  {
+    const int stagingLimitBytes = 1024;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(stagingLimitBytes * 2);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, 1, ciphertext);
+    await using var world = new LinkTestWorld(nodeStagingLimit: stagingLimitBytes);
+    world.SiteGeneration.Generation = 1;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      TestNodeConfigArtifacts.Stream(TestNodeConfigArtifacts.Chunk(ciphertext), ct);
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    Assert.Equal(stagingLimitBytes, staging.CapacityBytes);
+    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.Empty(world.SiteArtifacts.Fetches);
+    Assert.Null(staging.Latest);
+    Assert.Equal(stagingLimitBytes, staging.AvailableBytes);
+  }
+
+  [Fact]
+  public async Task Oversized_artifact_part_is_refused()
+  {
+    var ciphertext = TestNodeConfigArtifacts.Pattern(NodeConfigArtifactRules.MaxChunkBytes + 10);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, 1, ciphertext);
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 1;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      TestNodeConfigArtifacts.Stream(
+        [
+          new Vms.Cfg.NodeConfigArtifactChunk
+          {
+            Data = ByteString.CopyFrom(ciphertext),
+            Offset = 0,
+            TotalLength = (ulong)ciphertext.Length,
+          },
+        ], ct);
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.Null(staging.Latest);
+    Assert.Equal(staging.CapacityBytes, staging.AvailableBytes);
+  }
+
+  [Fact]
+  public async Task Non_contiguous_artifact_offset_is_refused()
+  {
+    const int partBytes = 32;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(partBytes * 2);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, 1, ciphertext);
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 1;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      TestNodeConfigArtifacts.Stream(
+        [
+          new Vms.Cfg.NodeConfigArtifactChunk
+          {
+            Data = ByteString.CopyFrom(ciphertext, 0, partBytes),
+            Offset = 0,
+            TotalLength = (ulong)ciphertext.Length,
+          },
+          new Vms.Cfg.NodeConfigArtifactChunk
+          {
+            Data = ByteString.CopyFrom(ciphertext, partBytes, partBytes),
+            Offset = partBytes / 2,
+            TotalLength = (ulong)ciphertext.Length,
+          },
+        ], ct);
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.Null(staging.Latest);
+    Assert.Equal(staging.CapacityBytes, staging.AvailableBytes);
+  }
+
+  [Fact]
+  public async Task Artifact_stream_ending_before_the_declared_ciphertext_length_is_refused()
+  {
+    const int partBytes = 32;
+    var ciphertext = TestNodeConfigArtifacts.Pattern(partBytes * 2);
+    var descriptor = TestNodeConfigArtifacts.Descriptor(
+      LinkTestData.MemberServerId, 1, ciphertext);
+    await using var world = new LinkTestWorld();
+    world.SiteGeneration.Generation = 1;
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(descriptor);
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      TestNodeConfigArtifacts.Stream(
+        [
+          new Vms.Cfg.NodeConfigArtifactChunk
+          {
+            Data = ByteString.CopyFrom(ciphertext, 0, partBytes),
+            Offset = 0,
+            TotalLength = (ulong)ciphertext.Length,
+          },
+        ], ct);
+    await world.StartBothAsync();
+
+    var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
+    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.Null(staging.Latest);
+    Assert.Equal(staging.CapacityBytes, staging.AvailableBytes);
+  }
+
+  [Fact]
+  public async Task Artifact_delivery_methods_are_allowed_only_on_the_site_link_entry()
+  {
+    await using var world = new LinkTestWorld();
+    await world.StartBothAsync();
+
+    using var nodeLink = world.CreateNodeLinkChannelFromSite();
+    var nodeControl = new LinkControl.LinkControlClient(nodeLink);
+    var nodeEx = await Assert.ThrowsAsync<RpcException>(async () =>
+      await nodeControl.PrepareNodeConfigArtifactAsync(new LinkNodeConfigArtifactRequest()));
+    Assert.Equal(StatusCode.Unimplemented, nodeEx.StatusCode);
+
+    using var siteLocal = world.CreateSiteLocalChannel();
+    var localControl = new LinkControl.LinkControlClient(siteLocal);
+    var localEx = await Assert.ThrowsAsync<RpcException>(async () =>
+      await localControl.PrepareNodeConfigArtifactAsync(new LinkNodeConfigArtifactRequest()));
+    Assert.Equal(StatusCode.Unimplemented, localEx.StatusCode);
   }
 
   [Fact]

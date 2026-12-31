@@ -1,6 +1,8 @@
 using Grpc.Core;
+using Grpc.Net.Client;
 using Microsoft.Extensions.DependencyInjection;
 using Vms.Fs;
+using Vms.Link;
 using VmsSingleton.Link;
 
 namespace VmsSingleton.Tests;
@@ -527,6 +529,237 @@ public sealed class LinkScopeTests
 
     Assert.Equal(StatusCode.FailedPrecondition, ex.StatusCode);
     Assert.Empty(world.NodeInvokerFactory.Invoker.Calls);
+  }
+
+  // ── C3: node configuration artifact delivery is scoped to the authenticated member ───────────
+
+  private const string WestServerId = "vms-west";
+  private const string WestIdentity = "node:west";
+  private const string WestMembershipId = "membership-west-1";
+  private const string WestLinkId = "link-west-1";
+  private const ulong EastGeneration = 1;
+  private const ulong WestGeneration = 2;
+
+  private static Metadata ArtifactHeaders(string serverId, string sessionId) => new()
+  {
+    { LinkTestData.ServerHeader, serverId },
+    { LinkTestData.SessionHeader, sessionId },
+  };
+
+  private static async Task<(LinkNodeConfigArtifactDescriptor Descriptor, byte[] Bytes)> FetchArtifactAsync(
+    GrpcChannel channel, string serverId, string sessionId)
+  {
+    var client = new LinkControl.LinkControlClient(channel);
+    var headers = ArtifactHeaders(serverId, sessionId);
+    var descriptor = await client.PrepareNodeConfigArtifactAsync(
+      new LinkNodeConfigArtifactRequest(), headers);
+    using var call = client.FetchNodeConfigArtifact(
+      new LinkNodeConfigArtifactFetchRequest { Artifact = descriptor }, headers);
+    var bytes = new List<byte>();
+    while (await call.ResponseStream.MoveNext(CancellationToken.None))
+      bytes.AddRange(call.ResponseStream.Current.Data.ToByteArray());
+    return (descriptor, bytes.ToArray());
+  }
+
+  [Fact]
+  public async Task Two_members_receive_only_their_own_config_artifact()
+  {
+    var eastBytes = TestNodeConfigArtifacts.Pattern(48, seed: 1);
+    var westBytes = TestNodeConfigArtifacts.Pattern(64, seed: 2);
+    await using var world = new LinkTestWorld();
+    using var westCertificate = world.Pki.Issue(WestIdentity);
+    var westCertPath = Path.Combine(world.Root, "west.crt");
+    var westKeyPath = Path.Combine(world.Root, "west.key");
+    world.Pki.Write(westCertificate, westCertPath, westKeyPath);
+    var westOptions = world.NodeOptions with
+    {
+      CertPath = westCertPath,
+      KeyPath = westKeyPath,
+      Identity = WestIdentity,
+    };
+    using var westMaterial = LinkTlsMaterial.Load(westOptions);
+    var westMember = new LinkMember
+    {
+      ServerId = WestServerId,
+      MembershipId = WestMembershipId,
+      LinkId = WestLinkId,
+      Identity = WestIdentity,
+      CertSha256 = LinkTlsMaterial.Sha256Fingerprint(westCertificate),
+      ReverseAddress = $"https://127.0.0.1:{world.NodeLinkPort}",
+      Active = true,
+      Services = new Dictionary<string, string>(StringComparer.Ordinal)
+      {
+        [LinkRoutes.ServiceKindFs] = "vmsfs-west",
+      },
+      Scope = world.Scope,
+    };
+    world.WriteMembership(world.BuildDocument(extraMembers: [westMember]));
+    world.SiteArtifacts.PrepareHandler = (serverId, _) =>
+    {
+      var bytes = serverId == WestServerId ? westBytes : eastBytes;
+      var generation = serverId == WestServerId ? WestGeneration : EastGeneration;
+      var membershipId = serverId == WestServerId ? WestMembershipId : LinkTestData.MembershipId;
+      return Task.FromResult(
+        TestNodeConfigArtifacts.Descriptor(serverId, generation, bytes, membershipId: membershipId));
+    };
+    world.SiteArtifacts.FetchHandler = (_, _, serverId, _, ct) =>
+      TestNodeConfigArtifacts.Stream(
+        TestNodeConfigArtifacts.Chunk(serverId == WestServerId ? westBytes : eastBytes), ct);
+    await world.StartBothAsync();
+
+    await using var westRaw = RawControlClient.StartOwnChannel(
+      $"https://127.0.0.1:{world.SiteLinkPort}",
+      westMaterial,
+      LinkTlsMaterial.Sha256Fingerprint(world.SiteCertificate),
+      new SessionHello
+      {
+        AuthorityId = LinkTestData.AuthorityId,
+        MemberId = WestServerId,
+        MembershipId = WestMembershipId,
+        LinkId = WestLinkId,
+        ProtocolMin = SiteLinkControlService.ProtocolVersion,
+        ProtocolMax = SiteLinkControlService.ProtocolVersion,
+        Capabilities = { LinkRoutes.ServiceKindFs },
+      });
+    var westWelcome = await westRaw.Welcome.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert.Equal(WestServerId, westWelcome.MemberId);
+
+    using var eastChannel = world.CreateSiteLinkChannelFromNode();
+    var eastSessionId = world.SiteState!.Get(LinkTestData.MemberServerId)!.SessionId;
+    var east = await FetchArtifactAsync(
+      eastChannel, LinkTestData.MemberServerId, eastSessionId);
+    Assert.Equal(LinkTestData.MemberServerId, east.Descriptor.ServerId);
+    Assert.Equal(LinkTestData.MembershipId, east.Descriptor.MembershipId);
+    Assert.Equal(EastGeneration, east.Descriptor.Generation);
+    Assert.Equal(eastBytes, east.Bytes);
+
+    using var westChannel = world.CreateMtlsChannel(
+      $"https://127.0.0.1:{world.SiteLinkPort}", westMaterial,
+      LinkTlsMaterial.Sha256Fingerprint(world.SiteCertificate));
+    var west = await FetchArtifactAsync(westChannel, WestServerId, westWelcome.SessionId);
+    Assert.Equal(WestServerId, west.Descriptor.ServerId);
+    Assert.Equal(WestMembershipId, west.Descriptor.MembershipId);
+    Assert.Equal(WestGeneration, west.Descriptor.Generation);
+    Assert.Equal(westBytes, west.Bytes);
+
+    Assert.Equal(
+      [LinkTestData.MemberServerId, WestServerId],
+      world.SiteArtifacts.PreparedServerIds);
+    Assert.Equal(
+      [LinkTestData.MemberServerId, WestServerId],
+      world.SiteArtifacts.Fetches.Select(fetch => fetch.ServerId).Distinct().ToArray());
+
+    var westClient = new LinkControl.LinkControlClient(westChannel);
+    var spoofedServer = await Assert.ThrowsAsync<RpcException>(async () =>
+      await westClient.PrepareNodeConfigArtifactAsync(
+        new LinkNodeConfigArtifactRequest(),
+        ArtifactHeaders(LinkTestData.MemberServerId, westWelcome.SessionId)));
+    Assert.Equal(StatusCode.PermissionDenied, spoofedServer.StatusCode);
+
+    var foreignSession = await Assert.ThrowsAsync<RpcException>(async () =>
+      await westClient.PrepareNodeConfigArtifactAsync(
+        new LinkNodeConfigArtifactRequest(),
+        ArtifactHeaders(WestServerId, eastSessionId)));
+    Assert.Equal(StatusCode.Aborted, foreignSession.StatusCode);
+
+    var missingSession = await Assert.ThrowsAsync<RpcException>(async () =>
+      await westClient.PrepareNodeConfigArtifactAsync(
+        new LinkNodeConfigArtifactRequest(),
+        new Metadata { { LinkTestData.ServerHeader, WestServerId } }));
+    Assert.Equal(StatusCode.Aborted, missingSession.StatusCode);
+
+    var foreignDescriptor = await Assert.ThrowsAsync<RpcException>(async () =>
+    {
+      using var call = westClient.FetchNodeConfigArtifact(
+        new LinkNodeConfigArtifactFetchRequest { Artifact = east.Descriptor },
+        ArtifactHeaders(WestServerId, westWelcome.SessionId));
+      while (await call.ResponseStream.MoveNext(CancellationToken.None))
+      {
+      }
+    });
+    Assert.Equal(StatusCode.FailedPrecondition, foreignDescriptor.StatusCode);
+    Assert.Equal(2, world.SiteArtifacts.PreparedServerIds.Count);
+  }
+
+  [Fact]
+  public async Task Site_refuses_a_local_artifact_descriptor_outside_the_member_scope()
+  {
+    var bytes = TestNodeConfigArtifacts.Pattern(32);
+    await using var world = new LinkTestWorld();
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(
+      TestNodeConfigArtifacts.Descriptor(WestServerId, EastGeneration, bytes));
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLinkChannelFromNode();
+    var client = new LinkControl.LinkControlClient(channel);
+    var sessionId = world.SiteState!.Get(LinkTestData.MemberServerId)!.SessionId;
+    var headers = ArtifactHeaders(LinkTestData.MemberServerId, sessionId);
+    var refused = await Assert.ThrowsAsync<RpcException>(async () =>
+      await client.PrepareNodeConfigArtifactAsync(new LinkNodeConfigArtifactRequest(), headers));
+    Assert.Equal(StatusCode.FailedPrecondition, refused.StatusCode);
+    Assert.Empty(world.SiteArtifacts.Fetches);
+
+    var forged = TestNodeConfigArtifacts.LinkDescriptor(
+      LinkTestData.MemberServerId, EastGeneration, bytes);
+    var notPrepared = await Assert.ThrowsAsync<RpcException>(async () =>
+    {
+      using var call = client.FetchNodeConfigArtifact(
+        new LinkNodeConfigArtifactFetchRequest { Artifact = forged }, headers);
+      while (await call.ResponseStream.MoveNext(CancellationToken.None))
+      {
+      }
+    });
+    Assert.Equal(StatusCode.FailedPrecondition, notPrepared.StatusCode);
+  }
+
+  [Fact]
+  public async Task Fetch_serves_only_the_descriptor_prepared_in_this_session()
+  {
+    var bytes = TestNodeConfigArtifacts.Pattern(32);
+    var descriptor = TestNodeConfigArtifacts.LinkDescriptor(
+      LinkTestData.MemberServerId, EastGeneration, bytes);
+    await using var world = new LinkTestWorld();
+    world.SiteArtifacts.PrepareHandler = (_, _) => Task.FromResult(
+      TestNodeConfigArtifacts.Descriptor(LinkTestData.MemberServerId, EastGeneration, bytes));
+    world.SiteArtifacts.FetchHandler = (_, _, _, _, ct) =>
+      TestNodeConfigArtifacts.Stream(TestNodeConfigArtifacts.Chunk(bytes), ct);
+    await world.StartBothAsync();
+
+    using var channel = world.CreateSiteLinkChannelFromNode();
+    var client = new LinkControl.LinkControlClient(channel);
+    var sessionId = world.SiteState!.Get(LinkTestData.MemberServerId)!.SessionId;
+    var headers = ArtifactHeaders(LinkTestData.MemberServerId, sessionId);
+
+    var notPrepared = await Assert.ThrowsAsync<RpcException>(async () =>
+    {
+      using var call = client.FetchNodeConfigArtifact(
+        new LinkNodeConfigArtifactFetchRequest { Artifact = descriptor }, headers);
+      while (await call.ResponseStream.MoveNext(CancellationToken.None))
+      {
+      }
+    });
+    Assert.Equal(StatusCode.FailedPrecondition, notPrepared.StatusCode);
+
+    var prepared = await client.PrepareNodeConfigArtifactAsync(
+      new LinkNodeConfigArtifactRequest(), headers);
+    var altered = prepared.Clone();
+    altered.Generation += 1;
+    var mismatched = await Assert.ThrowsAsync<RpcException>(async () =>
+    {
+      using var call = client.FetchNodeConfigArtifact(
+        new LinkNodeConfigArtifactFetchRequest { Artifact = altered }, headers);
+      while (await call.ResponseStream.MoveNext(CancellationToken.None))
+      {
+      }
+    });
+    Assert.Equal(StatusCode.FailedPrecondition, mismatched.StatusCode);
+
+    using var call = client.FetchNodeConfigArtifact(
+      new LinkNodeConfigArtifactFetchRequest { Artifact = prepared }, headers);
+    var received = new List<byte>();
+    while (await call.ResponseStream.MoveNext(CancellationToken.None))
+      received.AddRange(call.ResponseStream.Current.Data.ToByteArray());
+    Assert.Equal(bytes, received.ToArray());
   }
 
   [Fact]

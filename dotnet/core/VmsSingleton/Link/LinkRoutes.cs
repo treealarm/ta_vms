@@ -25,6 +25,10 @@ public static class LinkRoutes
   public const string OpenSession = "/vms.link.LinkControl/OpenSession";
   // Bounded typed reverse-direction readiness probe on the Node's pinned link entry.
   public const string Probe = "/vms.link.LinkControl/Probe";
+  // Node -> Site configuration artifact delivery on the Site's link entry, bound to the active
+  // session and resolved to a member by the client certificate and membership.
+  public const string PrepareNodeConfigArtifact = "/vms.link.LinkControl/PrepareNodeConfigArtifact";
+  public const string FetchNodeConfigArtifact = "/vms.link.LinkControl/FetchNodeConfigArtifact";
 
   public const string ServiceKindFs = "fs";
 

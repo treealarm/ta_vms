@@ -137,6 +137,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public TestLinkConfigGeneration NodeGeneration { get; } = new();
   public TestNodeConfigReportSource NodeConfigReport { get; } = new();
   public RecordingNodeConfigReportSink SiteConfigReports { get; } = new();
+  public TestNodeConfigArtifactSource SiteArtifacts { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
@@ -144,6 +145,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
 
   private readonly TimeSpan _callTimeout;
   private readonly TimeSpan _generationCheckInterval;
+  private readonly long? _nodeStagingLimit;
 
   public LinkTestWorld(
     LinkMembershipScope? scope = null,
@@ -152,9 +154,11 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     DateTimeOffset? siteCertNotAfter = null,
     DateTimeOffset? nodeCertNotAfter = null,
     TimeSpan? callTimeout = null,
-    TimeSpan? generationCheckInterval = null)
+    TimeSpan? generationCheckInterval = null,
+    long? nodeStagingLimit = null)
   {
     _generationCheckInterval = generationCheckInterval ?? TimeSpan.FromMinutes(1);
+    _nodeStagingLimit = nodeStagingLimit;
     Scope = scope ?? new LinkMembershipScope
     {
       CameraIds = [LinkTestData.AllowedCamera],
@@ -255,7 +259,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   {
     SiteHost = await LinkTestHost.StartSiteAsync(
       SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership, SiteGeneration,
-      SiteConfigReports);
+      SiteConfigReports, SiteArtifacts);
   }
 
   public async Task StartNodeAsync(ILinkMembership? membership = null)
@@ -263,7 +267,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     NodeHost = await LinkTestHost.StartNodeAsync(
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
-      NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport);
+      NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport,
+      _nodeStagingLimit);
   }
 
   public async Task StartBothAsync()
@@ -349,7 +354,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     LinkOptions options, LinkTlsMaterial material, string membershipPath,
     TimeProvider? time = null, ILinkMembership? membership = null,
     ILinkConfigGeneration? generation = null,
-    ILinkNodeConfigReportSink? reportSink = null)
+    ILinkNodeConfigReportSink? reportSink = null,
+    ILinkNodeConfigArtifactSource? artifactSource = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -368,6 +374,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
     builder.Services.AddSingleton<SiteLinkFsGateway>();
+    builder.Services.AddSingleton<ILinkNodeConfigArtifactSource>(
+      _ => artifactSource ?? new TestNodeConfigArtifactSource());
+    builder.Services.AddSingleton<SiteLinkAuthenticator>();
     builder.Services.AddSingleton<SiteLinkControlService>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {
@@ -389,7 +398,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     ILocalServiceResolver localServices, IServiceInvokerFactory invokers,
     TimeProvider? time = null, ILinkMembership? membership = null,
     ILinkConfigGeneration? generation = null,
-    ILinkNodeConfigReportSource? reportSource = null)
+    ILinkNodeConfigReportSource? reportSource = null,
+    long? stagingLimit = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -411,6 +421,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton(invokers);
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
+    builder.Services.AddSingleton(_ => new NodeConfigArtifactStaging(
+      stagingLimit ?? NodeConfigArtifactRules.DefaultStagingLimitBytes));
+    builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
     builder.Services.AddHostedService<NodeLinkSessionWorker>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {
@@ -1004,4 +1017,120 @@ internal sealed class GeneratedArchiveEnumerator(
   }
 
   public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>Fake Site local VmsCfg artifact API: records what the link resolved and serves
+/// scripted descriptors and chunk streams per server id.</summary>
+internal sealed class TestNodeConfigArtifactSource : ILinkNodeConfigArtifactSource
+{
+  private readonly object _gate = new();
+  private readonly List<string> _prepared = [];
+  private readonly List<(string AuthorityId, string MembershipId, string ServerId, ulong Generation)> _fetches = [];
+
+  public IReadOnlyList<string> PreparedServerIds
+  {
+    get { lock (_gate) return _prepared.ToList(); }
+  }
+
+  public IReadOnlyList<(string AuthorityId, string MembershipId, string ServerId, ulong Generation)> Fetches
+  {
+    get { lock (_gate) return _fetches.ToList(); }
+  }
+
+  public Func<string, CancellationToken, Task<Vms.Cfg.NodeConfigArtifactDescriptor>> PrepareHandler { get; set; } =
+    (_, _) => Task.FromException<Vms.Cfg.NodeConfigArtifactDescriptor>(
+      new RpcException(new Status(StatusCode.NotFound, "no artifact configured")));
+
+  public Func<string, string, string, ulong, CancellationToken, IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk>>
+    FetchHandler { get; set; } = (_, _, _, _, _) => TestNodeConfigArtifacts.Empty();
+
+  public Task<Vms.Cfg.NodeConfigArtifactDescriptor> PrepareAsync(string serverId, CancellationToken ct)
+  {
+    lock (_gate) _prepared.Add(serverId);
+    return PrepareHandler(serverId, ct);
+  }
+
+  public IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> FetchAsync(
+    string authorityId, string membershipId, string serverId, ulong generation, CancellationToken ct)
+  {
+    lock (_gate) _fetches.Add((authorityId, membershipId, serverId, generation));
+    return FetchHandler(authorityId, membershipId, serverId, generation, ct);
+  }
+}
+
+internal static class TestNodeConfigArtifacts
+{
+  public const string DefaultSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+  public static Vms.Cfg.NodeConfigArtifactDescriptor Descriptor(
+    string serverId, ulong generation, byte[] ciphertext,
+    string? authorityId = null, string? membershipId = null) => new()
+  {
+    AuthorityId = authorityId ?? LinkTestData.AuthorityId,
+    MembershipId = membershipId ?? LinkTestData.MembershipId,
+    ServerId = serverId,
+    Generation = generation,
+    SchemaVersion = 1,
+    Length = 16,
+    Sha256 = DefaultSha256,
+    WrappedKey = ByteString.CopyFrom([1, 2, 3, 4]),
+    Nonce = ByteString.CopyFrom(new byte[12]),
+    CiphertextLength = (ulong)ciphertext.Length,
+  };
+
+  public static Vms.Link.LinkNodeConfigArtifactDescriptor LinkDescriptor(
+    string serverId, ulong generation, byte[] ciphertext,
+    string? authorityId = null, string? membershipId = null) =>
+    NodeConfigArtifactRules.ToLink(Descriptor(serverId, generation, ciphertext, authorityId, membershipId));
+
+  public static IEnumerable<Vms.Cfg.NodeConfigArtifactChunk> Chunk(
+    byte[] ciphertext, int chunkSize = NodeConfigArtifactRules.MaxChunkBytes)
+  {
+    for (var offset = 0; offset < ciphertext.Length; offset += chunkSize)
+    {
+      var count = Math.Min(chunkSize, ciphertext.Length - offset);
+      yield return new Vms.Cfg.NodeConfigArtifactChunk
+      {
+        Data = ByteString.CopyFrom(ciphertext, offset, count),
+        Offset = (ulong)offset,
+        TotalLength = (ulong)ciphertext.Length,
+      };
+    }
+  }
+
+  public static async IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> Empty()
+  {
+    await Task.CompletedTask;
+    yield break;
+  }
+
+  public static async IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> Fail(RpcException error)
+  {
+    await Task.Yield();
+    if (error is not null)
+      throw error;
+    yield break;
+  }
+
+  public static async IAsyncEnumerable<Vms.Cfg.NodeConfigArtifactChunk> Stream(
+    IEnumerable<Vms.Cfg.NodeConfigArtifactChunk> chunks,
+    [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default,
+    Action? onYield = null)
+  {
+    foreach (var chunk in chunks)
+    {
+      ct.ThrowIfCancellationRequested();
+      await Task.Yield();
+      onYield?.Invoke();
+      yield return chunk;
+    }
+  }
+
+  public static byte[] Pattern(int length, int seed = 1)
+  {
+    var bytes = new byte[length];
+    for (var i = 0; i < length; i++)
+      bytes[i] = (byte)((i * 31 + seed) % 251);
+    return bytes;
+  }
 }

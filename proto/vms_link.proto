@@ -13,6 +13,42 @@ service LinkControl {
   // Bounded typed reverse-direction readiness probe: the Site calls the Node's pinned link entry
   // after a welcome, bound to the current session by x-vms-target-server-id / x-vms-link-session.
   rpc Probe(LinkProbeRequest) returns (LinkProbeResponse);
+  // Node -> Site, bound to the active session by x-vms-target-server-id / x-vms-link-session.
+  // Prepares and returns the immutable configuration artifact descriptor for the authenticated
+  // member: the Site resolves the addressee from the member certificate and membership, never
+  // from a field supplied by the caller.
+  rpc PrepareNodeConfigArtifact(LinkNodeConfigArtifactRequest) returns (LinkNodeConfigArtifactDescriptor);
+  // Node -> Site: streams the ciphertext of the descriptor last prepared for this member in this
+  // session, in parts of at most 1 MiB. The Site never rebuilds the bytes between parts.
+  rpc FetchNodeConfigArtifact(LinkNodeConfigArtifactFetchRequest) returns (stream LinkNodeConfigArtifactChunk);
+}
+
+message LinkNodeConfigArtifactRequest {
+}
+
+message LinkNodeConfigArtifactDescriptor {
+  string authority_id = 1;
+  string membership_id = 2;
+  string server_id = 3;
+  uint64 generation = 4;
+  uint32 schema_version = 5;
+  // Plaintext JSON byte length and SHA-256; the plaintext itself never leaves the Site.
+  uint64 length = 6;
+  string sha256 = 7;
+  bytes wrapped_key = 8;
+  bytes nonce = 9;
+  uint64 ciphertext_length = 10;
+}
+
+message LinkNodeConfigArtifactFetchRequest {
+  // The descriptor returned by PrepareNodeConfigArtifact for this member in this session.
+  LinkNodeConfigArtifactDescriptor artifact = 1;
+}
+
+message LinkNodeConfigArtifactChunk {
+  bytes data = 1;
+  uint64 offset = 2;
+  uint64 total_length = 3;
 }
 
 message LinkProbeRequest {

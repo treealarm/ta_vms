@@ -106,6 +106,8 @@ public static class LinkWebHost
     var value = path.Value ?? string.Empty;
     return isNode
       ? LinkRoutes.IsAllowed(value) || value == LinkRoutes.Probe
-      : value == LinkRoutes.OpenSession;
+      : value == LinkRoutes.OpenSession ||
+        value == LinkRoutes.PrepareNodeConfigArtifact ||
+        value == LinkRoutes.FetchNodeConfigArtifact;
   }
 }

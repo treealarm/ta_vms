@@ -35,7 +35,8 @@ public sealed class NodeLinkSessionWorker(
   NodeLinkState state,
   TimeProvider time,
   ILogger<NodeLinkSessionWorker> logger,
-  ILinkNodeConfigReportSource? reportSource = null) : BackgroundService
+  ILinkNodeConfigReportSource? reportSource = null,
+  NodeConfigArtifactReceiver? artifactReceiver = null) : BackgroundService
 {
   private uint _connectionNumber;
 
@@ -275,14 +276,53 @@ public sealed class NodeLinkSessionWorker(
       : Math.Max(1, (int)options.HeartbeatInterval.TotalMilliseconds);
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, session.Token);
     long[] lastReceivedTick = [time.GetTimestamp()];
+    long[] latestApplied = [(long)appliedGeneration];
     var revision = snapshot.Revision;
     Task? readTask = null;
     Task? writeTask = null;
+    Task? artifactTask = null;
+    var artifactGate = new object();
     Task<LinkCloseReason>? monitorTask = null;
     var closeReason = LinkCloseReason.None;
 
+    void TryStartArtifactDownload(ulong authorityGeneration)
+    {
+      if (artifactReceiver is null || authorityGeneration == 0 || linkedCts.IsCancellationRequested)
+        return;
+      var applied = (ulong)Volatile.Read(ref latestApplied[0]);
+      var staged = artifactReceiver.Staging.Latest?.Descriptor.Generation ?? 0;
+      if (authorityGeneration <= applied || authorityGeneration <= staged)
+        return;
+      lock (artifactGate)
+      {
+        if (artifactTask is { IsCompleted: false })
+          return;
+        artifactTask = RunArtifactDownloadAsync();
+      }
+
+      async Task RunArtifactDownloadAsync()
+      {
+        try
+        {
+          await artifactReceiver.TryDownloadAsync(
+            client, self, document.AuthorityId, session, linkedCts.Token);
+        }
+        catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+          if (!linkedCts.IsCancellationRequested)
+            logger.LogWarning(
+              ex, "Node config artifact download task failed for '{ServerId}'", self.ServerId);
+        }
+      }
+    }
+
     try
     {
+      TryStartArtifactDownload(welcome.AuthorityGeneration);
+
       readTask = Task.Run(async () =>
       {
         while (await call.ResponseStream.MoveNext(linkedCts.Token))
@@ -293,6 +333,7 @@ public sealed class NodeLinkSessionWorker(
           Volatile.Write(ref lastReceivedTick[0], time.GetTimestamp());
           RecordClockSkew(session, frame.Heartbeat);
           state.RecordGeneration(session, null, frame.Heartbeat.AuthorityGeneration);
+          TryStartArtifactDownload(frame.Heartbeat.AuthorityGeneration);
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "site control stream closed"));
       });
@@ -307,6 +348,7 @@ public sealed class NodeLinkSessionWorker(
           try
           {
             currentApplied = await generation.GetNodeGenerationAsync(self.ServerId, linkedCts.Token);
+            Volatile.Write(ref latestApplied[0], (long)currentApplied);
             state.RecordGeneration(session, currentApplied, null);
           }
           catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
@@ -386,7 +428,9 @@ public sealed class NodeLinkSessionWorker(
           }
         }
       }
-      await AwaitTasks(readTask, writeTask, monitorTask);
+      Task? pendingArtifact;
+      lock (artifactGate) pendingArtifact = artifactTask;
+      await AwaitTasks(readTask, writeTask, monitorTask, pendingArtifact);
       state.Clear(session.SessionId, closeReason);
       session.Close(closeReason);
     }
@@ -521,13 +565,12 @@ public sealed class NodeLinkSessionWorker(
     }
   }
 
-  private static async Task AwaitTasks(
-    Task? readTask, Task? writeTask, Task<LinkCloseReason>? monitorTask)
+  private static async Task AwaitTasks(params Task?[] candidates)
   {
     var tasks = new List<Task>();
-    if (readTask is not null) tasks.Add(readTask);
-    if (writeTask is not null) tasks.Add(writeTask);
-    if (monitorTask is not null) tasks.Add(monitorTask);
+    foreach (var candidate in candidates)
+      if (candidate is not null)
+        tasks.Add(candidate);
     if (tasks.Count == 0)
       return;
     try
