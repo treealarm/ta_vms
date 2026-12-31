@@ -22,7 +22,7 @@ public sealed class SearchPerfPostgresTests
   private const string ColdVariable = "VMS_ANALYTICS_PERF_COLD";
   private const string Schema = "search_perf";
   private const string MarkerTable = "search_perf_marker";
-  private const int SeedVersion = 2;
+  private const int SeedVersion = 3;
   private const int TotalVectors = 1_000_000;
   private const int Dim = 256;
   private const int CameraCount = 200;
@@ -560,15 +560,8 @@ public sealed class SearchPerfPostgresTests
 
       var endAt = TruncateToMilliseconds(DateTime.UtcNow);
       await RunMigrationsAndSeedAsync(dataSource, endAt);
-      var (migrationMs, walBytes) = await RunSearchMigrationAsync(dataSource);
-      // The current model also expects the later stage 3/4 columns/tables.
-      await using (var connection = await dataSource.OpenConnectionAsync())
-      {
-        await AnalyticsPostgres.RunMigrationAsync(connection, "0003_sessions_idempotency.sql");
-        await AnalyticsPostgres.RunMigrationAsync(connection, "0004_node_ownership.sql");
-      }
       var baseline = new MarkerMetrics(
-        endAt, migrationMs, walBytes, 0, 0, 0, 0, 0, 0, 0);
+        endAt, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       await CreateMarkerTableAsync(dataSource);
       await InsertMarkerAsync(dataSource, baseline);
       var fresh = new Perf(dataSource, factory, endAt, baseline);
@@ -606,10 +599,9 @@ public sealed class SearchPerfPostgresTests
     {
       await using var connection = await dataSource.OpenConnectionAsync();
       await AnalyticsPostgres.RunMigrationAsync(connection, "0000_init.sql");
-      await AnalyticsPostgres.RunMigrationAsync(connection, "0001_identity.sql");
 
       await using (var detections = await connection.BeginBinaryImportAsync(
-        "COPY detections (id, camera_id, track_id, kind, confidence, detected_at) "
+        "COPY detections (id, camera_id, track_id, kind, confidence, detected_at, server_id) "
         + "FROM STDIN (FORMAT BINARY)"))
       {
         for (var row = 0; row < TotalVectors; row++)
@@ -622,6 +614,7 @@ public sealed class SearchPerfPostgresTests
           await detections.WriteAsync(PersonKind, NpgsqlDbType.Text);
           await detections.WriteAsync(0.9f, NpgsqlDbType.Real);
           await detections.WriteAsync(at, NpgsqlDbType.TimestampTz);
+          await detections.WriteAsync("vms", NpgsqlDbType.Text);
           if (row % 100_000 == 99_999)
             Console.WriteLine($"VmsAnalytics perf seed detections {row + 1}/{TotalVectors}");
         }
@@ -629,18 +622,21 @@ public sealed class SearchPerfPostgresTests
       }
 
       await using (var embeddings = await connection.BeginBinaryImportAsync(
-        "COPY detection_embeddings (detection_id, kind, dim, embedding, model) "
+        "COPY detection_embeddings (detection_id, kind, dim, embedding, model, camera_id, detected_at) "
         + "FROM STDIN (FORMAT BINARY)"))
       {
         for (var row = 0; row < TotalVectors; row++)
         {
           var vector = VectorForRow(row);
+          var (camera, at) = RowMeta(row, endAt);
           await embeddings.StartRowAsync();
           await embeddings.WriteAsync((long)(row + 1), NpgsqlDbType.Bigint);
           await embeddings.WriteAsync(PersonKind, NpgsqlDbType.Text);
           await embeddings.WriteAsync(Dim, NpgsqlDbType.Integer);
           await embeddings.WriteAsync(new Vector(vector), "vector");
           await embeddings.WriteAsync(Model, NpgsqlDbType.Text);
+          await embeddings.WriteAsync(CameraGuid(camera), NpgsqlDbType.Uuid);
+          await embeddings.WriteAsync(at, NpgsqlDbType.TimestampTz);
           if (row % 100_000 == 99_999)
             Console.WriteLine($"VmsAnalytics perf seed embeddings {row + 1}/{TotalVectors}");
         }
@@ -658,33 +654,6 @@ public sealed class SearchPerfPostgresTests
       {
         await analyze.ExecuteNonQueryAsync();
       }
-    }
-
-    private static async Task<(double Ms, long WalBytes)> RunSearchMigrationAsync(
-      NpgsqlDataSource dataSource)
-    {
-      await using var connection = await dataSource.OpenConnectionAsync();
-      var before = (string)(await new NpgsqlCommand(
-        "SELECT pg_current_wal_lsn()::text", connection).ExecuteScalarAsync())!;
-      var script = await File.ReadAllTextAsync(
-        Path.Combine(AppContext.BaseDirectory, "Grpc", "migrations", "0002_search.sql"));
-      var sw = Stopwatch.StartNew();
-      await using (var tx = await connection.BeginTransactionAsync())
-      {
-        await using (var command = new NpgsqlCommand(script, connection, tx))
-        {
-          command.CommandTimeout = 0;
-          await command.ExecuteNonQueryAsync();
-        }
-        await tx.CommitAsync();
-      }
-      sw.Stop();
-      await using var walCommand = new NpgsqlCommand(
-        "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), CAST(@before AS pg_lsn))::bigint",
-        connection);
-      walCommand.Parameters.AddWithValue("before", before);
-      var wal = (long)(await walCommand.ExecuteScalarAsync())!;
-      return (sw.Elapsed.TotalMilliseconds, wal);
     }
 
     private static async Task CreateMarkerTableAsync(NpgsqlDataSource dataSource)

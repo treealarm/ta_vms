@@ -28,10 +28,6 @@ internal sealed class SearchTestSchema(
         $"SET search_path TO \"{name}\", public", connection))
         await path.ExecuteNonQueryAsync();
       await AnalyticsPostgres.RunMigrationAsync(connection, "0000_init.sql");
-      await AnalyticsPostgres.RunMigrationAsync(connection, "0001_identity.sql");
-      await AnalyticsPostgres.RunMigrationAsync(connection, "0002_search.sql");
-      await AnalyticsPostgres.RunMigrationAsync(connection, "0003_sessions_idempotency.sql");
-      await AnalyticsPostgres.RunMigrationAsync(connection, "0004_node_ownership.sql");
     }
 
     var csb = new NpgsqlConnectionStringBuilder(fixture.Dsn) { SearchPath = $"{name}, public" };

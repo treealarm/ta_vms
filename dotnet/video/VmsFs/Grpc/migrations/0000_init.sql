@@ -2,6 +2,8 @@
 -- migrations that grew it one feature at a time are folded into this file and the database is
 -- recreated instead of upgraded (docs/plans/square-merge/m2.4a-foundation.md).
 --
+-- Folded again on 2026-12-31, still before any release carrying data.
+--
 -- camera_id and storage_id are UUIDs, the ids VmsCfg assigns. A storage the clip was not given is
 -- NULL. stream_name stays text: it is a name, not an id.
 
@@ -52,7 +54,11 @@ CREATE TABLE clips (
   -- the pass looks at, including the ones it decides to skip: the thresholds that decide are
   -- guesses until there is a distribution from real cameras to read them off, and this column
   -- is how that distribution gets collected. Null means the pass has not looked yet.
-  roi_coverage        real        NULL
+  roi_coverage        real        NULL,
+
+  -- Plan 47d §3: the camera assignment revision that produced the fact. Ownership is fenced by
+  -- revision, not wall-clock time; a late edge import into an older time range is valid.
+  assignment_revision bigint      NOT NULL DEFAULT 1 CHECK (assignment_revision > 0)
 );
 
 CREATE INDEX clips_camera_stream_time_idx
@@ -96,7 +102,11 @@ CREATE TABLE retention_events (
   -- retention journal entry but raises no alarm and sets no ALARM state: analytics motion that
   -- was retained for another reason is footage, not something anybody has to acknowledge. A
   -- renewal never changes it.
-  raise_alarm    boolean     NOT NULL DEFAULT true
+  raise_alarm    boolean     NOT NULL DEFAULT true,
+  -- The retention window is fixed when the episode is created; camera profile changes and a
+  -- removed camera never move an existing episode's boundaries. No defaults: code writes both.
+  pre_record_seconds  integer NOT NULL,
+  post_record_seconds integer NOT NULL
 );
 
 CREATE INDEX idx_retention_events_camera_time
@@ -279,3 +289,87 @@ CREATE TRIGGER clips_metadata_purge_on_rewrite
   BEFORE UPDATE ON clips
   FOR EACH ROW
   EXECUTE FUNCTION clip_metadata_purge_on_rewrite();
+
+-- Idempotency of RetainEvent by the caller's stable delivery key. One row per applied call:
+-- several deliveries with different keys can extend the same episode, so the key cannot live as
+-- a single column on retention_events.
+CREATE TABLE retention_event_deliveries (
+  delivery_key text PRIMARY KEY,
+  event_uuid   uuid NOT NULL REFERENCES retention_events(event_uuid) ON DELETE CASCADE
+);
+
+-- The last known recording policy of each camera stream. The archive must answer questions about
+-- a camera VmsCfg no longer describes or cannot describe right now; the snapshot is kept after
+-- the camera is removed. state is the last confirmed state (active | removed).
+CREATE TABLE camera_policy_snapshots (
+  camera_id           uuid     NOT NULL,
+  stream_name         text     NOT NULL DEFAULT '',
+  pre_record_seconds  integer  NOT NULL,
+  post_record_seconds integer  NOT NULL,
+  recording_mode      integer  NOT NULL,             -- Vms.Cfg.RecordingMode: 0 off, 1 continuous, 2 prealarm
+  state               text     NOT NULL CHECK (state IN ('active', 'removed')),
+  PRIMARY KEY (camera_id, stream_name)
+);
+
+-- Plan 47d §3: a durable owner checkpoint and change journal for Node local backups. The backup
+-- task reads the mark inside a REPEATABLE READ snapshot of ta_fs and, after all databases are
+-- dumped, saves the journal rows between that snapshot mark and the coordinated final mark as a
+-- tail part. The mark is dense and transactional: the trigger locks the single owner row, so a
+-- rolled-back change gives its number back and a committed change is visible together with its
+-- journal row.
+CREATE TABLE node_backup_mark (
+  owner      text        PRIMARY KEY,
+  seq        bigint      NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO node_backup_mark (owner, seq, updated_at) VALUES ('vmsfs', 0, now());
+
+CREATE TABLE node_backup_journal (
+  seq        bigint      PRIMARY KEY,
+  table_name text        NOT NULL,
+  op         text        NOT NULL CHECK (op IN ('I', 'U', 'D')),
+  row_data   jsonb       NOT NULL,
+  at         timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_node_backup_journal_at ON node_backup_journal (at);
+
+CREATE FUNCTION node_backup_journal_row() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  next_seq bigint;
+  row_json jsonb;
+BEGIN
+  UPDATE node_backup_mark SET seq = seq + 1, updated_at = now()
+  WHERE owner = 'vmsfs'
+  RETURNING seq INTO next_seq;
+  IF next_seq IS NULL THEN
+    RAISE EXCEPTION 'node_backup_mark row for vmsfs is missing';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    row_json := to_jsonb(OLD);
+  ELSE
+    row_json := to_jsonb(NEW);
+  END IF;
+  INSERT INTO node_backup_journal (seq, table_name, op, row_data)
+  VALUES (next_seq, TG_TABLE_NAME, left(TG_OP, 1), row_json);
+  -- A backup publishes the tail it needs and prunes older entries; this periodic prune keeps the
+  -- journal bounded on an installation that never runs a Node backup.
+  IF next_seq % 1000 = 0 THEN
+    DELETE FROM node_backup_journal WHERE at < now() - interval '14 days';
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE TRIGGER node_backup_journal_clips
+  AFTER INSERT OR UPDATE OR DELETE ON clips
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_retention_events
+  AFTER INSERT OR UPDATE OR DELETE ON retention_events
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_source_outages
+  AFTER INSERT OR UPDATE OR DELETE ON source_outages
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_edge_import_jobs
+  AFTER INSERT OR UPDATE OR DELETE ON edge_import_jobs
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();

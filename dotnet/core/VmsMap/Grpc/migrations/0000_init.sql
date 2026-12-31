@@ -11,8 +11,7 @@
 -- Not created: integro, integro_types, integro_type_children, action_*, groups. A group is a tree
 -- node now; a camera is a node with a placement.
 --
--- Folded again on 2026-12-08, before the first commercial release. From that release on, a schema
--- change is a new numbered file beside this one and the baseline is left alone.
+-- Folded again on 2026-12-08 and on 2026-12-31, before the first commercial release.
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 -- event_name is filtered with LIKE '%...%' in the journal; only a trigram index serves that.
@@ -186,9 +185,11 @@ CREATE TABLE device_diagram_parts (
 
 -- ── Events ───────────────────────────────────────────────────────────────────────────────────
 -- Square's events table had no primary key at all; the application treated `id` as one.
+-- The journal and closed alarms belong to the device, not to the tree row that stands for it:
+-- object_id has no foreign key, so deleting the node keeps its history.
 CREATE TABLE events (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  object_id      uuid REFERENCES objects (id) ON DELETE CASCADE,
+  object_id      uuid,
   event_name     varchar,
   event_priority integer,
   "timestamp"    timestamptz,
@@ -309,7 +310,7 @@ CREATE INDEX idx_alarm_states_alarm_true ON alarm_states (id) WHERE alarm;
 -- as it does its events: a camera recreated with a new id must not inherit anything.
 CREATE TABLE alarms (
   id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  object_id        uuid NOT NULL REFERENCES objects (id) ON DELETE CASCADE,
+  object_id        uuid NOT NULL,
   -- The definition in VmsCfg's alarm_definitions, and the subscription a subscription-sourced
   -- alarm belongs to (VmsCfg's event_subscriptions). Cross-database, so no foreign key: the raise
   -- checks them against the caches and carries on with a warning when it does not know them.
@@ -462,28 +463,32 @@ CREATE TABLE space_plan (
   image     bytea   NOT NULL
 );
 
--- Where a camera is drawn and which way it looks. The position is its point in `geo_objects`; the
--- numbers here are the ones aiming and drawing the view cone use. A camera may be drawn in several
--- spaces -- the yard map and the detailed plan of its corner -- and exactly one of those, the
--- reference, is where it really stands: aiming, calibration and master/slave go by it, the others
--- are only pictures (replicas of the camera node, Square's owner_id relation).
+-- Where a device is drawn. A device may be drawn in several spaces -- the yard map and the
+-- detailed plan of its corner -- and exactly one of those, the reference, is where it really
+-- stands: aiming, calibration and master/slave go by it, the others are only pictures (replicas
+-- of the device node, Square's owner_id relation).
 --
--- The camera id is not a foreign key: cameras live in VmsCfg's database, and the service checks the
--- camera exists when a placement is written (a deliberate cross-service check instead of an FK).
--- The camera node's id is derived from the camera id, so it stays the same across restarts.
-CREATE TABLE camera_placement (
+-- The device id is not a foreign key: devices live in VmsCfg's database, and the service checks
+-- the registry when a placement is written. The device node's id is derived from the device id,
+-- so it stays the same across restarts.
+CREATE TABLE device_placement (
   object_id    uuid PRIMARY KEY REFERENCES objects (id) ON DELETE CASCADE,
-  camera_id    uuid NOT NULL,
-  is_reference boolean NOT NULL DEFAULT true,
-  height_m     double precision NOT NULL DEFAULT 3,
-  -- Compass bearing: 0 = north, clockwise.
-  heading_deg  double precision NOT NULL DEFAULT 0,
-  hfov_deg     double precision NOT NULL DEFAULT 60,
-  range_m      double precision NOT NULL DEFAULT 30
+  device_id    uuid NOT NULL,
+  is_reference boolean NOT NULL DEFAULT true
 );
-CREATE INDEX idx_camera_placement_camera ON camera_placement (camera_id);
-CREATE UNIQUE INDEX idx_camera_placement_reference
-  ON camera_placement (camera_id) WHERE is_reference;
+CREATE INDEX idx_device_placement_device ON device_placement (device_id);
+CREATE UNIQUE INDEX idx_device_placement_reference
+  ON device_placement (device_id) WHERE is_reference;
+
+-- A device's place on a map is not a camera fact: the camera's geometry lives in its own table.
+CREATE TABLE camera_geometry (
+  object_id   uuid PRIMARY KEY REFERENCES device_placement (object_id) ON DELETE CASCADE,
+  height_m    double precision NOT NULL DEFAULT 3,
+  -- Compass bearing: 0 = north, clockwise.
+  heading_deg double precision NOT NULL DEFAULT 0,
+  hfov_deg    double precision NOT NULL DEFAULT 60,
+  range_m     double precision NOT NULL DEFAULT 30
+);
 
 -- A named point whose position is known -- a corner, a pole, a hatch -- used to calibrate cameras.
 -- Operators never see these. The name and the space are the object's; the point is in geo_objects.
@@ -551,9 +556,74 @@ CREATE TABLE device_node (
   last_epoch       uuid,
   last_seq         bigint NOT NULL DEFAULT 0,
   last_observed_at timestamptz,
+  -- The identity of one incarnation of a device; nullable because a row has never been stamped.
+  generation       uuid,
+  -- A device that has never been observed must not read as lost on the first sweep pass.
+  created_at       timestamptz NOT NULL DEFAULT now(),
   -- The index the unique key builds also serves every lookup by device: its leftmost columns are
   -- the key, and parts are only ever read for one device at a time.
   UNIQUE (source_kind, source_id, part_kind, part_token)
+);
+
+-- The generic presence sweep reads the devices whose last observation is stale; partial on the
+-- canonical rows only.
+CREATE INDEX idx_device_node_stale
+  ON device_node (last_observed_at) WHERE part_kind = 'device';
+
+-- The features a device reports about itself; a snapshot replaces the set of its canonical node.
+CREATE TABLE device_feature (
+  node_id uuid NOT NULL REFERENCES objects (id) ON DELETE CASCADE,
+  feature text NOT NULL,
+  PRIMARY KEY (node_id, feature)
+);
+
+-- Which device a map node belongs to, kept after the node is removed: used to read history from
+-- the trash and to purge it when the device is permanently deleted. Accumulative on purpose.
+CREATE TABLE device_history_subject (
+  source_kind text NOT NULL,
+  source_id   uuid NOT NULL,
+  object_id   uuid NOT NULL,
+  PRIMARY KEY (source_kind, source_id, object_id)
+);
+
+CREATE INDEX idx_device_history_subject_object ON device_history_subject (object_id);
+
+-- Object ids of a device whose history has been purged. A late journal event or alarm transition
+-- is still rejected for that object id; a live device_node row always allows a writer.
+CREATE TABLE device_history_tombstone (
+  source_kind text NOT NULL,
+  source_id   uuid NOT NULL,
+  object_id   uuid NOT NULL,
+  PRIMARY KEY (source_kind, source_id, object_id)
+);
+
+CREATE INDEX idx_device_history_tombstone_object ON device_history_tombstone (object_id);
+
+-- Plan 47abc R1: VmsMap's side of the Site backup barrier. Each replica heartbeats in its own
+-- row, records the barrier version it drained and a violation if a barrier began while migrating.
+CREATE TABLE maintenance_participant (
+  instance_id       uuid        PRIMARY KEY,
+  instance_key      text        NOT NULL,
+  registered_at     timestamptz NOT NULL DEFAULT now(),
+  heartbeat_at      timestamptz NOT NULL DEFAULT now(),
+  expires_at        timestamptz NOT NULL,
+  drained_version   bigint      NOT NULL DEFAULT 0,
+  violation_version bigint      NOT NULL DEFAULT 0
+);
+
+CREATE INDEX idx_maintenance_participant_expires ON maintenance_participant (expires_at);
+
+-- Plan 47d §1: immutable executable map slices published for a node revision. One
+-- (server_id, revision) slot holds one saved byte set; older revisions are pruned when a newer
+-- one is published, so a download of a vanished revision starts over with the new one.
+CREATE TABLE node_executable_slice (
+  server_id      text     NOT NULL,
+  revision       bigint   NOT NULL CHECK (revision > 0),
+  input_versions jsonb    NOT NULL CHECK (jsonb_typeof(input_versions) = 'array'),
+  sha256         text     NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  length         bigint   NOT NULL CHECK (length > 0),
+  payload        bytea    NOT NULL CHECK (octet_length(payload) > 0),
+  PRIMARY KEY (server_id, revision)
 );
 
 -- What a device says about itself. A snapshot of the hardware, not configuration: the integration
@@ -626,7 +696,11 @@ INSERT INTO object_state_descriptions (state, state_descr, state_color, alarm) V
   -- the generic OFFLINE from 0001, which says nothing about the condition.
   ('FIRE_ALARM',   'Fire alarm',   '#FF0000', true),
   ('FIRE_PREALARM','Fire pre-alarm','#FF9900', false),
-  ('FIRE_FAULT',   'Fire fault',   '#FFC107', false);
+  ('FIRE_FAULT',   'Fire fault',   '#FFC107', false),
+  -- The three states every device understands. DISCONNECTED is aggregated; these are not alarms.
+  ('UNKNOWN',      'Unknown',      '#808080', false),
+  ('OFFLINE',      'Offline',      '#808080', false),
+  ('DISABLED',     'Disabled',     '#808080', false);
 
 -- The scale layers, named the way a map is read: OSM's tiles are cut at these zooms, and the
 -- names are what an operator recognises. Ranges may share a zoom — a gate lies both on its street
