@@ -995,9 +995,18 @@ admitted, validly applied configuration.
 Camera move operations and assignment fencing (plan 47d §3): moving a camera between nodes is a
 Site operation (`camera_move_operation`, migration `0028`), not a direct `UpdateDevice` write —
 the camera write paths refuse a server change with `BeginCameraMove`. Each camera carries a
-monotonic `camera_setup.assignment_revision`; a move validates the target node, a compatible
-target storage (chosen by the Site or named explicitly) and node-local PTZ/MediaMTX dependencies,
-allocates the next revision and enters `stopping_old`. The old Node's artifact then carries an
+monotonic `camera_setup.assignment_revision`; a move validates the active camera, target node, a
+compatible target storage (chosen by the Site or named explicitly), node-local PTZ/MediaMTX
+dependencies and, for a bound camera, an integration-matching instance placed on the target before
+allocating the next revision and entering `stopping_old`. It repeats the same check under the
+camera and storage ownership locks before changing the owner; a failure after the stop is committed
+leaves the operation `failed` with a stated reason, keeps the source node the sole writer and can
+be cancelled at a newer revision. The camera assignment is switched only to a target-placed
+instance, so a slice never names a foreign `instance_app_id`. Trashing a camera shares
+`StorageLocks.AcquireCameraAsync` with the move (under the device-assignment lock in the same
+order as camera updates): an active `preparing`/`stopping_old` operation refuses the trash before
+the status changes, so the stop and the excluded camera can never diverge and invalidate the
+whole node slice. The old Node's artifact then carries an
 `assignment_stop` at that revision and the camera stays declared but hidden from its read
 contract. Node-local `node_camera_assignment_fence` and `node_camera_assignment_stop` rows are
 durable across restarts: an old revision snapshot is rejected, while the immediately previous
@@ -1013,7 +1022,8 @@ physical archive; old storages, `fs_id`, policy snapshots and clips remain on th
 control command and FS ingest fact carry the assignment revision, and clip rows persist it;
 ownership is fenced by revision rather than wall-clock timestamps, so a late edge import into an
 older time range is accepted under the current assignment. Web `ChangeCameraParent` starts the
-operation and the camera form shows the pending phase with a cancel action. The C++ runtime
+operation and the camera form shows the pending phase or `failed` reason with a cancel action;
+cancelling a failed move advances the revision and leaves the source node the writer. The C++ runtime
 removes the stopped camera, closes its segment, cancels/blocks edge imports, waits for the
 camera's queued/in-flight/outbox ingest tail to drain and only then reports; VmsFs admits facts
 through the Node's `AdmitCameraAssignmentFact`, and its edge-job queue is cancelled or held back

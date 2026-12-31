@@ -1769,6 +1769,251 @@ public sealed class NodeConfigApplyPostgresTests
   }
 
   [PostgresFact]
+  public async Task Trash_and_move_serialize_and_an_active_move_refuses_trash_without_invalidating_the_slice()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    using var targetRoot = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    const string targetNodeId = "node-trash-target";
+    await AddTargetNodeAsync(site, targetNodeId, publicKey, targetRoot.Path);
+    await AddOnvifInstanceAsync(site, OnvifIntegration, fixture.Identity.OnvifId, "old-onvif", NodeId);
+    await AddOnvifInstanceAsync(
+      site, OnvifIntegration, targetNodeId + "-onvif", "target-onvif", targetNodeId);
+    await BindCameraAsync(site, fixture.CameraId, fixture.Identity.OnvifId);
+    await site.ExecAsync(
+      "DELETE FROM ptz_slave_binding WHERE slave_camera_id = $1::uuid;", fixture.CameraId);
+    var secondCameraId = await AddOtherCameraAsync(site, NodeId, "second");
+    var moves = CreateMoves(site);
+    var devices = CreateDevices(site);
+
+    // A move in flight holds the camera ownership lock while its operation row is not yet visible:
+    // a trash must wait for that lock instead of changing the camera behind the move.
+    var heldMoveId = Guid.NewGuid();
+    await using (var holder = await site.Source.OpenConnectionAsync())
+    await using (var holdTx = await holder.BeginTransactionAsync())
+    {
+      await StorageLocks.AcquireCameraAsync(holder, holdTx, fixture.CameraId, default);
+      await InsertActiveMoveAsync(holder, holdTx, heldMoveId, fixture.CameraId, NodeId, targetNodeId);
+      var trash = devices.TrashAsync(fixture.CameraId, CancellationToken.None);
+      var blocked = await WaitUntilBlockedOnLockAsync(
+        site, "camera_storage_ownership", fixture.CameraId, trash);
+      await holdTx.CommitAsync();
+      Assert.True(blocked, "trash did not wait on the camera ownership lock");
+      var refused = await Assert.ThrowsAsync<RpcException>(() => trash);
+      Assert.Equal(StatusCode.FailedPrecondition, refused.StatusCode);
+      Assert.Contains(heldMoveId.ToString(), refused.Status.Detail);
+      Assert.Contains("cancel", refused.Status.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+    Assert.Equal("active", await site.ScalarAsync(
+      "SELECT status FROM device WHERE id = $1::uuid;", fixture.CameraId));
+    await site.ExecAsync(
+      "DELETE FROM camera_move_operation WHERE move_id = $1::uuid;", heldMoveId.ToString());
+
+    // The real move enters stopping_old; trash refuses before changing the status, and the old
+    // node's slice still carries the camera, its stop and the untouched second camera.
+    var started = await moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, started.Phase);
+    var refusedActive = await Assert.ThrowsAsync<RpcException>(() =>
+      devices.TrashAsync(fixture.CameraId, CancellationToken.None));
+    Assert.Equal(StatusCode.FailedPrecondition, refusedActive.StatusCode);
+    Assert.Contains(started.MoveId.ToString(), refusedActive.Status.Detail);
+    Assert.Contains("cancel", refusedActive.Status.Detail, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal("active", await site.ScalarAsync(
+      "SELECT status FROM device WHERE id = $1::uuid;", fixture.CameraId));
+    var slice = await ValidatedArtifactContentAsync(
+      site, fixture, NodeId, fixture.Identity, privateKey);
+    Assert.Contains(slice.Cameras, camera => camera.CameraId == fixture.CameraId);
+    Assert.Contains(slice.Cameras, camera => camera.CameraId == secondCameraId);
+    Assert.Contains(slice.AssignmentStops, stop =>
+      stop.MoveId == started.MoveId.ToString()
+      && stop.CameraId == fixture.CameraId
+      && stop.AssignmentRevision == 2);
+
+    // The other order leaves the camera trashed and the move refuses to start.
+    await devices.TrashAsync(secondCameraId, CancellationToken.None);
+    var refusedBegin = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      moves.BeginAsync(secondCameraId, targetNodeId, [], CancellationToken.None));
+    Assert.Contains("not active", refusedBegin.Message);
+  }
+
+  [PostgresFact]
+  public async Task Move_requires_the_bound_onvif_instance_to_match_the_integration_and_be_placed_on_target()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    using var targetRoot = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    const string targetNodeId = "node-placement-target";
+    const string targetOnvifId = targetNodeId + "-onvif";
+    await AddTargetNodeAsync(site, targetNodeId, publicKey, targetRoot.Path);
+    await AddOnvifInstanceAsync(site, OnvifIntegration, fixture.Identity.OnvifId, "old-onvif", NodeId);
+    await AddOnvifInstanceAsync(site, OnvifIntegration, targetOnvifId, "target-onvif", null);
+    await BindCameraAsync(site, fixture.CameraId, fixture.Identity.OnvifId);
+    await site.ExecAsync(
+      "DELETE FROM ptz_slave_binding WHERE slave_camera_id = $1::uuid;", fixture.CameraId);
+    var moves = CreateMoves(site);
+
+    var unplaced = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None));
+    Assert.Contains(targetNodeId, unplaced.Message);
+    Assert.Contains("placed", unplaced.Message, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM camera_move_operation WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(NodeId, await site.ScalarAsync(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(1L, await site.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    await site.ExecAsync("""
+      INSERT INTO integration_instance_placement (app_id, deployment_node)
+      VALUES ($1, $2);
+      """, targetOnvifId, targetNodeId);
+    await site.ExecAsync(
+      "UPDATE integration_instance SET integration_id = $1 WHERE app_id = $2;",
+      AdapterIntegration, targetOnvifId);
+    var foreignIntegration = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None));
+    Assert.Contains("placed", foreignIntegration.Message, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM camera_move_operation WHERE camera_id = $1::uuid;", fixture.CameraId));
+
+    await site.ExecAsync(
+      "UPDATE integration_instance SET integration_id = $1 WHERE app_id = $2;",
+      OnvifIntegration, targetOnvifId);
+    var started = await moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, started.Phase);
+  }
+
+  [PostgresFact]
+  public async Task Move_rechecks_the_target_storage_under_the_lock_before_the_last_ack_switches_ownership()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    using var targetRoot = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    const string targetNodeId = "node-storage-target";
+    var targetIdentity = new NodeConfigLocalIdentity(
+      targetNodeId, targetNodeId + "-fs", targetNodeId + "-onvif", targetNodeId + "-logger",
+      string.Empty, string.Empty);
+    var targetStorageId = await AddTargetNodeAsync(site, targetNodeId, publicKey, targetRoot.Path);
+    await AddOnvifInstanceAsync(site, OnvifIntegration, fixture.Identity.OnvifId, "old-onvif", NodeId);
+    await AddOnvifInstanceAsync(
+      site, OnvifIntegration, targetIdentity.OnvifId, "target-onvif", targetNodeId);
+    await BindCameraAsync(site, fixture.CameraId, fixture.Identity.OnvifId);
+    await site.ExecAsync(
+      "DELETE FROM ptz_slave_binding WHERE slave_camera_id = $1::uuid;", fixture.CameraId);
+    var moves = CreateMoves(site);
+    var started = await moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, started.Phase);
+
+    // The volume is disabled in a transaction holding its ownership lock. The switch must wait
+    // for that lock and re-read the volume after acquiring it, not trust its pre-lock check.
+    Task report;
+    await using (var holder = await site.Source.OpenConnectionAsync())
+    await using (var holdTx = await holder.BeginTransactionAsync())
+    {
+      await StorageLocks.AcquireStoragesAsync(
+        holder, holdTx, [targetStorageId.ToString("D")], default);
+      await using (var disable = new NpgsqlCommand(
+        "UPDATE storage SET disabled = true WHERE storage_id = $1::uuid;", holder, holdTx))
+      {
+        disable.Parameters.AddWithValue(targetStorageId.ToString("D"));
+        await disable.ExecuteNonQueryAsync();
+      }
+      report = moves.RecordNodeReportAsync(
+        NodeId, [CompleteStopReport(started)], CancellationToken.None);
+      var blocked = await WaitUntilBlockedOnLockAsync(
+        site, "storage_ownership", targetStorageId.ToString("D"), report);
+      await holdTx.CommitAsync();
+      Assert.True(blocked, "the final switch did not wait on the target storage ownership lock");
+    }
+    await report;
+
+    var failed = (await moves.GetAsync(started.MoveId, null, CancellationToken.None))!;
+    Assert.Equal(CameraMovePhases.Failed, failed.Phase);
+    Assert.Contains(targetStorageId.ToString("D"), failed.Detail);
+    Assert.Contains("disabled", failed.Detail, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal(NodeId, await site.ScalarAsync(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(2L, await site.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(0L, await site.CountAsync(
+      "SELECT count(*) FROM camera_storage WHERE camera_id = $1::uuid AND storage_id = $2::uuid;",
+      fixture.CameraId, targetStorageId.ToString("D")));
+    Assert.Equal(NodeId, await site.ScalarAsync("""
+      SELECT server_id FROM camera_assignment_interval
+      WHERE camera_id = $1::uuid AND to_revision IS NULL;
+      """, fixture.CameraId));
+    var oldSlice = await ValidatedArtifactContentAsync(
+      site, fixture, NodeId, fixture.Identity, privateKey);
+    Assert.Contains(oldSlice.Cameras, camera => camera.CameraId == fixture.CameraId);
+    Assert.Empty(oldSlice.AssignmentStops);
+    var targetSlice = await ValidatedArtifactContentAsync(
+      site, fixture, targetNodeId, targetIdentity, privateKey);
+    Assert.DoesNotContain(targetSlice.Cameras, camera => camera.CameraId == fixture.CameraId);
+  }
+
+  [PostgresFact]
+  public async Task A_move_that_fails_after_stop_keeps_the_source_as_sole_writer_and_cancels_at_a_new_revision()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    using var targetRoot = new TempDirectory();
+    await using var site = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, root.Path, publicKey);
+    const string targetNodeId = "node-cancel-target";
+    const string targetOnvifId = targetNodeId + "-onvif";
+    await AddTargetNodeAsync(site, targetNodeId, publicKey, targetRoot.Path);
+    await AddOnvifInstanceAsync(site, OnvifIntegration, fixture.Identity.OnvifId, "old-onvif", NodeId);
+    await AddOnvifInstanceAsync(site, OnvifIntegration, targetOnvifId, "target-onvif", targetNodeId);
+    await BindCameraAsync(site, fixture.CameraId, fixture.Identity.OnvifId);
+    await site.ExecAsync(
+      "DELETE FROM ptz_slave_binding WHERE slave_camera_id = $1::uuid;", fixture.CameraId);
+    var moves = CreateMoves(site);
+    var started = await moves.BeginAsync(fixture.CameraId, targetNodeId, [], CancellationToken.None);
+    Assert.Equal(CameraMovePhases.StoppingOld, started.Phase);
+
+    await site.ExecAsync(
+      "DELETE FROM integration_instance_placement WHERE app_id = $1;", targetOnvifId);
+    await moves.RecordNodeReportAsync(
+      NodeId, [CompleteStopReport(started)], CancellationToken.None);
+    var failed = (await moves.GetAsync(started.MoveId, null, CancellationToken.None))!;
+    Assert.Equal(CameraMovePhases.Failed, failed.Phase);
+    Assert.Contains("placed", failed.Detail, StringComparison.OrdinalIgnoreCase);
+    Assert.Equal(NodeId, await site.ScalarAsync(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(2L, await site.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(fixture.Identity.OnvifId, await site.ScalarAsync(
+      "SELECT instance_app_id FROM device WHERE id = $1::uuid;", fixture.CameraId));
+
+    var cancelled = await moves.CancelAsync(started.MoveId, CancellationToken.None);
+    Assert.Equal(CameraMovePhases.Cancelled, cancelled.Phase);
+    Assert.NotNull(cancelled.CancelledAt);
+    Assert.Equal(NodeId, await site.ScalarAsync(
+      "SELECT server_id FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(3L, await site.ScalarAsync(
+      "SELECT assignment_revision FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(NodeId, await site.ScalarAsync("""
+      SELECT server_id FROM camera_assignment_interval
+      WHERE camera_id = $1::uuid AND to_revision IS NULL;
+      """, fixture.CameraId));
+    var oldSlice = await ValidatedArtifactContentAsync(
+      site, fixture, NodeId, fixture.Identity, privateKey);
+    var camera = Assert.Single(oldSlice.Cameras, item => item.CameraId == fixture.CameraId);
+    Assert.Equal(3UL, camera.AssignmentRevision);
+    Assert.Empty(oldSlice.AssignmentStops);
+  }
+
+  [PostgresFact]
   public async Task Purge_barrier_reaches_every_interval_owner_and_fences_stale_snapshot_and_delayed_facts()
   {
     PostgresFactAttribute.RequireDsn();
@@ -2648,6 +2893,151 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Equal("after restart", await node.ScalarAsync(
       "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
     Assert.Equal(2L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
+  private static CameraMoveService CreateMoves(TempDatabase site) => new(
+    site.Factory, new NoopDeviceConfigNotifier(), NullLogger<CameraMoveService>.Instance);
+
+  private static DeviceLifecycleService CreateDevices(TempDatabase site)
+  {
+    var integrations = new IntegrationRegistry(
+      site.Source, site.Factory, NullLogger<IntegrationRegistry>.Instance);
+    return new DeviceLifecycleService(
+      new DeviceRegistryStorage(site.Source, site.Factory),
+      site.Factory,
+      integrations,
+      [],
+      new NoopDeviceConfigNotifier(),
+      new NoopDevicePurgeNotifier(),
+      NullLogger<DeviceLifecycleService>.Instance);
+  }
+
+  private static async Task<Guid> AddTargetNodeAsync(
+    TempDatabase site, string serverId, string publicKey, string rootPath)
+  {
+    await site.ExecAsync("""
+      INSERT INTO media_server_node (
+        server_id, fs_id, onvif_id, logger_id, roi_id, analytics_id, name, active, configured)
+      VALUES ($1, $2, $3, $4, '', '', $1, true, false);
+      """, serverId, serverId + "-fs", serverId + "-onvif", serverId + "-logger");
+    await site.ExecAsync("""
+      INSERT INTO link_membership (
+        authority_id, member_id, membership_id, link_id, active, next_session_number,
+        accepted_session_number, recipient_public_key)
+      VALUES ($1, $2, $3, $4, true, 1, 0, $5);
+      """, AuthorityId, serverId, MembershipId, LinkId, publicKey);
+    var storageId = Guid.NewGuid();
+    await site.ExecAsync("""
+      INSERT INTO storage (
+        storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
+      VALUES ($1::uuid, $2, 1000, false, $3, $4::uuid);
+      """, storageId.ToString("D"), rootPath, serverId, Guid.NewGuid().ToString("D"));
+    return storageId;
+  }
+
+  private static async Task AddOnvifInstanceAsync(
+    TempDatabase site, string integrationId, string appId, string displayName,
+    string? placementNode)
+  {
+    await site.ExecAsync("""
+      INSERT INTO integration_instance (
+        integration_id, app_id, display_name, desired_state, managed_by)
+      VALUES ($1, $2, $3, 'running', 'builtin');
+      """, integrationId, appId, displayName);
+    if (placementNode is not null)
+    {
+      await site.ExecAsync("""
+        INSERT INTO integration_instance_placement (app_id, deployment_node)
+        VALUES ($1, $2);
+        """, appId, placementNode);
+    }
+  }
+
+  private static Task BindCameraAsync(TempDatabase site, string cameraId, string instanceAppId) =>
+    site.ExecAsync(
+      "UPDATE device SET instance_app_id = $1 WHERE id = $2::uuid;",
+      instanceAppId, cameraId);
+
+  private static async Task<string> AddOtherCameraAsync(
+    TempDatabase site, string serverId, string name)
+  {
+    var id = Guid.NewGuid().ToString("D");
+    await site.ExecAsync("""
+      INSERT INTO device (id, kind, integration, name, enabled, generation)
+      VALUES ($1::uuid, 'camera', 'onvif', $2, true, $3::uuid);
+      """, id, name, Guid.NewGuid().ToString("D"));
+    await site.ExecAsync("""
+      INSERT INTO camera_setup (
+        camera_id, server_id, name, cred_user, cred_pass, onvif_ip, onvif_port, onvif_xaddr)
+      VALUES ($1::uuid, $2, $3, 'user', 'pass', '10.0.0.21', 80, 'http://10.0.0.21/onvif');
+      """, id, serverId, name);
+    return id;
+  }
+
+  private static async Task InsertActiveMoveAsync(
+    NpgsqlConnection connection, NpgsqlTransaction transaction, Guid moveId,
+    string cameraId, string fromServerId, string toServerId)
+  {
+    await using var insert = new NpgsqlCommand("""
+      INSERT INTO camera_move_operation
+        (move_id, camera_id, from_server_id, to_server_id, assignment_revision, phase)
+      VALUES ($1::uuid, $2::uuid, $3, $4, 2, 'stopping_old');
+      """, connection, transaction);
+    insert.Parameters.AddWithValue(moveId.ToString("D"));
+    insert.Parameters.AddWithValue(cameraId);
+    insert.Parameters.AddWithValue(fromServerId);
+    insert.Parameters.AddWithValue(toServerId);
+    await insert.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<bool> WaitUntilBlockedOnLockAsync(
+    TempDatabase site, string lockClass, string lockKey, Task operation)
+  {
+    var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+    while (DateTime.UtcNow < deadline)
+    {
+      if (operation.IsCompleted)
+        return false;
+      await using var command = site.Source.CreateCommand("""
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_locks l
+          WHERE l.locktype = 'advisory'
+            AND NOT l.granted
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND l.classid = hashtext($1)::oid
+            AND l.objid = hashtext($2)::oid
+            AND l.objsubid = 2);
+        """);
+      command.Parameters.AddWithValue(lockClass);
+      command.Parameters.AddWithValue(lockKey);
+      if (await command.ExecuteScalarAsync() is true)
+        return true;
+      await Task.Delay(TimeSpan.FromMilliseconds(20));
+    }
+    return false;
+  }
+
+  private static CameraAssignmentStopReport CompleteStopReport(CameraMoveSnapshot move) => new(
+    move.MoveId,
+    move.CameraId,
+    move.AssignmentRevision,
+    true,
+    move.RequiredExecutors
+      .Select(executorId => new CameraAssignmentExecutorStopReport(executorId, string.Empty, null))
+      .ToList());
+
+  private static async Task<NodeConfigArtifactContent> ValidatedArtifactContentAsync(
+    TempDatabase site, SiteFixture fixture, string serverId,
+    NodeConfigLocalIdentity identity, string privateKey)
+  {
+    var artifact = await site.ArtifactsForSite()
+      .PrepareDownloadAsync(serverId, CancellationToken.None);
+    var content = await fixture.ContentAsync(artifact, privateKey);
+    await NodeConfigValidator.ValidateContentAsync(
+      content, artifact.Descriptor, identity, new LocalNodeStorageAccessProbe(),
+      CancellationToken.None);
+    return content;
   }
 
   private sealed class NodeFixture : IAsyncDisposable

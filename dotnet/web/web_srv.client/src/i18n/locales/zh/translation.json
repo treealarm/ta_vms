@@ -189,6 +189,7 @@
     "trashConfirmTitle": "将摄像机“{{name}}”移到回收站？",
     "trashConfirmBody": "它将从地图上消失，适配器停止轮询，录像停止并关闭当前片段。配置、已录制的档案、日志和已关闭的报警会保留。可在“管理 → 设备 → 回收站”中恢复。",
     "movePending": "正在将摄像机从 {{from}} 移动到 {{to}}：等待旧节点停止录制和监听（{{phase}}，操作 {{id}}）。",
+    "moveFailed": "将摄像机从 {{from}} 移动到 {{to}} 失败（{{phase}}，操作 {{id}}）：{{detail}}",
     "moveCancel": "取消迁移"
   },
   "objectSettings": {

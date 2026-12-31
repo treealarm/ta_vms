@@ -79,9 +79,7 @@ public sealed class CameraMoveService(
 
     var camera = await db.CameraSetups.SingleOrDefaultAsync(c => c.CameraId == cameraId, ct)
       ?? throw new KeyNotFoundException($"camera '{cameraId}' is not known");
-    if (!await db.Devices.AsNoTracking().AnyAsync(
-          d => d.Id == cameraId && d.Kind == CameraKind && d.Status == ActiveDeviceStatus, ct))
-      throw new InvalidOperationException($"camera '{cameraId}' is not active");
+    _ = await RequireActiveCameraDeviceAsync(db, cameraId, ct);
 
     var fromServerId = camera.ServerId;
     if (string.Equals(fromServerId, toServerId, StringComparison.Ordinal))
@@ -90,9 +88,7 @@ public sealed class CameraMoveService(
     var fromNode = await db.MediaServerNodes.AsNoTracking()
       .SingleOrDefaultAsync(n => n.ServerId == fromServerId && n.Active, ct)
       ?? throw new InvalidOperationException($"source node '{fromServerId}' is not active");
-    var targetNode = await db.MediaServerNodes.AsNoTracking()
-      .SingleOrDefaultAsync(n => n.ServerId == toServerId && n.Active, ct)
-      ?? throw new InvalidOperationException($"target node '{toServerId}' is not known or not active");
+    _ = await RequireActiveTargetNodeAsync(db, toServerId, ct);
 
     await RequireMediaMtxAllowedAsync(db, camera, toServerId, ct);
     await RequireMoveDependenciesCompatibleAsync(db, camera, toServerId, ct);
@@ -122,7 +118,7 @@ public sealed class CameraMoveService(
       .ToListAsync(ct);
     await StorageLocks.AcquireStoragesAsync(
       db, oldStorageIds.Concat(targetStorageIds.Select(id => id.ToString("D"))), ct);
-    await RecheckTargetStoragesAsync(db, targetStorageIds, toServerId, ct);
+    await ValidateMoveTargetAsync(db, cameraId, toServerId, targetStorageIds, ct);
 
     var newRevision = baseRevision + 1;
     camera.AssignmentRevision = newRevision;
@@ -339,6 +335,8 @@ public sealed class CameraMoveService(
     DateTime now,
     CancellationToken ct)
   {
+    var targetIds = operation.TargetStorageIds ?? [];
+    var targetIdTexts = targetIds.Select(id => id.ToString("D")).ToList();
     var camera = await db.CameraSetups.SingleOrDefaultAsync(c => c.CameraId == operation.CameraId, ct);
     if (camera is null)
     {
@@ -353,30 +351,18 @@ public sealed class CameraMoveService(
       await db.SaveChangesAsync(ct);
       return;
     }
-    var targetNode = await db.MediaServerNodes.AsNoTracking()
-      .SingleOrDefaultAsync(n => n.ServerId == operation.ToServerId && n.Active, ct);
-    if (targetNode is null)
-    {
-      Fail(operation, $"target node '{operation.ToServerId}' is not active", now);
-      await db.SaveChangesAsync(ct);
-      return;
-    }
-    var targetIds = operation.TargetStorageIds ?? [];
-    var targetIdTexts = targetIds.Select(id => id.ToString("D")).ToList();
-    var storages = await db.Storages.AsNoTracking()
-      .Where(s => targetIdTexts.Contains(s.StorageId))
+    var oldStorageIds = await db.CameraStorages.AsNoTracking()
+      .Where(cs => cs.CameraId == operation.CameraId)
+      .Select(cs => cs.StorageId)
       .ToListAsync(ct);
-    if (targetIds.Length == 0 || storages.Count != targetIds.Length
-        || storages.Any(s => s.Disabled
-          || !string.Equals(s.OwnerServerId, operation.ToServerId, StringComparison.Ordinal)))
-    {
-      Fail(operation, "the prepared target storage is no longer compatible with the target node", now);
-      await db.SaveChangesAsync(ct);
-      return;
-    }
+    await StorageLocks.AcquireStoragesAsync(
+      db, oldStorageIds.Concat(targetIdTexts), ct);
+
+    CameraMoveTarget target;
     try
     {
-      await RequireMediaMtxAllowedAsync(db, camera, operation.ToServerId, ct);
+      target = await ValidateMoveTargetAsync(
+        db, operation.CameraId, operation.ToServerId, targetIds, ct);
     }
     catch (InvalidOperationException ex)
     {
@@ -384,13 +370,31 @@ public sealed class CameraMoveService(
       await db.SaveChangesAsync(ct);
       return;
     }
-
-    var oldStorageIds = await db.CameraStorages.AsNoTracking()
-      .Where(cs => cs.CameraId == operation.CameraId)
-      .Select(cs => cs.StorageId)
-      .ToListAsync(ct);
-    await StorageLocks.AcquireStoragesAsync(
-      db, oldStorageIds.Concat(targetIdTexts), ct);
+    if (!string.Equals(target.Camera.ServerId, operation.FromServerId, StringComparison.Ordinal)
+        || target.Camera.AssignmentRevision != operation.AssignmentRevision)
+    {
+      Fail(operation, "camera declaration changed while the move was draining", now);
+      await db.SaveChangesAsync(ct);
+      return;
+    }
+    var device = await db.Devices.SingleOrDefaultAsync(d => d.Id == operation.CameraId, ct);
+    if (device is null
+        || !string.Equals(device.Kind, CameraKind, StringComparison.Ordinal)
+        || !string.Equals(device.Status, ActiveDeviceStatus, StringComparison.Ordinal))
+    {
+      Fail(operation, $"camera '{operation.CameraId}' is not active", now);
+      await db.SaveChangesAsync(ct);
+      return;
+    }
+    if (target.InstanceAppId is null && !string.IsNullOrWhiteSpace(device.InstanceAppId))
+    {
+      Fail(operation,
+        $"camera '{operation.CameraId}' is bound to integration instance '{device.InstanceAppId}' " +
+        $"and target node '{operation.ToServerId}' has no '{device.Integration}' instance placed for it",
+        now);
+      await db.SaveChangesAsync(ct);
+      return;
+    }
 
     await db.CameraStorages.Where(cs => cs.CameraId == operation.CameraId)
       .ExecuteDeleteAsync(ct);
@@ -408,23 +412,9 @@ public sealed class CameraMoveService(
       });
     }
     camera.ServerId = operation.ToServerId;
-    // The camera's device points at the old node's ONVIF adapter instance; on the target node the
-    // local adapter is the target node's own onvif_id. Move that observation with the camera, or
-    // the target's applied slice names an integration instance the node does not host.
-    var device = await db.Devices.SingleOrDefaultAsync(d => d.Id == operation.CameraId, ct);
-    if (device is not null && string.Equals(device.Kind, CameraKind, StringComparison.Ordinal))
-    {
-      var currentOnTarget = device.InstanceAppId is not null && await db
-        .IntegrationInstancePlacements.AsNoTracking()
-        .AnyAsync(p => p.AppId == device.InstanceAppId
-          && p.DeploymentNode == operation.ToServerId, ct);
-      if (!currentOnTarget && !string.IsNullOrWhiteSpace(targetNode.OnvifId)
-          && await db.IntegrationInstances.AsNoTracking().AnyAsync(i =>
-            i.IntegrationId == device.Integration && i.AppId == targetNode.OnvifId, ct))
-      {
-        device.InstanceAppId = targetNode.OnvifId;
-      }
-    }
+    // The target slice names only integration instances placed on the target node; the validated
+    // assignment keeps the camera's existing placed instance or moves it to the node's own one.
+    device.InstanceAppId = target.InstanceAppId;
     // The move already allocated this revision while fencing the old owner; the database guard
     // recognizes the matching stopping operation and keeps it.
     camera.AssignmentRevision = operation.AssignmentRevision;
@@ -461,6 +451,88 @@ public sealed class CameraMoveService(
         ex, "Announcing camera {CameraId} move {MoveId} failed; periodic resync will converge",
         operation.CameraId, operation.MoveId);
     }
+  }
+
+  private sealed record CameraMoveTarget(DbCameraSetup Camera, string? InstanceAppId);
+
+  private static async Task<DbDevice> RequireActiveCameraDeviceAsync(
+    VmsCfgDbContext db, string cameraId, CancellationToken ct)
+  {
+    var device = await db.Devices.AsNoTracking()
+      .SingleOrDefaultAsync(d => d.Id == cameraId && d.Kind == CameraKind, ct);
+    if (device is null || !string.Equals(device.Status, ActiveDeviceStatus, StringComparison.Ordinal))
+      throw new InvalidOperationException($"camera '{cameraId}' is not active");
+    return device;
+  }
+
+  private static async Task<DbMediaServerNode> RequireActiveTargetNodeAsync(
+    VmsCfgDbContext db, string toServerId, CancellationToken ct)
+  {
+    return await db.MediaServerNodes.AsNoTracking()
+      .SingleOrDefaultAsync(n => n.ServerId == toServerId && n.Active, ct)
+      ?? throw new InvalidOperationException($"target node '{toServerId}' is not active");
+  }
+
+  private static async Task<CameraMoveTarget> ValidateMoveTargetAsync(
+    VmsCfgDbContext db,
+    string cameraId,
+    string toServerId,
+    IReadOnlyList<Guid> targetStorageIds,
+    CancellationToken ct)
+  {
+    var camera = await db.CameraSetups.AsNoTracking()
+      .SingleOrDefaultAsync(c => c.CameraId == cameraId, ct)
+      ?? throw new InvalidOperationException($"camera '{cameraId}' is not known");
+    var device = await RequireActiveCameraDeviceAsync(db, cameraId, ct);
+    var targetNode = await RequireActiveTargetNodeAsync(db, toServerId, ct);
+    await RecheckTargetStoragesAsync(db, targetStorageIds, toServerId, ct);
+    await RequireMediaMtxAllowedAsync(db, camera, toServerId, ct);
+    await RequireMoveDependenciesCompatibleAsync(db, camera, toServerId, ct);
+    var instanceAppId = await ResolveTargetInstanceAsync(db, device, targetNode, toServerId, ct);
+    return new CameraMoveTarget(camera, instanceAppId);
+  }
+
+  private static async Task<string?> ResolveTargetInstanceAsync(
+    VmsCfgDbContext db,
+    DbDevice device,
+    DbMediaServerNode targetNode,
+    string toServerId,
+    CancellationToken ct)
+  {
+    var current = device.InstanceAppId;
+    if (!string.IsNullOrWhiteSpace(current)
+        && await IsInstancePlacedAsync(db, device.Integration, current, toServerId, ct))
+      return current;
+
+    var candidate = (targetNode.OnvifId ?? string.Empty).Trim();
+    if (candidate.Length > 0
+        && await IsInstancePlacedAsync(db, device.Integration, candidate, toServerId, ct))
+      return candidate;
+
+    if (!string.IsNullOrWhiteSpace(current))
+    {
+      throw new InvalidOperationException(
+        $"camera '{device.Id}' is bound to integration instance '{current}' and target node " +
+        $"'{toServerId}' has no '{device.Integration}' instance placed for it");
+    }
+    return null;
+  }
+
+  private static async Task<bool> IsInstancePlacedAsync(
+    VmsCfgDbContext db,
+    string integrationId,
+    string appId,
+    string deploymentNode,
+    CancellationToken ct)
+  {
+    return await (
+      from instance in db.IntegrationInstances.AsNoTracking()
+      join placement in db.IntegrationInstancePlacements.AsNoTracking()
+        on instance.AppId equals placement.AppId
+      where instance.IntegrationId == integrationId
+        && instance.AppId == appId
+        && placement.DeploymentNode == deploymentNode
+      select instance.AppId).AnyAsync(ct);
   }
 
   private static async Task<Guid[]> ChooseTargetStoragesAsync(

@@ -374,6 +374,26 @@ public class DeviceRegistryPostgresTests
       storage.Parameters.AddWithValue(Guid.NewGuid().ToString());
       await storage.ExecuteNonQueryAsync();
     }
+    // The target node runs its own ONVIF instance, placed on that node.
+    await using (var instance = fixture.Source.CreateCommand("""
+      INSERT INTO integration_instance (
+        integration_id, app_id, display_name, desired_state, managed_by)
+      VALUES ('onvif', $1, $2, 'running', 'builtin');
+      """))
+    {
+      instance.Parameters.AddWithValue(newNode + "-onvif");
+      instance.Parameters.AddWithValue(newNode);
+      await instance.ExecuteNonQueryAsync();
+    }
+    await using (var placement = fixture.Source.CreateCommand("""
+      INSERT INTO integration_instance_placement (app_id, deployment_node)
+      VALUES ($1, $2);
+      """))
+    {
+      placement.Parameters.AddWithValue(newNode + "-onvif");
+      placement.Parameters.AddWithValue(newNode);
+      await placement.ExecuteNonQueryAsync();
+    }
     var moves = new CameraMoveService(
       fixture.DbFactory, fixture.DeviceEvents, NullLogger<CameraMoveService>.Instance);
     var move = await moves.BeginAsync(cameraId, newNode, [], CancellationToken.None);

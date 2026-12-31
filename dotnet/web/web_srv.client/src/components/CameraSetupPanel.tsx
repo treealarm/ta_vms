@@ -110,7 +110,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
         return null
       }
       const m = await response.json() as MoveNotice
-      if (m.phase === 'preparing' || m.phase === 'stopping_old') {
+      if (m.phase === 'preparing' || m.phase === 'stopping_old' || m.phase === 'failed') {
         setMove(m)
         return m
       }
@@ -133,11 +133,11 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
   }, [initialCameraId])
 
   useEffect(() => {
-    if (!move) return
+    if (!move || move.phase === 'failed') return
     const timer = window.setInterval(() => { void refreshMove() }, 5000)
     return () => window.clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [move?.moveId])
+  }, [move?.moveId, move?.phase])
 
   const setNonNegativeNumber = (raw: string, setter: (n: number) => void) => {
     const value = Number(raw)
@@ -382,7 +382,7 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
 
       {move && (
         <Alert
-          severity="info"
+          severity={move.phase === 'failed' ? 'error' : 'info'}
           sx={{ mx: 2, mt: 1 }}
           action={
             <Button color="inherit" size="small" onClick={() => void cancelMove()}>
@@ -390,12 +390,20 @@ export default function CameraSetupPanel({ ref, cameraId: initialCameraId, serve
             </Button>
           }
         >
-          {t('cameras.movePending', {
-            from: move.fromServerId,
-            to: move.toServerId,
-            phase: move.phase,
-            id: move.moveId,
-          })}
+          {move.phase === 'failed'
+            ? t('cameras.moveFailed', {
+                from: move.fromServerId,
+                to: move.toServerId,
+                phase: move.phase,
+                id: move.moveId,
+                detail: move.detail,
+              })
+            : t('cameras.movePending', {
+                from: move.fromServerId,
+                to: move.toServerId,
+                phase: move.phase,
+                id: move.moveId,
+              })}
         </Alert>
       )}
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 2 }}>

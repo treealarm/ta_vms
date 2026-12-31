@@ -285,8 +285,25 @@ public sealed class DeviceLifecycleService(
 
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
+    await IntegrationLocks.AcquireDeviceAssignmentAsync(db, kind.Descriptor.Integration, ct);
     var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
     RequireStatus(current, DeviceStatuses.Active, "move it to the trash");
+    if (string.Equals(kind.Descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+    {
+      await StorageLocks.AcquireCameraAsync(db, current.Id, ct);
+      var activeMove = await db.CameraMoveOperations.AsNoTracking()
+        .Where(m => m.CameraId == current.Id &&
+                    (m.Phase == CameraMovePhases.Preparing || m.Phase == CameraMovePhases.StoppingOld))
+        .OrderByDescending(m => m.CreatedAt)
+        .FirstOrDefaultAsync(ct);
+      if (activeMove is not null)
+      {
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          $"camera '{current.Id}' has an active move '{activeMove.MoveId}' ({activeMove.Phase}) " +
+          $"to node '{activeMove.ToServerId}'; cancel the move before moving it to the trash"));
+      }
+    }
     current.Status = DeviceStatuses.Trashed;
     current.TrashedAt = DateTime.UtcNow;
     await db.SaveChangesAsync(ct);

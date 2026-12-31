@@ -191,6 +191,7 @@
     "trashConfirmTitle": "¿Mover la cámara «{{name}}» a la papelera?",
     "trashConfirmBody": "Desaparece del mapa, los adaptadores dejan de consultarla, la grabación se detiene y se cierra el segmento actual. La configuración, el archivo grabado, el diario y las alarmas cerradas se conservan. Restáurela en Administración → Dispositivos → Papelera.",
     "movePending": "Moviendo la cámara de {{from}} a {{to}}: esperando a que el nodo antiguo detenga la grabación y los watches ({{phase}}, operación {{id}}).",
+    "moveFailed": "No se pudo mover la cámara de {{from}} a {{to}} ({{phase}}, operación {{id}}): {{detail}}",
     "moveCancel": "Cancelar movimiento"
   },
   "objectSettings": {

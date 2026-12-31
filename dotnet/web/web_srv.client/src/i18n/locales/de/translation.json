@@ -190,6 +190,7 @@
     "trashConfirmTitle": "Kamera „{{name}}“ in den Papierkorb verschieben?",
     "trashConfirmBody": "Sie verschwindet von der Karte, Adapter fragen sie nicht mehr ab, die Aufnahme stoppt und das aktuelle Segment wird geschlossen. Konfiguration, aufgezeichnetes Archiv, Journal und geschlossene Alarme bleiben erhalten. Wiederherstellen unter Administration → Geräte → Papierkorb.",
     "movePending": "Kamera wird von {{from}} nach {{to}} verschoben: warten auf das Stoppen von Aufzeichnung und Watches am alten Knoten ({{phase}}, Vorgang {{id}}).",
+    "moveFailed": "Verschieben der Kamera von {{from}} nach {{to}} fehlgeschlagen ({{phase}}, Vorgang {{id}}): {{detail}}",
     "moveCancel": "Verschieben abbrechen"
   },
   "objectSettings": {
