@@ -24,6 +24,13 @@ public:
   /// its own reconnect and race the catalogue.
   void save_stream_stats(const std::vector<camera_manager::stream_state>& streams, int ttl_seconds);
 
+  /// Publishes each camera's recorder state as one local key (<c>recorder-state-&lt;camera&gt;</c>).
+  /// Node VmsCfg reads these keys on the owner Node and exports them over the replaceable state
+  /// channel as <c>recorder.state</c>, carrying the structured camera key and assignment revision
+  /// instead of the local Dapr key. The payload never contains a local segment path; the open
+  /// segment is reported as a boolean. Same TTL semantics as stream statistics.
+  void save_recorder_states(const std::vector<camera_manager::stream_state>& streams, int ttl_seconds);
+
 private:
   std::string m_server_id;
   std::string m_store_name;

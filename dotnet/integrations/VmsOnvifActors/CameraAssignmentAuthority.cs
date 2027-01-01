@@ -11,12 +11,6 @@ public interface ICameraAssignmentAuthority
   Task<bool> IsOwnedByAsync(string cameraId, string serverId, CancellationToken ct);
 }
 
-public sealed class AllowAllCameraAssignmentAuthority : ICameraAssignmentAuthority
-{
-  public Task<bool> IsOwnedByAsync(string cameraId, string serverId, CancellationToken ct) =>
-    Task.FromResult(true);
-}
-
 public sealed class CfgCameraAssignmentAuthority(CfgService.CfgServiceClient cfgClient)
   : ICameraAssignmentAuthority
 {

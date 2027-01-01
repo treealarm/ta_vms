@@ -179,6 +179,7 @@
                 "DAPR_GRPC_PORT": "19034",
                 "APP_ID": "vmsonvif-actors",
                 "OWN_SERVER_ID": "vms",
+                "DAPR_CFG_APP_ID": "vmscfg",
                 "VMS_LOG_PATH": "${workspaceFolder}/../logs"
             }
         },

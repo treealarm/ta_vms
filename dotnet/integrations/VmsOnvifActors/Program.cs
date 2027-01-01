@@ -15,18 +15,12 @@ var actorTypeName = CameraActorType.For(ownServerId);
 builder.Services.AddSingleton(new CameraActorDomain(ownServerId));
 builder.Services.AddSingleton(TimeProvider.System);
 var cfgAppId = Environment.GetEnvironmentVariable("DAPR_CFG_APP_ID");
-if (!string.IsNullOrWhiteSpace(cfgAppId))
-{
-  var cfgClient = new Vms.Cfg.CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId));
-  builder.Services.AddSingleton<ICameraAssignmentAuthority>(
-    new CfgCameraAssignmentAuthority(cfgClient));
-}
-else
-{
-  // A legacy single-node dev process without DAPR_CFG_APP_ID has no other node that could own
-  // the camera; the actor still enforces its own domain id.
-  builder.Services.AddSingleton<ICameraAssignmentAuthority>(new AllowAllCameraAssignmentAuthority());
-}
+if (string.IsNullOrWhiteSpace(cfgAppId))
+  throw new InvalidOperationException(
+    "Required environment variable 'DAPR_CFG_APP_ID' is not set");
+var cfgClient = new Vms.Cfg.CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId));
+builder.Services.AddSingleton<ICameraAssignmentAuthority>(
+  new CfgCameraAssignmentAuthority(cfgClient));
 // See VmsOnvif's Program.cs: OnvifLib under its own category, kept at Information by VmsLog.
 builder.Services.AddSingleton<IOnvifLogger>(sp => new OnvifLoggerAdapter(
   sp.GetRequiredService<ILoggerFactory>().CreateLogger(VmsLogExtensions.OnvifLibCategory)));

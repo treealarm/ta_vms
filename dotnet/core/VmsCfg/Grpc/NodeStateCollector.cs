@@ -10,11 +10,12 @@ namespace VmsCfg;
 
 /// <summary>
 /// Node-side producer of replaceable runtime state (plan 47g §2). video_srv keeps writing its
-/// local Dapr state-store keys (<c>ms-status-*</c>, <c>stream-stats-*</c>); this collector reads
-/// them on the Node and publishes structured state records through the owner storage, linking
-/// stream statistics with the current node pair and camera assignment revision. It never copies a
-/// local Dapr key across the link. At 80% outbound queue pressure the optional statistics
-/// telemetry is wound down first; the heartbeat stays.
+/// local Dapr state-store keys (<c>ms-status-*</c>, <c>stream-stats-*</c>,
+/// <c>recorder-state-*</c>); this collector reads them on the Node and publishes structured state
+/// records through the owner storage, linking stream statistics and recorder state with the
+/// current node pair and camera assignment revision. It never copies a local Dapr key across the
+/// link. At 80% outbound queue pressure the optional statistics telemetry is wound down first; the
+/// heartbeat stays.
 /// </summary>
 public sealed class NodeStateCollector(
   NodeStateStorage storage,
@@ -102,6 +103,14 @@ public sealed class NodeStateCollector(
     string CameraId, string ServerId, ulong AssignmentRevision, string StreamName,
     string FsId, string OnvifId, string DaprKey);
 
+  private sealed record LocalRecorder(
+    string CameraId, string ServerId, ulong AssignmentRevision,
+    string FsId, string OnvifId, string DaprKey);
+
+  private sealed record LocalService(
+    string IntegrationId, string AppId, string Version,
+    DateTime RegisteredAt, DateTime LastSeenAt);
+
   private async Task CollectAsync(string stateStoreName, CancellationToken ct)
   {
     var identity = await ReadIdentityAsync(ct);
@@ -137,9 +146,21 @@ public sealed class NodeStateCollector(
       }
     }
 
+    var recorders = streams
+      .GroupBy(s => s.CameraId, StringComparer.Ordinal)
+      .Select(group =>
+      {
+        var first = group.First();
+        return new LocalRecorder(
+          group.Key, first.ServerId, first.AssignmentRevision, first.FsId, first.OnvifId,
+          $"recorder-state-{group.Key}");
+      })
+      .ToList();
+
     var heartbeatKey = $"ms-status-{identity.SourceId}";
     var keys = new List<string> { heartbeatKey };
     keys.AddRange(streams.Select(s => s.DaprKey));
+    keys.AddRange(recorders.Select(r => r.DaprKey));
     IReadOnlyList<BulkStateItem> items;
     try
     {
@@ -176,6 +197,8 @@ public sealed class NodeStateCollector(
       }, ct);
     }
 
+    await PublishObservedServicesAsync(identity, sourceTime, ct);
+
     var pressure = await ReadOutboundPressureAsync(ct);
     if (pressure is "warning" or "exhausted")
       return;
@@ -204,6 +227,81 @@ public sealed class NodeStateCollector(
         PayloadSha256 = JournalSha256.Hex(payload),
       }, ct);
     }
+
+    foreach (var recorder in recorders)
+    {
+      if (!byKey.TryGetValue(recorder.DaprKey, out var value) || string.IsNullOrEmpty(value))
+        continue;
+      var payload = Encoding.UTF8.GetBytes(value);
+      await PublishAsync(new ProtoState.PublishStateRequest
+      {
+        MembershipId = identity.MembershipId,
+        Producer = "video_srv",
+        SourceId = identity.SourceId,
+        Kind = StateKinds.RecorderState,
+        StateKey = StateKeys.RecorderState(recorder.CameraId),
+        SourceVersion = SourceVersion,
+        SourceTime = sourceTime,
+        AssignmentRevision = recorder.AssignmentRevision,
+        PairServerId = recorder.ServerId,
+        PairFsId = recorder.FsId,
+        PairOnvifId = recorder.OnvifId,
+        Payload = ByteString.CopyFrom(payload),
+        PayloadSha256 = JournalSha256.Hex(payload),
+      }, ct);
+    }
+  }
+
+  private async Task PublishObservedServicesAsync(
+    LocalIdentity identity, Google.Protobuf.WellKnownTypes.Timestamp sourceTime,
+    CancellationToken ct)
+  {
+    var services = new List<LocalService>();
+    await using (var conn = await dataSource.OpenConnectionAsync(ct))
+    await using (var cmd = new NpgsqlCommand("""
+      SELECT integration_id, app_id, version, registered_at, last_seen_at
+      FROM integration_observation
+      WHERE server_id = $1
+      ORDER BY integration_id, app_id;
+      """, conn))
+    {
+      cmd.Parameters.AddWithValue(identity.SourceId);
+      await using var reader = await cmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+      {
+        services.Add(new LocalService(
+          reader.GetString(0),
+          reader.GetString(1),
+          reader.GetString(2),
+          reader.GetDateTime(3),
+          reader.GetDateTime(4)));
+      }
+    }
+
+    var payload = JsonSerializer.SerializeToUtf8Bytes(new
+    {
+      services = services.Select(s => new
+      {
+        integration_id = s.IntegrationId,
+        app_id = s.AppId,
+        version = s.Version,
+        registered_at = s.RegisteredAt.ToUniversalTime().ToString("O"),
+        last_seen_at = s.LastSeenAt.ToUniversalTime().ToString("O"),
+      }).ToList(),
+    });
+    await PublishAsync(new ProtoState.PublishStateRequest
+    {
+      MembershipId = identity.MembershipId,
+      Producer = "vmscfg",
+      SourceId = identity.SourceId,
+      Kind = StateKinds.DeviceServices,
+      StateKey = StateKeys.Device("services", identity.SourceId),
+      SourceVersion = SourceVersion,
+      SourceTime = sourceTime,
+      PairServerId = identity.SourceId,
+      Payload = ByteString.CopyFrom(payload),
+      PayloadSha256 = JournalSha256.Hex(payload),
+    }, ct);
   }
 
   private async Task<string> ReadOutboundPressureAsync(CancellationToken ct)

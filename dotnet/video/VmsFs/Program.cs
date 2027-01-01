@@ -31,6 +31,9 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageSpaceCleane
 builder.Services.AddSingleton<AlarmRecordingService>();
 builder.Services.AddSingleton<IRetentionEventNotifier, DaprRetentionEventNotifier>();
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<LocalDiskFailureSignal>();
+builder.Services.AddSingleton<LocalDiskFailureReconciler>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<LocalDiskFailureReconciler>());
 var database = FsDatabaseConnection.Resolve(Environment.GetEnvironmentVariable);
 Console.Error.WriteLine($"VmsFs: using {database.Describe()}");
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database.ConnectionString));

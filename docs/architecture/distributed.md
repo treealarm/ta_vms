@@ -747,9 +747,12 @@ source fixes a snapshot at a boundary with a page set, entry count and completen
 Site stages pages and removes absent keys (marking them deleted at the boundary revision) only
 after the final marker, every page and the digest check out, leaving keys newer than the boundary
 untouched. Freshness is computed from the Site's receive time, not a camera or source clock.
-`NodeStateCollector` exports local heartbeat and stream statistics with the current pair and
-camera assignment revision; `NodeStateReporter` publishes storage free space and outbound queue
-pressure; the generic publish API also carries recorder, GPU, model and service/queue kinds.
+`NodeStateCollector` exports local heartbeat, stream statistics and recorder state with the
+current pair and camera assignment revision, and publishes the Node's observed integration
+services as `device.services`; `NodeStateReporter` publishes storage free space and outbound queue
+pressure. The recorder local key (`recorder-state-*`) stays on the Node and its payload carries no
+local segment path. The generic publish API also carries GPU and model kinds for the compute agent
+introduced in 47p.
 `StreamStatsCache` and `MediaServerStatusReader` read the Site projection when it has rows and keep
 the legacy shared state store only for the old contour. Diagnostics (`debug-entity-state`) remains
 best-effort pub/sub without history.
@@ -880,7 +883,10 @@ server's `/v3/paths/list` cannot be scoped to one Site, and an external server's
 are not distributed, so neither ever calls the Control API: VmsUtils reports
 `viewer_count_unavailable_reason` (`external_server`, `shared_server_api_not_isolated`, `no_api`)
 and `mediamtx_monitor` keeps allowed WebRTC streams published permanently with the push cost
-logged explicitly. A camera with no assignment still publishes nothing.
+logged explicitly. The monitor also reads the same no-API condition directly from the local VmsCfg
+MediaMTX row (`external`, `shared_across_sites`, or no API port), so a Node without a local
+VmsUtils selects the always-on path and logs the reason without calling VmsUtils and without ever
+reading a shared `/v3/paths/list`. A camera with no assignment still publishes nothing.
 
 WHEP signaling is bounded by the assigned server and the physical path built on the owner side.
 The browser address names only `(camera_id, stream_name)`; Site `WhepController` checks `view_live`

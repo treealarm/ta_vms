@@ -61,8 +61,10 @@ public sealed class MediaServerPairResolver : ILocalServiceResolver
 
 /// <summary>
 /// Resolves a dynamic integration instance app id on this Node. The Site may name the app id over
-/// the link, but the Node accepts it only when the local VmsCfg has observed that instance placed
-/// on this node; the app id is never taken on trust from the Site's membership document alone.
+/// the link, but the Node accepts it only when the applied local VmsCfg declares that instance
+/// placed on this node; the app id is never taken on trust from the Site's membership document
+/// alone. Placement comes from the applied node configuration, not from the adapter's first
+/// heartbeat observation, so commands and health probes work before the adapter reports one.
 /// </summary>
 public interface ILocalIntegrationResolver
 {
@@ -76,12 +78,25 @@ public sealed class CfgLocalIntegrationResolver(CfgService.CfgServiceClient cfgC
   {
     if (string.IsNullOrWhiteSpace(appId))
       throw new InvalidOperationException("integration app id must not be empty");
-    var response = await cfgClient.ListIntegrationObservationsAsync(
-      new ListIntegrationObservationsRequest { ServerId = serverId }, cancellationToken: ct);
-    if (!response.Observations.Any(o =>
-          string.Equals(o.AppId, appId, StringComparison.OrdinalIgnoreCase)))
-      throw new InvalidOperationException(
-        $"integration instance '{appId}' is not placed on this node");
-    return appId;
+    var integrations = await cfgClient.ListIntegrationsAsync(
+      new ListIntegrationsRequest(), cancellationToken: ct);
+    foreach (var summary in integrations.Integrations)
+    {
+      if (summary.Instances == 0)
+        continue;
+      var instances = await cfgClient.ListIntegrationInstancesAsync(
+        new ListIntegrationInstancesRequest { IntegrationId = summary.IntegrationId },
+        cancellationToken: ct);
+      var match = instances.Instances.FirstOrDefault(i =>
+        string.Equals(i.AppId, appId, StringComparison.OrdinalIgnoreCase));
+      if (match is null)
+        continue;
+      if (!string.Equals(match.PlacementNode, serverId, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException(
+          $"integration instance '{appId}' is placed on '{match.PlacementNode}', not on this node");
+      return match.AppId;
+    }
+    throw new InvalidOperationException(
+      $"integration instance '{appId}' is not placed on this node");
   }
 }

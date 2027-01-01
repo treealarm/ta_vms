@@ -37,50 +37,70 @@ void mediamtx_monitor::poll_loop()
 
     // One call for the whole set. Asking per stream made the request rate — and the load it put on
     // VmsUtils, VmsCfg and the MediaMTX control API — grow with the number of published streams.
+    // Assignments whose local VmsCfg row already says there is no usable viewer-count API do not
+    // ask VmsUtils at all: a Node does not run VmsUtils, and an external/shared server's path list
+    // must not be read.
     std::vector<utils_client::path_ref> refs;
     refs.reserve(streams.size());
     for (const auto& stream : streams)
+    {
+      if (stream->get_webrtc_config().always_on_publish())
+        continue;
       refs.push_back({ stream->get_camera_id(), stream->get_stream_name() });
+    }
 
-    const auto infos = m_utils.get_mediamtx_paths(refs);
+    const auto infos = refs.empty()
+      ? std::unordered_map<std::string, utils_client::path_info>{}
+      : m_utils.get_mediamtx_paths(refs);
 
     for (const auto& stream : streams)
     {
       // GetMediaMtxPathsInfo keeps the (camera_id, stream_name) key, never a URL or physical path.
       const std::string key = stream->mediamtx_key();
       const std::string path = stream->mediamtx_path();
+      const auto& publish = stream->get_webrtc_config();
       const auto info_it = infos.find(key);
       const auto info = info_it != infos.end() ? info_it->second : utils_client::path_info{};
+
+      // No usable viewer-count API (no API, external server, or a shared server whose API does not
+      // isolate stores): who is watching cannot be known, so the path is kept published for as
+      // long as the camera has WebRTC enabled. That is a permanent push — its cost is logged
+      // explicitly once per stream. A missing assignment was handled earlier and publishes nothing.
+      if (publish.always_on_publish() || (info.answered && !info.api_configured))
+      {
+        const auto reason = publish.always_on_publish()
+          ? publish.audience_unavailable_reason
+          : (info.audience_unavailable_reason.empty()
+               ? std::string("no viewer-count API")
+               : info.audience_unavailable_reason);
+        if (!stream->is_web_rtc_streaming())
+        {
+          std::string err;
+          if (stream->start_web_rtc(err))
+          {
+            logger::instance().info(std::format(
+              "mediamtx_monitor: started WebRTC for '{}' always-on ({}) — permanent push costs encoder and bandwidth",
+              path, reason));
+            m_always_on_logged.insert(path);
+          }
+          else
+            logger::instance().warning(std::format(
+              "mediamtx_monitor: failed to start WebRTC for '{}': {}", path, err));
+        }
+        else if (m_always_on_logged.insert(path).second)
+        {
+          logger::instance().info(std::format(
+            "mediamtx_monitor: WebRTC for '{}' stays published always-on ({}) — permanent push costs encoder and bandwidth",
+            path, reason));
+        }
+        continue;
+      }
 
       // Nothing was learned this round — VmsUtils or the API is unreachable. Silence is not an
       // answer about viewers, so the stream is left exactly as it is.
       if (!info.answered)
         continue;
 
-      // No usable viewer-count API (no API, external server, or a shared server whose API does not
-      // isolate stores): who is watching cannot be known, so the path is kept published for as long
-      // as the camera has WebRTC enabled. That is a permanent push — its cost is logged explicitly.
-      // A missing assignment was handled earlier and publishes nothing at all.
-      if (!info.api_configured)
-      {
-        if (!stream->is_web_rtc_streaming())
-        {
-          std::string err;
-          if (stream->start_web_rtc(err))
-          {
-            const auto reason = info.audience_unavailable_reason.empty()
-              ? std::string("no viewer-count API")
-              : info.audience_unavailable_reason;
-            logger::instance().info(std::format(
-              "mediamtx_monitor: started WebRTC for '{}' always-on ({}) — permanent push costs encoder and bandwidth",
-              path, reason));
-          }
-          else
-            logger::instance().warning(std::format(
-              "mediamtx_monitor: failed to start WebRTC for '{}': {}", path, err));
-        }
-        continue;
-      }
 
       // From here on viewers are knowable, so publishing follows them.
       if (info.readers > 0)

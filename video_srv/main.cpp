@@ -1,6 +1,7 @@
 ﻿#include <csignal>
 #include <algorithm>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 #include <atomic>
@@ -265,12 +266,20 @@ int main(int argc, char** argv)
     const std::vector<camera_manager::stream_state>& streams) {
     state_client.save_stream_stats(streams, stats_ttl);
   };
+  auto publish_recorder_states = [&state_client, stats_ttl](
+    const std::vector<camera_manager::stream_state>& streams) {
+    state_client.save_recorder_states(streams, stats_ttl);
+  };
 
   std::thread liveness_thread([&, liveness_period, stats_period]() {
     // What was last published, so a change in the encoder's output goes out at once instead of
     // waiting for the next full refresh: a stream that switches resolution must not leave the
     // monitor choosing by a measurement that no longer describes it.
     std::map<std::string, std::pair<int, int>> published_size;
+    // Recording state is exported through the Node's replaceable state channel. A policy, segment
+    // or source-liveness change is published immediately; the periodic full stats pass refreshes
+    // the TTL of the rest.
+    std::map<std::string, std::string> published_recorder;
     int seconds_since_full_stats = stats_period;
 
     while (!g_stop_requested) {
@@ -285,6 +294,7 @@ int main(int argc, char** argv)
         const auto states = manager.list_stream_states();
 
         std::vector<camera_manager::stream_state> changed;
+        std::set<std::string> recorder_cameras;
         // A stream whose source came or went, or whose liveness flipped, is reported immediately.
         // The reader's watchdog already waited five seconds; a whole heartbeat on top of that
         // would leave the map claiming video for a camera that is gone.
@@ -300,6 +310,16 @@ int main(int argc, char** argv)
             changed.push_back(st);
           }
 
+          const std::string recorder_signature = std::format("{}:{}:{}:{}:{}:{}",
+            st.is_recording, static_cast<int>(st.recording_policy), st.source_alive,
+            !st.current_segment.empty(), st.is_web_rtc_enabled, st.is_web_rtc_streaming);
+          auto recorded = published_recorder.find(key);
+          if (recorded == published_recorder.end() || recorded->second != recorder_signature)
+          {
+            published_recorder[key] = recorder_signature;
+            recorder_cameras.insert(st.camera_id);
+          }
+
           auto alive = published_alive.find(key);
           if (alive == published_alive.end() || alive->second != st.source_alive)
             liveness_changed = true;
@@ -308,11 +328,21 @@ int main(int argc, char** argv)
         if (++seconds_since_full_stats >= stats_period)
         {
           publish_stream_stats(states);
+          publish_recorder_states(states);
           seconds_since_full_stats = 0;
         }
-        else if (!changed.empty())
+        else
         {
-          publish_stream_stats(changed);
+          if (!changed.empty())
+            publish_stream_stats(changed);
+          if (!recorder_cameras.empty())
+          {
+            std::vector<camera_manager::stream_state> recorder_batch;
+            for (const auto& st : states)
+              if (recorder_cameras.contains(st.camera_id))
+                recorder_batch.push_back(st);
+            publish_recorder_states(recorder_batch);
+          }
         }
 
         if (liveness_changed)

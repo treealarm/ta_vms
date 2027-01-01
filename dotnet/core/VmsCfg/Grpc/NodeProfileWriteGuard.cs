@@ -39,6 +39,13 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     // Local apply of the verified Site slice received over the link; CfgServiceImpl further
     // requires the local VmsSingleton caller and a current membership session before commit.
     "ApplyNodeConfigArtifact",
+    // Local replaceable runtime state owner (plan 47g §2): local producers publish state and the
+    // Node's link pulls deltas and paginated snapshots through this API.
+    "PublishState",
+    "DeleteState",
+    "PullStateChanges",
+    "BeginStateSnapshot",
+    "PullStateSnapshotPage",
   };
 
   private static readonly HashSet<string> NodeDeniedReads = new(StringComparer.Ordinal)

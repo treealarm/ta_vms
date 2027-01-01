@@ -65,6 +65,9 @@ if (isNode)
     builder.Services.AddSingleton<NodeLinkState>();
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
+    builder.Services.AddSingleton<ILinkIntegrationObservationSource>(sp =>
+      new CfgLinkIntegrationObservationSource(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<NodeIntegrationObservationLink>();
     builder.Services.AddSingleton<ILocalServiceResolver>(sp =>
     {
       var membership = sp.GetRequiredService<ILinkMembership>();

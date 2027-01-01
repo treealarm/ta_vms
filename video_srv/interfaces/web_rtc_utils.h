@@ -62,6 +62,13 @@ struct webrtc_publish_config
   // (`<site_id>/<camera_id>/<stream_name>`). Every producer and consumer builds the physical path
   // with the same rule.
   std::string path_prefix;
+  // Non-empty when this assignment has no usable viewer-count API (an external server, a shared
+  // server whose path list cannot isolate stores, or a server with no API port). The stream is
+  // then published continuously with the reason logged explicitly, without querying VmsUtils; the
+  // Node does not run VmsUtils, so this local VmsCfg answer is what selects the no-API mode there.
+  std::string audience_unavailable_reason;
+
+  bool always_on_publish() const { return !audience_unavailable_reason.empty(); }
 
   bool operator==(const webrtc_publish_config&) const = default;
 };

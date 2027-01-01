@@ -36,6 +36,11 @@ public sealed class NodeProfileWriteGuardTests
   private const string GetNodeConfigApplyState = "/vms.cfg.CfgService/GetNodeConfigApplyState";
   private const string GetNodeConfigCommandAdmission = "/vms.cfg.CfgService/GetNodeConfigCommandAdmission";
   private const string ApplyNodeConfigArtifact = "/vms.cfg.CfgService/ApplyNodeConfigArtifact";
+  private const string PublishState = "/vms.state.OutboundStateSource/PublishState";
+  private const string PullStateChanges = "/vms.state.OutboundStateSource/PullStateChanges";
+  private const string BeginStateSnapshot = "/vms.state.OutboundStateSource/BeginStateSnapshot";
+  private const string PullStateSnapshotPage =
+    "/vms.state.OutboundStateSource/PullStateSnapshotPage";
 
   private static readonly DeploymentProfile NodeProfile = DeploymentProfile.FromRole("node", null);
   private static readonly DeploymentProfile SiteProfile = DeploymentProfile.FromRole("site", "standalone");
@@ -51,7 +56,8 @@ public sealed class NodeProfileWriteGuardTests
       Heartbeat, ReportNodeConfigConsumer, GetNodeConfigApplyState, GetNodeConfigCommandAdmission,
       ReportCameraAssignmentStop, ListCameraAssignmentStops,
       ReportCameraAssignmentTailDrained, ListCameraAssignmentTails,
-      ReportDevicePurgeStop,
+      ReportDevicePurgeStop, PublishState, PullStateChanges, BeginStateSnapshot,
+      PullStateSnapshotPage,
     };
     foreach (var method in allowed)
     {
