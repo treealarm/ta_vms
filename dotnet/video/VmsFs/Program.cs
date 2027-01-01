@@ -203,6 +203,9 @@ builder.Services.AddSingleton<RoiTranscodeScheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RoiTranscodeScheduler>());
 builder.Services.AddHostedService<EdgeExportCleaner>();
 builder.Services.AddSingleton<FsServiceImpl>();
+builder.Services.AddSingleton(sp => new OutboundJournalSourceService(
+  sp.GetRequiredService<NpgsqlDataSource>(),
+  ownAppId ?? "vmsfs"));
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -214,6 +217,7 @@ app.UseVmsDaprAppToken();
 await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 
 app.MapGrpcService<FsServiceImpl>();
+app.MapGrpcService<OutboundJournalSourceService>();
 
 // Resolve this node's pairing in VmsCfg in the background so startup is not blocked.
 if (!string.IsNullOrWhiteSpace(ownAppId))

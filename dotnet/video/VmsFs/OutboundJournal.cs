@@ -287,7 +287,8 @@ public sealed class OutboundJournal(
                 part_sha256 = $9,
                 payload_sha256 = $9,
                 total_length = $10,
-                purge_requested = false
+                purge_requested = false,
+                purge_result = ''
             WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4
               AND seq = $5;
             """, conn, tx);
@@ -306,7 +307,7 @@ public sealed class OutboundJournal(
         else
         {
           await using var mark = new NpgsqlCommand("""
-            UPDATE outbound_change SET purge_requested = true
+            UPDATE outbound_change SET purge_requested = true, purge_result = $6
             WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4
               AND seq = $5;
             """, conn, tx);
@@ -315,6 +316,7 @@ public sealed class OutboundJournal(
           mark.Parameters.AddWithValue(stream.Receiver);
           mark.Parameters.AddWithValue(stream.Partition);
           mark.Parameters.AddWithValue(row.Seq);
+          mark.Parameters.AddWithValue(result ?? string.Empty);
           await mark.ExecuteNonQueryAsync(ct);
         }
       }

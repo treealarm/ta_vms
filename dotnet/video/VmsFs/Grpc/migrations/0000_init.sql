@@ -371,6 +371,7 @@ CREATE TABLE outbound_change (
   -- A purge that could not replace this row yet because it may already have been sent; resolved
   -- by reconciliation with the receiver before the row is rewritten or released.
   purge_requested      boolean     NOT NULL DEFAULT false,
+  purge_result         text        NOT NULL DEFAULT '',
   created_at           timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (membership_id, producer, receiver, partition, seq),
   UNIQUE (membership_id, producer, receiver, partition, change_uid)
