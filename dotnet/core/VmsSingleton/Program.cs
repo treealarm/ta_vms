@@ -10,6 +10,7 @@ using VmsSingleton;
 using VmsSingleton.EventRouting;
 using VmsSingleton.Link;
 using VmsSingleton.Services;
+using VmsJournal;
 using LinkOptions = VmsSingleton.Link.LinkOptions;
 
 // The one process in the system that must never be replicated — see CLAUDE.md. It holds work that
@@ -74,6 +75,9 @@ if (isNode)
     });
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
+    builder.Services.AddSingleton<ILinkSessionLiveRecorder>(sp => new CfgLinkSessionLiveRecorder(
+      sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<NodeOutboundJournalLink>();
     builder.Services.AddSingleton<NodeConfigArtifactStaging>();
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
     builder.Services.AddSingleton<ILinkNodeConfigApplier>(sp =>
@@ -174,6 +178,24 @@ else
     builder.Services.AddSingleton<SiteLinkFsGateway>();
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource, CfgLinkNodeConfigArtifactSource>();
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
+    var receiverAppIds = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+      [JournalReceivers.Map] = mapAppId,
+      [JournalReceivers.Cfg] = cfgAppId,
+    };
+    var analyticsAppId = Environment.GetEnvironmentVariable("DAPR_ANALYTICS_APP_ID");
+    if (!string.IsNullOrWhiteSpace(analyticsAppId))
+      receiverAppIds[JournalReceivers.Analytics] = analyticsAppId.Trim();
+    builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
+    builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      receiverAppIds,
+      sp.GetRequiredService<ILogger<SiteOutboundJournalGateway>>()));
+    builder.Services.AddSingleton(sp => new SiteOutboundBarrierCoordinator(
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      receiverAppIds,
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<SiteOutboundBarrierCoordinator>>()));
     builder.Services.AddSingleton<SiteLinkControlService>();
   }
 }

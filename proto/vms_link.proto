@@ -21,6 +21,42 @@ service LinkControl {
   // Node -> Site: streams the ciphertext of the descriptor last prepared for this member in this
   // session, in parts of at most 1 MiB. The Site never rebuilds the bytes between parts.
   rpc FetchNodeConfigArtifact(LinkNodeConfigArtifactFetchRequest) returns (stream LinkNodeConfigArtifactChunk);
+  // Node -> Site: one validated outbound journal batch (serialized vms.journal.OutboundJournalBatch)
+  // delivered to the single receiving owner. The reply is a serialized
+  // vms.journal.OutboundJournalAck; durable reception is the receiver's contiguous checkpoint.
+  rpc DeliverOutboundBatch(LinkOutboundBatchRequest) returns (LinkOutboundBatchResponse);
+  // Node -> Site: the receiving owner's checkpoint and barrier for one stream, read after
+  // reconnect before resuming delivery and for purge reconciliation.
+  rpc GetOutboundStreamState(LinkOutboundStreamStateRequest) returns (LinkOutboundStreamStateResponse);
+}
+
+message LinkOutboundBatchRequest {
+  bytes batch = 1;
+}
+
+message LinkOutboundBatchResponse {
+  bytes ack = 1;
+}
+
+message LinkOutboundStreamRef {
+  string membership_id = 1;
+  string producer = 2;
+  string receiver = 3;
+  string partition = 4;
+}
+
+message LinkOutboundStreamStateRequest {
+  LinkOutboundStreamRef stream = 1;
+}
+
+message LinkOutboundStreamStateResponse {
+  uint64 checkpoint_seq = 1;
+  uint64 barrier_session = 2;
+  bool barrier_allowed = 3;
+  bool recovery_required = 4;
+  string recovery_detail = 5;
+  bool schema_error = 6;
+  string schema_error_detail = 7;
 }
 
 message LinkNodeConfigArtifactRequest {

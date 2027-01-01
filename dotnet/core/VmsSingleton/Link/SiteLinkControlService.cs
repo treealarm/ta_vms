@@ -22,7 +22,9 @@ public sealed class SiteLinkControlService(
   TimeProvider time,
   ILogger<SiteLinkControlService> logger,
   ILinkNodeConfigReportSink? reportSink = null,
-  ILinkNodeConfigArtifactSource? artifactSource = null) : LinkControl.LinkControlBase
+  ILinkNodeConfigArtifactSource? artifactSource = null,
+  SiteOutboundJournalGateway? journalGateway = null,
+  SiteOutboundBarrierCoordinator? barrierCoordinator = null) : LinkControl.LinkControlBase
 {
   public const uint ProtocolVersion = 1;
 
@@ -159,9 +161,13 @@ public sealed class SiteLinkControlService(
       throw new RpcException(new Status(StatusCode.Aborted, "stale link session was superseded"));
     }
     if (publication.Previous is { } previous)
+    {
       logger.LogWarning(
         "NodeLink session {PreviousSession} for '{ServerId}' replaced by {SessionNumber}",
         previous.SessionNumber, member.ServerId, sessionNumber);
+      barrierCoordinator?.NotifyClosed(previous.MembershipId, previous.SessionNumber);
+    }
+    barrierCoordinator?.NotifyOpened(session);
 
     var revision = snapshot.Revision;
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, session.Token);
@@ -339,6 +345,7 @@ public sealed class SiteLinkControlService(
       await AwaitTasks(readTask, writeTask, generationTask, monitorTask);
       state.Remove(member.ServerId, sessionId, closeReason);
       session.Close(closeReason);
+      barrierCoordinator?.NotifyClosed(session.MembershipId, session.SessionNumber);
       _preparedDescriptors.TryRemove(sessionId, out _);
     }
   }
@@ -427,6 +434,69 @@ public sealed class SiteLinkControlService(
     {
       throw MapArtifactFailure(ex, admitted.Session, budget, context, "fetch");
     }
+  }
+
+  public override async Task<LinkOutboundBatchResponse> DeliverOutboundBatch(
+    LinkOutboundBatchRequest request, ServerCallContext context)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await authenticator.AuthenticateAsync(context, budget.Token);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
+    var gateway = journalGateway ?? throw new RpcException(new Status(
+      StatusCode.FailedPrecondition, "journal transfer is not configured on this Site"));
+    try
+    {
+      var ack = await gateway.DeliverAsync(
+        admitted, request.Batch.ToByteArray(), deadline, lease.Token);
+      return new LinkOutboundBatchResponse { Ack = Google.Protobuf.ByteString.CopyFrom(ack) };
+    }
+    catch (Exception ex)
+    {
+      throw MapJournalFailure(ex, admitted.Session, budget, context, "deliver");
+    }
+  }
+
+  public override async Task<LinkOutboundStreamStateResponse> GetOutboundStreamState(
+    LinkOutboundStreamStateRequest request, ServerCallContext context)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await authenticator.AuthenticateAsync(context, budget.Token);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
+    var gateway = journalGateway ?? throw new RpcException(new Status(
+      StatusCode.FailedPrecondition, "journal transfer is not configured on this Site"));
+    if (request.Stream is null)
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "stream reference is required"));
+    try
+    {
+      return await gateway.GetStreamStateAsync(
+        admitted, request.Stream, deadline, lease.Token);
+    }
+    catch (Exception ex)
+    {
+      throw MapJournalFailure(ex, admitted.Session, budget, context, "stream state");
+    }
+  }
+
+  private RpcException MapJournalFailure(
+    Exception ex, LinkSession session, LinkCallBudget budget, ServerCallContext context, string operation)
+  {
+    if (ex is RpcException rpc)
+      return new RpcException(new Status(rpc.StatusCode, rpc.Status.Detail));
+    if (ex is OperationCanceledException)
+    {
+      if (session.IsClosed)
+        return session.ClosedException();
+      if (budget.Expired)
+        return new RpcException(new Status(StatusCode.DeadlineExceeded, "link call deadline exceeded"));
+      return new RpcException(new Status(
+        StatusCode.Cancelled,
+        context.CancellationToken.IsCancellationRequested ? "call cancelled" : "link session closed"));
+    }
+    logger.LogWarning(
+      ex, "Site outbound journal {Operation} for '{ServerId}' failed", operation, session.ServerId);
+    return new RpcException(new Status(StatusCode.Unavailable, $"outbound journal {operation} failed"));
   }
 
   private RpcException MapArtifactFailure(

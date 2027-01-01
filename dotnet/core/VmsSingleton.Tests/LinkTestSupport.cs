@@ -139,6 +139,10 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public RecordingNodeConfigReportSink SiteConfigReports { get; } = new();
   public TestNodeConfigArtifactSource SiteArtifacts { get; } = new();
   public TestNodeConfigApplier NodeConfigApplier { get; }
+  public bool OutboundJournalEnabled { get; set; }
+  public FakeJournalIngressInvoker SiteJournalIngress { get; } = new();
+  public FakeJournalSourceInvoker NodeJournalSource { get; } = new();
+  public RecordingLiveSessionRecorder LiveRecorder { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
@@ -212,6 +216,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       ReconnectMax = TimeSpan.FromMilliseconds(100),
       CallTimeout = _callTimeout,
       GenerationCheckInterval = _generationCheckInterval,
+      OutboundPollInterval = TimeSpan.FromMilliseconds(50),
     };
 
   public LinkMembershipDocument BuildDocument(
@@ -261,7 +266,11 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   {
     SiteHost = await LinkTestHost.StartSiteAsync(
       SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership, SiteGeneration,
-      SiteConfigReports, SiteArtifacts);
+      SiteConfigReports, SiteArtifacts,
+      journalInvokers: OutboundJournalEnabled ? SiteJournalIngress.AsFactory() : null,
+      receiverAppIds: OutboundJournalEnabled
+        ? new Dictionary<string, string>(StringComparer.Ordinal) { ["vmsmap"] = "vmsmap" }
+        : null);
   }
 
   public async Task StartNodeAsync(ILinkMembership? membership = null)
@@ -270,7 +279,16 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
       NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport,
-      _nodeStagingLimit, NodeConfigApplier);
+      _nodeStagingLimit, NodeConfigApplier,
+      outboundJournal: OutboundJournalEnabled
+        ? new NodeOutboundJournalLink(
+          NodeOptions,
+          new StaticInvokerFactory(NodeJournalSource),
+          MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
+          NodeTime,
+          Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeOutboundJournalLink>.Instance)
+        : null,
+      liveRecorder: OutboundJournalEnabled ? LiveRecorder : null);
   }
 
   public async Task StopNodeAsync()
@@ -366,7 +384,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
     TimeProvider? time = null, ILinkMembership? membership = null,
     ILinkConfigGeneration? generation = null,
     ILinkNodeConfigReportSink? reportSink = null,
-    ILinkNodeConfigArtifactSource? artifactSource = null)
+    ILinkNodeConfigArtifactSource? artifactSource = null,
+    IServiceInvokerFactory? journalInvokers = null,
+    IReadOnlyDictionary<string, string>? receiverAppIds = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -388,6 +408,16 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource>(
       _ => artifactSource ?? new TestNodeConfigArtifactSource());
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
+    if (journalInvokers is not null)
+    {
+      builder.Services.AddSingleton(journalInvokers);
+      var receivers = receiverAppIds ?? new Dictionary<string, string>();
+      builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
+        journalInvokers, receivers, Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundJournalGateway>.Instance));
+      builder.Services.AddSingleton(sp => new SiteOutboundBarrierCoordinator(
+        journalInvokers, receivers, time ?? TimeProvider.System,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundBarrierCoordinator>.Instance));
+    }
     builder.Services.AddSingleton<SiteLinkControlService>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {
@@ -411,7 +441,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
     ILinkConfigGeneration? generation = null,
     ILinkNodeConfigReportSource? reportSource = null,
     long? stagingLimit = null,
-    ILinkNodeConfigApplier? applier = null)
+    ILinkNodeConfigApplier? applier = null,
+    NodeOutboundJournalLink? outboundJournal = null,
+    ILinkSessionLiveRecorder? liveRecorder = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -438,6 +470,10 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
     if (applier is not null)
       builder.Services.AddSingleton(applier);
+    if (outboundJournal is not null)
+      builder.Services.AddSingleton(outboundJournal);
+    if (liveRecorder is not null)
+      builder.Services.AddSingleton(liveRecorder);
     builder.Services.AddHostedService<NodeLinkSessionWorker>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {

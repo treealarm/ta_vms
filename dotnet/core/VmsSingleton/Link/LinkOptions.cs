@@ -21,6 +21,7 @@ public sealed record LinkOptions
   public const string ReconnectMinEnv = "VMS_LINK_RECONNECT_MIN_MS";
   public const string ReconnectMaxEnv = "VMS_LINK_RECONNECT_MAX_MS";
   public const string CallTimeoutEnv = "VMS_LINK_CALL_TIMEOUT_MS";
+  public const string OutboundPollEnv = "VMS_LINK_OUTBOUND_POLL_MS";
 
   private static readonly string[] Required =
   [
@@ -50,6 +51,9 @@ public sealed record LinkOptions
   /// </summary>
   public TimeSpan GenerationCheckInterval { get; init; } = TimeSpan.FromMinutes(1);
 
+  /// <summary>Idle poll interval while the Node waits for new outbound journal rows or streams.</summary>
+  public TimeSpan OutboundPollInterval { get; init; } = TimeSpan.FromMilliseconds(500);
+
   /// <summary>
   /// Null when none of the VMS_LINK_* variables is set (legacy/dev layout). Throws when the link
   /// is configured only partially, when the role does not allow it, or when a value is invalid.
@@ -60,7 +64,7 @@ public sealed record LinkOptions
     var values = Required.ToDictionary(name => name, Environment.GetEnvironmentVariable);
     string[] allVariables =
     [
-      .. Required, HeartbeatEnv, ReconnectMinEnv, ReconnectMaxEnv, CallTimeoutEnv,
+      .. Required, HeartbeatEnv, ReconnectMinEnv, ReconnectMaxEnv, CallTimeoutEnv, OutboundPollEnv,
     ];
     // Forwarding variables such as VMS_LINK_FORWARD_APP_ID belong to other services and must not
     // turn a link configuration on in VmsSingleton by themselves.
@@ -116,6 +120,7 @@ public sealed record LinkOptions
       ReconnectMin = reconnectMin,
       ReconnectMax = reconnectMax,
       CallTimeout = ParseInterval(CallTimeoutEnv, DefaultCallTimeoutMs),
+      OutboundPollInterval = ParseInterval(OutboundPollEnv, 500),
     };
   }
 

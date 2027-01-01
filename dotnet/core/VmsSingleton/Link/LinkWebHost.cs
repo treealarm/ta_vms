@@ -108,6 +108,8 @@ public static class LinkWebHost
       ? LinkRoutes.IsAllowed(value) || value == LinkRoutes.Probe
       : value == LinkRoutes.OpenSession ||
         value == LinkRoutes.PrepareNodeConfigArtifact ||
-        value == LinkRoutes.FetchNodeConfigArtifact;
+        value == LinkRoutes.FetchNodeConfigArtifact ||
+        value == LinkRoutes.DeliverOutboundBatch ||
+        value == LinkRoutes.GetOutboundStreamState;
   }
 }

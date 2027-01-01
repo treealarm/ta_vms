@@ -29,6 +29,10 @@ public static class LinkRoutes
   // session and resolved to a member by the client certificate and membership.
   public const string PrepareNodeConfigArtifact = "/vms.link.LinkControl/PrepareNodeConfigArtifact";
   public const string FetchNodeConfigArtifact = "/vms.link.LinkControl/FetchNodeConfigArtifact";
+  // Node -> Site outbound journal delivery and receiver state on the Site's link entry, bound to
+  // the active authenticated session.
+  public const string DeliverOutboundBatch = "/vms.link.LinkControl/DeliverOutboundBatch";
+  public const string GetOutboundStreamState = "/vms.link.LinkControl/GetOutboundStreamState";
 
   public const string ServiceKindFs = "fs";
 
