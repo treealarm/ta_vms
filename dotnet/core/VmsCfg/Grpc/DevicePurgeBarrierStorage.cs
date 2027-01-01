@@ -69,6 +69,7 @@ public static class DevicePurgeBarrierStorage
     if (!string.Equals(device.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
       return;
 
+    var touchedServers = new HashSet<string>(StringComparer.Ordinal);
     var cameraId = device.Id;
     var setup = await db.CameraSetups.AsNoTracking()
       .SingleOrDefaultAsync(c => c.CameraId == cameraId, ct);
@@ -83,7 +84,8 @@ public static class DevicePurgeBarrierStorage
         .SingleOrDefaultAsync(n => n.ServerId == setup.ServerId, ct);
       await AddOwnersAsync(
         db, deviceId, setup.ServerId, node?.FsId ?? string.Empty, node,
-        Math.Max(1, setup.AssignmentRevision), ct);
+        Math.Max(1, setup.AssignmentRevision), touchedServers, ct);
+      await BumpServerGenerationsAsync(db, touchedServers, ct);
       return;
     }
 
@@ -104,8 +106,9 @@ public static class DevicePurgeBarrierStorage
           : Math.Max(interval.FromRevision, setup?.AssignmentRevision ?? interval.FromRevision);
         ownedThrough = Math.Max(ownedThrough, revision);
       }
-      await AddOwnersAsync(db, deviceId, serverId, fsId, node, ownedThrough, ct);
+      await AddOwnersAsync(db, deviceId, serverId, fsId, node, ownedThrough, touchedServers, ct);
     }
+    await BumpServerGenerationsAsync(db, touchedServers, ct);
   }
 
   private static Task AddOwnersAsync(
@@ -115,6 +118,7 @@ public static class DevicePurgeBarrierStorage
     string fsId,
     DbMediaServerNode? node,
     long assignmentRevision,
+    ISet<string> touchedServers,
     CancellationToken ct)
   {
     _ = ct;
@@ -131,6 +135,8 @@ public static class DevicePurgeBarrierStorage
     Add(node?.FsId);
     Add(node?.OnvifId);
     Add(node?.AnalyticsId);
+    if (executors.Count > 0)
+      touchedServers.Add(serverId);
     foreach (var executor in executors)
     {
       db.DevicePurgeOwners.Add(new DbDevicePurgeOwner
@@ -256,12 +262,33 @@ public static class DevicePurgeBarrierStorage
 
   public static async Task RemoveAsync(VmsCfgDbContext db, Guid deviceId, CancellationToken ct)
   {
+    var affectedServers = await db.DevicePurgeOwners.AsNoTracking()
+      .Where(o => o.DeviceId == deviceId)
+      .Select(o => o.ServerId)
+      .Distinct()
+      .ToListAsync(ct);
     await db.DevicePurgeCarrierDispositions.Where(d => d.DeviceId == deviceId)
       .ExecuteDeleteAsync(ct);
     await db.DevicePurgeOwners.Where(o => o.DeviceId == deviceId)
       .ExecuteDeleteAsync(ct);
     await db.DevicePurgeBarriers.Where(b => b.DeviceId == deviceId)
       .ExecuteDeleteAsync(ct);
+    await BumpServerGenerationsAsync(db, affectedServers, ct);
+  }
+
+  private static async Task BumpServerGenerationsAsync(
+    VmsCfgDbContext db, IEnumerable<string> serverIds, CancellationToken ct)
+  {
+    var ids = serverIds
+      .Select(id => (id ?? string.Empty).Trim())
+      .Where(id => id.Length > 0)
+      .Distinct(StringComparer.Ordinal)
+      .OrderBy(id => id, StringComparer.Ordinal)
+      .ToArray();
+    if (ids.Length == 0)
+      return;
+    await db.Database.ExecuteSqlInterpolatedAsync(
+      $"SELECT bump_node_config_generation({ids}::text[])", ct);
   }
 
   /// <summary>
