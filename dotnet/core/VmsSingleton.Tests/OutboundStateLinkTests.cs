@@ -74,9 +74,49 @@ public sealed class OutboundStateLinkTests
       "offline state reconciled");
     var snapshotPages = world.SiteStateIngress.Pages
       .Where(p => p.DeliverySessionNumber == 2).OrderBy(p => p.PageIndex).ToList();
-    Assert.Equal(3UL, Assert.Single(snapshotPages.Where(p => p.FinalPage)).BoundarySeq);
+    Assert.Equal(3UL, Assert.Single(snapshotPages, p => p.FinalPage).BoundarySeq);
     Assert.All(snapshotPages, p => Assert.Equal(2UL, p.DeliverySessionNumber));
     Assert.True(snapshotPages.Count >= 2);
+  }
+
+  [Fact]
+  public async Task Interrupted_snapshot_is_replaced_by_a_fresh_complete_snapshot()
+  {
+    await using var world = new LinkTestWorld { OutboundStateEnabled = true };
+    var sourceId = LinkTestData.MemberServerId;
+    var heartbeatKey = StateKeys.MediaServerHeartbeat(sourceId);
+    var streamKey = StateKeys.StreamStats("camera-1", "main");
+    var recorderKey = StateKeys.RecorderState("camera-1");
+    Assert.Equal(1UL, world.NodeStateSource.Publish(
+      LinkTestData.MembershipId, sourceId, StateKinds.MediaServerHeartbeat,
+      heartbeatKey, "\"online\""));
+    Assert.Equal(2UL, world.NodeStateSource.Publish(
+      LinkTestData.MembershipId, sourceId, StateKinds.StreamStats,
+      streamKey, """{"width":1280,"height":720}"""));
+    Assert.Equal(3UL, world.NodeStateSource.Publish(
+      LinkTestData.MembershipId, sourceId, StateKinds.RecorderState,
+      recorderKey, """{"recording":true}"""));
+
+    // The first page of the first full snapshot is lost in transit; the Node must retry with a
+    // fresh snapshot instead of applying the remaining pages or keeping the partial one.
+    world.SiteStateIngress.RejectNextSnapshotPage = true;
+    await world.StartBothAsync();
+    await WaitUntilAsync(() =>
+      world.SiteStateIngress.Pages.Any(p => p.FinalPage), "fresh snapshot delivered");
+    await WaitUntilAsync(() =>
+      world.SiteStateIngress.Live(sourceId, StateKinds.RecorderState, recorderKey) is { Seq: 3 },
+      "all state projected after retry");
+
+    Assert.Equal(1, world.SiteStateIngress.RejectedSnapshotPages);
+    var pages = world.SiteStateIngress.Pages;
+    var final = Assert.Single(pages, p => p.FinalPage);
+    Assert.Equal(3UL, final.BoundarySeq);
+    Assert.Equal(1UL, final.DeliverySessionNumber);
+    Assert.Equal(2UL, final.TotalPages);
+    Assert.Equal(3, pages.Sum(p => p.Records.Count));
+    Assert.NotNull(world.SiteStateIngress.Live(sourceId, StateKinds.MediaServerHeartbeat, heartbeatKey));
+    Assert.NotNull(world.SiteStateIngress.Live(sourceId, StateKinds.StreamStats, streamKey));
+    Assert.NotNull(world.SiteStateIngress.Live(sourceId, StateKinds.RecorderState, recorderKey));
   }
 
   [Fact]

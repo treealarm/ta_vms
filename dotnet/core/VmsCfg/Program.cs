@@ -17,6 +17,7 @@ builder.Services.AddGrpc(options =>
 });
 builder.Services.AddSingleton<NodeProfileWriteGuard>();
 builder.Services.AddDaprClient();
+builder.Services.AddSingleton(TimeProvider.System);
 var postgresConnStr = BuildPostgresConnectionString();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
 builder.Services.AddDbContextFactory<VmsCfgDbContext>(options =>

@@ -542,6 +542,73 @@ public sealed class OutboundJournalIngressPostgresTests
   }
 
   [Fact]
+  public async Task ReorderedGapAndRepeatKeepTheAcceptedSetAndEffectCount()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+    var cameraId = Guid.NewGuid();
+    var firstUuid = Guid.NewGuid();
+    var secondUuid = Guid.NewGuid();
+    var first = RetentionEntry(w, 1,
+      EpisodeSnapshot(cameraId, firstUuid, 1, DateTime.UtcNow.AddMinutes(5)));
+    var second = RetentionEntry(w, 2,
+      EpisodeSnapshot(cameraId, secondUuid, 1, DateTime.UtcNow.AddMinutes(5)));
+
+    // A packet that arrives before its predecessor is a gap: nothing is accepted and the
+    // expected position stays at the first missing slot.
+    var reordered = await w.Ingress.DeliverBatch(Batch(w, LiveSession, second), TestContext());
+    Assert.True(reordered.Gap);
+    Assert.Equal(0UL, reordered.AckSeq);
+    Assert.Equal(1UL, reordered.ExpectedSeq);
+    Assert.Equal(0L, await ScalarAsync(w.DataSource, "SELECT count(*) FROM accepted_fact;"));
+
+    var firstAck = await w.Ingress.DeliverBatch(Batch(w, LiveSession, first), TestContext());
+    Assert.Equal(1UL, firstAck.AckSeq);
+    Assert.False(firstAck.Gap);
+
+    // Retransmission from the expected position fills the gap without duplicating the first fact.
+    var secondAck = await w.Ingress.DeliverBatch(Batch(w, LiveSession, second), TestContext());
+    Assert.Equal(2UL, secondAck.AckSeq);
+
+    // A lost response after commit repeats the same acknowledgement; neither accepted facts nor
+    // projections grow.
+    var repeatedSecond = await w.Ingress.DeliverBatch(Batch(w, LiveSession, second), TestContext());
+    Assert.Equal(2UL, repeatedSecond.AckSeq);
+    Assert.False(repeatedSecond.Quarantined);
+    var repeatedFirst = await w.Ingress.DeliverBatch(Batch(w, LiveSession, first), TestContext());
+    Assert.Equal(2UL, repeatedFirst.AckSeq);
+    Assert.False(repeatedFirst.Quarantined);
+
+    Assert.Equal(2L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE origin = $1;", Origin));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource, """
+      SELECT count(*) FROM accepted_fact
+      WHERE origin = $1 AND fact_uuid IN ($2, $3);
+      """, Origin, firstUuid, secondUuid));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM outbound_inbox WHERE seq IN (1, 2);"));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource,
+      "SELECT checkpoint_seq FROM outbound_stream_inbox WHERE membership_id = $1;",
+      w.MembershipId));
+
+    Assert.Equal(2, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource, "SELECT count(*) FROM retention_episode;"));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource, """
+      SELECT count(*) FROM retention_episode WHERE event_uuid IN ($1, $2);
+      """, firstUuid, secondUuid));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource, """
+      SELECT count(*) FROM events WHERE id IN ($1, $2) AND event_name = 'alarm';
+      """, firstUuid, secondUuid));
+
+    // Replaying both positions after projection still causes no second effect.
+    var replay = await w.Ingress.DeliverBatch(Batch(w, LiveSession, first, second), TestContext());
+    Assert.Equal(2UL, replay.AckSeq);
+    Assert.Equal(0, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource, "SELECT count(*) FROM retention_episode;"));
+  }
+
+  [Fact]
   public async Task MultiPartFactIsAssembledAndDeduplicatedByOriginAndUuidAcrossMemberships()
   {
     await using var w = await OpenAsync();

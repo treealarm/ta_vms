@@ -180,6 +180,14 @@ internal sealed class FakeStateIngressInvoker : CallInvoker
   private readonly List<ProtoState.StateSnapshotPage> _pages = [];
   private readonly Dictionary<(string SourceId, string Kind, string Key), ProtoState.StateRecord> _projection = new();
   private ulong _maxSeq;
+  private int _rejectedSnapshotPages;
+
+  public bool RejectNextSnapshotPage { get; set; }
+
+  public int RejectedSnapshotPages
+  {
+    get { lock (_gate) return _rejectedSnapshotPages; }
+  }
 
   public IReadOnlyList<ProtoState.StateChangeBatch> Changes
   {
@@ -239,6 +247,13 @@ internal sealed class FakeStateIngressInvoker : CallInvoker
     {
       lock (_gate)
       {
+        if (RejectNextSnapshotPage)
+        {
+          RejectNextSnapshotPage = false;
+          _rejectedSnapshotPages++;
+          throw new RpcException(new Status(
+            StatusCode.Unavailable, "simulated interruption during a full state snapshot"));
+        }
         _pages.Add(page.Clone());
         if (page.FinalPage)
         {
