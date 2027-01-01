@@ -63,7 +63,7 @@ public sealed class PtzCommandSender(CameraPtzRouter router, ILogger<PtzCommandS
 
     try
     {
-      var response = await call(router.PtzClient(route.OnvifAppId), route);
+      var response = await call(router.PtzClient(route.OnvifAppId, route.ServerId), route);
       return response.Success ? null : response.Error;
     }
     catch (RpcException ex)

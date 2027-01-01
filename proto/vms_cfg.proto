@@ -166,6 +166,13 @@ service CfgService {
   // the body.
   rpc RegisterIntegration(RegisterIntegrationRequest) returns (OperationStatus);
   rpc Heartbeat(IntegrationHeartbeat) returns (OperationStatus);
+  // Site runtime observation: the authenticated link transport delivers a Node's adapter
+  // registration, manifest and heartbeat as facts. It never creates declarations or device
+  // assignments; refused on a Node profile.
+  rpc ReportIntegrationObservation(ReportIntegrationObservationRequest) returns (OperationStatus);
+  // Node local observation feed for the link, and Site inspection for a node's observations.
+  rpc ListIntegrationObservations(ListIntegrationObservationsRequest)
+      returns (ListIntegrationObservationsResponse);
   // Internal route for ProbeDevice/ExecuteCommand/Discover/Health. Never exposed to the browser.
   rpc ResolveIntegrationRoute(IntegrationRouteRequest) returns (IntegrationRoute);
   // Kinds for GUI creation and for VmsMap. No app_id here.
@@ -1558,6 +1565,31 @@ message IntegrationHeartbeat {
   string app_id = 2;
 }
 
+message IntegrationObservation {
+  string integration_id = 1;
+  string app_id = 2;
+  uint32 api_version = 3;
+  string version = 4;
+  // Canonical JSON declared by the adapter; validated against the Site manifest, never stored as
+  // the declared manifest by the observation ingress.
+  string manifest_json = 5;
+  google.protobuf.Timestamp registered_at = 6;
+  google.protobuf.Timestamp last_seen_at = 7;
+}
+
+message ReportIntegrationObservationRequest {
+  string server_id = 1;
+  repeated IntegrationObservation observations = 2;
+}
+
+message ListIntegrationObservationsRequest {
+  string server_id = 1;
+}
+
+message ListIntegrationObservationsResponse {
+  repeated IntegrationObservation observations = 1;
+}
+
 message IntegrationRouteRequest {
   string integration_id = 1;
   // A concrete device. Empty asks for an integration-level route, which is only valid while one
@@ -1571,6 +1603,9 @@ message IntegrationRoute {
   string app_id = 2;
   // The instance is known and its last_seen is fresh.
   bool available = 3;
+  // The node that applies the instance; empty when no machine does. The gateway routes a node
+  // instance through its pinned member rather than the local Dapr contour.
+  string placement_node = 4;
 }
 
 message ListDeviceKindsRequest {

@@ -40,7 +40,8 @@ public sealed class NodeLinkSessionWorker(
   ILinkNodeConfigApplier? artifactApplier = null,
   NodeOutboundJournalLink? outboundJournal = null,
   ILinkSessionLiveRecorder? liveRecorder = null,
-  NodeOutboundStateLink? outboundState = null) : BackgroundService
+  NodeOutboundStateLink? outboundState = null,
+  NodeIntegrationObservationLink? integrationObservations = null) : BackgroundService
 {
   private uint _connectionNumber;
 
@@ -308,6 +309,7 @@ public sealed class NodeLinkSessionWorker(
     Task? artifactTask = null;
     Task? outboundTask = null;
     Task? outboundStateTask = null;
+    Task? integrationObservationTask = null;
     Task<LinkCloseReason>? monitorTask = null;
     var closeReason = LinkCloseReason.None;
 
@@ -340,6 +342,11 @@ public sealed class NodeLinkSessionWorker(
         // occupy the journal's packet budget; control heartbeats stay on their own stream.
         outboundStateTask = Task.Run(
           () => outboundState.RunAsync(client, self, document.AuthorityId, session, linkedCts.Token));
+      }
+      if (integrationObservations is not null)
+      {
+        integrationObservationTask = Task.Run(
+          () => integrationObservations.RunAsync(client, self, session, linkedCts.Token));
       }
       if (artifactReceiver is not null)
       {
@@ -589,7 +596,9 @@ public sealed class NodeLinkSessionWorker(
           }
         }
       }
-      await AwaitTasks(readTask, writeTask, monitorTask, artifactTask, outboundTask);
+      await AwaitTasks(
+        readTask, writeTask, monitorTask, artifactTask, outboundTask, outboundStateTask,
+        integrationObservationTask);
       if (liveRecorder is not null)
       {
         try

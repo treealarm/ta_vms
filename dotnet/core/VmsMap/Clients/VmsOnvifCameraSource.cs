@@ -20,13 +20,17 @@ namespace VmsMap.Clients
 
     private readonly IMediaServerRegistry _servers;
     private readonly ILogger<VmsOnvifCameraSource> _logger;
+    private readonly IServiceInvokerFactory _invokers;
     private readonly ConcurrentDictionary<string, DeviceIoService.DeviceIoServiceClient> _clients =
       new(StringComparer.Ordinal);
 
-    public VmsOnvifCameraSource(IMediaServerRegistry servers, ILogger<VmsOnvifCameraSource> logger)
+    public VmsOnvifCameraSource(
+      IMediaServerRegistry servers, ILogger<VmsOnvifCameraSource> logger,
+      IServiceInvokerFactory invokers)
     {
       _servers = servers ?? throw new ArgumentNullException(nameof(servers));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+      _invokers = invokers ?? throw new ArgumentNullException(nameof(invokers));
     }
 
     public async Task<CameraGeoPoint?> GetAsync(CameraInfo camera, CancellationToken ct)
@@ -61,7 +65,7 @@ namespace VmsMap.Clients
         var onvifAppId = await _servers.OnvifForServerAsync(camera.ServerId, ct);
         var options = new CallOptions(
           deadline: DateTime.UtcNow.Add(CallTimeout), cancellationToken: ct);
-        return await call(Client(onvifAppId), options);
+        return await call(Client(onvifAppId, camera.ServerId), options);
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
       {
@@ -75,8 +79,8 @@ namespace VmsMap.Clients
     }
 
     // One invoker per node, reused: the follower asks every flagged camera every five seconds.
-    private DeviceIoService.DeviceIoServiceClient Client(string onvifAppId) =>
-      _clients.GetOrAdd(onvifAppId, appId => new DeviceIoService.DeviceIoServiceClient(
-        DaprInvocation.CreateInvoker(appId)));
+    private DeviceIoService.DeviceIoServiceClient Client(string onvifAppId, string? serverId) =>
+      _clients.GetOrAdd(onvifAppId + "\n" + serverId, _ => new DeviceIoService.DeviceIoServiceClient(
+        _invokers.Get(ServiceTarget.Node(ServiceKinds.Onvif, onvifAppId, serverId))));
   }
 }

@@ -8,9 +8,15 @@ namespace VmsOnvifActors;
 /// rather than time out trying to reach it.
 public sealed record CameraActorDomain(string OwnServerId);
 
-public class CameraActor(ActorHost host, CameraActorDomain domain, IOnvifLogger onvifLogger, TimeProvider time) : Actor(host), ICameraActor
+public class CameraActor(
+  ActorHost host,
+  CameraActorDomain domain,
+  IOnvifLogger onvifLogger,
+  TimeProvider time,
+  ICameraAssignmentAuthority? assignment = null) : Actor(host), ICameraActor
 {
   private static readonly TimeSpan ServiceFailureWindow = TimeSpan.FromSeconds(5);
+  private static readonly TimeSpan MaxContinuousMove = TimeSpan.FromSeconds(3);
 
   private Camera? _camera;
   private string _cameraKey = string.Empty;
@@ -62,25 +68,27 @@ public class CameraActor(ActorHost host, CameraActorDomain domain, IOnvifLogger 
   }
 
   public Task<PtzCommandActorResult> PtzContinuousMoveAsync(PtzMoveActorRequest request) =>
-    CommandAsync(request.Conn, ptz =>
-      ptz.ContinuousMoveAsync(request.ProfileToken, request.Pan, request.Tilt, request.Zoom));
+    CommandAsync(request.Conn, request.DeadlineUtc, ptz =>
+      ptz.ContinuousMoveAsync(
+        request.ProfileToken, request.Pan, request.Tilt, request.Zoom,
+        ContinuousMoveTimeout(request.DeadlineUtc)));
 
   public Task<PtzCommandActorResult> PtzAbsoluteMoveAsync(PtzAbsoluteMoveActorRequest request) =>
-    CommandAsync(request.Conn, ptz =>
+    CommandAsync(request.Conn, request.DeadlineUtc, ptz =>
     {
       var speed = request.Speed > 0 ? request.Speed : 0.5f;
       return ptz.AbsoluteMoveAsync(request.ProfileToken, request.Pan, request.Tilt, request.Zoom, speed, speed);
     });
 
   public Task<PtzCommandActorResult> PtzRelativeMoveAsync(PtzMoveActorRequest request) =>
-    CommandAsync(request.Conn, ptz =>
+    CommandAsync(request.Conn, request.DeadlineUtc, ptz =>
     {
       var speed = 0.5f;
       return ptz.RelativeMoveAsync(request.ProfileToken, request.Pan, request.Tilt, request.Zoom, speed, speed);
     });
 
   public Task<PtzCommandActorResult> PtzStopAsync(PtzStopActorRequest request) =>
-    CommandAsync(request.Conn, ptz => ptz.StopAsync(request.ProfileToken));
+    CommandAsync(request.Conn, request.DeadlineUtc, ptz => ptz.StopAsync(request.ProfileToken));
 
   public async Task<PtzCapabilitiesDto> GetPtzCapabilitiesAsync(CameraConnInfo conn)
   {
@@ -145,8 +153,28 @@ public class CameraActor(ActorHost host, CameraActorDomain domain, IOnvifLogger 
   /// were resolved, and OnvifLib's move calls, unlike its status call, do not swallow that.
   /// </remarks>
   private async Task<PtzCommandActorResult> CommandAsync(
-    CameraConnInfo conn, Func<PtzService2, Task> command)
+    CameraConnInfo conn, DateTimeOffset? deadlineUtc, Func<PtzService2, Task> command)
   {
+    // The actor queue is serialized: a command may leave it well after the caller gave up or the
+    // camera changed owner. Check both before touching the device.
+    if (deadlineUtc is { } deadline && time.GetUtcNow() >= deadline)
+      return new PtzCommandActorResult(false, "command deadline expired before execution");
+    if (assignment is not null)
+    {
+      using var checkTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+      try
+      {
+        if (!await assignment.IsOwnedByAsync(Id.GetId(), domain.OwnServerId, checkTimeout.Token))
+          return new PtzCommandActorResult(
+            false, $"camera '{Id.GetId()}' is no longer assigned to node '{domain.OwnServerId}'");
+      }
+      catch (Exception ex)
+      {
+        return new PtzCommandActorResult(
+          false, $"camera assignment check failed: {ex.Message}");
+      }
+    }
+
     var key = CameraKey(conn);
     var ptz = await FindPtzAsync(conn, key);
     if (ptz == null)
@@ -164,6 +192,21 @@ public class CameraActor(ActorHost host, CameraActorDomain domain, IOnvifLogger 
       NoteServiceFailure(key);
       return new PtzCommandActorResult(false, $"{ex.GetType().Name}: {ex.Message}");
     }
+  }
+
+  /// <summary>A continuous move always carries a device-side timeout, shortened when the command
+  /// deadline is closer; the camera therefore stops on its own if no Stop arrives.</summary>
+  private string ContinuousMoveTimeout(DateTimeOffset? deadlineUtc)
+  {
+    var timeout = MaxContinuousMove;
+    if (deadlineUtc is { } deadline)
+    {
+      var remaining = deadline - time.GetUtcNow();
+      if (remaining < timeout)
+        timeout = remaining;
+    }
+    var seconds = Math.Max(1, (int)Math.Floor(timeout.TotalSeconds));
+    return $"PT{seconds}S";
   }
 
   /// <returns>Null while backed off, when the camera does not answer, or when it has no PTZ.</returns>

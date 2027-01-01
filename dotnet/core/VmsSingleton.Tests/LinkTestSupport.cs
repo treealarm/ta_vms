@@ -34,7 +34,10 @@ internal static class LinkTestData
   public const string CfgAppId = "vmscfg";
   public const string OnvifAppId = "vmsonvif-east";
   public const string LoggerAppId = "vmslogger-east";
-  public const string MediaServerPairs = "vms-east:vmsfs-east:vmsonvif-east:vmslogger-east";
+  public const string AnalyticsAppId = "vmsanalytics-east";
+  public const string IntegrationAppId = "vmsbacnet-east";
+  public const string MediaServerPairs =
+    "vms-east:vmsfs-east:vmsonvif-east:vmslogger-east::vmsanalytics-east";
   public const string AllowedCamera = "camera-1";
   public const string DeniedCamera = "camera-2";
   public const string AllowedClip = "11111111-1111-1111-1111-111111111111";
@@ -148,6 +151,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public FakeStateIngressInvoker SiteStateIngress { get; } = new();
   public FakeStateSourceInvoker NodeStateSource { get; } = new();
   public RecordingLiveSessionRecorder LiveRecorder { get; } = new();
+  public RecordingIntegrationObservationSink IntegrationObservations { get; } = new();
+  public FakeLocalIntegrationResolver LocalIntegrations { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
@@ -253,6 +258,10 @@ internal sealed class LinkTestWorld : IAsyncDisposable
         {
           ["fs"] = LinkTestData.FsAppId,
           ["media"] = LinkTestData.MemberServerId,
+          ["onvif"] = LinkTestData.OnvifAppId,
+          ["analytics"] = LinkTestData.AnalyticsAppId,
+          ["logger"] = LinkTestData.LoggerAppId,
+          ["integration"] = "*",
         },
         Scope = scope ?? Scope,
       },
@@ -278,7 +287,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       SiteConfigReports, SiteArtifacts,
       journalInvokers: OutboundJournalEnabled ? SiteJournalIngress.AsFactory() : null,
       receiverAppIds: receiverAppIds.Count > 0 ? receiverAppIds : null,
-      stateInvoker: OutboundStateEnabled ? SiteStateIngress : null);
+      stateInvoker: OutboundStateEnabled ? SiteStateIngress : null,
+      integrationObservationSink: IntegrationObservations);
   }
 
   public async Task StartNodeAsync(ILinkMembership? membership = null)
@@ -287,6 +297,9 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     {
       [LinkTestData.FsAppId] = NodeInvokerFactory.Invoker,
       [LinkTestData.MemberServerId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.OnvifAppId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.AnalyticsAppId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.LoggerAppId] = NodeInvokerFactory.Invoker,
     };
     if (OutboundStateEnabled) nodeInvokers[LinkTestData.CfgAppId] = NodeStateSource;
     var nodeInvokerFactory = new DictionaryInvokerFactory(nodeInvokers);
@@ -295,6 +308,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
       NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport,
       _nodeStagingLimit, NodeConfigApplier,
+      localIntegrations: LocalIntegrations,
       outboundJournal: OutboundJournalEnabled
         ? new NodeOutboundJournalLink(
           NodeOptions,
@@ -410,7 +424,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     ILinkNodeConfigArtifactSource? artifactSource = null,
     IServiceInvokerFactory? journalInvokers = null,
     IReadOnlyDictionary<string, string>? receiverAppIds = null,
-    CallInvoker? stateInvoker = null)
+    CallInvoker? stateInvoker = null,
+    ILinkIntegrationObservationSink? integrationObservationSink = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -433,6 +448,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource>(
       _ => artifactSource ?? new TestNodeConfigArtifactSource());
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
+    if (integrationObservationSink is not null)
+      builder.Services.AddSingleton(integrationObservationSink);
     if (journalInvokers is not null)
     {
       builder.Services.AddSingleton(journalInvokers);
@@ -468,6 +485,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
     app.MapGrpcService<SiteLinkFsGateway>();
     app.MapGrpcService<SiteLinkMediaGateway>();
     app.MapGrpcService<SiteLinkControlService>();
+    var dynamicGateway = new SiteLinkDynamicGateway(app.Services.GetRequiredService<SiteLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
     await app.StartAsync();
     return new LinkTestHost(app, options.LocalPort, options.LinkPort);
   }
@@ -482,7 +502,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     ILinkNodeConfigApplier? applier = null,
     NodeOutboundJournalLink? outboundJournal = null,
     ILinkSessionLiveRecorder? liveRecorder = null,
-    NodeOutboundStateLink? outboundState = null)
+    NodeOutboundStateLink? outboundState = null,
+    ILocalIntegrationResolver? localIntegrations = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -501,6 +522,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
     builder.Services.AddSingleton(localServices);
+    if (localIntegrations is not null)
+      builder.Services.AddSingleton(localIntegrations);
     builder.Services.AddSingleton(invokers);
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
@@ -529,6 +552,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
     app.MapGrpcService<NodeLinkFsGateway>();
     app.MapGrpcService<NodeLinkMediaGateway>();
     app.MapGrpcService<NodeLinkControlService>();
+    var dynamicGateway = new NodeLinkDynamicGateway(app.Services.GetRequiredService<NodeLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
     await app.StartAsync();
     return new LinkTestHost(app, options.LocalPort, options.LinkPort);
   }
@@ -540,13 +566,25 @@ internal sealed class LinkTestHost : IAsyncDisposable
   }
 }
 
+internal sealed class FakeLocalIntegrationResolver : ILocalIntegrationResolver
+{
+  public HashSet<string> Placed { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+  public Task<string> ResolveAppIdAsync(string appId, string serverId, CancellationToken ct)
+  {
+    if (!Placed.Contains(appId))
+      throw new InvalidOperationException($"integration instance '{appId}' is not placed on '{serverId}'");
+    return Task.FromResult(appId);
+  }
+}
+
 internal sealed class FakeFsInvokerFactory(FakeFsInvoker? invoker = null) : IServiceInvokerFactory
 {
   public FakeFsInvoker Invoker { get; } = invoker ?? new FakeFsInvoker();
 
   public CallInvoker Get(string appId) =>
-    string.Equals(appId, LinkTestData.FsAppId, StringComparison.OrdinalIgnoreCase) ||
-    string.Equals(appId, LinkTestData.MemberServerId, StringComparison.OrdinalIgnoreCase)
+    appId is LinkTestData.FsAppId or LinkTestData.MemberServerId or LinkTestData.OnvifAppId
+      or LinkTestData.AnalyticsAppId or LinkTestData.LoggerAppId or LinkTestData.IntegrationAppId
       ? Invoker
       : throw new InvalidOperationException($"Unexpected local app id '{appId}'");
 }
@@ -604,6 +642,15 @@ internal sealed class FakeFsInvoker : CallInvoker
   public Func<ArchiveFrameJpegRequest, CallOptions, Task<ArchiveFrameJpegResponse>> GetArchiveFrameJpegHandler { get; set; } =
     (_, _) => Task.FromResult(new ArchiveFrameJpegResponse { Success = true, MimeType = "image/jpeg" });
 
+  /// <summary>Method name to a typed response factory for services exercised through the generic
+  /// link gateway in tests (ONVIF, PTZ, device I/O, analytics, logger, media control).</summary>
+  public Dictionary<string, Func<object, CallOptions, object>> UnaryHandlers { get; } =
+    new(StringComparer.Ordinal);
+
+  /// <summary>Method name to a row enumerator factory for typed server streams.</summary>
+  public Dictionary<string, Func<object, CallOptions, IAsyncEnumerator<object>>> StreamHandlers { get; } =
+    new(StringComparer.Ordinal);
+
   private void Record(string method, CallOptions options, object request)
   {
     lock (_gate) _calls.Add(new RecordedFsCall(method, options, request));
@@ -613,6 +660,25 @@ internal sealed class FakeFsInvoker : CallInvoker
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
   {
     Record(method.Name, options, request!);
+    if (UnaryHandlers.TryGetValue(method.Name, out var genericHandler))
+    {
+      Task<TResponse> genericTask;
+      try
+      {
+        var value = genericHandler(request!, options);
+        genericTask = Task.FromResult((TResponse)value);
+      }
+      catch (Exception ex)
+      {
+        genericTask = Task.FromException<TResponse>(ex);
+      }
+      return new AsyncUnaryCall<TResponse>(
+        genericTask,
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
+    }
     if (method.Name == "GetFsActivity")
     {
       var typed = (GetFsActivityRequest)(object)request!;
@@ -725,6 +791,16 @@ internal sealed class FakeFsInvoker : CallInvoker
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
   {
     Record(method.Name, options, request!);
+    if (StreamHandlers.TryGetValue(method.Name, out var genericStream))
+    {
+      var rows = genericStream(request!, options);
+      return new AsyncServerStreamingCall<TResponse>(
+        new CastStreamReader<TResponse>(rows),
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
+    }
     IAsyncEnumerator<ReadArchiveTsChunk> enumerator;
     if (method.Name == "ReadArchiveTs")
       enumerator = ReadArchiveTsHandler((ReadArchiveTsRequest)(object)request!, options);
@@ -747,6 +823,17 @@ internal sealed class FakeFsInvoker : CallInvoker
   public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
     Method<TRequest, TResponse> method, string? host, CallOptions options) =>
     throw new NotSupportedException();
+}
+
+internal sealed class CastStreamReader<T>(IAsyncEnumerator<object> rows) : IAsyncStreamReader<T>
+{
+  public T Current => (T)rows.Current;
+
+  public ValueTask<bool> MoveNextAsync() => rows.MoveNextAsync();
+
+  public Task<bool> MoveNext(CancellationToken cancellationToken) => rows.MoveNextAsync().AsTask();
+
+  public ValueTask DisposeAsync() => rows.DisposeAsync();
 }
 
 internal sealed class EnumeratorReader<T>(IAsyncEnumerator<T> enumerator) : IAsyncStreamReader<T>
@@ -869,6 +956,25 @@ internal sealed class TestNodeConfigReportSource : ILinkNodeConfigReportSource
 
   public Task<NodeConfigExecutionReport?> GetAsync(string serverId, CancellationToken ct) =>
     Task.FromResult(Report);
+}
+
+internal sealed class RecordingIntegrationObservationSink : ILinkIntegrationObservationSink
+{
+  private readonly object _gate = new();
+  private readonly List<(string ServerId, IReadOnlyList<Vms.Link.LinkIntegrationObservation> Rows)> _reports = [];
+
+  public IReadOnlyList<(string ServerId, IReadOnlyList<Vms.Link.LinkIntegrationObservation> Rows)> Reports
+  {
+    get { lock (_gate) return _reports.ToList(); }
+  }
+
+  public Task ReportAsync(
+    string serverId, IReadOnlyList<Vms.Link.LinkIntegrationObservation> observations,
+    CancellationToken ct)
+  {
+    lock (_gate) _reports.Add((serverId, observations.ToList()));
+    return Task.CompletedTask;
+  }
 }
 
 internal sealed class RecordingNodeConfigReportSink : ILinkNodeConfigReportSink

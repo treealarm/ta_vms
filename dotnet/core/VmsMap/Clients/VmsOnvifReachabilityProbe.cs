@@ -19,14 +19,17 @@ namespace VmsMap.Clients
 
     private readonly IMediaServerRegistry _servers;
     private readonly ILogger<VmsOnvifReachabilityProbe> _logger;
+    private readonly IServiceInvokerFactory _invokers;
     private readonly ConcurrentDictionary<string, OnvifService.OnvifServiceClient> _clients =
       new(StringComparer.Ordinal);
 
     public VmsOnvifReachabilityProbe(
-      IMediaServerRegistry servers, ILogger<VmsOnvifReachabilityProbe> logger)
+      IMediaServerRegistry servers, ILogger<VmsOnvifReachabilityProbe> logger,
+      IServiceInvokerFactory invokers)
     {
       _servers = servers ?? throw new ArgumentNullException(nameof(servers));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+      _invokers = invokers ?? throw new ArgumentNullException(nameof(invokers));
     }
 
     public async Task<CameraReachability> ProbeAsync(CameraInfo camera, CancellationToken ct)
@@ -44,7 +47,7 @@ namespace VmsMap.Clients
 
         var options = new CallOptions(
           deadline: DateTime.UtcNow.Add(CallTimeout), cancellationToken: ct);
-        var response = await Client(onvifAppId).ProbeReachabilityAsync(
+        var response = await Client(onvifAppId, camera.ServerId).ProbeReachabilityAsync(
           new CameraRequest { SourceId = camera.CameraId }, options);
 
         return response.Outcome switch
@@ -68,8 +71,8 @@ namespace VmsMap.Clients
       }
     }
 
-    private OnvifService.OnvifServiceClient Client(string onvifAppId) =>
-      _clients.GetOrAdd(onvifAppId, appId => new OnvifService.OnvifServiceClient(
-        DaprInvocation.CreateInvoker(appId)));
+    private OnvifService.OnvifServiceClient Client(string onvifAppId, string? serverId) =>
+      _clients.GetOrAdd(onvifAppId + "\n" + serverId, _ => new OnvifService.OnvifServiceClient(
+        _invokers.Get(ServiceTarget.Node(ServiceKinds.Onvif, onvifAppId, serverId))));
   }
 }

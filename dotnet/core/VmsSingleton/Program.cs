@@ -73,6 +73,8 @@ if (isNode)
           $"Link identity '{linkOptions.Identity}' is not present in membership fixture '{linkOptions.MembershipPath}'");
       return MediaServerPairResolver.FromEnvironment(self.ServerId);
     });
+    builder.Services.AddSingleton<ILocalIntegrationResolver>(sp =>
+      new CfgLocalIntegrationResolver(sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
     builder.Services.AddSingleton<ILinkSessionLiveRecorder>(sp => new CfgLinkSessionLiveRecorder(
@@ -113,7 +115,10 @@ else
 
   builder.Services.AddSingleton<IMapGateway, MapGateway>();
   builder.Services.AddSingleton<MediaServerRegistry>();
-  builder.Services.AddSingleton<INodeActions, NodeActions>();
+  builder.Services.AddSingleton<INodeActions>(sp => new NodeActions(
+    sp.GetRequiredService<MediaServerRegistry>(),
+    sp.GetService<ISiteLinkFsClient>(),
+    sp.GetService<ISiteLinkMethodClient>()));
   builder.Services.AddSingleton<IRunStore>(sp => new DaprEventRunStore(
     sp.GetRequiredService<DaprClient>(), stateStoreName));
   builder.Services.AddSingleton<IRoutingDiagnostics, EntityStateRoutingDiagnostics>();
@@ -158,7 +163,8 @@ else
   builder.Services.AddSingleton<IAnalyticsInstanceDirectory>(sp =>
     new CfgAnalyticsInstanceDirectory(
       sp.GetRequiredService<CfgService.CfgServiceClient>(),
-      sp.GetRequiredService<AnalyticsAvailability>()));
+      sp.GetRequiredService<AnalyticsAvailability>(),
+      sp.GetService<ISiteLinkMethodClient>()));
 
   builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
   builder.Services.AddSingleton<IDeviceHistoryOwner, AnalyticsDeviceHistoryOwner>();
@@ -181,9 +187,12 @@ else
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
+    builder.Services.AddSingleton<ISiteLinkMethodClient>(sp => sp.GetRequiredService<SiteLinkService>());
     builder.Services.AddSingleton<SiteLinkFsGateway>();
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource, CfgLinkNodeConfigArtifactSource>();
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
+    builder.Services.AddSingleton<ILinkIntegrationObservationSink>(sp =>
+      new CfgLinkIntegrationObservationSink(sp.GetRequiredService<CfgService.CfgServiceClient>()));
     var receiverAppIds = new Dictionary<string, string>(StringComparer.Ordinal)
     {
       [JournalReceivers.Map] = mapAppId,
@@ -238,12 +247,18 @@ if (linkOptions is not null)
     app.MapGrpcService<NodeLinkFsGateway>();
     app.MapGrpcService<NodeLinkMediaGateway>();
     app.MapGrpcService<NodeLinkControlService>();
+    var dynamicGateway = new NodeLinkDynamicGateway(app.Services.GetRequiredService<NodeLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
   }
   else
   {
     app.MapGrpcService<SiteLinkFsGateway>();
     app.MapGrpcService<SiteLinkMediaGateway>();
     app.MapGrpcService<SiteLinkControlService>();
+    var dynamicGateway = new SiteLinkDynamicGateway(app.Services.GetRequiredService<SiteLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
   }
 }
 

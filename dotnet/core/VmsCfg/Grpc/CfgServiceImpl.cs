@@ -1519,6 +1519,20 @@ namespace VmsCfg
       integrations.HeartbeatAsync(
         request, IntegrationCaller.FromContext(context), context.CancellationToken);
 
+    public override Task<OperationStatus> ReportIntegrationObservation(
+      ReportIntegrationObservationRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "integration observations are recorded on the Site"));
+      return integrations.ReportObservationAsync(
+        request.ServerId, request.Observations, context.CancellationToken);
+    }
+
+    public override Task<ListIntegrationObservationsResponse> ListIntegrationObservations(
+      ListIntegrationObservationsRequest request, ServerCallContext context) =>
+      integrations.ListObservationsAsync(request.ServerId, context.CancellationToken);
+
     public override Task<IntegrationRoute> ResolveIntegrationRoute(
       IntegrationRouteRequest request, ServerCallContext context) =>
       integrations.ResolveRouteAsync(

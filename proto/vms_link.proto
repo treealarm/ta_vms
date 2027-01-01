@@ -32,6 +32,10 @@ service LinkControl {
   // vms.state.StateTransfer) routed to the Site's projection owner. The reply is a serialized
   // vms.state.StateOperationStatus.
   rpc DeliverState(LinkStateRequest) returns (LinkStateResponse);
+  // Node -> Site: verified adapter observations (registration, manifest and heartbeat) from the
+  // Node's local VmsCfg, recorded on the Site as facts rather than edits.
+  rpc ReportIntegrationObservations(LinkIntegrationObservationBatch)
+      returns (LinkOperationStatus);
 }
 
 message LinkOutboundBatchRequest {
@@ -230,4 +234,23 @@ message NodeBackupExecutionState {
   string last_error = 14;
   google.protobuf.Timestamp observed_at = 15;
   bool ready = 16;
+}
+
+message LinkIntegrationObservation {
+  string integration_id = 1;
+  string app_id = 2;
+  uint32 api_version = 3;
+  string version = 4;
+  string manifest_json = 5;
+  google.protobuf.Timestamp registered_at = 6;
+  google.protobuf.Timestamp last_seen_at = 7;
+}
+
+message LinkIntegrationObservationBatch {
+  repeated LinkIntegrationObservation observations = 1;
+}
+
+message LinkOperationStatus {
+  bool success = 1;
+  string message = 2;
 }

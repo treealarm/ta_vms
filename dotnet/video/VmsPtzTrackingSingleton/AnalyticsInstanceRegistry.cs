@@ -34,13 +34,16 @@ public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
   private readonly ConcurrentDictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> _clients = new(StringComparer.OrdinalIgnoreCase);
   private readonly SemaphoreSlim _refreshLock = new(1, 1);
   private volatile IReadOnlyList<string> _ids = [];
+  private volatile IReadOnlyDictionary<string, string> _serversByAnalytics =
+    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
   private long _nextRefreshTicks;
 
   public AnalyticsInstanceRegistry(
-    CfgService.CfgServiceClient cfg, ILogger<AnalyticsInstanceRegistry> logger)
+    CfgService.CfgServiceClient cfg, ILogger<AnalyticsInstanceRegistry> logger,
+    IServiceInvokerFactory invokers)
     : this(
       ct => cfg.ListMediaServersAsync(new ListMediaServersRequest(), cancellationToken: ct).ResponseAsync,
-      logger, null, null)
+      logger, null, null, invokers)
   {
   }
 
@@ -48,13 +51,19 @@ public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
     Func<CancellationToken, Task<ListMediaServersResponse>> list,
     ILogger<AnalyticsInstanceRegistry> logger,
     Func<string, VmsAnalyticsService.VmsAnalyticsServiceClient>? clientFactory,
-    AnalyticsAvailability? availability = null)
+    AnalyticsAvailability? availability = null,
+    IServiceInvokerFactory? invokers = null)
   {
     _list = list;
     _logger = logger;
     _availability = availability ?? AnalyticsAvailability.FromEnvironment();
     _clientFactory = clientFactory
-      ?? (appId => new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprInvocation.CreateInvoker(appId)));
+      ?? (appId => new VmsAnalyticsService.VmsAnalyticsServiceClient(
+        invokers is null
+          ? DaprInvocation.CreateInvoker(appId)
+          : invokers.Get(ServiceTarget.Node(
+            ServiceKinds.Analytics, appId,
+            _serversByAnalytics.TryGetValue(appId, out var serverId) ? serverId : null))));
   }
 
   public string? UnavailableReason => _availability.Unavailable ? _availability.Reason : null;
@@ -68,7 +77,8 @@ public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
   {
     if (_availability.Unavailable)
       throw new InvalidOperationException(_availability.Reason);
-    return _clients.GetOrAdd(analyticsId, _clientFactory);
+    var serverId = _serversByAnalytics.TryGetValue(analyticsId, out var mapped) ? mapped : string.Empty;
+    return _clients.GetOrAdd(analyticsId + "\n" + serverId, _ => _clientFactory(analyticsId));
   }
 
   public async Task RefreshAsync(CancellationToken ct)
@@ -95,12 +105,12 @@ public sealed class AnalyticsInstanceRegistry : IAnalyticsInstances
       try
       {
         var resp = await _list(ct);
-        _ids = resp.Servers
+        var pairs = resp.Servers
           .Where(s => !string.IsNullOrWhiteSpace(s.AnalyticsId))
-          .Select(s => s.AnalyticsId)
-          .Distinct(StringComparer.OrdinalIgnoreCase)
-          .OrderBy(id => id, StringComparer.Ordinal)
-          .ToList();
+          .GroupBy(s => s.AnalyticsId, StringComparer.OrdinalIgnoreCase)
+          .ToDictionary(g => g.Key, g => g.First().ServerId, StringComparer.OrdinalIgnoreCase);
+        _serversByAnalytics = pairs;
+        _ids = pairs.Keys.OrderBy(id => id, StringComparer.Ordinal).ToList();
         _nextRefreshTicks = now + RefreshInterval.Ticks;
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)

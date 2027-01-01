@@ -25,9 +25,14 @@ public record GetStreamUriActorRequest(CameraConnInfo Conn, string ProfileToken)
 public record GetStreamUriActorResult(string Uri);
 public record SnapshotActorResult(byte[] Data, string? MimeType);
 
-public record PtzMoveActorRequest(CameraConnInfo Conn, string ProfileToken, float Pan, float Tilt, float Zoom);
-public record PtzAbsoluteMoveActorRequest(CameraConnInfo Conn, string ProfileToken, float Pan, float Tilt, float Zoom, float Speed);
-public record PtzStopActorRequest(CameraConnInfo Conn, string ProfileToken);
+public record PtzMoveActorRequest(
+  CameraConnInfo Conn, string ProfileToken, float Pan, float Tilt, float Zoom,
+  DateTimeOffset? DeadlineUtc = null);
+public record PtzAbsoluteMoveActorRequest(
+  CameraConnInfo Conn, string ProfileToken, float Pan, float Tilt, float Zoom, float Speed,
+  DateTimeOffset? DeadlineUtc = null);
+public record PtzStopActorRequest(
+  CameraConnInfo Conn, string ProfileToken, DateTimeOffset? DeadlineUtc = null);
 public record PtzCapabilitiesDto(bool AbsoluteMove, bool RelativeMove, bool ContinuousMove);
 
 /// <summary>The outcome of a PTZ command.</summary>

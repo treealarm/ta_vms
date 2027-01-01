@@ -1,3 +1,5 @@
+using Vms.Cfg;
+
 namespace VmsSingleton.Link;
 
 /// <summary>
@@ -54,5 +56,32 @@ public sealed class MediaServerPairResolver : ILocalServiceResolver
       return appId;
     throw new InvalidOperationException(
       $"This node's MEDIA_SERVER_PAIRS entry has no '{serviceKind}' service");
+  }
+}
+
+/// <summary>
+/// Resolves a dynamic integration instance app id on this Node. The Site may name the app id over
+/// the link, but the Node accepts it only when the local VmsCfg has observed that instance placed
+/// on this node; the app id is never taken on trust from the Site's membership document alone.
+/// </summary>
+public interface ILocalIntegrationResolver
+{
+  Task<string> ResolveAppIdAsync(string appId, string serverId, CancellationToken ct);
+}
+
+public sealed class CfgLocalIntegrationResolver(CfgService.CfgServiceClient cfgClient)
+  : ILocalIntegrationResolver
+{
+  public async Task<string> ResolveAppIdAsync(string appId, string serverId, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(appId))
+      throw new InvalidOperationException("integration app id must not be empty");
+    var response = await cfgClient.ListIntegrationObservationsAsync(
+      new ListIntegrationObservationsRequest { ServerId = serverId }, cancellationToken: ct);
+    if (!response.Observations.Any(o =>
+          string.Equals(o.AppId, appId, StringComparison.OrdinalIgnoreCase)))
+      throw new InvalidOperationException(
+        $"integration instance '{appId}' is not placed on this node");
+    return appId;
   }
 }

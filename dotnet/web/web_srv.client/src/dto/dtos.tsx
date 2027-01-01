@@ -654,9 +654,18 @@ export type LogEntryDto = {
   message: string
 }
 
+export type LogSourceFailureDto = {
+  sourceKey: string
+  loggerId: string
+  serverId?: string | null
+  isLocal: boolean
+  error: string
+}
+
 export type LogResponseDto = {
   logs: LogEntryDto[]
   hasMore: boolean
+  unavailableSources?: LogSourceFailureDto[]
 }
 
 export type EntityStateDto = {

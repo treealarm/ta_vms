@@ -357,3 +357,55 @@
   заполнением диска на стенде; фоновых выгрузок, кроме edge-import, в VmsFs на этом этапе нет.
 
 **§3 (обратный путь к оборудованию) и §4 (live через MediaMTX) не начаты.**
+
+**2027-01-01, §3 (обратный путь к оборудованию).** Реализована основная часть §3; ниже
+перечислено сделанное и оставшееся:
+
+- Явная маршрутизация `ServiceTarget` (контур, вид службы, участник, app id) в
+  `VmsLog.ServiceRouting`/`DaprServiceInvokerFactory`: ключ кеша включает все четыре
+  составляющих, локальный и узловой `vmslogger` не смешиваются, список удалённых app id из env
+  удалён (`VMS_LINK_FORWARD_APP_ID` достаточно), отсутствие маршрута к Node не уходит в
+  одноимённую службу Site. `ServerPairRegistry`, `OnvifRouter`, `AnalyticsRouter`, клиенты
+  `VmsMap`, PTZ tracking, `VmsUtils` (только локальный конфиг) и интеграционные клиенты
+  переведены на фабрику; Site `VmsSingleton` (`NodeActions`, история аналитики) вызывает модуль
+  `SiteLink` напрямую (`ISiteLinkFsClient`/`ISiteLinkMethodClient`), без собственного sidecar.
+- Типизированные маршруты обратного пути: архивный владелец по UID (`GetRecordingByUid`),
+  `StatArchiveTs` с очисткой пути на Node и `content_type`, `ReadArchiveTs`/`ReadExportFile`
+  потоками с диапазонами и лимитом байт, `StatExportFile`/`ListExportFiles`, `RetainEvent`;
+  `GetArchiveFrameJpeg` передаёт только `clip_uid`, путь и вызов media server разрешает Node.
+  `ArchiveTsStreamer` ищет владельца по UID ограниченным fan-out и отличает неполный поиск от
+  отсутствующего клипа. Остальные FS-чтения, ONVIF/PTZ/DeviceIo/Analytics/Logger/DeviceIntegration
+  идут через типизированный каталог `LinkMethodCatalog` с фильтром области на запросе, ответе и
+  каждой строке потока (включая пустой camera id и проверку каждой строки).
+- Логи: `AllLoggerTargets`/`LogClientFor` различают Site и Node с одинаковым `vmslogger` и
+  путём, `LoggerController` возвращает `unavailableSources` отдельно от здоровых записей.
+- Наблюдения интеграций: `integration_observation` (манифест, версия, регистрация,
+  heartbeat), отдельный вход `ReportIntegrationObservation`/`ListIntegrationObservations`
+  в VmsCfg (на Node запрещён), доставка `LinkControl/ReportIntegrationObservations` по
+  аутентифицированной сессии из `NodeIntegrationObservationLink`, проверка назначения и
+  соответствия манифеста без создания деклараций и назначений устройств; маршрут
+  `ResolveIntegrationRoute` отдаёт `placement_node`, команды/health уходят на него, Node
+  проверяет локальное размещение динамического app id.
+- Команды: журнал `DeviceCommandEntry` пишет назначение, участника и срок; для неидемпотентной
+  команды с неизвестным исходом (таймаут/ошибка/отмена после отправки) исход `unknown` и
+  требование сверки без слепого повтора; отмена не откатывает совершённое действие.
+  `CameraActor` проверяет срок и текущую принадлежность камеры узлу при выходе из очереди,
+  continuous move ограничен таймаутом устройства, `Stop` остаётся безопасным.
+- Тесты: `VmsSingleton.Tests` 198/198 (включая новые маршруты архива/экспорта/кадра,
+  Onvif/Ptz/DeviceIo/Analytics/Logger/интеграций, потоки и фильтр строк, наблюдения через
+  mTLS-сессию), `VmsCfg.Tests` 349/349 (включая `IntegrationObservationPostgresTests`: только
+  назначенный экземпляр, отказ чужого манифеста/нерасположенного узла, локальная регистрация и
+  heartbeat), `VmsMap.Tests` 822/822 (включая unknown-исход и назначение), `web_srv.Tests`
+  211/211 (`ArchiveTsStreamer`, различение логгеров, `LoggerTargetTests`), `VmsPtzTrackingSingleton.Tests`
+  134/134, `VmsOnvifActors.Tests` 10/10, `VmsFs.Tests` 160/160 с PostgreSQL, `ta_install`
+  `PlatformRenderTests` 21/21. Полное решение собирается.
+- **Осталось/не покрыто по §3:** живой Compose-прогон новых маршрутов через реальные daprd/Node
+  VmsOnvif/VmsAnalytics/VmsMap и реальные интеграционные адаптеры не выполнялся (проверено
+  in-process через mTLS-стенд и фейковые пары); в legacy-окружении без `DAPR_CFG_APP_ID`
+  `VmsOnvifActors` не проверяет текущую принадлежность камеры узлу (остаётся проверка домена
+  актора); проверка локального размещения интеграции на Node опирается на уже пришедшее
+  наблюдение регистрации, поэтому команда/health до первого heartbeat получают NotFound;
+  `DetectionStreamClient` не фильтрует replay — источник replay-строк (47f) ещё не появился;
+  `VmsUtils` не изменялся, так как прямых вызовов Node в нём нет (только локальная конфигурация
+  MediaMTX).
+

@@ -27,6 +27,7 @@ builder.Services.AddSingleton(VmsLog.AnalyticsAvailability.FromEnvironment());
 var cfgAppId = Require("DAPR_CFG_APP_ID");
 builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
+builder.Services.AddSingleton<IServiceInvokerFactory>(_ => DaprServiceInvokerFactory.FromEnvironment());
 
 // Spaces, placements, landmarks and their calibrations: the map owns them now.
 var mapAppId = Require("DAPR_MAP_APP_ID");

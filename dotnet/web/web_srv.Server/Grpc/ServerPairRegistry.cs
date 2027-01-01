@@ -10,6 +10,13 @@ using Vms.Onvif;
 
 namespace web_srv;
 
+public sealed record LoggerTarget(string LoggerId, bool IsLocal, string? ServerId = null)
+{
+  /// <summary>A stable diagnostic key that tells a Site logger from a Node logger carrying the
+  /// same app id.</summary>
+  public string SourceKey => IsLocal ? $"site:{LoggerId}" : $"node:{ServerId}:{LoggerId}";
+}
+
 public sealed record FsFanOutResult<T>(
   string FsId, FsService.FsServiceClient Client, T Value, string? ServerId = null);
 
@@ -256,25 +263,33 @@ public class ServerPairRegistry(
 
   /// Every VmsLogger in the deployment: the one next to this gateway plus one per node. Logs are
   /// written to local disk, so an instance only ever sees the machine it runs on and a complete
-  /// answer means asking all of them. Deduplicated, since a single-host install names the same
-  /// instance for both.
+  /// answer means asking all of them. A Site logger and a Node logger can share the app id
+  /// <c>vmslogger</c> and a log path; the target keeps the contour and member identity, so they
+  /// are still two sources, not one deduplicated id.
   ///
   /// Deliberately does not throw when the pairing has not loaded yet, unlike the routing helpers
   /// above: this is the log viewer, and VmsCfg being unreachable is one of the things an operator
   /// opens it to investigate. Without the per-node map the answer covers this host only, which is
   /// still the machine holding the logs of whatever failed to answer.
-  public IReadOnlyCollection<string> AllLoggerIds(string centralLoggerId)
+  public IReadOnlyList<LoggerTarget> AllLoggerTargets(string centralLoggerId)
   {
-    var perNode = _serverToLogger ?? new Dictionary<string, string>();
-
-    return perNode.Values
-      .Append(centralLoggerId)
-      .Where(id => !string.IsNullOrWhiteSpace(id))
-      .Distinct(StringComparer.OrdinalIgnoreCase)
-      .ToList();
+    var targets = new List<LoggerTarget>();
+    if (!string.IsNullOrWhiteSpace(centralLoggerId))
+      targets.Add(new LoggerTarget(centralLoggerId, IsLocal: true));
+    if (_serverToLogger is { } perNode)
+    {
+      targets.AddRange(perNode
+        .Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
+        .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+        .Select(pair => new LoggerTarget(pair.Value, IsLocal: false, pair.Key)));
+    }
+    return targets;
   }
 
-  public LogService.LogServiceClient LogClientFor(string loggerId) => new(Invoker(loggerId));
+  public LogService.LogServiceClient LogClientFor(LoggerTarget target) =>
+    target.IsLocal
+      ? new(Invoker(target.LoggerId))
+      : new(NodeInvoker(ServiceKinds.Logger, target.LoggerId, target.ServerId));
 
   // For the few operations that are not about one camera: recent-event dumps have to be collected
   // from every node, since each instance only sees its own cameras' events.

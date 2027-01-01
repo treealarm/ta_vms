@@ -110,6 +110,7 @@ public static class LinkWebHost
         value == LinkRoutes.FetchNodeConfigArtifact ||
         value == LinkRoutes.DeliverOutboundBatch ||
         value == LinkRoutes.GetOutboundStreamState ||
-        value == LinkRoutes.DeliverState;
+        value == LinkRoutes.DeliverState ||
+        value == LinkRoutes.ReportIntegrationObservations;
   }
 }

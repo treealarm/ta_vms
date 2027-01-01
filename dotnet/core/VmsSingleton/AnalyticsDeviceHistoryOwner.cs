@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using Dapr.Client;
 using Vms.Analytics;
 using Vms.Cfg;
+using VmsSingleton.Link;
 
 namespace VmsSingleton;
 
@@ -43,7 +44,8 @@ public interface IAnalyticsInstanceDirectory
 /// </summary>
 public sealed class CfgAnalyticsInstanceDirectory(
   CfgService.CfgServiceClient cfg,
-  AnalyticsAvailability? availability = null) : IAnalyticsInstanceDirectory
+  AnalyticsAvailability? availability = null,
+  ISiteLinkMethodClient? directLink = null) : IAnalyticsInstanceDirectory
 {
   private static readonly TimeSpan Ttl = TimeSpan.FromSeconds(30);
   private readonly AnalyticsAvailability _availability =
@@ -52,6 +54,8 @@ public sealed class CfgAnalyticsInstanceDirectory(
   private readonly ConcurrentDictionary<string, VmsAnalyticsService.VmsAnalyticsServiceClient> _clients =
     new(StringComparer.OrdinalIgnoreCase);
   private volatile AnalyticsOwnerLookup? _lookup;
+  private volatile IReadOnlyDictionary<string, string> _serversByAnalytics =
+    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
   private DateTime _fetchedAtUtc = DateTime.MinValue;
 
   public async Task<AnalyticsOwnerLookup> LookupAsync(CancellationToken ct)
@@ -77,6 +81,10 @@ public sealed class CfgAnalyticsInstanceDirectory(
 
       if (activeIds.Count > 0)
       {
+        _serversByAnalytics = active.Servers
+          .Where(s => !string.IsNullOrWhiteSpace(s.AnalyticsId))
+          .GroupBy(s => s.AnalyticsId, StringComparer.OrdinalIgnoreCase)
+          .ToDictionary(g => g.Key, g => g.First().ServerId, StringComparer.OrdinalIgnoreCase);
         lookup = _availability.Unavailable
           ? AnalyticsOwnerLookup.Unavailable(_availability.Reason!)
           : AnalyticsOwnerLookup.OfInstances(activeIds);
@@ -114,6 +122,13 @@ public sealed class CfgAnalyticsInstanceDirectory(
   {
     if (_availability.Unavailable)
       throw new InvalidOperationException(_availability.Reason);
+    if (directLink is not null)
+    {
+      var serverId = _serversByAnalytics.TryGetValue(analyticsId, out var mapped) ? mapped : null;
+      return _clients.GetOrAdd(analyticsId + "\n" + serverId, _ =>
+        new VmsAnalyticsService.VmsAnalyticsServiceClient(
+          new LinkDirectCallInvoker(directLink, analyticsId, serverId)));
+    }
     return _clients.GetOrAdd(analyticsId, static id =>
       new VmsAnalyticsService.VmsAnalyticsServiceClient(DaprInvocation.CreateInvoker(id)));
   }

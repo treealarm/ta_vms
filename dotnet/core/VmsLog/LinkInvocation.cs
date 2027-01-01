@@ -12,6 +12,9 @@ public static class LinkInvocation
 {
   public const string TargetAppIdHeader = "x-vms-target-app-id";
   public const string TargetServiceKindHeader = "x-vms-target-service-kind";
+  // Across the contour boundary this carries the dynamic integration instance app id; the Node
+  // accepts it only for the integration kind and checks it against its local placement.
+  public const string TargetIntegrationAppIdHeader = "x-vms-target-integration-app-id";
   public const string TargetServerIdHeader = "x-vms-target-server-id";
   public const string SessionHeader = "x-vms-link-session";
 
@@ -121,6 +124,7 @@ public static class LinkInvocation
   private static bool IsTargetHeader(string key) =>
     string.Equals(key, TargetAppIdHeader, StringComparison.OrdinalIgnoreCase) ||
     string.Equals(key, TargetServiceKindHeader, StringComparison.OrdinalIgnoreCase) ||
+    string.Equals(key, TargetIntegrationAppIdHeader, StringComparison.OrdinalIgnoreCase) ||
     string.Equals(key, TargetServerIdHeader, StringComparison.OrdinalIgnoreCase);
 }
 

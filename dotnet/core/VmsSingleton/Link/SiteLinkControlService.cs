@@ -25,7 +25,8 @@ public sealed class SiteLinkControlService(
   ILinkNodeConfigArtifactSource? artifactSource = null,
   SiteOutboundJournalGateway? journalGateway = null,
   SiteOutboundBarrierCoordinator? barrierCoordinator = null,
-  SiteStateGateway? stateGateway = null) : LinkControl.LinkControlBase
+  SiteStateGateway? stateGateway = null,
+  ILinkIntegrationObservationSink? integrationObservations = null) : LinkControl.LinkControlBase
 {
   public const uint ProtocolVersion = 1;
 
@@ -498,6 +499,28 @@ public sealed class SiteLinkControlService(
     catch (Exception ex)
     {
       throw MapJournalFailure(ex, admitted.Session, budget, context, "state");
+    }
+  }
+
+  public override async Task<LinkOperationStatus> ReportIntegrationObservations(
+    LinkIntegrationObservationBatch request, ServerCallContext context)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await authenticator.AuthenticateAsync(context, budget.Token);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
+    var sink = integrationObservations ?? throw new RpcException(new Status(
+      StatusCode.FailedPrecondition, "integration observations are not configured on this Site"));
+    try
+    {
+      await sink.ReportAsync(
+        admitted.Member.ServerId, request.Observations.ToList(), lease.Token);
+      return new LinkOperationStatus { Success = true, Message = "recorded" };
+    }
+    catch (Exception ex)
+    {
+      throw MapJournalFailure(
+        ex, admitted.Session, budget, context, "integration observations");
     }
   }
 

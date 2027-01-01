@@ -74,9 +74,38 @@ public class CameraActorPtzCommandTests
     Assert.Equal(first.Error, second.Error);
   }
 
-  private static CameraActor NewActor() =>
+  private sealed class FixedAssignmentAuthority(bool owned) : ICameraAssignmentAuthority
+  {
+    public Task<bool> IsOwnedByAsync(string cameraId, string serverId, CancellationToken ct) =>
+      Task.FromResult(owned);
+  }
+
+  private static CameraActor NewActor(bool? owned = null) =>
     new(ActorHost.CreateForTest<CameraActor>(), new CameraActorDomain("vms"),
-      new OnvifLoggerAdapter(NullLogger.Instance), TimeProvider.System);
+      new OnvifLoggerAdapter(NullLogger.Instance), TimeProvider.System,
+      owned is null ? null : new FixedAssignmentAuthority(owned.Value));
+
+  [Fact]
+  public async Task AQueuedCommandPastItsDeadlineFailsBeforeTouchingTheCamera()
+  {
+    var actor = NewActor();
+    var result = await actor.PtzStopAsync(new PtzStopActorRequest(
+      Camera, ProfileToken, DateTimeOffset.UtcNow.AddSeconds(-1)));
+
+    Assert.False(result.Success);
+    Assert.Contains("deadline", result.Error, StringComparison.OrdinalIgnoreCase);
+  }
+
+  [Fact]
+  public async Task AQueuedCommandForACameraThatChangedOwnerFailsBeforeTouchingTheCamera()
+  {
+    var actor = NewActor(owned: false);
+    var result = await actor.PtzContinuousMoveAsync(
+      new PtzMoveActorRequest(Camera, ProfileToken, 0f, 0f, 0f));
+
+    Assert.False(result.Success);
+    Assert.Contains("no longer assigned", result.Error, StringComparison.OrdinalIgnoreCase);
+  }
 
   private static void AssertNamesTheUnreachableCamera(PtzCommandActorResult result)
   {

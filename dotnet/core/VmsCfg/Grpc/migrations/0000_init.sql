@@ -85,6 +85,27 @@ CREATE TABLE integration_instance_placement (
 CREATE INDEX idx_integration_instance_placement_node
   ON integration_instance_placement (deployment_node);
 
+-- What an adapter on a Node last reported: registration (version, canonical manifest) and its
+-- latest heartbeat. It is an observation, never a declaration: only an instance already placed on
+-- that node is accepted, and no manifest, instance or device assignment is created from it.
+CREATE TABLE integration_observation (
+  server_id       text        NOT NULL,
+  integration_id  text        NOT NULL,
+  app_id          text        NOT NULL,
+  api_version     integer     NOT NULL CHECK (api_version > 0),
+  version         text        NOT NULL,
+  manifest        jsonb       NOT NULL CHECK (jsonb_typeof(manifest) = 'object'),
+  registered_at   timestamptz NOT NULL,
+  last_seen_at    timestamptz NOT NULL,
+  PRIMARY KEY (server_id, app_id),
+  FOREIGN KEY (integration_id, app_id)
+    REFERENCES integration_instance (integration_id, app_id) ON DELETE CASCADE,
+  CHECK (server_id ~ '^[a-z][a-z0-9._-]*$')
+);
+
+CREATE INDEX idx_integration_observation_app_id
+  ON integration_observation (app_id);
+
 -- Device registry (D1). A device is identified by its id, kind and integration; the camera is the
 -- only core-owned kind today, and its detail stays in camera_setup with camera_id as the key.
 -- status is the trash lifecycle: active, trashed, deleting (history purged before row removal).

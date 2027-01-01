@@ -16,7 +16,10 @@ namespace VmsMap.Domain.Control
     string RequestId,
     string? User,
     string? Error,
-    string? ResultJson);
+    string? ResultJson,
+    string? TargetAppId = null,
+    string? PlacementNode = null,
+    uint TimeoutSeconds = 0);
 
   public interface IDeviceCommandJournal
   {
@@ -45,6 +48,12 @@ namespace VmsMap.Domain.Control
         props.Add(Text("error", entry.Error));
       if (!string.IsNullOrEmpty(entry.ResultJson))
         props.Add(Text("result", entry.ResultJson));
+      if (!string.IsNullOrEmpty(entry.TargetAppId))
+        props.Add(Text("target_app_id", entry.TargetAppId));
+      if (!string.IsNullOrEmpty(entry.PlacementNode))
+        props.Add(Text("placement_node", entry.PlacementNode));
+      if (entry.TimeoutSeconds > 0)
+        props.Add(Text("timeout_seconds", entry.TimeoutSeconds.ToString()));
 
       return events.WriteAsync([
         new EventDTO

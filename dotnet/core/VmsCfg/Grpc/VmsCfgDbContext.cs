@@ -45,6 +45,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbIntegrationManifest> IntegrationManifests { get; set; }
   public DbSet<DbIntegrationInstance> IntegrationInstances { get; set; }
   public DbSet<DbIntegrationInstancePlacement> IntegrationInstancePlacements { get; set; }
+  public DbSet<DbIntegrationObservation> IntegrationObservations { get; set; }
   public DbSet<DbDevice> Devices { get; set; }
   public DbSet<DbDeviceConfig> DeviceConfigs { get; set; }
   public DbSet<DbNodeConfigGeneration> NodeConfigGenerations { get; set; }
@@ -463,6 +464,20 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.HasKey(x => x.AppId);
       e.Property(x => x.AppId).HasColumnName("app_id");
       e.Property(x => x.DeploymentNode).HasColumnName("deployment_node");
+    });
+
+    modelBuilder.Entity<DbIntegrationObservation>(e =>
+    {
+      e.ToTable("integration_observation");
+      e.HasKey(x => new { x.ServerId, x.AppId });
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.IntegrationId).HasColumnName("integration_id");
+      e.Property(x => x.AppId).HasColumnName("app_id");
+      e.Property(x => x.ApiVersion).HasColumnName("api_version");
+      e.Property(x => x.Version).HasColumnName("version");
+      e.Property(x => x.Manifest).HasColumnName("manifest").HasColumnType("jsonb");
+      e.Property(x => x.RegisteredAt).HasColumnName("registered_at");
+      e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
     });
 
     modelBuilder.Entity<DbNodeConfigGeneration>(e =>
@@ -1365,6 +1380,19 @@ public sealed class DbIntegrationInstancePlacement
 {
   public string AppId { get; set; } = string.Empty;
   public string DeploymentNode { get; set; } = string.Empty;
+}
+
+/// <summary>One Node's observed adapter registration and heartbeat (not a declaration).</summary>
+public sealed class DbIntegrationObservation
+{
+  public string ServerId { get; set; } = string.Empty;
+  public string IntegrationId { get; set; } = string.Empty;
+  public string AppId { get; set; } = string.Empty;
+  public int ApiVersion { get; set; }
+  public string Version { get; set; } = string.Empty;
+  public string Manifest { get; set; } = "{}";
+  public DateTime RegisteredAt { get; set; }
+  public DateTime LastSeenAt { get; set; }
 }
 
 public sealed class DbCameraAssignmentInterval

@@ -823,6 +823,45 @@ marker; no clips are deleted for the queue outside rules 49 and `StorageSpaceCle
   equal-function legacy deployment for a strict metric comparison has not been built on this
   stand, so that comparison remains a recorded limitation.
 
+### Reverse path clients, observations and commands (plan 47g §3)
+
+Site services address a linked Node through an explicit `ServiceTarget` (contour, service kind,
+pinned member and app id); the cache key includes all four, so a local Site service and a Node
+service with the same app id (for example both `vmslogger`) never share an invoker, and a Node
+target on a link-enabled Site is always resolved through the gateway — a missing or inactive
+route is refused rather than falling back to a same-named Site service. `VMS_LINK_FORWARD_APP_ID`
+alone selects the gateway app id; the old static remote app-id list is gone. The Site's
+`web_srv` registry, ONVIF/PTZ/device-I/O and analytics routers, `VmsMap` clients, PTZ tracking
+and integration clients use this routing; code inside Site `VmsSingleton` calls the `SiteLink`
+module directly (`ISiteLinkFsClient`/`ISiteLinkMethodClient`) instead of its own Dapr sidecar.
+Calls stay gRPC streams (live device I/O, detections, events and archive/export transfers are
+not polled); archive and frame requests carry the clip UID and only the owning Node resolves a
+file path. The Site and Node gateways apply the member scope to request identities and to every
+response row (including streamed rows and nested repeated lists); a large transfer has a byte
+limit and explicit ranges.
+
+Site log fan-out keeps a target per contour/member even when a Site logger and a Node logger share
+`vmslogger`; per-logger failures are returned separately in `unavailableSources` instead of being
+silently merged away. Node-side integration adapters register and heartbeat against the Node's
+local VmsCfg; the local registry records an `integration_observation` (canonical manifest, version,
+registration and last-seen times) and the link task `NodeIntegrationObservationLink` delivers it to
+the Site over the authenticated session (`LinkControl/ReportIntegrationObservations`). Site VmsCfg
+accepts it through `ReportIntegrationObservation` (refused on a Node profile) only for an instance
+already defined and placed on that Node and only when the observed manifest matches the Site's
+declared manifest; it updates runtime version/last-seen and never creates declarations or device
+assignments. Integration commands/health route to the instance's placement node; the Node admits a
+dynamic integration app id only after verifying its local placement. `ResolveIntegrationRoute`
+reports the placement node alongside the app id.
+
+Device commands require a `request_id`; the Map journals operation, object, destination, placement,
+timeout and outcome. Idempotent commands may be retried with the same id after a timeout/error;
+a non-idempotent (physical change) command whose outcome is unknown is journalled as `unknown` with
+an instruction to reconcile state rather than blindly repeat, and a caller cancellation is
+journalled without undoing any action already performed. Interactive PTZ/relay commands are not
+queued while offline. A PTZ command carries its deadline and the actor re-checks the deadline and
+current camera assignment when it leaves the serialized `CameraActor` queue; continuous moves carry
+a bounded ONVIF timeout so the device stops on its own, with explicit Stop calls remaining safe.
+
 ## Node configuration ownership, storage and generations (plan 47d, in progress)
 
 A Site storage row keeps the logical `storage_id` used by camera assignments and the UI, the

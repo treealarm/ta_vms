@@ -26,6 +26,7 @@ public static class LinkRoutes
   // Storage-root inventory/confirmation for the Site's storage form. The request must stay
   // within the node's locally configured storage base (VMS_STORAGE_BASE_PATH).
   public const string ListDirectories = "/vms.fs.FsService/ListDirectories";
+  public const string RetainEvent = "/vms.fs.FsService/RetainEvent";
   // Lookup by clip UID. The Site uses it to find the historical owner among allowed pairs and
   // ReadArchiveTs uses it on both boundaries to prove the clip's owner from the index.
   public const string GetRecordingByUid = "/vms.fs.FsService/GetRecordingByUid";
@@ -45,6 +46,8 @@ public static class LinkRoutes
   public const string GetOutboundStreamState = "/vms.link.LinkControl/GetOutboundStreamState";
   // Node -> Site replaceable state delivery (deltas and snapshot pages) on the Site's link entry.
   public const string DeliverState = "/vms.link.LinkControl/DeliverState";
+  public const string ReportIntegrationObservations =
+    "/vms.link.LinkControl/ReportIntegrationObservations";
 
   public const string ServiceKindFs = ServiceKinds.Fs;
   public const string ServiceKindMedia = ServiceKinds.Media;
@@ -93,6 +96,7 @@ public static class LinkRoutes
       [ListExportFiles] = new(ListExportFiles, ServiceKindFs),
       [GetRecordingByUid] = new(GetRecordingByUid, ServiceKindFs),
       [ListDirectories] = new(ListDirectories, ServiceKindFs),
+      [RetainEvent] = new(RetainEvent, ServiceKindFs),
       [GetArchiveFrameJpeg] = new(GetArchiveFrameJpeg, ServiceKindMedia),
     };
 
@@ -101,6 +105,11 @@ public static class LinkRoutes
     if (methodPath is not null && Allowed.TryGetValue(methodPath, out var found))
     {
       route = found;
+      return true;
+    }
+    if (LinkMethodCatalog.TryGetRoute(methodPath, out var generic))
+    {
+      route = generic;
       return true;
     }
     route = null!;
@@ -410,6 +419,17 @@ public static class LinkRoutes
         StatusCode.ResourceExhausted,
         $"archive frame exceeds the link maximum of {MaxArchiveFrameBytes} bytes"));
     return response;
+  }
+
+  public static RetainEventRequest FilterRetainEventRequest(
+    RetainEventRequest request, LinkMembershipScope scope)
+  {
+    if (string.IsNullOrWhiteSpace(request.CameraId))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "camera_id is required"));
+    if (!scope.AllowsCamera(request.CameraId))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, $"camera '{request.CameraId}' is outside the link scope"));
+    return request;
   }
 }
 

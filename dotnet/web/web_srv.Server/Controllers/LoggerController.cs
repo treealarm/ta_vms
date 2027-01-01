@@ -31,7 +31,7 @@ namespace web_srv
     {
       // App ids are unique across the deployment (each node's services carry its suffix), so the
       // union needs no disambiguation — it is simply every source that exists anywhere.
-      var perInstance = await FanOutAsync(
+      var (perInstance, _) = await FanOutAsync(
         (client, options) => client.ListLogSourcesAsync(new Empty(), options).ResponseAsync,
         ct);
 
@@ -66,7 +66,7 @@ namespace web_srv
       if (!string.IsNullOrWhiteSpace(query.AppId))
         request.AppId = query.AppId;
 
-      var perInstance = await FanOutAsync(
+      var (perInstance, unavailable) = await FanOutAsync(
         (client, options) => client.GetLogsAsync(request, options).ResponseAsync, ct);
 
       // Each instance returns its own newest `limit` entries, oldest first. The newest `limit` of
@@ -93,7 +93,15 @@ namespace web_srv
           File = l.File,
           Function = l.Function,
           Message = l.Message
-        }).ToList()
+        }).ToList(),
+        UnavailableSources = unavailable.Select(f => new LogSourceFailureDto
+        {
+          SourceKey = f.Target.SourceKey,
+          LoggerId = f.Target.LoggerId,
+          ServerId = f.Target.ServerId,
+          IsLocal = f.Target.IsLocal,
+          Error = f.Error,
+        }).ToList(),
       };
 
       return Ok(response);
@@ -102,25 +110,38 @@ namespace web_srv
     /// Asks every logger in parallel and keeps whatever came back in time. An unreachable node
     /// leaves a hole in the answer rather than failing the request: a partial log view is more
     /// useful than none, and the node being down is usually the very thing being investigated.
-    private async Task<IReadOnlyList<T>> FanOutAsync<T>(
+    private sealed record SourceFailure(LoggerTarget Target, string Error);
+
+    private async Task<(IReadOnlyList<T> Results, IReadOnlyList<SourceFailure> Failures)> FanOutAsync<T>(
       Func<LogService.LogServiceClient, CallOptions, Task<T>> call, CancellationToken ct)
     {
       var options = new CallOptions(deadline: DateTime.UtcNow.Add(FanOutTimeout), cancellationToken: ct);
 
-      var tasks = registry.AllLoggerIds(CentralLoggerId).Select(async loggerId =>
+      var tasks = registry.AllLoggerTargets(CentralLoggerId).Select(async target =>
       {
         try
         {
-          return await call(registry.LogClientFor(loggerId), options);
+          var value = await call(registry.LogClientFor(target), options);
+          return (Value: (T?)value, Failure: (SourceFailure?)null);
         }
-        catch (RpcException ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-          logger.LogWarning(ex, "Logs unavailable from '{LoggerId}'", loggerId);
-          return default;
+          throw;
+        }
+        catch (Exception ex)
+        {
+          var error = ex is RpcException rpc && !string.IsNullOrEmpty(rpc.Status.Detail)
+            ? rpc.Status.Detail
+            : ex.Message;
+          logger.LogWarning(ex, "Logs unavailable from '{LoggerTarget}'", target.SourceKey);
+          return (Value: default, Failure: new SourceFailure(target, error));
         }
       });
 
-      return (await Task.WhenAll(tasks)).Where(r => r is not null).Select(r => r!).ToList();
+      var outcomes = await Task.WhenAll(tasks);
+      return (
+        outcomes.Where(o => o.Value is not null).Select(o => o.Value!).ToList(),
+        outcomes.Where(o => o.Failure is not null).Select(o => o.Failure!).ToList());
     }
 
     private static DateTime ToUtc(DateTime value)
