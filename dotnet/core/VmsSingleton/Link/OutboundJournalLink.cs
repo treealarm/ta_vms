@@ -35,6 +35,10 @@ public sealed class SiteOutboundJournalGateway(
     if (!string.Equals(batch.Stream.MembershipId, call.Member.MembershipId, StringComparison.Ordinal))
       throw new RpcException(new Status(
         StatusCode.PermissionDenied, "batch membership does not match the active link membership"));
+    if (!string.IsNullOrWhiteSpace(batch.Stream.TargetParent) &&
+        !string.Equals(batch.Stream.TargetParent, call.Document.AuthorityId, StringComparison.Ordinal))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, "batch target parent does not match this Site"));
     if (!call.Member.Services.TryGetValue(LinkRoutes.ServiceKindFs, out var fsAppId) ||
         !string.Equals(batch.Stream.Producer, fsAppId, StringComparison.OrdinalIgnoreCase))
       throw new RpcException(new Status(

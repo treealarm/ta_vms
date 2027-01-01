@@ -174,7 +174,9 @@ public sealed class NodeOutboundJournalLink(
             SessionNumber = session.SessionNumber,
             Allowed = allowed,
           },
-          deadline: allowed ? LinkCallHelper.ComputeDeadline((DateTime?)null, options, time) : null,
+          deadline: allowed
+            ? LinkCallHelper.ComputeDeadline((DateTime?)null, options, time)
+            : time.GetUtcNow().UtcDateTime + TimeSpan.FromSeconds(2),
           cancellationToken: ct);
         if (result.Success)
           return true;

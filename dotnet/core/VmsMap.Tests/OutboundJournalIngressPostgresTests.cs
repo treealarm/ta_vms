@@ -526,6 +526,7 @@ public sealed class OutboundJournalIngressPostgresTests
     var other = Batch(w, 8, Entry(w, 2, JournalFactKinds.RetentionEpisode, eventUuid, 1,
       otherPayload, Guid.NewGuid(), 0, 0, 1, otherPayload, Origin, AssignmentRevision));
     other.Stream = newStream;
+    other.Entries[0].Epoch = newMembership;
     var substituted = await w.Ingress.DeliverBatch(other, TestContext());
     Assert.True(substituted.Quarantined);
   }

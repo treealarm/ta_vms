@@ -46,6 +46,9 @@ public sealed class OutboundJournalIngressService(
               JournalReceivers.ForFactKind(entry.FactKind), stream.Receiver, StringComparison.Ordinal))
           throw new InvalidDataException(
             $"fact kind '{entry.FactKind}' is not routed to receiver '{stream.Receiver}'");
+        if (!string.Equals(entry.Epoch, stream.MembershipId, StringComparison.Ordinal))
+          throw new InvalidDataException(
+            "journal entry epoch does not match the stream membership epoch");
         if (entry.PartCount == 1)
         {
           JournalSnapshots.ValidateFact(

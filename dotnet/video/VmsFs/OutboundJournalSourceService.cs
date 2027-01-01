@@ -342,10 +342,12 @@ public sealed class OutboundJournalSourceService(
 
     if ((long)request.AckSeq > nextSeq || (long)request.AckSeq > sentThrough)
     {
-      if (request.Reconcile && (long)request.AckSeq > nextSeq)
+      if (request.Reconcile && ((long)request.AckSeq > nextSeq || (long)request.AckSeq > sentThrough))
       {
-        var recovery = await MarkRecoveryAsync(conn, tx, stream,
-          $"receiver checkpoint {request.AckSeq} exceeds allocated sequence {nextSeq}", ct);
+        var detail = (long)request.AckSeq > nextSeq
+          ? $"receiver checkpoint {request.AckSeq} exceeds allocated sequence {nextSeq}"
+          : $"receiver checkpoint {request.AckSeq} exceeds sent position {sentThrough}";
+        var recovery = await MarkRecoveryAsync(conn, tx, stream, detail, ct);
         return new ProtoJournal.JournalOperationStatus
         {
           Success = false,
