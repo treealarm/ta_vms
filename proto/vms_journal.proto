@@ -112,6 +112,10 @@ message AckOutboundChangesRequest {
   JournalStream stream = 1;
   uint64 delivery_session_number = 2;
   uint64 ack_seq = 3;
+  // Reconcile with the receiver's current cursor after a reconnect or before a purge: the source
+  // may release already-acked rows and replace still-unsent purge markers, never bytes already
+  // accepted by the receiver.
+  bool reconcile = 4;
 }
 
 message InstallJournalBarrierRequest {

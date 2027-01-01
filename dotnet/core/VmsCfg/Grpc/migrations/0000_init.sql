@@ -506,6 +506,9 @@ CREATE TABLE link_membership (
   active boolean NOT NULL DEFAULT true,
   next_session_number bigint NOT NULL DEFAULT 1 CHECK (next_session_number > 0),
   accepted_session_number bigint NOT NULL DEFAULT 0 CHECK (accepted_session_number >= 0),
+  -- Session number of the link currently admitted on this Node (0 when none is connected);
+  -- written by NodeLink at session open/close for producers that stamp source_session_number.
+  live_session_number bigint NOT NULL DEFAULT 0 CHECK (live_session_number >= 0),
   recipient_public_key text NOT NULL DEFAULT '',
   PRIMARY KEY (authority_id, member_id, membership_id)
 );

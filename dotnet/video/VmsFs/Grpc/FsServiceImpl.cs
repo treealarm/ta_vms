@@ -122,10 +122,19 @@ public sealed partial class FsServiceImpl(
       if (applied)
       {
         _ = alarmRecording.TryActivateAsync(cameraId, streamName, until, CancellationToken.None);
-        _retentionNotifier.NotifyCreated(
-          cameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
+        // On a Node the journal is the durable path to the Site's map; the old addressing-only
+        // pub/sub signal is kept for the shared legacy contour, where no outbound journal runs.
+        if (!VmsLog.NodeConfigConsumerTracker.IsNodeProcess())
+        {
+          _retentionNotifier.NotifyCreated(
+            cameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
+        }
       }
       return new OperationStatus { Status = OperationStatus.Types.Status.Success, Message = "ok", EventUuid = eventUuid.ToString() };
+    }
+    catch (StaleRetainEventException ex)
+    {
+      return new OperationStatus { Status = OperationStatus.Types.Status.PermanentFailure, Message = ex.Message };
     }
     catch (Exception ex)
     {

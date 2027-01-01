@@ -484,6 +484,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Active).HasColumnName("active");
       e.Property(x => x.NextSessionNumber).HasColumnName("next_session_number");
       e.Property(x => x.AcceptedSessionNumber).HasColumnName("accepted_session_number");
+      e.Property(x => x.LiveSessionNumber).HasColumnName("live_session_number");
       e.Property(x => x.RecipientPublicKey).HasColumnName("recipient_public_key");
     });
 
@@ -897,6 +898,7 @@ public sealed class DbLinkMembership
   public bool Active { get; set; } = true;
   public long NextSessionNumber { get; set; } = 1;
   public long AcceptedSessionNumber { get; set; }
+  public long LiveSessionNumber { get; set; }
   public string RecipientPublicKey { get; set; } = string.Empty;
 }
 

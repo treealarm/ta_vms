@@ -215,6 +215,13 @@ service CfgService {
   // by test provisioning until plan 47h adds the product join protocol.
   rpc ReserveLinkSession(LinkSessionReservationRequest) returns (LinkSessionReservation);
   rpc RecordLinkSession(RecordLinkSessionRequest) returns (OperationStatus);
+  // Node local runtime (47g): a producer reads the active membership and the session number of the
+  // link that is live right now (0 when no session is connected), and NodeLink records or clears
+  // that live marker as the control session opens and closes. The accepted maximum above stays
+  // durable; the live marker is only the session currently admitted.
+  rpc GetLinkMembership(GetLinkMembershipRequest) returns (LinkMembershipState);
+  rpc MarkLinkSessionLive(MarkLinkSessionLiveRequest) returns (OperationStatus);
+  rpc ClearLinkSessionLive(ClearLinkSessionLiveRequest) returns (OperationStatus);
   // Declarative configuration generation for one addressable node server_id (47d). On the Site
   // this is the desired generation bumped in the same transaction as every affecting write; on a
   // Node it is the generation of the applied slice from node_config_state (0 when unprovisioned or
@@ -1959,6 +1966,36 @@ message RecordLinkSessionRequest {
   string membership_id = 3;
   string link_id = 4;
   uint64 session_number = 5;
+}
+
+message GetLinkMembershipRequest {
+  // Empty selects the single active membership of this local VmsCfg.
+  string member_id = 1;
+}
+
+message LinkMembershipState {
+  bool found = 1;
+  string authority_id = 2;
+  string member_id = 3;
+  string membership_id = 4;
+  string link_id = 5;
+  bool active = 6;
+  uint64 accepted_session_number = 7;
+  uint64 live_session_number = 8;
+}
+
+message MarkLinkSessionLiveRequest {
+  string member_id = 1;
+  string membership_id = 2;
+  uint64 session_number = 3;
+}
+
+message ClearLinkSessionLiveRequest {
+  string member_id = 1;
+  string membership_id = 2;
+  // A non-zero number clears only the matching live session; 0 forces the marker clear (startup
+  // after a crash cannot leave a dead session looking live).
+  uint64 session_number = 3;
 }
 
 message NodeConfigGenerationRequest {

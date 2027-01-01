@@ -203,9 +203,66 @@ public sealed class RetainEventIdempotencyPostgresTests
       delete.Parameters.AddWithValue(first.EventUuid);
       await delete.ExecuteNonQueryAsync();
     }
-    Assert.Equal(0L, await ScalarAsync<long>(
+
+    // Plan 47g: the saved outcome is independent of the episode row (no cascade). A repeat
+    // within the window still answers with the same episode and does not open a new one.
+    Assert.Equal(2L, await ScalarAsync<long>(
       source, "SELECT count(*) FROM retention_event_deliveries WHERE delivery_key IN ($1, $2)",
       key1, key2));
+    var repeatAfterCleanup = await storage.RetainEventAsync(new RetainEventRequest
+    {
+      EventId = eventId,
+      CameraId = cameraId,
+      AlarmStartTs = Timestamp.FromDateTime(start.AddSeconds(5)),
+      TimeoutSeconds = TimeoutSeconds,
+      DeliveryKey = key1,
+    }, default);
+    Assert.False(repeatAfterCleanup.Applied);
+    Assert.Equal(first.EventUuid, repeatAfterCleanup.EventUuid);
+    Assert.Equal(0L, await ScalarAsync<long>(
+      source, "SELECT count(*) FROM retention_events WHERE event_id = $1", eventId));
+  }
+
+  [PostgresFact]
+  public async Task ARepeatOutsideTheDeliveryWindowIsRejectedAsStale()
+  {
+    await using var context = await CreateStorageAsync();
+    var storage = context.Storage;
+    var cameraId = Guid.NewGuid().ToString();
+    var eventId = "stale-" + Guid.NewGuid().ToString("N");
+    var key = "stale-key-" + Guid.NewGuid().ToString("N");
+    var oldStart = DateTime.UtcNow.AddDays(-8);
+
+    var ex = await Assert.ThrowsAsync<StaleRetainEventException>(() =>
+      storage.RetainEventAsync(new RetainEventRequest
+      {
+        EventId = eventId,
+        CameraId = cameraId,
+        AlarmStartTs = Timestamp.FromDateTime(oldStart),
+        TimeoutSeconds = TimeoutSeconds,
+        DeliveryKey = key,
+      }, default));
+
+    Assert.Contains("repeat window", ex.Message);
+    Assert.Equal(0L, await ScalarAsync<long>(
+      context.Source, "SELECT count(*) FROM retention_events WHERE event_id = $1", eventId));
+
+    // The service maps the stale repeat to a permanent failure, not a retryable transport error.
+    var cfg = new InactiveAlarmCfg();
+    var service = new FsServiceImpl(
+      storage, null!, null!,
+      new AlarmRecordingService(cfg, null!, NullLogger<AlarmRecordingService>.Instance),
+      new FsActivityLog(), null!, null!, null!, null!, null!, null!, null!,
+      new RecordingNotifier());
+    var status = await service.RetainEvent(new RetainEventRequest
+    {
+      EventId = eventId,
+      CameraId = cameraId,
+      AlarmStartTs = Timestamp.FromDateTime(oldStart),
+      TimeoutSeconds = TimeoutSeconds,
+      DeliveryKey = key,
+    }, new TestServerCallContext());
+    Assert.Equal(FsOperationStatus.Types.Status.PermanentFailure, status.Status);
   }
 
   [PostgresFact]

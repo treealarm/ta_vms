@@ -1650,6 +1650,36 @@ namespace VmsCfg
         context.CancellationToken);
     }
 
+    public override async Task<LinkMembershipState> GetLinkMembership(
+      GetLinkMembershipRequest request, ServerCallContext context)
+    {
+      var record = await RequireLinkMembership().GetAsync(
+        request.MemberId, context.CancellationToken);
+      if (record is null)
+        return new LinkMembershipState { Found = false };
+      return new LinkMembershipState
+      {
+        Found = true,
+        AuthorityId = record.AuthorityId,
+        MemberId = record.MemberId,
+        MembershipId = record.MembershipId,
+        LinkId = record.LinkId,
+        Active = record.Active,
+        AcceptedSessionNumber = record.AcceptedSessionNumber,
+        LiveSessionNumber = record.LiveSessionNumber,
+      };
+    }
+
+    public override async Task<OperationStatus> MarkLinkSessionLive(
+      MarkLinkSessionLiveRequest request, ServerCallContext context) =>
+      await RequireLinkMembership().MarkLiveAsync(
+        request.MemberId, request.MembershipId, request.SessionNumber, context.CancellationToken);
+
+    public override async Task<OperationStatus> ClearLinkSessionLive(
+      ClearLinkSessionLiveRequest request, ServerCallContext context) =>
+      await RequireLinkMembership().ClearLiveAsync(
+        request.MemberId, request.MembershipId, request.SessionNumber, context.CancellationToken);
+
     public override async Task<Vms.Cfg.LinkSessionReservation> ReserveLinkSession(
       LinkSessionReservationRequest request, ServerCallContext context)
     {

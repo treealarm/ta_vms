@@ -30,6 +30,7 @@ builder.Services.AddSingleton<StorageSpaceCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageSpaceCleaner>());
 builder.Services.AddSingleton<AlarmRecordingService>();
 builder.Services.AddSingleton<IRetentionEventNotifier, DaprRetentionEventNotifier>();
+builder.Services.AddSingleton(TimeProvider.System);
 var database = FsDatabaseConnection.Resolve(Environment.GetEnvironmentVariable);
 Console.Error.WriteLine($"VmsFs: using {database.Describe()}");
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database.ConnectionString));
@@ -80,6 +81,16 @@ builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
     enabled: NodeConfigConsumerTracker.IsNodeProcess());
 });
+builder.Services.AddSingleton<IOutboundSourceContextProvider>(sp =>
+  new CfgOutboundSourceContextProvider(
+    sp.GetRequiredService<CfgService.CfgServiceClient>(),
+    sp.GetRequiredService<CameraSetupCache>(),
+    sp.GetRequiredService<NodeConfigConsumerTracker>(),
+    ownAppId ?? "vmsfs"));
+builder.Services.AddSingleton(sp => new OutboundJournal(
+  sp.GetRequiredService<IOutboundSourceContextProvider>(),
+  sp.GetRequiredService<TimeProvider>(),
+  sp.GetRequiredService<ILogger<OutboundJournal>>()));
 builder.Services.AddSingleton(sp =>
 {
   var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();

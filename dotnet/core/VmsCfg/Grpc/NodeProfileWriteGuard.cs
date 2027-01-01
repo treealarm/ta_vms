@@ -15,6 +15,8 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
   {
     "ActivateAlarmOverride",
     "RecordLinkSession",
+    "MarkLinkSessionLive",
+    "ClearLinkSessionLive",
     "RegisterIntegration",
     "Heartbeat",
     "ReportNodeConfigConsumer",
