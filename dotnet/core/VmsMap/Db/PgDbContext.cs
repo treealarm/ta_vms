@@ -64,6 +64,11 @@ namespace VmsMap.Db
     public DbSet<DBDemoConfig> DemoConfigs { get; set; } = null!;
     public DbSet<DBDemoObject> DemoObjects { get; set; } = null!;
     public DbSet<DBNodeExecutableSlice> NodeExecutableSlices { get; set; } = null!;
+    public DbSet<DBAcceptedFact> AcceptedFacts { get; set; } = null!;
+    public DbSet<DBRetentionEpisode> RetentionEpisodes { get; set; } = null!;
+    public DbSet<DBSourceOutage> SourceOutages { get; set; } = null!;
+    public DbSet<DBJournalTombstone> JournalTombstones { get; set; } = null!;
+    public DbSet<DBRetentionSweepUnknown> RetentionSweepUnknowns { get; set; } = null!;
 
     public VmsMapDbContext(DbContextOptions<VmsMapDbContext> options) : base(options)
     {
@@ -102,6 +107,81 @@ namespace VmsMap.Db
       ConfigureGeoObservations(modelBuilder);
       ConfigureDemo(modelBuilder);
       ConfigureNodeExecutableSlices(modelBuilder);
+      ConfigureOutboundJournal(modelBuilder);
+    }
+
+    private void ConfigureOutboundJournal(ModelBuilder modelBuilder)
+    {
+      modelBuilder.Entity<DBAcceptedFact>(e =>
+      {
+        e.ToTable("accepted_fact");
+        e.HasKey(x => new { x.origin, x.fact_kind, x.fact_uuid, x.fact_revision });
+        foreach (var name in new[]
+                 {
+                   "origin", "fact_kind", "fact_uuid", "fact_revision", "payload", "payload_sha256",
+                   "first_seq", "last_seq", "stream_membership_id", "stream_producer",
+                   "stream_receiver", "stream_partition", "occurred_at", "source_session_number",
+                   "delivery_session_number", "assignment_revision", "config_generation",
+                   "received_at", "processed_at", "processing_result", "processing_error",
+                 })
+        {
+          e.Property(name).HasColumnName(name);
+        }
+      });
+
+      modelBuilder.Entity<DBRetentionEpisode>(e =>
+      {
+        e.ToTable("retention_episode");
+        e.HasKey(x => x.event_uuid);
+        foreach (var name in new[]
+                 {
+                   "event_uuid", "event_id", "camera_id", "stream_name", "alarm_start_ts",
+                   "alarm_end_ts", "expected_end_ts", "object_id", "trigger", "raise_alarm",
+                   "revision", "origin", "payload_sha256", "source_occurred_at", "source_session_number",
+                   "assignment_revision", "updated_at",
+                 })
+        {
+          e.Property(name).HasColumnName(name);
+        }
+      });
+
+      modelBuilder.Entity<DBSourceOutage>(e =>
+      {
+        e.ToTable("source_outage");
+        e.HasKey(x => x.outage_uid);
+        foreach (var name in new[]
+                 {
+                   "outage_uid", "camera_id", "stream_name", "started_ts", "ended_ts", "cause",
+                   "state", "filled_ms", "attempts", "message", "revision", "origin",
+                   "payload_sha256", "source_occurred_at", "source_session_number", "assignment_revision",
+                   "updated_at",
+                 })
+        {
+          e.Property(name).HasColumnName(name);
+        }
+      });
+
+      modelBuilder.Entity<DBJournalTombstone>(e =>
+      {
+        e.ToTable("journal_tombstone");
+        e.HasKey(x => new { x.target_kind, x.target_uuid });
+        foreach (var name in new[]
+                 {
+                   "target_kind", "target_uuid", "result", "origin", "source_sequence",
+                   "recorded_at",
+                 })
+        {
+          e.Property(name).HasColumnName(name);
+        }
+      });
+
+      modelBuilder.Entity<DBRetentionSweepUnknown>(e =>
+      {
+        e.ToTable("retention_sweep_unknown");
+        e.HasKey(x => x.event_uuid);
+        foreach (var name in new[] { "event_uuid", "object_id", "last_checked_at" })
+          e.Property(name).HasColumnName(name);
+      });
     }
 
     private void ConfigureDemo(ModelBuilder modelBuilder)

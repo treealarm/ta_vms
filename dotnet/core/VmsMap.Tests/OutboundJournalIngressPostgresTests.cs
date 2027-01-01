@@ -1,0 +1,630 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using VmsMap.Adapter;
+using VmsMap.Clients;
+using VmsMap.Db;
+using VmsMap.Journal;
+using VmsJournal;
+using ProtoJournal = Vms.Journal;
+
+namespace VmsMap.Tests;
+
+[Collection("postgis")]
+public sealed class OutboundJournalIngressPostgresTests
+{
+  private const string Producer = "vmsfs";
+  private const string Origin = "vmsfs/vms-east";
+  private const string CameraName = "camera for journal";
+  private const ulong LiveSession = 7;
+  private const ulong AssignmentRevision = 3;
+  private const ulong ConfigGeneration = 11;
+
+  private sealed class KnownCameras : ICameraCatalog
+  {
+    public Task<CameraInfo?> GetAsync(string cameraId, CancellationToken ct) =>
+      Task.FromResult<CameraInfo?>(new CameraInfo(cameraId, CameraName, "vms-east"));
+
+    public Task<List<CameraInfo>> ListAsync(string? serverId, CancellationToken ct) =>
+      Task.FromResult(new List<CameraInfo>());
+  }
+
+  private sealed class NoRetention : IRetentionEventSource
+  {
+    public Task<RetentionEpisode?> FindAsync(string cameraId, DateTime alarmStartTs, CancellationToken ct) =>
+      Task.FromResult<RetentionEpisode?>(null);
+  }
+
+  private sealed class World : IAsyncDisposable
+  {
+    public required NpgsqlDataSource DataSource { get; init; }
+    public required ServiceProvider Provider { get; init; }
+    public required OutboundInboxStore Store { get; init; }
+    public required OutboundProjectionService Projections { get; init; }
+    public required OutboundJournalIngressService Ingress { get; init; }
+    public required string MembershipId { get; init; }
+    public required ProtoJournal.JournalStream Stream { get; init; }
+
+    public async ValueTask DisposeAsync()
+    {
+      await Provider.DisposeAsync();
+      await DataSource.DisposeAsync();
+    }
+  }
+
+  private static async Task<World?> OpenAsync()
+  {
+    if (string.IsNullOrWhiteSpace(MapPostgres.Dsn))
+      return null;
+    await using (var migrationSource = new NpgsqlDataSourceBuilder(MapPostgres.Dsn).Build())
+    {
+      await new VmsDb.VmsDbMigrator(migrationSource, "VmsMapTest", AppContext.BaseDirectory, "7743512881")
+        .MigrateAsync();
+    }
+    var dataSourceBuilder = new NpgsqlDataSourceBuilder(MapPostgres.Dsn);
+    dataSourceBuilder.EnableDynamicJson();
+    dataSourceBuilder.UseNetTopologySuite();
+    var dataSource = dataSourceBuilder.Build();
+    var options = new DbContextOptionsBuilder<VmsMapDbContext>()
+      .UseNpgsql(dataSource, o => o.UseNetTopologySuite()).Options;
+
+    await using (var db = new VmsMapDbContext(options))
+    {
+      await db.Database.ExecuteSqlRawAsync("""
+        TRUNCATE outbound_barrier, outbound_stream_inbox, outbound_inbox, outbound_fact_part,
+                 accepted_fact, journal_tombstone, retention_episode, source_outage,
+                 outbound_quarantine, retention_sweep_unknown,
+                 events, alarms, objects CASCADE;
+        """);
+    }
+
+    var services = new ServiceCollection();
+    services.AddSingleton(dataSource);
+    services.AddScoped(_ => new VmsMapDbContext(options));
+    services.AddSingleton<ICameraCatalog>(new KnownCameras());
+    services.AddSingleton<IDeviceCatalog>(TestWiring.DevicesForCameras());
+    services.AddScoped(sp => BuildAlarmService(sp.GetRequiredService<VmsMapDbContext>()));
+    services.AddScoped(sp => MapPostgres.Nodes(
+      sp.GetRequiredService<VmsMapDbContext>(), sp.GetRequiredService<ICameraCatalog>()));
+    var provider = services.BuildServiceProvider();
+
+    var membershipId = "membership-" + Guid.NewGuid().ToString("N");
+    var store = new OutboundInboxStore(dataSource);
+    var signal = new OutboundProjectionSignal();
+    var ingress = new OutboundJournalIngressService(
+      store, signal, NullLogger<OutboundJournalIngressService>.Instance);
+    var projections = new OutboundProjectionService(
+      store, provider.GetRequiredService<IServiceScopeFactory>(),
+      NullLogger<OutboundProjectionService>.Instance);
+    return new World
+    {
+      DataSource = dataSource,
+      Provider = provider,
+      Store = store,
+      Projections = projections,
+      Ingress = ingress,
+      MembershipId = membershipId,
+      Stream = new ProtoJournal.JournalStream
+      {
+        MembershipId = membershipId,
+        Producer = Producer,
+        Receiver = JournalReceivers.Map,
+        Partition = JournalStreamKey.DefaultPartition,
+        TargetParent = "site-1",
+      },
+    };
+  }
+
+  private static AlarmService BuildAlarmService(VmsMapDbContext db)
+  {
+    var map = new MapDb(db);
+    var stateService = new StateService(db);
+    var states = new StatesUpdateService(stateService, map, db);
+    return new AlarmService(
+      db, TestWiring.Alarms(db, map, states),
+      new EventsWriter(db, new EventsService(db, map)),
+      new NoRetention(), NullLogger<AlarmService>.Instance,
+      new DbAcceptedRetentionJournal(db));
+  }
+
+  private static JournalTestCallContext TestContext() => new();
+
+  private static async Task InstallBarrierAsync(
+    World w, ulong session, bool allowed, string? membershipId = null)
+  {
+    var result = await w.Ingress.InstallBarrier(new ProtoJournal.InstallJournalBarrierRequest
+    {
+      MembershipId = membershipId ?? w.MembershipId,
+      SessionNumber = session,
+      Allowed = allowed,
+    }, TestContext());
+    Assert.True(result.Success, result.Detail);
+  }
+
+  private static RetentionEpisodeSnapshot EpisodeSnapshot(
+    Guid cameraId, Guid eventUuid, long revision, DateTime expectedEnd,
+    DateTime? alarmStart = null, DateTime? alarmEnd = null, bool raiseAlarm = true,
+    string trigger = "motion", string? objectId = null)
+  {
+    const int post = 30;
+    var end = alarmEnd ?? expectedEnd.AddSeconds(-post);
+    return new RetentionEpisodeSnapshot(
+      eventUuid.ToString("D"),
+      "group-" + cameraId.ToString("N"),
+      cameraId.ToString("D"),
+      "main",
+      alarmStart ?? DateTime.UtcNow.AddSeconds(-5),
+      end,
+      expectedEnd,
+      objectId,
+      trigger,
+      raiseAlarm,
+      30,
+      post,
+      revision);
+  }
+
+  private static IEnumerable<ProtoJournal.OutboundJournalEntry> Entries(
+    World w, ulong firstSeq, string factKind, Guid factUuid, long revision, byte[] payload,
+    Guid? changeUid = null, ulong sourceSession = LiveSession, ulong assignmentRevision = AssignmentRevision)
+  {
+    yield return Entry(w, firstSeq, factKind, factUuid, revision, payload,
+      changeUid ?? Guid.NewGuid(), sourceSession, 0, 1, payload, null, assignmentRevision);
+  }
+
+  private static ProtoJournal.OutboundJournalEntry Entry(
+    World w, ulong seq, string factKind, Guid factUuid, long revision, byte[] payload,
+    Guid changeUid, ulong sourceSession, uint partIndex, uint partCount, byte[] fullPayload,
+    string? changeOrigin, ulong assignmentRevision)
+  {
+    return new ProtoJournal.OutboundJournalEntry
+    {
+      Seq = seq,
+      ChangeUid = changeUid.ToString("D"),
+      FactKind = factKind,
+      FactUuid = factUuid.ToString("D"),
+      FactRevision = (ulong)revision,
+      Payload = Google.Protobuf.ByteString.CopyFrom(payload),
+      PartSha256 = JournalSha256.Hex(payload),
+      PayloadSha256 = JournalSha256.Hex(fullPayload),
+      TotalLength = (ulong)fullPayload.Length,
+      PartIndex = partIndex,
+      PartCount = partCount,
+      OccurredAt = Timestamp.FromDateTime(DateTime.UtcNow),
+      SourceSessionNumber = sourceSession,
+      AssignmentRevision = assignmentRevision,
+      ConfigGeneration = ConfigGeneration,
+      TargetParent = "site-1",
+      Epoch = w.MembershipId,
+      Origin = changeOrigin ?? Origin,
+    };
+  }
+
+  private static ProtoJournal.OutboundJournalBatch Batch(
+    World w, ulong deliverySession, params ProtoJournal.OutboundJournalEntry[] entries)
+  {
+    var batch = new ProtoJournal.OutboundJournalBatch
+    {
+      Stream = w.Stream,
+      DeliverySessionNumber = deliverySession,
+    };
+    batch.Entries.AddRange(entries);
+    return batch;
+  }
+
+  private static ProtoJournal.OutboundJournalEntry RetentionEntry(
+    World w, ulong seq, RetentionEpisodeSnapshot snapshot, ulong? sourceSession = null,
+    string? origin = null, ProtoJournal.JournalStream? stream = null)
+  {
+    var payload = JournalSnapshots.SerializeRetention(snapshot);
+    var entry = Entry(
+      w, seq, JournalFactKinds.RetentionEpisode, Guid.Parse(snapshot.EventUuid),
+      snapshot.Revision, payload, Guid.NewGuid(),
+      sourceSession ?? LiveSession, 0, 1, payload, origin,
+      AssignmentRevision);
+    entry.Epoch = (stream ?? w.Stream).MembershipId;
+    return entry;
+  }
+
+  private static ProtoJournal.OutboundJournalEntry TombstoneEntry(
+    World w, ulong seq, string targetKind, Guid targetUuid, string result)
+  {
+    var kind = targetKind == JournalFactKinds.RetentionEpisode
+      ? JournalFactKinds.RetentionTombstone
+      : JournalFactKinds.SourceOutageTombstone;
+    var payload = JournalSnapshots.SerializeTombstone(
+      new JournalTombstoneSnapshot(targetKind, targetUuid.ToString("D"), result));
+    return Entry(w, seq, kind, targetUuid, 1, payload, Guid.NewGuid(), LiveSession,
+      0, 1, payload, null, AssignmentRevision);
+  }
+
+  private static async Task<long> ScalarAsync(NpgsqlDataSource source, string sql, params object[] args)
+  {
+    await using var cmd = source.CreateCommand(sql);
+    foreach (var arg in args)
+      cmd.Parameters.AddWithValue(arg);
+    return Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0L);
+  }
+
+  [Fact]
+  public async Task AcceptedRetentionIsAckedDurablyAndProjectedThroughTheVerifiedEntry()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    var cameraId = Guid.NewGuid();
+    var eventUuid = Guid.NewGuid();
+    var expectedEnd = DateTime.UtcNow.AddMinutes(5);
+    var snapshot = EpisodeSnapshot(cameraId, eventUuid, 1, expectedEnd);
+    var ack = await w.Ingress.DeliverBatch(
+      Batch(w, LiveSession, RetentionEntry(w, 1, snapshot)), TestContext());
+    Assert.Equal(1UL, ack.AckSeq);
+    Assert.Equal(2UL, ack.ExpectedSeq);
+    Assert.False(ack.SchemaError);
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE processed_at IS NULL;"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM outbound_inbox WHERE seq = 1;"));
+
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT revision FROM retention_episode WHERE event_uuid = $1;", eventUuid));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE id = $1 AND event_name = 'alarm';", eventUuid));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE source = 'retention' AND status <> 'closed';"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE processed_at IS NOT NULL AND processing_result = 'applied';"));
+
+    // A repeated batch is the previous ack: no new fact, no second effect.
+    var repeat = await w.Ingress.DeliverBatch(
+      Batch(w, LiveSession, RetentionEntry(w, 1, snapshot)), TestContext());
+    Assert.Equal(1UL, repeat.AckSeq);
+    Assert.Equal(0, await w.Projections.ProcessPendingAsync(default));
+
+    // A renewal moves the projected end and keeps one journal record per event_uuid.
+    var renewedEnd = expectedEnd.AddMinutes(5);
+    var renewal = EpisodeSnapshot(cameraId, eventUuid, 2, renewedEnd,
+      alarmEnd: renewedEnd.AddSeconds(-30));
+    var renewalAck = await w.Ingress.DeliverBatch(
+      Batch(w, LiveSession, RetentionEntry(w, 2, renewal)), TestContext());
+    Assert.Equal(2UL, renewalAck.AckSeq);
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(2L, await ScalarAsync(w.DataSource,
+      "SELECT revision FROM retention_episode WHERE event_uuid = $1;", eventUuid));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE id = $1;", eventUuid));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE source = 'retention' AND status <> 'closed';"));
+    var storedEnd = await DateTimeScalarAsync(w.DataSource,
+      "SELECT expected_end_ts FROM alarms WHERE source = 'retention' ORDER BY raised_at DESC LIMIT 1;");
+    Assert.Equal(renewedEnd, storedEnd, TimeSpan.FromMilliseconds(1));
+  }
+
+  private static async Task<DateTime> DateTimeScalarAsync(NpgsqlDataSource source, string sql)
+  {
+    await using var cmd = source.CreateCommand(sql);
+    return DateTime.SpecifyKind((DateTime)(await cmd.ExecuteScalarAsync())!, DateTimeKind.Utc);
+  }
+
+  [Fact]
+  public async Task ExpiredAndHistoricalFactsWriteHistoryWithoutALiveAlarm()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    // Expired revision: history event, no live alarm and no ALARM state.
+    var expiredCamera = Guid.NewGuid();
+    var expiredUuid = Guid.NewGuid();
+    var expiredAlarmEnd = DateTime.UtcNow.AddMinutes(-6);
+    var expired = EpisodeSnapshot(expiredCamera, expiredUuid, 1, expiredAlarmEnd.AddSeconds(30),
+      alarmStart: DateTime.UtcNow.AddMinutes(-10), alarmEnd: expiredAlarmEnd);
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession, RetentionEntry(w, 1, expired)), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE id = $1;", expiredUuid));
+    Assert.Equal(0L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE status <> 'closed';"));
+
+    // Fact produced while no link was live: accepted as history, no live alarm.
+    var offlineCamera = Guid.NewGuid();
+    var offlineUuid = Guid.NewGuid();
+    var offline = EpisodeSnapshot(offlineCamera, offlineUuid, 1, DateTime.UtcNow.AddMinutes(5));
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      RetentionEntry(w, 2, offline, sourceSession: 0)), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE id = $1;", offlineUuid));
+    Assert.Equal(0L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE status <> 'closed';"));
+
+    // Accepted during the live session, but the session is no longer live when projected:
+    // history only — a fact accepted before a barrier remains history, not a current command.
+    var closedCamera = Guid.NewGuid();
+    var closedUuid = Guid.NewGuid();
+    var closed = EpisodeSnapshot(closedCamera, closedUuid, 1, DateTime.UtcNow.AddMinutes(5));
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession, RetentionEntry(w, 3, closed)), TestContext());
+    await InstallBarrierAsync(w, LiveSession, false);
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE id = $1;", closedUuid));
+    Assert.Equal(0L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE status <> 'closed';"));
+  }
+
+  [Fact]
+  public async Task TombstoneCutsLateRecordsOffWithAnExplicitResult()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+    var cameraId = Guid.NewGuid();
+    var eventUuid = Guid.NewGuid();
+    var first = EpisodeSnapshot(cameraId, eventUuid, 1, DateTime.UtcNow.AddMinutes(5));
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession, RetentionEntry(w, 1, first)), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM retention_episode WHERE event_uuid = $1;", eventUuid));
+
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      TombstoneEntry(w, 2, JournalFactKinds.RetentionEpisode, eventUuid, "purged")), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(0L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM retention_episode WHERE event_uuid = $1;", eventUuid));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM journal_tombstone WHERE target_uuid = $1 AND result = 'purged';", eventUuid));
+
+    var late = EpisodeSnapshot(cameraId, eventUuid, 3, DateTime.UtcNow.AddMinutes(9));
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession, RetentionEntry(w, 3, late)), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(0L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM retention_episode WHERE event_uuid = $1;", eventUuid));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE fact_revision = 3 AND processing_result = 'tombstoned';"));
+  }
+
+  [Fact]
+  public async Task GapRepeatContentSubstitutionAndSchemaErrorAreSeparated()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+    var cameraId = Guid.NewGuid();
+    var eventUuid = Guid.NewGuid();
+    var snapshot = EpisodeSnapshot(cameraId, eventUuid, 1, DateTime.UtcNow.AddMinutes(5));
+    var entry1 = RetentionEntry(w, 1, snapshot);
+
+    // A missing first position is a gap and accepts nothing.
+    var gap = await w.Ingress.DeliverBatch(Batch(w, LiveSession, RetentionEntry(w, 2, snapshot)),
+      TestContext());
+    Assert.True(gap.Gap);
+    Assert.Equal(0UL, gap.AckSeq);
+    Assert.Equal(0L, await ScalarAsync(w.DataSource, "SELECT count(*) FROM accepted_fact;"));
+
+    var accepted = await w.Ingress.DeliverBatch(Batch(w, LiveSession, entry1), TestContext());
+    Assert.Equal(1UL, accepted.AckSeq);
+    Assert.False(accepted.Quarantined);
+
+    // Repeat of the same position is answered with the previous ack.
+    var repeat = await w.Ingress.DeliverBatch(Batch(w, LiveSession, entry1), TestContext());
+    Assert.Equal(1UL, repeat.AckSeq);
+    Assert.False(repeat.Quarantined);
+
+    // Different bytes at an accepted key are quarantined with diagnostics, not substituted.
+    var changed = JournalSnapshots.SerializeRetention(
+      EpisodeSnapshot(cameraId, eventUuid, 1, DateTime.UtcNow.AddMinutes(50), trigger: "tampered"));
+    var substitution = RetentionEntry(w, 1, EpisodeSnapshot(cameraId, eventUuid, 1,
+      DateTime.UtcNow.AddMinutes(50), trigger: "tampered"));
+    substitution.ChangeUid = entry1.ChangeUid;
+    var quarantined = await w.Ingress.DeliverBatch(Batch(w, LiveSession, substitution), TestContext());
+    Assert.True(quarantined.Quarantined);
+    Assert.Equal(1UL, quarantined.AckSeq);
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM outbound_quarantine WHERE reason = 'content_substitution';"));
+
+    // A malformed snapshot stops only that stream; another stream keeps accepting.
+    var badStream = new ProtoJournal.JournalStream
+    {
+      MembershipId = w.MembershipId,
+      Producer = Producer,
+      Receiver = JournalReceivers.Map,
+      Partition = "second",
+      TargetParent = "site-1",
+    };
+    var badBatch = Batch(w, LiveSession);
+    badBatch.Stream = badStream;
+    var badEntry = RetentionEntry(w, 1, EpisodeSnapshot(cameraId, Guid.NewGuid(), 1,
+      DateTime.UtcNow.AddMinutes(5)));
+    badEntry.Payload = Google.Protobuf.ByteString.CopyFromUtf8("{\"not\":\"a snapshot\"}");
+    badEntry.PartSha256 = JournalSha256.Hex(badEntry.Payload.ToByteArray());
+    badEntry.PayloadSha256 = badEntry.PartSha256;
+    badEntry.TotalLength = (ulong)badEntry.Payload.Length;
+    badBatch.Entries.Add(badEntry);
+    var schema = await w.Ingress.DeliverBatch(badBatch, TestContext());
+    Assert.True(schema.SchemaError);
+    Assert.Equal(0UL, schema.AckSeq);
+    var afterSchema = Batch(w, LiveSession, badEntry);
+    afterSchema.Stream = badStream;
+    var stillStopped = await w.Ingress.DeliverBatch(afterSchema, TestContext());
+    Assert.True(stillStopped.SchemaError);
+
+    var goodAgain = RetentionEntry(w, 2, EpisodeSnapshot(Guid.NewGuid(), Guid.NewGuid(), 1,
+      DateTime.UtcNow.AddMinutes(5)));
+    var ok = await w.Ingress.DeliverBatch(Batch(w, LiveSession, goodAgain), TestContext());
+    Assert.Equal(2UL, ok.AckSeq);
+    Assert.False(ok.SchemaError);
+  }
+
+  [Fact]
+  public async Task MultiPartFactIsAssembledAndDeduplicatedByOriginAndUuidAcrossMemberships()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+    var cameraId = Guid.NewGuid();
+    var eventUuid = Guid.NewGuid();
+    var big = EpisodeSnapshot(cameraId, eventUuid, 1, DateTime.UtcNow.AddMinutes(5),
+      objectId: new string('x', JournalLimits.MaxPartBytes + 512));
+    var full = JournalSnapshots.SerializeRetention(big);
+    var parts = JournalFactParts.Split(
+      new JournalFactMetadata(
+        JournalFactKinds.RetentionEpisode, eventUuid, 1, DateTime.UtcNow, LiveSession,
+        AssignmentRevision, ConfigGeneration, "site-1", w.MembershipId, Origin), full);
+    Assert.Equal(2, parts.Count);
+
+    var batch = Batch(w, LiveSession);
+    for (var i = 0; i < parts.Count; i++)
+    {
+      batch.Entries.Add(Entry(w, (ulong)(i + 1), JournalFactKinds.RetentionEpisode, eventUuid,
+        1, parts[i].Payload, parts[i].ChangeUid, LiveSession, parts[i].PartIndex,
+        parts[i].PartCount, full, null, AssignmentRevision));
+    }
+    var ack = await w.Ingress.DeliverBatch(batch, TestContext());
+    Assert.Equal(2UL, ack.AckSeq);
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE fact_uuid = $1 AND fact_revision = 1;", eventUuid));
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM retention_episode WHERE event_uuid = $1;", eventUuid));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource, "SELECT count(*) FROM events;"));
+
+    // A new membership epoch re-imports the same fact at a new transport position: deduplication
+    // is by immutable origin + UUID + revision, so there is still one effect.
+    var newMembership = "membership-" + Guid.NewGuid().ToString("N");
+    var newStream = new ProtoJournal.JournalStream
+    {
+      MembershipId = newMembership,
+      Producer = Producer,
+      Receiver = JournalReceivers.Map,
+      Partition = JournalStreamKey.DefaultPartition,
+      TargetParent = "site-1",
+    };
+    await InstallBarrierAsync(w, 8, true, newMembership);
+    var reimport = Batch(w, 8, Entry(w, 1, JournalFactKinds.RetentionEpisode, eventUuid, 1,
+      full, Guid.NewGuid(), 0, 0, 1, full, Origin, AssignmentRevision));
+    reimport.Stream = newStream;
+    reimport.Entries[0].Epoch = newMembership;
+    var imported = await w.Ingress.DeliverBatch(reimport, TestContext());
+    Assert.Equal(1UL, imported.AckSeq);
+    Assert.False(imported.Quarantined);
+    Assert.Equal(0, await w.Projections.ProcessPendingAsync(default));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource, "SELECT count(*) FROM events;"));
+
+    // Different content for the same immutable fact key is a substitution, not a new revision.
+    var otherPayload = JournalSnapshots.SerializeRetention(
+      EpisodeSnapshot(cameraId, eventUuid, 1, DateTime.UtcNow.AddMinutes(50)));
+    var other = Batch(w, 8, Entry(w, 2, JournalFactKinds.RetentionEpisode, eventUuid, 1,
+      otherPayload, Guid.NewGuid(), 0, 0, 1, otherPayload, Origin, AssignmentRevision));
+    other.Stream = newStream;
+    var substituted = await w.Ingress.DeliverBatch(other, TestContext());
+    Assert.True(substituted.Quarantined);
+  }
+
+  [Fact]
+  public async Task SweepReadsAcceptedRevisionsAndKeepsUnknownTailsSeparate()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+    var cameraId = Guid.NewGuid();
+    var eventUuid = Guid.NewGuid();
+    var expectedEnd = DateTime.UtcNow.AddMinutes(5);
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      RetentionEntry(w, 1, EpisodeSnapshot(cameraId, eventUuid, 1, expectedEnd))), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+
+    // The alarm's projection is moved into the past; the accepted revision still says it runs.
+    await using (var setPast = w.DataSource.CreateCommand("""
+      UPDATE alarms SET expected_end_ts = now() - interval '1 minute' WHERE source = 'retention';
+      """))
+    {
+      await setPast.ExecuteNonQueryAsync();
+    }
+    using (var scope = w.Provider.CreateScope())
+    {
+      await scope.ServiceProvider.GetRequiredService<AlarmService>().SweepAsync(default);
+    }
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE source = 'retention' AND status <> 'closed';"));
+    Assert.Equal(expectedEnd, await DateTimeScalarAsync(w.DataSource,
+      "SELECT expected_end_ts FROM alarms WHERE source = 'retention' ORDER BY raised_at DESC LIMIT 1;"),
+      TimeSpan.FromMilliseconds(1));
+
+    // The accepted revision has now ended: the alarm closes.
+    await using (var expire = w.DataSource.CreateCommand("""
+      UPDATE retention_episode SET expected_end_ts = now() - interval '1 minute' WHERE event_uuid = $1;
+      """))
+    {
+      expire.Parameters.AddWithValue(eventUuid);
+      await expire.ExecuteNonQueryAsync();
+    }
+    await using (var setPast = w.DataSource.CreateCommand("""
+      UPDATE alarms SET expected_end_ts = now() - interval '1 minute' WHERE source = 'retention';
+      """))
+    {
+      await setPast.ExecuteNonQueryAsync();
+    }
+    using (var scope = w.Provider.CreateScope())
+    {
+      await scope.ServiceProvider.GetRequiredService<AlarmService>().SweepAsync(default);
+    }
+    Assert.Equal(0L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE source = 'retention' AND status <> 'closed';"));
+
+    // Unknown tail: an alarm whose accepted revision is gone is not a confirmed end.
+    var secondUuid = Guid.NewGuid();
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      RetentionEntry(w, 2, EpisodeSnapshot(cameraId, secondUuid, 1, DateTime.UtcNow.AddMinutes(5)))),
+      TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(default));
+    await using (var deleteEpisode = w.DataSource.CreateCommand(
+      "DELETE FROM retention_episode WHERE event_uuid = $1;"))
+    {
+      deleteEpisode.Parameters.AddWithValue(secondUuid);
+      await deleteEpisode.ExecuteNonQueryAsync();
+    }
+    await using (var setPast = w.DataSource.CreateCommand("""
+      UPDATE alarms SET expected_end_ts = now() - interval '1 minute'
+      WHERE source = 'retention' AND status <> 'closed';
+      """))
+    {
+      await setPast.ExecuteNonQueryAsync();
+    }
+    using (var scope = w.Provider.CreateScope())
+    {
+      await scope.ServiceProvider.GetRequiredService<AlarmService>().SweepAsync(default);
+    }
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE source = 'retention' AND status <> 'closed';"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM retention_sweep_unknown WHERE event_uuid = $1;", secondUuid));
+  }
+}
+
+internal sealed class JournalTestCallContext : ServerCallContext
+{
+  protected override string MethodCore => "test";
+  protected override string HostCore => "localhost";
+  protected override string PeerCore => "peer";
+  protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(1);
+  protected override Metadata RequestHeadersCore => [];
+  protected override CancellationToken CancellationTokenCore => CancellationToken.None;
+  protected override Metadata ResponseTrailersCore => [];
+  protected override Status StatusCore { get; set; }
+  protected override WriteOptions? WriteOptionsCore { get; set; }
+  protected override AuthContext AuthContextCore => null!;
+  protected override ContextPropagationToken CreatePropagationTokenCore(
+    ContextPropagationOptions? options) => throw new NotSupportedException();
+  protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) =>
+    Task.CompletedTask;
+}

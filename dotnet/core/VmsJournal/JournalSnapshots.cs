@@ -97,4 +97,59 @@ public static class JournalSnapshots
       DateTimeKind.Local => value.ToUniversalTime(),
       _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
     };
+
+  /// <summary>
+  /// Validates that a complete snapshot decodes for its declared fact kind and agrees with the
+  /// envelope (UUID, revision, target kind). A schema error stops the receiving stream.
+  /// </summary>
+  public static void ValidateFact(string factKind, Guid factUuid, long factRevision, byte[] payload)
+  {
+    switch (factKind)
+    {
+      case JournalFactKinds.RetentionEpisode:
+      {
+        var snapshot = DeserializeRetention(payload);
+        RequireUuid(snapshot.EventUuid, factUuid, "retention event_uuid");
+        if (snapshot.Revision != factRevision)
+          throw new InvalidDataException("retention snapshot revision does not match the envelope");
+        if (string.IsNullOrWhiteSpace(snapshot.EventId) || string.IsNullOrWhiteSpace(snapshot.CameraId))
+          throw new InvalidDataException("retention snapshot is missing event_id or camera_id");
+        if (snapshot.ExpectedEndTs != NormalizeUtc(snapshot.AlarmEndTs).AddSeconds(snapshot.PostRecordSeconds))
+          throw new InvalidDataException("retention snapshot expected_end_ts does not match alarm_end_ts + post_record_seconds");
+        break;
+      }
+      case JournalFactKinds.SourceOutage:
+      {
+        var snapshot = DeserializeOutage(payload);
+        RequireUuid(snapshot.OutageUid, factUuid, "outage_uuid");
+        if (snapshot.Revision != factRevision)
+          throw new InvalidDataException("outage snapshot revision does not match the envelope");
+        if (string.IsNullOrWhiteSpace(snapshot.CameraId) || string.IsNullOrWhiteSpace(snapshot.Cause))
+          throw new InvalidDataException("outage snapshot is missing camera_id or cause");
+        break;
+      }
+      case JournalFactKinds.RetentionTombstone:
+      case JournalFactKinds.SourceOutageTombstone:
+      {
+        var snapshot = DeserializeTombstone(payload);
+        RequireUuid(snapshot.TargetUuid, factUuid, "tombstone target_uuid");
+        var expected = factKind == JournalFactKinds.RetentionTombstone
+          ? JournalFactKinds.RetentionEpisode
+          : JournalFactKinds.SourceOutage;
+        if (!string.Equals(snapshot.TargetKind, expected, StringComparison.Ordinal))
+          throw new InvalidDataException("tombstone target_kind does not match its fact kind");
+        if (string.IsNullOrWhiteSpace(snapshot.Result))
+          throw new InvalidDataException("tombstone result is missing");
+        break;
+      }
+      default:
+        throw new InvalidDataException($"unknown journal fact kind '{factKind}'");
+    }
+  }
+
+  private static void RequireUuid(string? value, Guid expected, string field)
+  {
+    if (!Guid.TryParse(value, out var parsed) || parsed != expected)
+      throw new InvalidDataException($"{field} does not match the envelope UUID");
+  }
 }
