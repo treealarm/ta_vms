@@ -34,8 +34,11 @@ public interface IOutboundSourceContextProvider
 public sealed class OutboundJournal(
   IOutboundSourceContextProvider? contextProvider,
   TimeProvider time,
-  ILogger<OutboundJournal> logger)
+  ILogger<OutboundJournal> logger,
+  string ownProducer = "vmsfs")
 {
+  public string OwnProducer => ownProducer;
+
   public bool Enabled => contextProvider is not null;
 
   public async Task<OutboundSourceContext?> ResolveContextAsync(string cameraId, CancellationToken ct)
@@ -68,7 +71,7 @@ public sealed class OutboundJournal(
   }
 
   public Task RecordRetentionAsync(
-    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext context,
+    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext? context,
     RetentionEpisodeSnapshot snapshot, CancellationToken ct) =>
     RecordFactAsync(
       conn, tx, context,
@@ -79,7 +82,7 @@ public sealed class OutboundJournal(
       ct);
 
   public Task RecordOutageAsync(
-    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext context,
+    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext? context,
     SourceOutageSnapshot snapshot, CancellationToken ct) =>
     RecordFactAsync(
       conn, tx, context,
@@ -90,7 +93,7 @@ public sealed class OutboundJournal(
       ct);
 
   public async Task RecordTombstoneAsync(
-    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext context,
+    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext? context,
     string targetKind, Guid targetUuid, string result, long revision, CancellationToken ct)
   {
     var tombstoneKind = targetKind switch
@@ -106,11 +109,20 @@ public sealed class OutboundJournal(
   }
 
   private async Task RecordFactAsync(
-    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext context,
+    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext? context,
     string factKind, string factUuid, long factRevision, byte[] payload, CancellationToken ct)
   {
     if (!Guid.TryParse(factUuid, out var parsedFactUuid))
       throw new ArgumentException($"fact uuid '{factUuid}' is not a UUID", nameof(factUuid));
+    var occurredAt = time.GetUtcNow().UtcDateTime;
+    if (context is null)
+    {
+      await RecordUnassignedAsync(
+        conn, tx, parsedFactUuid, factKind, factRevision, occurredAt, payload,
+        ownProducer, 0, 0, 0, "no_active_membership", ct);
+      return;
+    }
+
     var receiver = JournalReceivers.ForFactKind(factKind);
     var stream = JournalStreamKey.Create(
       context.MembershipId, context.Producer, receiver, context.AuthorityId);
@@ -119,13 +131,29 @@ public sealed class OutboundJournal(
       factKind,
       parsedFactUuid,
       factRevision,
-      time.GetUtcNow().UtcDateTime,
+      occurredAt,
       context.LiveSessionNumber,
       context.AssignmentRevision,
       context.ConfigGeneration,
       context.AuthorityId,
       context.MembershipId,
       origin);
+
+    // A change of membership epoch freezes every earlier epoch's stream in this owner journal:
+    // its unconfirmed tail stays local for explicit reconciliation and is never sent to the new
+    // store. A fact whose epoch is already frozen is kept locally without assignment.
+    var frozenReason = await ApplyAddressingAsync(
+      conn, tx, context.Producer, context.AuthorityId, context.MembershipId,
+      "membership_changed", ct);
+    if (frozenReason is not null)
+    {
+      await RecordUnassignedAsync(
+        conn, tx, parsedFactUuid, factKind, factRevision, occurredAt, payload,
+        context.Producer, context.LiveSessionNumber, context.AssignmentRevision,
+        context.ConfigGeneration, $"frozen_membership: {frozenReason}", ct,
+        origin: origin, epoch: context.MembershipId);
+      return;
+    }
 
     foreach (var part in JournalFactParts.Split(metadata, payload))
     {
@@ -166,6 +194,133 @@ public sealed class OutboundJournal(
       insert.Parameters.AddWithValue(metadata.TargetParent);
       insert.Parameters.AddWithValue(metadata.Epoch);
       insert.Parameters.AddWithValue(metadata.Origin);
+      await insert.ExecuteNonQueryAsync(ct);
+    }
+  }
+
+  /// <summary>
+  /// Advances the producer's addressing table to <paramref name="membershipId"/> and freezes the
+  /// previous epoch in the same transaction. Returns the freeze reason when the requested epoch is
+  /// already frozen, so the caller keeps the fact locally without assignment instead of sending it
+  /// into a closed epoch.
+  /// </summary>
+  public static async Task<string?> ApplyAddressingAsync(
+    NpgsqlConnection conn, NpgsqlTransaction tx,
+    string producer, string? authorityId, string membershipId, string changeReason,
+    CancellationToken ct)
+  {
+    await using (var ensure = new NpgsqlCommand("""
+      INSERT INTO outbound_addressing (producer, authority_id, membership_id)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (producer) DO NOTHING;
+      """, conn, tx))
+    {
+      ensure.Parameters.AddWithValue(producer);
+      ensure.Parameters.AddWithValue(authorityId ?? string.Empty);
+      ensure.Parameters.AddWithValue(membershipId);
+      await ensure.ExecuteNonQueryAsync(ct);
+    }
+
+    string? previous = null;
+    var previousAuthority = string.Empty;
+    await using (var find = new NpgsqlCommand("""
+      SELECT membership_id, authority_id FROM outbound_addressing
+      WHERE producer = $1
+      FOR UPDATE;
+      """, conn, tx))
+    {
+      find.Parameters.AddWithValue(producer);
+      await using var reader = await find.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+      {
+        previous = reader.GetString(0);
+        previousAuthority = reader.GetString(1);
+      }
+    }
+
+    string? frozenReason = null;
+    await using (var frozen = new NpgsqlCommand("""
+      SELECT reason FROM outbound_addressing_barrier
+      WHERE producer = $1 AND membership_id = $2;
+      """, conn, tx))
+    {
+      frozen.Parameters.AddWithValue(producer);
+      frozen.Parameters.AddWithValue(membershipId);
+      frozenReason = await frozen.ExecuteScalarAsync(ct) as string;
+    }
+    if (!string.IsNullOrEmpty(frozenReason))
+      return frozenReason;
+    if (previous is null)
+      return null;
+
+    if (!string.Equals(previous, membershipId, StringComparison.Ordinal))
+    {
+      await using var freeze = new NpgsqlCommand("""
+        INSERT INTO outbound_addressing_barrier (producer, membership_id, reason)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (producer, membership_id) DO NOTHING;
+        """, conn, tx);
+      freeze.Parameters.AddWithValue(producer);
+      freeze.Parameters.AddWithValue(previous);
+      freeze.Parameters.AddWithValue(changeReason);
+      await freeze.ExecuteNonQueryAsync(ct);
+    }
+
+    var effectiveAuthority = authorityId ?? previousAuthority;
+    if (!string.Equals(previous, membershipId, StringComparison.Ordinal) ||
+        !string.Equals(previousAuthority, effectiveAuthority, StringComparison.Ordinal))
+    {
+      await using var move = new NpgsqlCommand("""
+        UPDATE outbound_addressing
+        SET authority_id = $2, membership_id = $3, updated_at = now()
+        WHERE producer = $1;
+        """, conn, tx);
+      move.Parameters.AddWithValue(producer);
+      move.Parameters.AddWithValue(effectiveAuthority);
+      move.Parameters.AddWithValue(membershipId);
+      await move.ExecuteNonQueryAsync(ct);
+    }
+    return null;
+  }
+
+  private async Task RecordUnassignedAsync(
+    NpgsqlConnection conn, NpgsqlTransaction tx, Guid factUuid,
+    string factKind, long factRevision, DateTime occurredAt, byte[] payload,
+    string producer, ulong sourceSession, ulong assignmentRevision, ulong configGeneration,
+    string reason, CancellationToken ct, string? origin = null, string? epoch = null)
+  {
+    var metadata = new JournalFactMetadata(
+      factKind, factUuid, factRevision, occurredAt, sourceSession, assignmentRevision,
+      configGeneration, string.Empty, epoch ?? string.Empty, origin ?? producer);
+    foreach (var part in JournalFactParts.Split(metadata, payload))
+    {
+      await using var insert = new NpgsqlCommand("""
+        INSERT INTO outbound_unassigned
+          (change_uid, producer, fact_kind, fact_uuid, fact_revision, part_index, part_count,
+           payload, part_sha256, payload_sha256, total_length, occurred_at,
+           source_session_number, assignment_revision, config_generation, origin, reason)
+        VALUES
+          ($1, $2, $3, $4, $5, $6, $7,
+           $8, $9, $10, $11, $12,
+           $13, $14, $15, $16, $17);
+        """, conn, tx);
+      insert.Parameters.AddWithValue(part.ChangeUid);
+      insert.Parameters.AddWithValue(producer);
+      insert.Parameters.AddWithValue(metadata.FactKind);
+      insert.Parameters.AddWithValue(factUuid);
+      insert.Parameters.AddWithValue(metadata.FactRevision);
+      insert.Parameters.AddWithValue((int)part.PartIndex);
+      insert.Parameters.AddWithValue((int)part.PartCount);
+      insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bytea, part.Payload);
+      insert.Parameters.AddWithValue(part.PartSha256);
+      insert.Parameters.AddWithValue(part.PayloadSha256);
+      insert.Parameters.AddWithValue((long)part.TotalLength);
+      insert.Parameters.AddWithValue(metadata.OccurredAtUtc);
+      insert.Parameters.AddWithValue((long)metadata.SourceSessionNumber);
+      insert.Parameters.AddWithValue((long)metadata.AssignmentRevision);
+      insert.Parameters.AddWithValue((long)metadata.ConfigGeneration);
+      insert.Parameters.AddWithValue(metadata.Origin);
+      insert.Parameters.AddWithValue(reason);
       await insert.ExecuteNonQueryAsync(ct);
     }
   }
@@ -223,6 +378,30 @@ public sealed class OutboundJournal(
     var payload = JournalSnapshots.SerializeTombstone(
       new JournalTombstoneSnapshot(targetKind, targetUuid.ToString("D"), result));
     var hash = JournalSha256.Hex(payload);
+
+    // Locally kept unassigned facts have no receiver position yet: purge replaces their content
+    // with the same content-free delete marker, keeping the change identity.
+    await using (var scrubUnassigned = new NpgsqlCommand("""
+      UPDATE outbound_unassigned
+      SET fact_kind = $3,
+          part_index = 0,
+          part_count = 1,
+          payload = $4,
+          part_sha256 = $5,
+          payload_sha256 = $5,
+          total_length = $6,
+          reason = ''
+      WHERE fact_kind = $1 AND fact_uuid = $2;
+      """, conn, tx))
+    {
+      scrubUnassigned.Parameters.AddWithValue(targetKind);
+      scrubUnassigned.Parameters.AddWithValue(targetUuid);
+      scrubUnassigned.Parameters.AddWithValue(tombstoneKind);
+      scrubUnassigned.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Bytea, payload);
+      scrubUnassigned.Parameters.AddWithValue(hash);
+      scrubUnassigned.Parameters.AddWithValue((long)payload.Length);
+      await scrubUnassigned.ExecuteNonQueryAsync(ct);
+    }
 
     var streams = new List<(string Membership, string Producer, string Receiver, string Partition)>();
     await using (var list = new NpgsqlCommand("""
@@ -338,7 +517,7 @@ public sealed class CfgOutboundSourceContextProvider(
   {
     var state = await cfg.GetLinkMembershipAsync(
       new Vms.Cfg.GetLinkMembershipRequest(), cancellationToken: ct);
-    if (!state.Found || string.IsNullOrWhiteSpace(state.MembershipId))
+    if (!state.Found || !state.Active || string.IsNullOrWhiteSpace(state.MembershipId))
       return null;
 
     ulong assignmentRevision = 0;

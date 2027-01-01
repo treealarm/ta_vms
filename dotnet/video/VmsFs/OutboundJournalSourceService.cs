@@ -1,3 +1,4 @@
+using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Npgsql;
 using VmsJournal;
@@ -106,6 +107,12 @@ public sealed class OutboundJournalSourceService(
       upsert.Parameters.AddWithValue(request.Allowed);
       await upsert.ExecuteNonQueryAsync(ct);
     }
+    // A new membership session opens addressing at the producer and freezes every earlier epoch
+    // in the same transaction; its unconfirmed tail stays local for 47h reconciliation.
+    if (request.Allowed)
+      await OutboundJournal.ApplyAddressingAsync(
+        conn, tx, producer, null, request.MembershipId.Trim(),
+        "link_session_membership", ct);
     await tx.CommitAsync(ct);
     return new ProtoJournal.JournalOperationStatus { Success = true };
   }
@@ -181,12 +188,12 @@ public sealed class OutboundJournalSourceService(
 
     if (request.AfterSeq < (ulong)ackedSeq)
     {
-      throw await MarkRecoveryAsync(conn, tx, stream,
+      throw await MarkRecoveryAsync(conn, tx, stream, request.AfterSeq,
         $"receiver cursor {request.AfterSeq} is behind acknowledged watermark {ackedSeq}", ct);
     }
     if (request.AfterSeq > (ulong)nextSeq)
     {
-      throw await MarkRecoveryAsync(conn, tx, stream,
+      throw await MarkRecoveryAsync(conn, tx, stream, request.AfterSeq,
         $"receiver cursor {request.AfterSeq} is ahead of allocated sequence {nextSeq}", ct);
     }
 
@@ -347,7 +354,8 @@ public sealed class OutboundJournalSourceService(
         var detail = (long)request.AckSeq > nextSeq
           ? $"receiver checkpoint {request.AckSeq} exceeds allocated sequence {nextSeq}"
           : $"receiver checkpoint {request.AckSeq} exceeds sent position {sentThrough}";
-        var recovery = await MarkRecoveryAsync(conn, tx, stream, detail, ct);
+        var recovery = await MarkRecoveryAsync(
+          conn, tx, stream, request.AckSeq, detail, ct);
         return new ProtoJournal.JournalOperationStatus
         {
           Success = false,
@@ -367,7 +375,8 @@ public sealed class OutboundJournalSourceService(
 
     if (request.Reconcile && (long)request.AckSeq < ackedSeq)
     {
-      var recovery = await MarkRecoveryAsync(conn, tx, stream,
+      var recovery = await MarkRecoveryAsync(
+        conn, tx, stream, request.AckSeq,
         $"receiver cursor {request.AckSeq} is behind acknowledged watermark {ackedSeq}", ct);
       return new ProtoJournal.JournalOperationStatus
       {
@@ -430,10 +439,19 @@ public sealed class OutboundJournalSourceService(
                WHERE c.membership_id = s.membership_id AND c.producer = s.producer
                  AND c.receiver = s.receiver AND c.partition = s.partition) AS pending,
              COALESCE(b.session_number, 0), COALESCE(b.allowed, false),
-             s.recovery_required, s.recovery_detail
+             s.recovery_required, s.recovery_detail,
+             EXISTS (SELECT 1 FROM outbound_addressing_barrier f
+                     WHERE f.producer = s.producer AND f.membership_id = s.membership_id),
+             COALESCE((SELECT f.reason FROM outbound_addressing_barrier f
+                       WHERE f.producer = s.producer AND f.membership_id = s.membership_id), ''),
+             r.receiver_cursor, r.acked_seq, r.next_seq, r.gap_from, r.gap_to,
+             r.reason, r.owner_rows, r.backup_rows, r.hint, r.created_at
       FROM outbound_stream s
       LEFT JOIN outbound_barrier b
         ON b.producer = s.producer AND b.membership_id = s.membership_id
+      LEFT JOIN outbound_recovery_report r
+        ON r.membership_id = s.membership_id AND r.producer = s.producer
+       AND r.receiver = s.receiver AND r.partition = s.partition
       WHERE ($1 = '' OR s.membership_id = $1)
         AND s.producer = $2
       ORDER BY s.membership_id, s.receiver, s.partition;
@@ -443,7 +461,7 @@ public sealed class OutboundJournalSourceService(
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
     {
-      response.Streams.Add(new ProtoJournal.JournalSourceStreamStatus
+      var status = new ProtoJournal.JournalSourceStreamStatus
       {
         Stream = new ProtoJournal.JournalStream
         {
@@ -461,9 +479,70 @@ public sealed class OutboundJournalSourceService(
         BarrierAllowed = reader.GetBoolean(10),
         RecoveryRequired = reader.GetBoolean(11),
         RecoveryDetail = reader.GetString(12),
-      });
+        AddressingFrozen = reader.GetBoolean(13),
+        AddressingDetail = reader.GetString(14),
+      };
+      if (!reader.IsDBNull(15))
+      {
+        status.Recovery = new ProtoJournal.JournalRecoveryReport
+        {
+          Stream = status.Stream.Clone(),
+          Found = true,
+          ReceiverCursor = (ulong)reader.GetInt64(15),
+          AckedSeq = (ulong)reader.GetInt64(16),
+          NextSeq = (ulong)reader.GetInt64(17),
+          GapFrom = (ulong)reader.GetInt64(18),
+          GapTo = (ulong)reader.GetInt64(19),
+          Reason = reader.GetString(20),
+          OwnerRows = (ulong)reader.GetInt64(21),
+          BackupRows = (ulong)reader.GetInt64(22),
+          Hint = reader.GetString(23),
+          CreatedAt = Timestamp.FromDateTime(
+            DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
+        };
+      }
+      response.Streams.Add(status);
     }
     return response;
+  }
+
+  public override async Task<ProtoJournal.JournalRecoveryReport> GetRecoveryReport(
+    ProtoJournal.GetJournalRecoveryReportRequest request, ServerCallContext context)
+  {
+    var stream = request.Stream ?? new ProtoJournal.JournalStream();
+    var report = new ProtoJournal.JournalRecoveryReport { Stream = stream, Found = false };
+    if (string.IsNullOrWhiteSpace(stream.MembershipId) ||
+        string.IsNullOrWhiteSpace(stream.Producer) ||
+        string.IsNullOrWhiteSpace(stream.Receiver) ||
+        string.IsNullOrWhiteSpace(stream.Partition))
+      return report;
+    await using var conn = await dataSource.OpenConnectionAsync(context.CancellationToken);
+    await using var cmd = new NpgsqlCommand("""
+      SELECT receiver_cursor, acked_seq, next_seq, gap_from, gap_to,
+             reason, owner_rows, backup_rows, hint, created_at
+      FROM outbound_recovery_report
+      WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4;
+      """, conn);
+    cmd.Parameters.AddWithValue(stream.MembershipId);
+    cmd.Parameters.AddWithValue(stream.Producer);
+    cmd.Parameters.AddWithValue(stream.Receiver);
+    cmd.Parameters.AddWithValue(stream.Partition);
+    await using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+    if (!await reader.ReadAsync(context.CancellationToken))
+      return report;
+    report.Found = true;
+    report.ReceiverCursor = (ulong)reader.GetInt64(0);
+    report.AckedSeq = (ulong)reader.GetInt64(1);
+    report.NextSeq = (ulong)reader.GetInt64(2);
+    report.GapFrom = (ulong)reader.GetInt64(3);
+    report.GapTo = (ulong)reader.GetInt64(4);
+    report.Reason = reader.GetString(5);
+    report.OwnerRows = (ulong)reader.GetInt64(6);
+    report.BackupRows = (ulong)reader.GetInt64(7);
+    report.Hint = reader.GetString(8);
+    report.CreatedAt = Timestamp.FromDateTime(
+      DateTime.SpecifyKind(reader.GetDateTime(9), DateTimeKind.Utc));
+    return report;
   }
 
   private async Task ResolvePendingPurgesAsync(
@@ -565,12 +644,118 @@ public sealed class OutboundJournalSourceService(
     if (!JournalBarrierRules.IsAllowed(session, allowed, deliverySession))
       throw new RpcException(new Status(StatusCode.FailedPrecondition,
         $"session barrier does not allow delivery session {deliverySession}"));
+
+    string? frozenReason = null;
+    await using (var frozen = new NpgsqlCommand("""
+      SELECT reason FROM outbound_addressing_barrier
+      WHERE producer = $1 AND membership_id = $2;
+      """, conn, tx))
+    {
+      frozen.Parameters.AddWithValue(producer);
+      frozen.Parameters.AddWithValue(membershipId);
+      frozenReason = await frozen.ExecuteScalarAsync(ct) as string;
+    }
+    if (frozenReason is not null)
+      throw new RpcException(new Status(StatusCode.FailedPrecondition,
+        $"addressing barrier freezes membership '{membershipId}': {frozenReason}"));
   }
 
   private static async Task<RpcException> MarkRecoveryAsync(
     NpgsqlConnection conn, NpgsqlTransaction tx,
-    ProtoJournal.JournalStream stream, string detail, CancellationToken ct)
+    ProtoJournal.JournalStream stream, ulong receiverCursor, string detail, CancellationToken ct)
   {
+    long nextSeq = 0;
+    long ackedSeq = 0;
+    long sentThrough = 0;
+    await using (var find = new NpgsqlCommand("""
+      SELECT next_seq, acked_seq, sent_through FROM outbound_stream
+      WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4
+      FOR UPDATE;
+      """, conn, tx))
+    {
+      find.Parameters.AddWithValue(stream.MembershipId);
+      find.Parameters.AddWithValue(stream.Producer);
+      find.Parameters.AddWithValue(stream.Receiver);
+      find.Parameters.AddWithValue(stream.Partition);
+      await using var reader = await find.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+      {
+        nextSeq = reader.GetInt64(0);
+        ackedSeq = reader.GetInt64(1);
+        sentThrough = reader.GetInt64(2);
+      }
+    }
+
+    long gapFrom;
+    long gapTo;
+    if ((long)receiverCursor < ackedSeq)
+    {
+      gapFrom = (long)receiverCursor + 1;
+      gapTo = ackedSeq;
+    }
+    else if ((long)receiverCursor > nextSeq)
+    {
+      gapFrom = nextSeq + 1;
+      gapTo = (long)receiverCursor;
+    }
+    else if ((long)receiverCursor > sentThrough)
+    {
+      gapFrom = sentThrough + 1;
+      gapTo = (long)receiverCursor;
+    }
+    else
+    {
+      gapFrom = 1;
+      gapTo = 0;
+    }
+
+    long ownerRows = 0;
+    long backupRows = 0;
+    if (gapFrom <= gapTo)
+    {
+      await using (var owner = new NpgsqlCommand("""
+        SELECT count(*) FROM outbound_change
+        WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4
+          AND seq BETWEEN $5 AND $6;
+        """, conn, tx))
+      {
+        owner.Parameters.AddWithValue(stream.MembershipId);
+        owner.Parameters.AddWithValue(stream.Producer);
+        owner.Parameters.AddWithValue(stream.Receiver);
+        owner.Parameters.AddWithValue(stream.Partition);
+        owner.Parameters.AddWithValue(gapFrom);
+        owner.Parameters.AddWithValue(gapTo);
+        ownerRows = Convert.ToInt64(await owner.ExecuteScalarAsync(ct) ?? 0L);
+      }
+      await using (var backup = new NpgsqlCommand("""
+        SELECT count(DISTINCT (row_data->>'seq')::bigint)
+        FROM node_backup_journal
+        WHERE table_name = 'outbound_change' AND op = 'I'
+          AND row_data->>'membership_id' = $1
+          AND row_data->>'producer' = $2
+          AND row_data->>'receiver' = $3
+          AND row_data->>'partition' = $4
+          AND (row_data->>'seq')::bigint BETWEEN $5 AND $6;
+        """, conn, tx))
+      {
+        backup.Parameters.AddWithValue(stream.MembershipId);
+        backup.Parameters.AddWithValue(stream.Producer);
+        backup.Parameters.AddWithValue(stream.Receiver);
+        backup.Parameters.AddWithValue(stream.Partition);
+        backup.Parameters.AddWithValue(gapFrom);
+        backup.Parameters.AddWithValue(gapTo);
+        backupRows = Convert.ToInt64(await backup.ExecuteScalarAsync(ct) ?? 0L);
+      }
+    }
+    var expected = gapFrom <= gapTo ? gapTo - gapFrom + 1 : 0;
+    var hint = expected > 0 && ownerRows >= expected
+      ? "owner_journal_candidates_found"
+      : expected > 0 && backupRows >= expected
+        ? "backup_journal_candidates_found"
+        : ownerRows > 0 || backupRows > 0
+          ? "partial_candidates_found"
+          : "manual_reconciliation_required";
+
     await using (var mark = new NpgsqlCommand("""
       UPDATE outbound_stream
       SET recovery_required = true, recovery_detail = $5, updated_at = now()
@@ -584,9 +769,42 @@ public sealed class OutboundJournalSourceService(
       mark.Parameters.AddWithValue(detail);
       await mark.ExecuteNonQueryAsync(ct);
     }
+    await using (var report = new NpgsqlCommand("""
+      INSERT INTO outbound_recovery_report
+        (membership_id, producer, receiver, partition, receiver_cursor, acked_seq, next_seq,
+         gap_from, gap_to, reason, owner_rows, backup_rows, hint, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
+      ON CONFLICT (membership_id, producer, receiver, partition) DO UPDATE
+      SET receiver_cursor = EXCLUDED.receiver_cursor,
+          acked_seq = EXCLUDED.acked_seq,
+          next_seq = EXCLUDED.next_seq,
+          gap_from = EXCLUDED.gap_from,
+          gap_to = EXCLUDED.gap_to,
+          reason = EXCLUDED.reason,
+          owner_rows = EXCLUDED.owner_rows,
+          backup_rows = EXCLUDED.backup_rows,
+          hint = EXCLUDED.hint,
+          created_at = now();
+      """, conn, tx))
+    {
+      report.Parameters.AddWithValue(stream.MembershipId);
+      report.Parameters.AddWithValue(stream.Producer);
+      report.Parameters.AddWithValue(stream.Receiver);
+      report.Parameters.AddWithValue(stream.Partition);
+      report.Parameters.AddWithValue((long)receiverCursor);
+      report.Parameters.AddWithValue(ackedSeq);
+      report.Parameters.AddWithValue(nextSeq);
+      report.Parameters.AddWithValue(gapFrom);
+      report.Parameters.AddWithValue(gapTo);
+      report.Parameters.AddWithValue(detail);
+      report.Parameters.AddWithValue(ownerRows);
+      report.Parameters.AddWithValue(backupRows);
+      report.Parameters.AddWithValue(hint);
+      await report.ExecuteNonQueryAsync(ct);
+    }
     await tx.CommitAsync(ct);
     return new RpcException(new Status(StatusCode.FailedPrecondition,
-      $"recovery_required: {detail}"));
+      $"recovery_required: {detail}; gap {gapFrom}..{gapTo}, owner rows {ownerRows}, backup rows {backupRows}, {hint}"));
   }
 
   private static RpcException Recovery(string detail) =>

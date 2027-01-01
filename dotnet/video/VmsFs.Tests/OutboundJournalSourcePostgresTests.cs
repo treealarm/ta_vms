@@ -11,6 +11,7 @@ using ProtoJournal = Vms.Journal;
 
 namespace VmsFs.Tests;
 
+[Collection("outbound-journal-postgres")]
 public sealed class OutboundJournalSourcePostgresTests
 {
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_FS_TEST_DSN");
@@ -23,8 +24,10 @@ public sealed class OutboundJournalSourcePostgresTests
 
   private sealed class FixedContextProvider(OutboundSourceContext context) : IOutboundSourceContextProvider
   {
+    public OutboundSourceContext? Context { get; set; } = context;
+
     public Task<OutboundSourceContext?> GetAsync(string cameraId, CancellationToken ct) =>
-      Task.FromResult<OutboundSourceContext?>(context);
+      Task.FromResult(Context);
   }
 
   private sealed class Fixture : IAsyncDisposable
@@ -106,6 +109,9 @@ public sealed class OutboundJournalSourcePostgresTests
       MaxFacts = maxFacts,
       MaxBytes = maxBytes,
     };
+
+  private static OutboundSourceContext ContextFor(string membershipId, ulong session = DeliverySession) =>
+    new(membershipId, Producer, ServerId, Authority, LinkId, session, 11, 4);
 
   private static Task<ProtoJournal.JournalOperationStatus> BarrierAsync(
     Fixture f, ulong session, bool allowed, string? producer = null) =>
@@ -347,5 +353,141 @@ public sealed class OutboundJournalSourcePostgresTests
     Assert.Equal(batch.Entries[0].PayloadSha256, JournalSha256.Hex(full));
     Assert.Equal((ulong)full.Length, batch.Entries[0].TotalLength);
     JournalRules.ValidateBatch(JournalProto.FromProto(batch));
+  }
+
+  [PostgresFact]
+  public async Task MembershipChangeFreezesTheOldEpochAndKeepsItsTailLocal()
+  {
+    await using var f = await CreateAsync();
+    var oldMembership = f.MembershipId;
+    var cameraId = Guid.NewGuid().ToString();
+    var start = DateTime.UtcNow;
+    await RetainAsync(f, cameraId, "old-" + Guid.NewGuid().ToString("N"), start);
+    Assert.True((await BarrierAsync(f, DeliverySession, true)).Success);
+    var pulled = await f.Service.PullBatch(Pull(f, 0), new JournalTestCallContext());
+    Assert.Single(pulled.Entries);
+
+    // The membership epoch changes: the new fact opens addressing in the new epoch and freezes
+    // every earlier epoch in the same owner transaction.
+    var newMembership = "membership-" + Guid.NewGuid().ToString("N");
+    f.Provider.Context = ContextFor(newMembership, 8);
+    var newFact = await RetainAsync(f, cameraId, "new-" + Guid.NewGuid().ToString("N"),
+      start.AddSeconds(1));
+
+    var oldStatus = Assert.Single(
+      (await f.Service.GetSourceStatus(
+        new ProtoJournal.GetJournalSourceStatusRequest { MembershipId = oldMembership },
+        new JournalTestCallContext())).Streams);
+    Assert.True(oldStatus.AddressingFrozen);
+    Assert.Equal("membership_changed", oldStatus.AddressingDetail);
+    Assert.Equal(1UL, oldStatus.PendingCount);
+
+    // The frozen epoch can no longer be pulled or acknowledged: its unconfirmed tail stays local.
+    var refusal = await Assert.ThrowsAsync<RpcException>(() =>
+      f.Service.PullBatch(Pull(f, 0), new JournalTestCallContext()));
+    Assert.Equal(StatusCode.FailedPrecondition, refusal.StatusCode);
+    Assert.Contains("addressing barrier", refusal.Status.Detail, StringComparison.OrdinalIgnoreCase);
+    var ackRefusal = await Assert.ThrowsAsync<RpcException>(() =>
+      f.Service.AckOutboundChanges(new ProtoJournal.AckOutboundChangesRequest
+      {
+        Stream = f.Stream,
+        DeliverySessionNumber = DeliverySession,
+        AckSeq = 1,
+      }, new JournalTestCallContext()));
+    Assert.Equal(StatusCode.FailedPrecondition, ackRefusal.StatusCode);
+
+    // The new epoch starts its own dense sequence at 1.
+    var newStream = new ProtoJournal.JournalStream
+    {
+      MembershipId = newMembership,
+      Producer = Producer,
+      Receiver = JournalReceivers.Map,
+      Partition = JournalStreamKey.DefaultPartition,
+      TargetParent = Authority,
+    };
+    Assert.True((await f.Service.InstallBarrier(new ProtoJournal.InstallJournalBarrierRequest
+    {
+      MembershipId = newMembership,
+      Producer = Producer,
+      SessionNumber = 8,
+      Allowed = true,
+    }, new JournalTestCallContext())).Success);
+    var newBatch = await f.Service.PullBatch(new ProtoJournal.PullOutboundBatchRequest
+    {
+      Stream = newStream,
+      DeliverySessionNumber = 8,
+      AfterSeq = 0,
+    }, new JournalTestCallContext());
+    var entry = Assert.Single(newBatch.Entries);
+    Assert.Equal(1UL, entry.Seq);
+    Assert.Equal(newFact, Guid.Parse(entry.FactUuid));
+    Assert.Equal(newMembership, entry.Epoch);
+  }
+
+  [PostgresFact]
+  public async Task RecoveryReportNamesTheGapAndFindsBackupCandidatesWithoutResettingTheCounter()
+  {
+    await using var f = await CreateAsync();
+    var cameraId = Guid.NewGuid().ToString();
+    var start = DateTime.UtcNow;
+    await RetainAsync(f, cameraId, "r1-" + Guid.NewGuid().ToString("N"), start);
+    await RetainAsync(f, cameraId, "r2-" + Guid.NewGuid().ToString("N"), start.AddSeconds(1));
+    Assert.True((await BarrierAsync(f, DeliverySession, true)).Success);
+    await f.Service.PullBatch(Pull(f, 0), new JournalTestCallContext());
+    Assert.True((await f.Service.AckOutboundChanges(new ProtoJournal.AckOutboundChangesRequest
+    {
+      Stream = f.Stream,
+      DeliverySessionNumber = DeliverySession,
+      AckSeq = 2,
+    }, new JournalTestCallContext())).Success);
+
+    // The receiver reports a cursor behind the acknowledged watermark: positions 2..2 are the
+    // gap; the owner already released them, the backup journal still has the inserted snapshot.
+    var reconcile = await f.Service.AckOutboundChanges(new ProtoJournal.AckOutboundChangesRequest
+    {
+      Stream = f.Stream,
+      DeliverySessionNumber = DeliverySession,
+      AckSeq = 1,
+      Reconcile = true,
+    }, new JournalTestCallContext());
+    Assert.False(reconcile.Success);
+    Assert.True(reconcile.RecoveryRequired);
+    Assert.Contains("recovery_required", reconcile.Detail);
+
+    var report = await f.Service.GetRecoveryReport(
+      new ProtoJournal.GetJournalRecoveryReportRequest { Stream = f.Stream },
+      new JournalTestCallContext());
+    Assert.True(report.Found);
+    Assert.Equal(1UL, report.ReceiverCursor);
+    Assert.Equal(2UL, report.AckedSeq);
+    Assert.Equal(2UL, report.NextSeq);
+    Assert.Equal(2UL, report.GapFrom);
+    Assert.Equal(2UL, report.GapTo);
+    Assert.Equal(0UL, report.OwnerRows);
+    Assert.Equal(1UL, report.BackupRows);
+    Assert.Equal("backup_journal_candidates_found", report.Hint);
+
+    var status = Assert.Single(
+      (await f.Service.GetSourceStatus(
+        new ProtoJournal.GetJournalSourceStatusRequest { MembershipId = f.MembershipId },
+        new JournalTestCallContext())).Streams);
+    Assert.True(status.RecoveryRequired);
+    Assert.True(status.Recovery.Found);
+    Assert.Equal(2UL, status.Recovery.GapFrom);
+    Assert.Equal(2UL, status.Recovery.GapTo);
+
+    // The counter is never reset: next_seq and acked_seq stay where they were.
+    await using var cmd = f.Source.CreateCommand("""
+      SELECT next_seq, acked_seq FROM outbound_stream
+      WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4;
+      """);
+    cmd.Parameters.AddWithValue(f.MembershipId);
+    cmd.Parameters.AddWithValue(Producer);
+    cmd.Parameters.AddWithValue(JournalReceivers.Map);
+    cmd.Parameters.AddWithValue(JournalStreamKey.DefaultPartition);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    Assert.True(await reader.ReadAsync());
+    Assert.Equal(2L, reader.GetInt64(0));
+    Assert.Equal(2L, reader.GetInt64(1));
   }
 }

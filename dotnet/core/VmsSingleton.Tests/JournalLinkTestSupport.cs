@@ -10,6 +10,12 @@ internal sealed class StaticInvokerFactory(CallInvoker invoker) : VmsLog.IServic
   public CallInvoker Get(string appId) => invoker;
 }
 
+internal sealed class DictionaryInvokerFactory(IReadOnlyDictionary<string, CallInvoker> invokers)
+  : VmsLog.IServiceInvokerFactory
+{
+  public CallInvoker Get(string appId) => invokers[appId];
+}
+
 internal sealed class RecordingLiveSessionRecorder : VmsSingleton.Link.ILinkSessionLiveRecorder
 {
   private readonly object _gate = new();
@@ -50,6 +56,8 @@ internal sealed class FakeJournalIngressInvoker : CallInvoker
   }
 
   private readonly object _gate = new();
+  public bool Unavailable { get; set; }
+  public bool Unimplemented { get; set; }
   private ulong _barrierSession;
   private bool _barrierAllowed;
   private bool _hasBarrier;
@@ -128,6 +136,10 @@ internal sealed class FakeJournalIngressInvoker : CallInvoker
   private ProtoJournal.JournalOperationStatus InstallBarrier(
     ProtoJournal.InstallJournalBarrierRequest request)
   {
+    if (Unavailable)
+      throw new RpcException(new Status(StatusCode.Unavailable, "receiver is unavailable"));
+    if (Unimplemented)
+      throw new RpcException(new Status(StatusCode.Unimplemented, "method not implemented"));
     lock (_gate)
     {
       var same = string.Equals(_barrierMembership, request.MembershipId, StringComparison.Ordinal);
@@ -542,6 +554,51 @@ internal sealed class FakeJournalSourceInvoker : CallInvoker
       }
       return response;
     }
+  }
+
+  public override TResponse BlockingUnaryCall<TRequest, TResponse>(
+    Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
+    throw new NotSupportedException();
+  public override AsyncServerStreamingCall<TResponse> AsyncServerStreamingCall<TRequest, TResponse>(
+    Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
+    throw new NotSupportedException();
+  public override AsyncClientStreamingCall<TRequest, TResponse> AsyncClientStreamingCall<TRequest, TResponse>(
+    Method<TRequest, TResponse> method, string? host, CallOptions options) =>
+    throw new NotSupportedException();
+  public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
+    Method<TRequest, TResponse> method, string? host, CallOptions options) =>
+    throw new NotSupportedException();
+}
+
+
+/// <summary>VmsCfg link journal stub used by the barrier recovery test.</summary>
+internal sealed class StaticCfgLinkInvoker(
+  IReadOnlyList<(string MembershipId, ulong LastReservedSession)> reserved) : CallInvoker
+{
+  public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
+    Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
+  {
+    if (request is Vms.Cfg.ListLinkMembershipsRequest)
+    {
+      var response = new Vms.Cfg.ListLinkMembershipsResponse();
+      foreach (var (membershipId, lastReserved) in reserved)
+      {
+        response.Memberships.Add(new Vms.Cfg.LinkMembershipListEntry
+        {
+          AuthorityId = LinkTestData.AuthorityId,
+          MemberId = LinkTestData.MemberServerId,
+          MembershipId = membershipId,
+          LinkId = LinkTestData.LinkId,
+          Active = true,
+          LastReservedSessionNumber = lastReserved,
+        });
+      }
+      var task = Task.FromResult((TResponse)(object)response);
+      return new AsyncUnaryCall<TResponse>(
+        task, Task.FromResult(new Metadata()), () => Status.DefaultSuccess,
+        () => new Metadata(), () => { });
+    }
+    throw new NotSupportedException(method.Name);
   }
 
   public override TResponse BlockingUnaryCall<TRequest, TResponse>(

@@ -187,15 +187,17 @@ else
     if (!string.IsNullOrWhiteSpace(analyticsAppId))
       receiverAppIds[JournalReceivers.Analytics] = analyticsAppId.Trim();
     builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
-    builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
-      sp.GetRequiredService<IServiceInvokerFactory>(),
-      receiverAppIds,
-      sp.GetRequiredService<ILogger<SiteOutboundJournalGateway>>()));
     builder.Services.AddSingleton(sp => new SiteOutboundBarrierCoordinator(
       sp.GetRequiredService<IServiceInvokerFactory>(),
       receiverAppIds,
       sp.GetRequiredService<TimeProvider>(),
       sp.GetRequiredService<ILogger<SiteOutboundBarrierCoordinator>>()));
+    builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      receiverAppIds,
+      sp.GetRequiredService<ILogger<SiteOutboundJournalGateway>>(),
+      sp.GetRequiredService<SiteOutboundBarrierCoordinator>()));
+    builder.Services.AddHostedService<SiteOutboundBarrierRecoveryService>();
     builder.Services.AddSingleton<SiteLinkControlService>();
   }
 }

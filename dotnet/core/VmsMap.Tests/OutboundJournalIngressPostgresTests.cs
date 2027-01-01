@@ -610,6 +610,61 @@ public sealed class OutboundJournalIngressPostgresTests
     Assert.Equal(1L, await ScalarAsync(w.DataSource,
       "SELECT count(*) FROM retention_sweep_unknown WHERE event_uuid = $1;", secondUuid));
   }
+
+  [Fact]
+  public async Task OldSessionPacketAfterTheNewBarrierIsRejectedAndNextPositionContinuesWithoutGap()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    const ulong newSession = LiveSession + 1;
+    await InstallBarrierAsync(w, LiveSession, true);
+    var cameraId = Guid.NewGuid();
+    var first = Guid.NewGuid();
+    var firstSnapshot = EpisodeSnapshot(cameraId, first, 1, DateTime.UtcNow.AddMinutes(5));
+    var accepted = await w.Ingress.DeliverBatch(
+      Batch(w, LiveSession, RetentionEntry(w, 1, firstSnapshot)), TestContext());
+    Assert.Equal(1UL, accepted.AckSeq);
+
+    // A reconnect replaces the session barrier; the old session can no longer write, repeat or
+    // restart the flow.
+    await InstallBarrierAsync(w, newSession, true);
+    var second = Guid.NewGuid();
+    var secondEntry = RetentionEntry(w, 2,
+      EpisodeSnapshot(cameraId, second, 1, DateTime.UtcNow.AddMinutes(6)));
+    var oldSession = await Assert.ThrowsAsync<RpcException>(() =>
+      w.Ingress.DeliverBatch(Batch(w, LiveSession, secondEntry), TestContext()));
+    Assert.Equal(StatusCode.FailedPrecondition, oldSession.StatusCode);
+    var oldRepeat = await Assert.ThrowsAsync<RpcException>(() =>
+      w.Ingress.DeliverBatch(Batch(w, LiveSession, RetentionEntry(w, 1, firstSnapshot)), TestContext()));
+    Assert.Equal(StatusCode.FailedPrecondition, oldRepeat.StatusCode);
+
+    // The new session continues from the receiver cursor; a purge marker takes its own position
+    // and the following fact has no hole.
+    var survived = await w.Ingress.DeliverBatch(
+      Batch(w, newSession, secondEntry), TestContext());
+    Assert.Equal(2UL, survived.AckSeq);
+    var tombstone = TombstoneEntry(w, 3, JournalFactKinds.RetentionEpisode, second, "purged");
+    var markerAck = await w.Ingress.DeliverBatch(Batch(w, newSession, tombstone), TestContext());
+    Assert.Equal(3UL, markerAck.AckSeq);
+    var third = Guid.NewGuid();
+    var thirdAck = await w.Ingress.DeliverBatch(Batch(w, newSession,
+      RetentionEntry(w, 4, EpisodeSnapshot(cameraId, third, 1, DateTime.UtcNow.AddMinutes(7)))),
+      TestContext());
+    Assert.Equal(4UL, thirdAck.AckSeq);
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE fact_kind = $1 AND fact_uuid = $2;",
+      JournalFactKinds.RetentionEpisode, first));
+
+    // A late packet from the old session at an earlier position still cannot restore history.
+    var late = await Assert.ThrowsAsync<RpcException>(() =>
+      w.Ingress.DeliverBatch(Batch(w, LiveSession,
+        RetentionEntry(w, 1, EpisodeSnapshot(cameraId, first, 1, DateTime.UtcNow.AddMinutes(5),
+          trigger: "tampered"))), TestContext()));
+    Assert.Equal(StatusCode.FailedPrecondition, late.StatusCode);
+    Assert.Equal(4L, await ScalarAsync(w.DataSource,
+      "SELECT checkpoint_seq FROM outbound_stream_inbox WHERE membership_id = $1;",
+      w.MembershipId));
+  }
 }
 
 internal sealed class JournalTestCallContext : ServerCallContext
@@ -628,4 +683,5 @@ internal sealed class JournalTestCallContext : ServerCallContext
     ContextPropagationOptions? options) => throw new NotSupportedException();
   protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) =>
     Task.CompletedTask;
+
 }

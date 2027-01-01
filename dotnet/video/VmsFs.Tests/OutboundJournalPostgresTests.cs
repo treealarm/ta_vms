@@ -9,6 +9,7 @@ using VmsDb;
 
 namespace VmsFs.Tests;
 
+[Collection("outbound-journal-postgres")]
 public sealed class OutboundJournalPostgresTests
 {
   private static readonly string? Dsn = Environment.GetEnvironmentVariable("VMS_FS_TEST_DSN");
@@ -24,7 +25,7 @@ public sealed class OutboundJournalPostgresTests
 
   private sealed class FixedContextProvider(OutboundSourceContext context) : IOutboundSourceContextProvider
   {
-    public OutboundSourceContext Context { get; set; } = context;
+    public OutboundSourceContext? Context { get; set; } = context;
 
     public Task<OutboundSourceContext?> GetAsync(string cameraId, CancellationToken ct) =>
       Task.FromResult<OutboundSourceContext?>(Context);
@@ -296,5 +297,80 @@ public sealed class OutboundJournalPostgresTests
       "SELECT outage_uid FROM source_outages WHERE camera_id = $1::uuid;");
     cmd.Parameters.AddWithValue(cameraId);
     return (Guid)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  [PostgresFact]
+  public async Task FactsWithoutActiveMembershipStayLocalWithoutAssignmentAndPurgeScrubsThem()
+  {
+    await using var f = await CreateAsync();
+    var cameraId = Guid.NewGuid().ToString();
+    var start = DateTime.UtcNow;
+
+    // First epoch is addressed normally.
+    var addressed = await f.Storage.RetainEventAsync(
+      Retain(cameraId, "a-" + Guid.NewGuid().ToString("N"),
+        "k-" + Guid.NewGuid().ToString("N"), start), default);
+
+    // No active membership: the fact is kept in outbound_unassigned, not assigned to a stream.
+    f.Provider.Context = null;
+    var gapEventId = "gap-" + Guid.NewGuid().ToString("N");
+    var unassigned = await f.Storage.RetainEventAsync(
+      Retain(cameraId, gapEventId, "k-" + Guid.NewGuid().ToString("N"), start.AddSeconds(1)),
+      default);
+    var unassignedRows = await UnassignedAsync(f.Source, unassigned.EventUuid);
+    var row = Assert.Single(unassignedRows);
+    Assert.Equal(JournalFactKinds.RetentionEpisode, row.FactKind);
+    Assert.Equal(unassigned.EventUuid, row.FactUuid);
+    Assert.Equal("no_active_membership", row.Reason);
+    Assert.Equal(unassigned.EventUuid, Guid.Parse(
+      JournalSnapshots.DeserializeRetention(row.Payload).EventUuid));
+
+    // Purge scrubs content from the local unassigned backlog into a delete marker.
+    Assert.True(await f.Storage.DeleteRetentionEpisodeAsync(unassigned.EventUuid, "purged", default));
+    row = Assert.Single(await UnassignedAsync(f.Source, unassigned.EventUuid));
+    Assert.Equal(JournalFactKinds.RetentionTombstone, row.FactKind);
+    Assert.Equal("purged", JournalSnapshots.DeserializeTombstone(row.Payload).Result);
+
+    // A new membership epoch freezes the old one and addresses the new fact in its own stream.
+    var newMembership = "membership-" + Guid.NewGuid().ToString("N");
+    f.Provider.Context = new OutboundSourceContext(
+      newMembership, Producer, ServerId, Authority, LinkId, LiveSession,
+      ConfigGeneration, AssignmentRevision);
+    var fresh = await f.Storage.RetainEventAsync(
+      Retain(cameraId, "b-" + Guid.NewGuid().ToString("N"),
+        "k-" + Guid.NewGuid().ToString("N"), start.AddSeconds(2)), default);
+    Assert.Equal(1, await CountAsync(f.Source,
+      "SELECT count(*) FROM outbound_addressing_barrier WHERE membership_id = $1;", f.MembershipId));
+    var newRows = await ChangesAsync(f.Source, newMembership);
+    var only = Assert.Single(newRows);
+    Assert.Equal(1L, only.Seq);
+    Assert.Equal(fresh.EventUuid, only.FactUuid);
+    var oldRows = await ChangesAsync(f.Source, f.MembershipId);
+    Assert.Single(oldRows);
+    Assert.Equal(addressed.EventUuid, oldRows[0].FactUuid);
+  }
+
+  private sealed record UnassignedRow(string FactKind, Guid FactUuid, string Reason, byte[] Payload);
+
+  private static async Task<List<UnassignedRow>> UnassignedAsync(
+    NpgsqlDataSource source, Guid factUuid)
+  {
+    await using var cmd = source.CreateCommand(
+      "SELECT fact_kind, fact_uuid, reason, payload FROM outbound_unassigned WHERE fact_uuid = $1 ORDER BY created_at;");
+    cmd.Parameters.AddWithValue(factUuid);
+    var rows = new List<UnassignedRow>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync())
+      rows.Add(new UnassignedRow(reader.GetString(0), reader.GetGuid(1), reader.GetString(2),
+        reader.GetFieldValue<byte[]>(3)));
+    return rows;
+  }
+
+  private static async Task<long> CountAsync(NpgsqlDataSource source, string sql, params object[] args)
+  {
+    await using var cmd = source.CreateCommand(sql);
+    foreach (var arg in args)
+      cmd.Parameters.AddWithValue(arg);
+    return Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0L);
   }
 }

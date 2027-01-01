@@ -394,6 +394,71 @@ CREATE TABLE outbound_barrier (
   PRIMARY KEY (producer, membership_id)
 );
 
+-- Plan 47g §1: addressing of the producer's journal. The current membership epoch receives new
+-- facts; when it changes, an addressing barrier freezes every previous epoch's stream so its
+-- unconfirmed tail stays local instead of flowing to the new store (47h reconciliation).
+CREATE TABLE outbound_addressing (
+  producer      text        PRIMARY KEY,
+  authority_id  text        NOT NULL,
+  membership_id text        NOT NULL,
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE outbound_addressing_barrier (
+  producer      text        NOT NULL,
+  membership_id text        NOT NULL,
+  reason        text        NOT NULL DEFAULT '',
+  frozen_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (producer, membership_id)
+);
+
+-- Facts written while no active membership addressing exists (no live membership or an
+-- unavailable source context). They are preserved locally without a receiver assignment until an
+-- explicit reconciliation (plan 47h) addresses or disposes of them; they are never sent blindly to
+-- a new store.
+CREATE TABLE outbound_unassigned (
+  change_uid            uuid        PRIMARY KEY,
+  producer              text        NOT NULL,
+  fact_kind             text        NOT NULL,
+  fact_uuid             uuid        NOT NULL,
+  fact_revision         bigint        NOT NULL,
+  part_index            integer       NOT NULL DEFAULT 0 CHECK (part_index >= 0),
+  part_count            integer       NOT NULL DEFAULT 1 CHECK (part_count > 0 AND part_index < part_count),
+  payload               bytea         NOT NULL CHECK (octet_length(payload) > 0),
+  part_sha256           text          NOT NULL CHECK (part_sha256 ~ '^[0-9a-f]{64}$'),
+  payload_sha256        text          NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  total_length          bigint        NOT NULL CHECK (total_length > 0),
+  occurred_at           timestamptz   NOT NULL,
+  source_session_number bigint        NOT NULL DEFAULT 0 CHECK (source_session_number >= 0),
+  assignment_revision   bigint        NOT NULL DEFAULT 0 CHECK (assignment_revision >= 0),
+  config_generation     bigint        NOT NULL DEFAULT 0 CHECK (config_generation >= 0),
+  origin                text          NOT NULL,
+  reason                text          NOT NULL DEFAULT '',
+  created_at            timestamptz   NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_outbound_unassigned_fact
+  ON outbound_unassigned (fact_kind, fact_uuid);
+
+-- Explicit gap report for recovery_required: which positions are missing, what the owner journal
+-- still holds and whether the Node backup journal contains candidate positions for the gap.
+CREATE TABLE outbound_recovery_report (
+  membership_id  text        NOT NULL,
+  producer       text        NOT NULL,
+  receiver       text        NOT NULL,
+  partition      text        NOT NULL,
+  receiver_cursor bigint     NOT NULL DEFAULT 0,
+  acked_seq      bigint      NOT NULL DEFAULT 0,
+  next_seq       bigint      NOT NULL DEFAULT 0,
+  gap_from       bigint      NOT NULL DEFAULT 0,
+  gap_to         bigint      NOT NULL DEFAULT 0,
+  reason         text        NOT NULL DEFAULT '',
+  owner_rows     bigint      NOT NULL DEFAULT 0,
+  backup_rows    bigint      NOT NULL DEFAULT 0,
+  hint           text        NOT NULL DEFAULT '',
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition)
+);
+
 -- Plan 47d §3: a durable owner checkpoint and change journal for Node local backups. The backup
 -- task reads the mark inside a REPEATABLE READ snapshot of ta_fs and, after all databases are
 -- dumped, saves the journal rows between that snapshot mark and the coordinated final mark as a
@@ -464,6 +529,18 @@ CREATE TRIGGER node_backup_journal_outbound_change
   FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
 CREATE TRIGGER node_backup_journal_outbound_barrier
   AFTER INSERT OR UPDATE OR DELETE ON outbound_barrier
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_addressing
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_addressing
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_addressing_barrier
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_addressing_barrier
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_unassigned
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_unassigned
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_recovery_report
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_recovery_report
   FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
 CREATE TRIGGER node_backup_journal_retention_event_deliveries
   AFTER INSERT OR UPDATE OR DELETE ON retention_event_deliveries

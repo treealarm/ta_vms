@@ -90,7 +90,8 @@ builder.Services.AddSingleton<IOutboundSourceContextProvider>(sp =>
 builder.Services.AddSingleton(sp => new OutboundJournal(
   sp.GetRequiredService<IOutboundSourceContextProvider>(),
   sp.GetRequiredService<TimeProvider>(),
-  sp.GetRequiredService<ILogger<OutboundJournal>>()));
+  sp.GetRequiredService<ILogger<OutboundJournal>>(),
+  ownAppId ?? "vmsfs"));
 builder.Services.AddSingleton(sp =>
 {
   var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();

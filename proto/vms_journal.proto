@@ -16,6 +16,7 @@ service OutboundJournalSource {
   rpc AckOutboundChanges(AckOutboundChangesRequest) returns (JournalOperationStatus);
   rpc InstallBarrier(InstallJournalBarrierRequest) returns (JournalOperationStatus);
   rpc GetSourceStatus(GetJournalSourceStatusRequest) returns (JournalSourceStatus);
+  rpc GetRecoveryReport(GetJournalRecoveryReportRequest) returns (JournalRecoveryReport);
 }
 
 // Receiver owner API (VmsMap today; VmsAnalytics and VmsCfg get their own tables behind the same
@@ -138,6 +139,28 @@ message GetJournalSourceStatusRequest {
   string membership_id = 1;
 }
 
+// Explicit gap report produced when the receiver cursor moves behind the acknowledged watermark
+// or ahead of the allocated sequence. The counter is never reset; the report says what the owner
+// journal still holds and whether the Node backup journal has candidate positions for the gap.
+message JournalRecoveryReport {
+  JournalStream stream = 1;
+  bool found = 2;
+  uint64 receiver_cursor = 3;
+  uint64 acked_seq = 4;
+  uint64 next_seq = 5;
+  uint64 gap_from = 6;
+  uint64 gap_to = 7;
+  string reason = 8;
+  uint64 owner_rows = 9;
+  uint64 backup_rows = 10;
+  string hint = 11;
+  google.protobuf.Timestamp created_at = 12;
+}
+
+message GetJournalRecoveryReportRequest {
+  JournalStream stream = 1;
+}
+
 message JournalSourceStreamStatus {
   JournalStream stream = 1;
   uint64 next_seq = 2;
@@ -148,6 +171,11 @@ message JournalSourceStreamStatus {
   bool barrier_allowed = 7;
   bool recovery_required = 8;
   string recovery_detail = 9;
+  // Set once the producer's addressing moved to a newer membership epoch: the old stream is
+  // frozen and its tail stays local for explicit reconciliation (plan 47h).
+  bool addressing_frozen = 10;
+  string addressing_detail = 11;
+  JournalRecoveryReport recovery = 12;
 }
 
 message JournalSourceStatus {

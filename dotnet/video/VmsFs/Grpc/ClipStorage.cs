@@ -369,10 +369,10 @@ public sealed class ClipStorage(
       await recordDelivery.ExecuteNonQueryAsync(ct);
     }
 
-    if (outboundContext is not null)
+    if (_outbound is not null)
     {
       var snapshot = await ReadRetentionSnapshotAsync(conn, tx, eventUuid, ct);
-      await _outbound!.RecordRetentionAsync(conn, tx, outboundContext, snapshot, ct);
+      await _outbound.RecordRetentionAsync(conn, tx, outboundContext, snapshot, ct);
     }
 
     await tx.CommitAsync(ct);

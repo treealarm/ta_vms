@@ -692,10 +692,26 @@ checkpoint and answers the ack; duplicates return the previous ack, a gap report
 position, a content substitution is quarantined with diagnostics and a schema error stops only
 that stream. On session open, replace and close `SiteLink` installs the monotonic barrier at every
 receiver independently (a lower number can never replace a higher one and `allowed=false` is
-irreversible for its number), and `NodeLink` installs the matching producer barrier and live
-session marker in the Node's local `VmsCfg` (`GetLinkMembership`, `MarkLinkSessionLive`,
-`ClearLinkSessionLive`). An idle poll interval is configurable with the optional
-`VMS_LINK_OUTBOUND_POLL_MS`.
+irreversible for its number); a new membership epoch is activated through the gateway only after
+every configured receiver with an ingress confirmed its barrier for the first session, while
+receivers that answer `Unimplemented` are skipped. After a Site restart the durable link journal
+in `VmsCfg` (`ListLinkMemberships` with the last reserved session number) replays the close
+barrier for sessions that are no longer live. `NodeLink` installs the matching producer barrier
+and live session marker in the Node's local `VmsCfg` (`GetLinkMembership`,
+`MarkLinkSessionLive`, `ClearLinkSessionLive`). An idle poll interval is configurable with the
+optional `VMS_LINK_OUTBOUND_POLL_MS`.
+
+A membership epoch change is also a producer-journal barrier: opening addressing in a new epoch
+freezes every earlier epoch in `outbound_addressing_barrier`, so its unconfirmed tail stays
+local for explicit 47h reconciliation and can never be pulled or acknowledged into the new
+store. Facts written while no active membership addressing exists — and facts whose epoch was
+already frozen — are preserved in `outbound_unassigned` without a receiver assignment; a purge
+replaces their content with the same content-free delete marker. When a receiver cursor falls
+behind the acknowledged watermark or ahead of the allocated sequence the source sets
+`recovery_required` without resetting the counter and writes an explicit gap report
+(`outbound_recovery_report`, `GetRecoveryReport` / `GetSourceStatus`): the missing range, what
+the owner journal still holds, how many candidate positions the Node backup journal contains and
+whether the gap needs manual reconciliation.
 
 Projection runs after the durable ack, never inside it: accepted facts are applied in order per
 stream with the mark in the same transaction. `VmsMap` projects a retention episode through one

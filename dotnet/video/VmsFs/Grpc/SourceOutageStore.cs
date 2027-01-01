@@ -36,7 +36,7 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource, OutboundJourn
     NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext? context,
     Guid outageUid, CancellationToken ct)
   {
-    if (context is null || _outbound is null)
+    if (_outbound is null)
       return;
     SourceOutage? row = null;
     await using (var cmd = new NpgsqlCommand($"""
@@ -314,7 +314,7 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource, OutboundJourn
         dropped.Add((reader.GetGuid(0), reader.GetInt64(1)));
     }
 
-    if (context is not null && _outbound is not null)
+    if (_outbound is not null)
     {
       foreach (var (uid, revision) in dropped)
         await _outbound.RecordTombstoneAsync(
@@ -625,9 +625,9 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource, OutboundJourn
     {
       foreach (var (uid, cameraId, revision) in deleted)
       {
-        if (contexts.TryGetValue(cameraId, out var context) && context is not null)
-          await _outbound.RecordTombstoneAsync(
-            conn, tx, context, JournalFactKinds.SourceOutage, uid, "purged", revision, ct);
+        contexts.TryGetValue(cameraId, out var context);
+        await _outbound.RecordTombstoneAsync(
+          conn, tx, context, JournalFactKinds.SourceOutage, uid, "purged", revision, ct);
       }
     }
     await tx.CommitAsync(ct);

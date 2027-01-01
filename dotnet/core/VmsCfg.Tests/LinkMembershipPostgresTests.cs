@@ -273,5 +273,18 @@ public sealed class LinkMembershipPostgresTests
     }, TestServerCallContext.Default);
     Assert.False(foreign.Success);
     Assert.Equal(0UL, foreign.SessionNumber);
+
+    // The durable link journal exposes the last reserved session so a restarted Site can retry
+    // closing every receiver barrier for sessions that are no longer live.
+    var listed = await cfg.ListLinkMemberships(
+      new ListLinkMembershipsRequest(), TestServerCallContext.Default);
+    var entry = Assert.Single(listed.Memberships);
+    Assert.Equal(MembershipId, entry.MembershipId);
+    Assert.Equal(1UL, entry.LastReservedSessionNumber);
+    Assert.True(entry.Active);
+
+    await db.SetActiveAsync(false);
+    Assert.Empty((await cfg.ListLinkMemberships(
+      new ListLinkMembershipsRequest(), TestServerCallContext.Default)).Memberships);
   }
 }

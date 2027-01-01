@@ -412,11 +412,13 @@ internal sealed class LinkTestHost : IAsyncDisposable
     {
       builder.Services.AddSingleton(journalInvokers);
       var receivers = receiverAppIds ?? new Dictionary<string, string>();
-      builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
-        journalInvokers, receivers, Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundJournalGateway>.Instance));
       builder.Services.AddSingleton(sp => new SiteOutboundBarrierCoordinator(
         journalInvokers, receivers, time ?? TimeProvider.System,
         Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundBarrierCoordinator>.Instance));
+      builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
+        journalInvokers, receivers,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundJournalGateway>.Instance,
+        sp.GetRequiredService<SiteOutboundBarrierCoordinator>()));
     }
     builder.Services.AddSingleton<SiteLinkControlService>();
     builder.WebHost.ConfigureKestrel(kestrel =>

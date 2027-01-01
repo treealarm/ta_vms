@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Google.Protobuf;
 using Grpc.Core;
 using Vms.Link;
@@ -16,7 +17,8 @@ namespace VmsSingleton.Link;
 public sealed class SiteOutboundJournalGateway(
   IServiceInvokerFactory invokers,
   IReadOnlyDictionary<string, string> receiverAppIds,
-  ILogger<SiteOutboundJournalGateway> logger)
+  ILogger<SiteOutboundJournalGateway> logger,
+  SiteOutboundBarrierCoordinator? barrierCoordinator = null)
 {
   public async Task<byte[]> DeliverAsync(
     SiteAuthenticatedCall call, byte[] serializedBatch, DateTime deadline, CancellationToken ct)
@@ -48,6 +50,11 @@ public sealed class SiteOutboundJournalGateway(
       throw new RpcException(new Status(
         StatusCode.FailedPrecondition,
         $"receiving owner '{batch.Stream.Receiver}' is not configured on this Site"));
+    if (barrierCoordinator is not null &&
+        !barrierCoordinator.IsActivated(call.Session.MembershipId, call.Session.SessionNumber))
+      throw new RpcException(new Status(
+        StatusCode.FailedPrecondition,
+        "addressing barriers are not confirmed for the new membership yet"));
 
     // The transport stamps the authenticated session; a replayed old-session batch cannot claim
     // the new session.
@@ -130,9 +137,36 @@ public sealed class SiteOutboundBarrierCoordinator(
   ILogger<SiteOutboundBarrierCoordinator> logger) : IDisposable
 {
   private readonly CancellationTokenSource _disposed = new();
+  private readonly ConcurrentDictionary<(string MembershipId, ulong Session), ConcurrentDictionary<string, bool>>
+    _confirmed = new();
+  // Receivers that answered Unimplemented do not host an outbound journal ingress yet (for
+  // example inventory on VmsCfg until its owner table lands); they are not required for the new
+  // membership activation gate and are not retried forever.
+  private readonly ConcurrentDictionary<string, bool> _unsupportedReceivers = new();
+
+  /// <summary>
+  /// A new membership epoch is only activated once every configured receiver confirmed the
+  /// session barrier: until then the gateway refuses batches for it (plan 47g §1). Ordinary
+  /// reconnects keep the per-receiver independent flow.
+  /// </summary>
+  public bool IsActivated(string membershipId, ulong sessionNumber)
+  {
+    if (sessionNumber != 1 || receiverAppIds.Count == 0)
+      return true;
+    if (!_confirmed.TryGetValue((membershipId, sessionNumber), out var receivers))
+      return false;
+    foreach (var receiver in receiverAppIds.Keys)
+      if (!receivers.ContainsKey(receiver) && !_unsupportedReceivers.ContainsKey(receiver))
+        return false;
+    return true;
+  }
 
   public void NotifyOpened(LinkSession session)
   {
+    if (session.SessionNumber == 1 && receiverAppIds.Count > 0)
+      _confirmed.GetOrAdd(
+        (session.MembershipId, session.SessionNumber),
+        _ => new ConcurrentDictionary<string, bool>(StringComparer.Ordinal));
     foreach (var (receiver, appId) in receiverAppIds)
       _ = Task.Run(() => InstallOpenedAsync(receiver, appId, session));
   }
@@ -157,6 +191,10 @@ public sealed class SiteOutboundBarrierCoordinator(
           linked.Token);
         if (result.Success)
         {
+          if (session.SessionNumber == 1 &&
+              _confirmed.TryGetValue(
+                (session.MembershipId, session.SessionNumber), out var confirmed))
+            confirmed[receiver] = true;
           logger.LogInformation(
             "Outbound barrier {Membership}/{Session} allowed at receiver '{Receiver}'",
             session.MembershipId, session.SessionNumber, receiver);
@@ -168,6 +206,14 @@ public sealed class SiteOutboundBarrierCoordinator(
       }
       catch (OperationCanceledException)
       {
+        return;
+      }
+      catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+      {
+        _unsupportedReceivers[receiver] = true;
+        logger.LogInformation(
+          "Receiver '{Receiver}' has no outbound journal ingress yet; skipping its barrier",
+          receiver);
         return;
       }
       catch (Exception ex)
@@ -217,6 +263,11 @@ public sealed class SiteOutboundBarrierCoordinator(
       {
         return;
       }
+      catch (RpcException ex) when (ex.StatusCode == StatusCode.Unimplemented)
+      {
+        _unsupportedReceivers[receiver] = true;
+        return;
+      }
       catch (Exception ex)
       {
         logger.LogWarning(ex,
@@ -254,4 +305,60 @@ public sealed class SiteOutboundBarrierCoordinator(
   }
 
   public void Dispose() => _disposed.Cancel();
+}
+
+/// <summary>
+/// Recovery of receiver barriers from the durable link journal after a Site restart (plan 47g
+/// §1): VmsCfg keeps the last session number reserved for each active membership. On startup
+/// every such session is closed at every receiver; a new session has a higher number and wins
+/// monotonically. Each receiver is retried independently by the coordinator.
+/// </summary>
+public sealed class SiteOutboundBarrierRecoveryService(
+  SiteOutboundBarrierCoordinator coordinator,
+  Vms.Cfg.CfgService.CfgServiceClient cfg,
+  TimeProvider time,
+  ILogger<SiteOutboundBarrierRecoveryService> logger) : BackgroundService
+{
+  protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+  {
+    var attempt = 0;
+    while (!stoppingToken.IsCancellationRequested)
+    {
+      try
+      {
+        var list = await cfg.ListLinkMembershipsAsync(
+          new Vms.Cfg.ListLinkMembershipsRequest(), cancellationToken: stoppingToken);
+        foreach (var entry in list.Memberships)
+        {
+          if (!entry.Active || entry.LastReservedSessionNumber == 0)
+            continue;
+          coordinator.NotifyClosed(entry.MembershipId, entry.LastReservedSessionNumber);
+        }
+        logger.LogInformation(
+          "Recovered outbound barriers for {Count} membership(s) from the link journal",
+          list.Memberships.Count);
+        return;
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        return;
+      }
+      catch (Exception ex)
+      {
+        attempt++;
+        logger.LogWarning(ex,
+          "Outbound barrier recovery from VmsCfg failed; retrying");
+        try
+        {
+          await Task.Delay(
+            JournalBackoff.Next(attempt, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(10), null),
+            time, stoppingToken);
+        }
+        catch (OperationCanceledException)
+        {
+          return;
+        }
+      }
+    }
+  }
 }

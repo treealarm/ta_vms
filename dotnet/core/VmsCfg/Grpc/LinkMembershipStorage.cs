@@ -5,6 +5,14 @@ namespace VmsCfg;
 
 public readonly record struct LinkSessionReservationResult(bool Success, ulong SessionNumber, string Message);
 
+public sealed record LinkMembershipListRecord(
+  string AuthorityId,
+  string MemberId,
+  string MembershipId,
+  string LinkId,
+  bool Active,
+  ulong LastReservedSessionNumber);
+
 public sealed record LinkMembershipRecord(
   string AuthorityId,
   string MemberId,
@@ -194,5 +202,34 @@ public class LinkMembershipStorage(NpgsqlDataSource dataSource)
     command.Parameters.AddWithValue((long)sessionNumber);
     await command.ExecuteNonQueryAsync(ct);
     return new OperationStatus { Success = true };
+  }
+
+  /// <summary>
+  /// The Site durable link journal: active memberships that reserved at least one session, with
+  /// the last reserved number. Used after a Site restart to retry closing every receiver barrier
+  /// for the sessions that are no longer live.
+  /// </summary>
+  public async Task<List<LinkMembershipListRecord>> ListReservedAsync(CancellationToken ct)
+  {
+    await using var command = _dataSource.CreateCommand("""
+      SELECT authority_id, member_id, membership_id, link_id, active,
+             next_session_number - 1
+      FROM link_membership
+      WHERE active AND next_session_number > 1
+      ORDER BY member_id, membership_id;
+      """);
+    var rows = new List<LinkMembershipListRecord>();
+    await using var reader = await command.ExecuteReaderAsync(ct);
+    while (await reader.ReadAsync(ct))
+    {
+      rows.Add(new LinkMembershipListRecord(
+        reader.GetString(0),
+        reader.GetString(1),
+        reader.GetString(2),
+        reader.GetString(3),
+        reader.GetBoolean(4),
+        (ulong)reader.GetInt64(5)));
+    }
+    return rows;
   }
 }

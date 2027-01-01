@@ -1,6 +1,8 @@
 using Google.Protobuf;
 using Grpc.Core;
+using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Link;
+using VmsSingleton.Link;
 using VmsJournal;
 using ProtoJournal = Vms.Journal;
 
@@ -229,5 +231,77 @@ public sealed class OutboundJournalLinkTests
     var ack = ProtoJournal.OutboundJournalAck.Parser.ParseFrom(accepted.Ack);
     Assert.Equal(1UL, ack.AckSeq);
     Assert.Equal(session.SessionNumber, Assert.Single(world.SiteJournalIngress.Batches).DeliverySessionNumber);
+  }
+
+  [Fact]
+  public async Task Recovery_service_closes_the_last_reserved_session_from_the_link_journal()
+  {
+    var ingress = new FakeJournalIngressInvoker();
+    var receivers = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+      [JournalReceivers.Map] = "vmsmap",
+    };
+    var time = TimeProvider.System;
+    using var coordinator = new VmsSingleton.Link.SiteOutboundBarrierCoordinator(
+      ingress.AsFactory(), receivers, time, NullLogger<VmsSingleton.Link.SiteOutboundBarrierCoordinator>.Instance);
+    var cfg = new Vms.Cfg.CfgService.CfgServiceClient(
+      new StaticCfgLinkInvoker([(LinkTestData.MembershipId, 3UL)]));
+    using var service = new VmsSingleton.Link.SiteOutboundBarrierRecoveryService(
+      coordinator, cfg, time,
+      NullLogger<VmsSingleton.Link.SiteOutboundBarrierRecoveryService>.Instance);
+    await service.StartAsync(CancellationToken.None);
+    await WaitUntilAsync(() => ingress.BarrierInstalls.Any(b =>
+      b.Membership == LinkTestData.MembershipId && b.Session == 3 && !b.Allowed && b.Success),
+      "recovered close barrier");
+    await service.StopAsync(CancellationToken.None);
+    Assert.Contains(ingress.BarrierInstalls,
+      b => b.Membership == LinkTestData.MembershipId && b.Session == 3 && !b.Allowed && b.Success);
+  }
+
+  [Fact]
+  public async Task NewMembershipActivatesOnlyAfterAllReceiverBarriersConfirm()
+  {
+    var map = new FakeJournalIngressInvoker();
+    var analytics = new FakeJournalIngressInvoker { Unavailable = true };
+    var factory = new DictionaryInvokerFactory(new Dictionary<string, CallInvoker>
+    {
+      ["map"] = map,
+      ["analytics"] = analytics,
+    });
+    var receivers = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+      [JournalReceivers.Map] = "map",
+      [JournalReceivers.Analytics] = "analytics",
+    };
+    using var coordinator = new VmsSingleton.Link.SiteOutboundBarrierCoordinator(
+      factory, receivers, TimeProvider.System,
+      NullLogger<VmsSingleton.Link.SiteOutboundBarrierCoordinator>.Instance);
+    const string membership = "membership-new";
+    using var newSession = new LinkSession("s1", 1, LinkTestData.MemberServerId, membership,
+      LinkTestData.LinkId);
+    coordinator.NotifyOpened(newSession);
+    await WaitUntilAsync(() => map.BarrierFor(membership).HasBarrier, "map barrier");
+    Assert.False(coordinator.IsActivated(membership, 1));
+
+    analytics.Unavailable = false;
+    await WaitUntilAsync(() => coordinator.IsActivated(membership, 1), "all barriers confirmed");
+    // An ordinary reconnect of the same membership is not gated by every receiver again.
+    Assert.True(coordinator.IsActivated(membership, 2));
+
+    // A receiver without an outbound journal ingress yet does not block the activation gate.
+    var unsupported = new FakeJournalIngressInvoker { Unimplemented = true };
+    var unsupportedFactory = new DictionaryInvokerFactory(new Dictionary<string, CallInvoker>
+    {
+      ["map"] = map,
+      ["analytics"] = unsupported,
+    });
+    using var second = new VmsSingleton.Link.SiteOutboundBarrierCoordinator(
+      unsupportedFactory, receivers, TimeProvider.System,
+      NullLogger<VmsSingleton.Link.SiteOutboundBarrierCoordinator>.Instance);
+    using var otherSession = new LinkSession("s2", 1, LinkTestData.MemberServerId,
+      "membership-other", LinkTestData.LinkId);
+    second.NotifyOpened(otherSession);
+    await WaitUntilAsync(() => second.IsActivated("membership-other", 1),
+      "unsupported receiver skipped");
   }
 }

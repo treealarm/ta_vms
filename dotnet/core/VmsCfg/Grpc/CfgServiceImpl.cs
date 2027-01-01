@@ -1680,6 +1680,26 @@ namespace VmsCfg
       await RequireLinkMembership().ClearLiveAsync(
         request.MemberId, request.MembershipId, request.SessionNumber, context.CancellationToken);
 
+    public override async Task<ListLinkMembershipsResponse> ListLinkMemberships(
+      ListLinkMembershipsRequest request, ServerCallContext context)
+    {
+      var rows = await RequireLinkMembership().ListReservedAsync(context.CancellationToken);
+      var response = new ListLinkMembershipsResponse();
+      foreach (var row in rows)
+      {
+        response.Memberships.Add(new LinkMembershipListEntry
+        {
+          AuthorityId = row.AuthorityId,
+          MemberId = row.MemberId,
+          MembershipId = row.MembershipId,
+          LinkId = row.LinkId,
+          Active = row.Active,
+          LastReservedSessionNumber = row.LastReservedSessionNumber,
+        });
+      }
+      return response;
+    }
+
     public override async Task<Vms.Cfg.LinkSessionReservation> ReserveLinkSession(
       LinkSessionReservationRequest request, ServerCallContext context)
     {
