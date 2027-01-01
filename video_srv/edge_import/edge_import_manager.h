@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -59,10 +60,16 @@ public:
   /// Returns false when the job id is unknown or the job already finished.
   bool cancel(const std::string& job_id);
   [[nodiscard]] std::vector<edge_import_status> list(const std::string& camera_id) const;
-  /// Blocks new imports for a camera and cancels every running one (assignment move stop barrier).
+  /// Blocks new imports for a camera and cancels every running one (assignment move / purge stop
+  /// barrier).
   void block_camera(const std::string& camera_id);
   void unblock_camera(const std::string& camera_id);
   void cancel_for_camera(const std::string& camera_id);
+  /// Waits until every worker for the camera has exited and closed its output. Never holds the
+  /// manager mutex while waiting, so a worker finishing its progress/final status is not blocked.
+  /// Returns false on timeout: the caller must not confirm the stop in that case.
+  bool wait_for_camera_workers(
+    const std::string& camera_id, std::chrono::milliseconds timeout);
 
 private:
   edge_import_manager() = default;
@@ -73,6 +80,8 @@ private:
     edge_import_status status;
     std::atomic_bool cancel{ false };
     std::thread worker;
+    // Set by the worker after its final status update, right before the thread returns.
+    bool exited = false;
   };
 
   void run_job(const std::shared_ptr<job>& entry, edge_import_settings settings);
@@ -86,6 +95,7 @@ private:
   static constexpr std::chrono::seconds k_busy_retry_base{ 5 };
 
   mutable std::mutex m_mutex;
+  std::condition_variable m_cv;
   std::deque<std::shared_ptr<job>> m_jobs;
   std::unordered_set<std::string> m_blocked_cameras;
 };

@@ -33,6 +33,18 @@ bool admit_camera_command(
     error = std::format("camera '{}' not found in the applied configuration", camera_id);
     return false;
   }
+  if (!entry.enabled)
+  {
+    error = std::format("camera '{}' is disabled in the applied configuration", camera_id);
+    return false;
+  }
+  if (entry.container_id != cfg.server_id())
+  {
+    error = std::format(
+      "camera '{}' belongs to node '{}', not '{}'",
+      camera_id, entry.container_id, cfg.server_id());
+    return false;
+  }
   if (entry.assignment_revision == 0)
   {
     error = std::format(

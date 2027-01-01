@@ -556,6 +556,8 @@ std::vector<edge_import_status> edge_import_manager::list(const std::string&) co
 void edge_import_manager::block_camera(const std::string&) {}
 void edge_import_manager::unblock_camera(const std::string&) {}
 void edge_import_manager::cancel_for_camera(const std::string&) {}
+bool edge_import_manager::wait_for_camera_workers(
+  const std::string&, std::chrono::milliseconds) { return true; }
 
 // Archive JPEG reader stub: this test never decodes a frame.
 sync_packet_transcoder::sync_packet_transcoder(codec_config) {}

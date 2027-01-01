@@ -268,4 +268,7 @@ void cam_stream::shutdown()
 
   if (m_reader)
     m_reader->stop();
+  // Join the segment writer so its open segment is closed and its final clip fact is queued
+  // before the caller waits for the camera's ingest tail (assignment move / purge stop barrier).
+  m_writer.reset();
 }

@@ -117,6 +117,7 @@ std::optional<edge_import_status> edge_import_manager::start(
     {
       entry->status.state = edge_import_state::failed;
       entry->status.message = std::format("could not start import thread: {}", ex.what());
+      entry->exited = true;
       error = entry->status.message;
       return std::nullopt;
     }
@@ -181,29 +182,33 @@ void edge_import_manager::run_job(
     }
   }
 
-  const std::lock_guard<std::mutex> lock(m_mutex);
-  entry->status.position = outcome.progress.position;
-  entry->status.clips_written = outcome.progress.clips_written;
-  entry->status.bytes_written = outcome.progress.bytes_written;
-  entry->status.export_path = outcome.progress.export_path;
-  entry->status.message = outcome.message;
-  if (outcome.cancelled)
   {
-    entry->status.state = edge_import_state::cancelled;
-  }
-  else if (outcome.success)
-  {
-    entry->status.state = edge_import_state::completed;
-  }
-  else
-  {
-    entry->status.state = edge_import_state::failed;
-  }
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    entry->status.position = outcome.progress.position;
+    entry->status.clips_written = outcome.progress.clips_written;
+    entry->status.bytes_written = outcome.progress.bytes_written;
+    entry->status.export_path = outcome.progress.export_path;
+    entry->status.message = outcome.message;
+    if (outcome.cancelled)
+    {
+      entry->status.state = edge_import_state::cancelled;
+    }
+    else if (outcome.success)
+    {
+      entry->status.state = edge_import_state::completed;
+    }
+    else
+    {
+      entry->status.state = edge_import_state::failed;
+    }
 
-  logger::instance().info(std::format(
-    "edge import: finished job='{}' camera='{}' clips={} message='{}'",
-    entry->status.job_id, entry->status.camera_id,
-    entry->status.clips_written, entry->status.message));
+    logger::instance().info(std::format(
+      "edge import: finished job='{}' camera='{}' clips={} message='{}'",
+      entry->status.job_id, entry->status.camera_id,
+      entry->status.clips_written, entry->status.message));
+    entry->exited = true;
+  }
+  m_cv.notify_all();
 }
 
 std::optional<edge_import_status> edge_import_manager::get(const std::string& job_id) const
@@ -277,6 +282,31 @@ void edge_import_manager::cancel_for_camera(const std::string& camera_id)
       entry->cancel.store(true);
     }
   }
+}
+
+bool edge_import_manager::wait_for_camera_workers(
+  const std::string& camera_id, std::chrono::milliseconds timeout)
+{
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  std::unique_lock lock(m_mutex);
+  const auto all_exited = [&]() {
+    return std::ranges::all_of(
+      m_jobs,
+      [&camera_id](const std::shared_ptr<job>& entry)
+      {
+        return entry->status.camera_id != camera_id || entry->exited;
+      });
+  };
+  if (!m_cv.wait_until(lock, deadline, all_exited))
+    return false;
+  // The worker sets `exited` under this same mutex as its last action before returning, so the
+  // join below cannot wait on a worker that still needs the mutex.
+  for (const auto& entry : m_jobs)
+  {
+    if (entry->status.camera_id == camera_id && entry->worker.joinable())
+      entry->worker.join();
+  }
+  return true;
 }
 
 bool edge_import_manager::camera_busy_locked(const std::string& camera_id) const

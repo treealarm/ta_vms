@@ -391,10 +391,21 @@ bool config_subscriber::apply_assignment_stops(std::string& error)
     edge_import_manager::instance().cancel_for_camera(stop.camera_id());
     int removed = 0;
     remove_camera_locked(stop.camera_id(), "assignment stopping", removed);
+    // No new import can start and the live writers are closed; wait for the running import worker
+    // to exit and close its output before draining the ingest tail. An empty queue while the
+    // worker still holds an open segment is not a drained tail.
+    if (!edge_import_manager::instance().wait_for_camera_workers(
+          stop.camera_id(), k_stop_barrier_timeout))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: edge import worker for camera '{}' did not exit; stop not confirmed yet",
+        stop.camera_id()));
+      continue;
+    }
     // The old revision's final clip facts must be admitted before this node confirms the stop;
     // otherwise the Site could release the fence while the outbox still holds a tail.
     if (!fs_client::instance().wait_for_camera_ingest(
-          stop.camera_id(), std::chrono::seconds(30)))
+          stop.camera_id(), k_stop_barrier_timeout))
     {
       logger::instance().warning(std::format(
         "config_subscriber: ingest tail for camera '{}' did not drain; stop not confirmed yet",
@@ -411,11 +422,28 @@ bool config_subscriber::apply_assignment_stops(std::string& error)
   }
   for (const auto& camera_id : m_blocked_assignment_cameras)
   {
-    if (!active.count(camera_id))
+    if (active.count(camera_id))
+      continue;
+    // The stop disappearing is not ownership: a camera moved to another node must not become
+    // importable here just because this node no longer sees its stop slice. Lift the ban only
+    // when the applied configuration still assigns the camera to this node.
+    if (camera_owned_here(camera_id))
       edge_import_manager::instance().unblock_camera(camera_id);
+    else
+      active.insert(camera_id);
   }
   m_blocked_assignment_cameras = std::move(active);
   return true;
+}
+
+bool config_subscriber::camera_owned_here(const std::string& camera_id)
+{
+  camera_entry entry;
+  std::string error;
+  if (!m_cfg.get_camera(camera_id, entry, error))
+    return false;
+  return entry.found && entry.enabled && entry.container_id == m_cfg.server_id()
+    && entry.assignment_revision > 0;
 }
 
 bool config_subscriber::apply_device_purge_barriers(std::string& error)
@@ -457,10 +485,18 @@ bool config_subscriber::apply_device_purge_barriers(std::string& error)
     edge_import_manager::instance().cancel_for_camera(device_id);
     int removed = 0;
     remove_camera_locked(device_id, "device history purge", removed);
+    if (!edge_import_manager::instance().wait_for_camera_workers(
+          device_id, k_stop_barrier_timeout))
+    {
+      logger::instance().warning(std::format(
+        "config_subscriber: edge import worker for purged device '{}' did not exit; stop not confirmed yet",
+        device_id));
+      continue;
+    }
     // A delayed ingest tail of this camera must drain before the process confirms the stop;
     // otherwise the Site could purge while a late clip fact is still on its way.
     if (!fs_client::instance().wait_for_camera_ingest(
-          device_id, std::chrono::seconds(30)))
+          device_id, k_stop_barrier_timeout))
     {
       logger::instance().warning(std::format(
         "config_subscriber: ingest tail for purged device '{}' did not drain; stop not confirmed yet",

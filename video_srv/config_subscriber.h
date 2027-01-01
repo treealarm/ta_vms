@@ -102,6 +102,8 @@ private:
   reconcile_result resync_cameras_core(std::string_view reason);
   bool apply_assignment_stops(std::string& error);
   bool apply_device_purge_barriers(std::string& error);
+  // True only when the applied configuration still assigns this camera to this node.
+  bool camera_owned_here(const std::string& camera_id);
   void drain_camera_assignment_tails(std::chrono::milliseconds wait_timeout);
   void tail_drain_loop();
   std::unordered_set<std::string> m_blocked_assignment_cameras;
@@ -143,6 +145,7 @@ private:
   static constexpr const char* k_camera_storage_topic = "camera-storage-changed";
 
   static constexpr std::chrono::minutes k_resync_interval{5};
+  static constexpr std::chrono::seconds k_stop_barrier_timeout{30};
   // On by default: a missed event leaves video_srv with the old camera set until the next full
   // resync, and the revision walk costs one ListDevices pass per node every five minutes.
   static constexpr bool k_periodic_resync_enabled = true;
