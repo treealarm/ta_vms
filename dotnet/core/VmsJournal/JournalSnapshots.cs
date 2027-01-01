@@ -46,6 +46,22 @@ public sealed record JournalTombstoneSnapshot(
   string TargetUuid,
   string Result);
 
+/// <summary>
+/// Marker of changes dropped by the source because the outbound storage budget was exhausted.
+/// It carries the local change range and reason, never the lost content.
+/// </summary>
+public sealed record JournalGapSnapshot(
+  string MembershipId,
+  string Producer,
+  string Receiver,
+  string Partition,
+  long FirstLocalChange,
+  long LastLocalChange,
+  long Count,
+  string Reason,
+  DateTime FirstAtUtc,
+  DateTime LastAtUtc);
+
 public static class JournalSnapshots
 {
   public static readonly JsonSerializerOptions CanonicalJson = new()
@@ -65,6 +81,9 @@ public static class JournalSnapshots
   public static byte[] SerializeTombstone(JournalTombstoneSnapshot snapshot) =>
     Serialize(snapshot);
 
+  public static byte[] SerializeGap(JournalGapSnapshot snapshot) =>
+    Serialize(snapshot);
+
   private static byte[] Serialize<T>(T snapshot)
   {
     var copy = snapshot;
@@ -82,6 +101,10 @@ public static class JournalSnapshots
   public static JournalTombstoneSnapshot DeserializeTombstone(byte[] payload) =>
     JsonSerializer.Deserialize<JournalTombstoneSnapshot>(payload, CanonicalJson)
     ?? throw new InvalidDataException("empty tombstone snapshot");
+
+  public static JournalGapSnapshot DeserializeGap(byte[] payload) =>
+    JsonSerializer.Deserialize<JournalGapSnapshot>(payload, CanonicalJson)
+    ?? throw new InvalidDataException("empty gap snapshot");
 
   public static string NormalizeGuid(string value)
   {
@@ -140,6 +163,21 @@ public static class JournalSnapshots
           throw new InvalidDataException("tombstone target_kind does not match its fact kind");
         if (string.IsNullOrWhiteSpace(snapshot.Result))
           throw new InvalidDataException("tombstone result is missing");
+        break;
+      }
+      case JournalFactKinds.JournalGap:
+      {
+        var snapshot = DeserializeGap(payload);
+        if (snapshot.Count <= 0 || string.IsNullOrWhiteSpace(snapshot.Reason))
+          throw new InvalidDataException("gap snapshot is missing its count or reason");
+        if (snapshot.FirstLocalChange <= 0 || snapshot.LastLocalChange < snapshot.FirstLocalChange)
+          throw new InvalidDataException("gap snapshot local change range is invalid");
+        if (snapshot.LastAtUtc < snapshot.FirstAtUtc)
+          throw new InvalidDataException("gap snapshot time range is invalid");
+        if (string.IsNullOrWhiteSpace(snapshot.MembershipId) ||
+            string.IsNullOrWhiteSpace(snapshot.Producer) ||
+            string.IsNullOrWhiteSpace(snapshot.Partition))
+          throw new InvalidDataException("gap snapshot stream identity is incomplete");
         break;
       }
       default:

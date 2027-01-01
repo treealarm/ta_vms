@@ -24,7 +24,8 @@ public sealed partial class FsServiceImpl(
   MetadataSampleStore metadataStore,
   IRetentionEventNotifier retentionNotifier,
   Vms.Cfg.CfgService.CfgServiceClient? cfgClient = null,
-  INodeWriteGate? writeGate = null) : FsService.FsServiceBase
+  INodeWriteGate? writeGate = null,
+  LocalDiskFailureSignal? failureSignal = null) : FsService.FsServiceBase
 {
   private readonly ClipStorage _storage = storage;
   private readonly StorageListCache _storageListCache = storageListCache;
@@ -111,6 +112,14 @@ public sealed partial class FsServiceImpl(
 
   public override async Task<OperationStatus> RetainEvent(RetainEventRequest request, ServerCallContext context)
   {
+    if (failureSignal?.IsActive == true)
+    {
+      return new OperationStatus
+      {
+        Status = OperationStatus.Types.Status.RetryableFailure,
+        Message = $"local_disk_failure: {failureSignal.Detail}",
+      };
+    }
     try
     {
       var (eventUuid, until, raiseAlarm, applied) =
@@ -139,6 +148,7 @@ public sealed partial class FsServiceImpl(
     catch (Exception ex)
     {
       Console.Error.WriteLine($"RetainEvent failed: {ex}");
+      failureSignal?.Report(ex, "retain_event");
       return new OperationStatus { Status = OperationStatus.Types.Status.RetryableFailure, Message = ex.Message };
     }
   }

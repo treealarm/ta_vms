@@ -78,6 +78,12 @@ if (isNode)
     builder.Services.AddSingleton<ILinkSessionLiveRecorder>(sp => new CfgLinkSessionLiveRecorder(
       sp.GetRequiredService<CfgService.CfgServiceClient>()));
     builder.Services.AddSingleton<NodeOutboundJournalLink>();
+    builder.Services.AddSingleton(sp => new NodeOutboundStateLink(
+      sp.GetRequiredService<LinkOptions>(),
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      nodeCfgAppId,
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<NodeOutboundStateLink>>()));
     builder.Services.AddSingleton<NodeConfigArtifactStaging>();
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
     builder.Services.AddSingleton<ILinkNodeConfigApplier>(sp =>
@@ -197,6 +203,10 @@ else
       receiverAppIds,
       sp.GetRequiredService<ILogger<SiteOutboundJournalGateway>>(),
       sp.GetRequiredService<SiteOutboundBarrierCoordinator>()));
+    builder.Services.AddSingleton(sp => new SiteStateGateway(
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      receiverAppIds,
+      sp.GetRequiredService<ILogger<SiteStateGateway>>()));
     builder.Services.AddHostedService<SiteOutboundBarrierRecoveryService>();
     builder.Services.AddSingleton<SiteLinkControlService>();
   }

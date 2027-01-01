@@ -40,7 +40,20 @@ if (deploymentProfile.NodeProfile)
 builder.Services.AddSingleton<DbMigrator>();
 builder.Services.AddSingleton<ScheduleDb>();
 builder.Services.AddSingleton<ScheduleCache>();
-builder.Services.AddSingleton<StreamStatsCache>();
+builder.Services.AddSingleton<NodeStateStorage>();
+builder.Services.AddSingleton(sp => new StreamStatsCache(
+  sp.GetRequiredService<Dapr.Client.DaprClient>(),
+  sp.GetRequiredService<ILogger<StreamStatsCache>>(),
+  sp.GetRequiredService<NodeStateStorage>()));
+builder.Services.AddSingleton(sp => new MediaServerStatusReader(
+  sp.GetRequiredService<Dapr.Client.DaprClient>(),
+  VmsCfgBusSettings.FromEnvironment(),
+  sp.GetRequiredService<ILoggerFactory>().CreateLogger("MediaServerStatusReader"),
+  sp.GetRequiredService<NodeStateStorage>()));
+builder.Services.AddSingleton<OutboundStateSourceService>();
+builder.Services.AddSingleton<OutboundStateIngressService>();
+if (deploymentProfile.NodeProfile)
+  builder.Services.AddHostedService<NodeStateCollector>();
 builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
 builder.Services.AddSingleton<IMaintenanceStatePublisher, DaprMaintenanceStatePublisher>();
@@ -100,8 +113,6 @@ builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();
 var busSettings = VmsCfgBusSettings.FromEnvironment();
 builder.Services.AddSingleton(busSettings);
-builder.Services.AddSingleton(sp => new MediaServerStatusReader(
-  sp.GetRequiredService<Dapr.Client.DaprClient>(), busSettings, sp.GetRequiredService<ILoggerFactory>().CreateLogger("MediaServerStatusReader")));
 builder.Services.AddSingleton<DeviceSettingsNotifier>();
 builder.Services.AddSingleton<DeviceConfigNotifier>();
 builder.Services.AddSingleton<IDeviceConfigNotifier>(sp => sp.GetRequiredService<DeviceConfigNotifier>());
@@ -193,6 +204,8 @@ await SiteBackupService.RunStartupWritesAsync(startupBackup, async () =>
 }, startupLogger, CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();
 app.MapGrpcService<StorageServiceImpl>();
+app.MapGrpcService<OutboundStateSourceService>();
+app.MapGrpcService<OutboundStateIngressService>();
 
 app.Run();
 

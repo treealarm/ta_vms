@@ -39,7 +39,8 @@ public sealed class NodeLinkSessionWorker(
   NodeConfigArtifactReceiver? artifactReceiver = null,
   ILinkNodeConfigApplier? artifactApplier = null,
   NodeOutboundJournalLink? outboundJournal = null,
-  ILinkSessionLiveRecorder? liveRecorder = null) : BackgroundService
+  ILinkSessionLiveRecorder? liveRecorder = null,
+  NodeOutboundStateLink? outboundState = null) : BackgroundService
 {
   private uint _connectionNumber;
 
@@ -306,6 +307,7 @@ public sealed class NodeLinkSessionWorker(
     Task? writeTask = null;
     Task? artifactTask = null;
     Task? outboundTask = null;
+    Task? outboundStateTask = null;
     Task<LinkCloseReason>? monitorTask = null;
     var closeReason = LinkCloseReason.None;
 
@@ -331,6 +333,13 @@ public sealed class NodeLinkSessionWorker(
       {
         outboundTask = Task.Run(
           () => outboundJournal.RunAsync(client, self, document.AuthorityId, session, linkedCts.Token));
+      }
+      if (outboundState is not null)
+      {
+        // State reconciliation and delivery start independently after the handshake and never
+        // occupy the journal's packet budget; control heartbeats stay on their own stream.
+        outboundStateTask = Task.Run(
+          () => outboundState.RunAsync(client, self, document.AuthorityId, session, linkedCts.Token));
       }
       if (artifactReceiver is not null)
       {

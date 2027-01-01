@@ -545,3 +545,73 @@ CREATE TRIGGER node_backup_journal_outbound_recovery_report
 CREATE TRIGGER node_backup_journal_retention_event_deliveries
   AFTER INSERT OR UPDATE OR DELETE ON retention_event_deliveries
   FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+
+-- Plan 47g §2: outbound queue storage budget, local change numbering and per-stream loss record.
+-- The queue budget is separate from the recording reserve and is enforced before inserting a new
+-- transport position; accepted positions are never evicted to make room. The loss row exists
+-- from the moment the stream is created so exhaustion updates it instead of allocating a position.
+CREATE TABLE outbound_storage_budget (
+  id           smallint    PRIMARY KEY CHECK (id = 1),
+  limit_bytes  bigint      NOT NULL DEFAULT 0 CHECK (limit_bytes >= 0),
+  used_bytes   bigint      NOT NULL DEFAULT 0 CHECK (used_bytes >= 0),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO outbound_storage_budget (id, limit_bytes, used_bytes) VALUES (1, 0, 0);
+
+CREATE TABLE outbound_local_counter (
+  producer   text        PRIMARY KEY,
+  next_local bigint      NOT NULL DEFAULT 0 CHECK (next_local >= 0),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE outbound_stream_loss (
+  membership_id        text        NOT NULL,
+  producer             text        NOT NULL,
+  receiver             text        NOT NULL,
+  partition            text        NOT NULL,
+  active               boolean     NOT NULL DEFAULT false,
+  first_local_change   bigint      NOT NULL DEFAULT 0 CHECK (first_local_change >= 0),
+  last_local_change    bigint      NOT NULL DEFAULT 0 CHECK (last_local_change >= 0),
+  loss_count           bigint      NOT NULL DEFAULT 0 CHECK (loss_count >= 0),
+  reason               text        NOT NULL DEFAULT '',
+  first_at             timestamptz NULL,
+  last_at              timestamptz NULL,
+  gap_seq              bigint      NOT NULL DEFAULT 0 CHECK (gap_seq >= 0),
+  updated_at           timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition)
+);
+
+-- Every outbound_change row and unassigned fact counts its payload plus the fixed entry overhead.
+-- The trigger keeps the shared budget row exact under concurrent streams and ack/purge deletes.
+CREATE FUNCTION outbound_storage_budget_adjust() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  delta bigint;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    delta := octet_length(NEW.payload) + 2048;
+  ELSIF TG_OP = 'DELETE' THEN
+    delta := -(octet_length(OLD.payload) + 2048);
+  ELSE
+    delta := (octet_length(NEW.payload) + 2048) - (octet_length(OLD.payload) + 2048);
+  END IF;
+  UPDATE outbound_storage_budget
+  SET used_bytes = GREATEST(0, used_bytes + delta), updated_at = now()
+  WHERE id = 1;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE TRIGGER outbound_change_storage_budget
+  AFTER INSERT OR UPDATE OF payload OR DELETE ON outbound_change
+  FOR EACH ROW EXECUTE FUNCTION outbound_storage_budget_adjust();
+CREATE TRIGGER outbound_unassigned_storage_budget
+  AFTER INSERT OR UPDATE OF payload OR DELETE ON outbound_unassigned
+  FOR EACH ROW EXECUTE FUNCTION outbound_storage_budget_adjust();
+
+CREATE TRIGGER node_backup_journal_outbound_local_counter
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_local_counter
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_stream_loss
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_stream_loss
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();

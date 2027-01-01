@@ -33,6 +33,8 @@ public static class LinkRoutes
   // the active authenticated session.
   public const string DeliverOutboundBatch = "/vms.link.LinkControl/DeliverOutboundBatch";
   public const string GetOutboundStreamState = "/vms.link.LinkControl/GetOutboundStreamState";
+  // Node -> Site replaceable state delivery (deltas and snapshot pages) on the Site's link entry.
+  public const string DeliverState = "/vms.link.LinkControl/DeliverState";
 
   public const string ServiceKindFs = "fs";
 

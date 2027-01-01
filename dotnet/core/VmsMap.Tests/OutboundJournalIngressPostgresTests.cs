@@ -80,8 +80,8 @@ public sealed class OutboundJournalIngressPostgresTests
     {
       await db.Database.ExecuteSqlRawAsync("""
         TRUNCATE outbound_barrier, outbound_stream_inbox, outbound_inbox, outbound_fact_part,
-                 accepted_fact, journal_tombstone, retention_episode, source_outage,
-                 outbound_quarantine, retention_sweep_unknown,
+                 outbound_incomplete, accepted_fact, journal_tombstone, retention_episode,
+                 source_outage, outbound_quarantine, retention_sweep_unknown,
                  events, alarms, objects CASCADE;
         """);
     }
@@ -252,6 +252,82 @@ public sealed class OutboundJournalIngressPostgresTests
     foreach (var arg in args)
       cmd.Parameters.AddWithValue(arg);
     return Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0L);
+  }
+
+  [Fact]
+  public async Task GapMarkerIsAckedButIncompletenessPersistsUntilOperatorConfirmation()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    var firstAt = DateTime.UtcNow.AddSeconds(-2);
+    var lastAt = DateTime.UtcNow.AddSeconds(-1);
+    var gapSnapshot = new JournalGapSnapshot(
+      w.MembershipId, Producer, JournalReceivers.Map, JournalStreamKey.DefaultPartition,
+      FirstLocalChange: 2, LastLocalChange: 3, Count: 2, Reason: "storage_budget_exhausted",
+      FirstAtUtc: firstAt, LastAtUtc: lastAt);
+    var payload = JournalSnapshots.SerializeGap(gapSnapshot);
+    var marker = Entry(w, 1, JournalFactKinds.JournalGap, Guid.NewGuid(), 3, payload,
+      Guid.NewGuid(), LiveSession, 0, 1, payload, null, AssignmentRevision);
+    var ack = await w.Ingress.DeliverBatch(Batch(w, LiveSession, marker), TestContext());
+    Assert.Equal(1UL, ack.AckSeq);
+    Assert.Equal(2UL, ack.ExpectedSeq);
+    Assert.False(ack.SchemaError);
+    // The marker itself is not a business fact; it is stored as incompleteness.
+    Assert.Equal(0L, await ScalarAsync(w.DataSource, "SELECT count(*) FROM accepted_fact;"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM outbound_incomplete WHERE gap_seq = 1 AND confirmed_at IS NULL;"));
+
+    var state = await w.Ingress.GetStreamState(
+      new ProtoJournal.GetJournalStreamStateRequest { Stream = w.Stream }, TestContext());
+    Assert.True(state.Incomplete);
+    Assert.Equal(1UL, state.IncompleteGapSeq);
+    Assert.Equal(2UL, state.IncompleteFirstLocalChange);
+    Assert.Equal(3UL, state.IncompleteLastLocalChange);
+    Assert.Equal(2UL, state.IncompleteCount);
+    Assert.Equal("storage_budget_exhausted", state.IncompleteReason);
+    Assert.Contains("2..3", state.IncompleteDetail);
+
+    // The dense stream continues without a hole after the acknowledged marker.
+    var cameraId = Guid.NewGuid();
+    var eventUuid = Guid.NewGuid();
+    var snapshot = EpisodeSnapshot(cameraId, eventUuid, 1, DateTime.UtcNow.AddMinutes(5));
+    var next = await w.Ingress.DeliverBatch(
+      Batch(w, LiveSession, RetentionEntry(w, 2, snapshot)), TestContext());
+    Assert.Equal(2UL, next.AckSeq);
+    // Acknowledging later positions never clears the reported incompleteness.
+    state = await w.Ingress.GetStreamState(
+      new ProtoJournal.GetJournalStreamStateRequest { Stream = w.Stream }, TestContext());
+    Assert.True(state.Incomplete);
+
+    var refused = await w.Ingress.ConfirmIncomplete(
+      new ProtoJournal.ConfirmJournalIncompleteRequest
+      {
+        Stream = w.Stream,
+        OperatorId = "",
+      }, TestContext());
+    Assert.False(refused.Success);
+    var confirmed = await w.Ingress.ConfirmIncomplete(
+      new ProtoJournal.ConfirmJournalIncompleteRequest
+      {
+        Stream = w.Stream,
+        OperatorId = "operator-1",
+      }, TestContext());
+    Assert.True(confirmed.Success);
+    state = await w.Ingress.GetStreamState(
+      new ProtoJournal.GetJournalStreamStateRequest { Stream = w.Stream }, TestContext());
+    Assert.False(state.Incomplete);
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM outbound_incomplete WHERE confirmed_by = 'operator-1';"));
+
+    // Repeating the already-confirmed marker does not reopen incompleteness.
+    var repeat = await w.Ingress.DeliverBatch(Batch(w, LiveSession, marker), TestContext());
+    Assert.Equal(2UL, repeat.AckSeq);
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession, marker), TestContext());
+    state = await w.Ingress.GetStreamState(
+      new ProtoJournal.GetJournalStreamStateRequest { Stream = w.Stream }, TestContext());
+    Assert.False(state.Incomplete);
   }
 
   [Fact]

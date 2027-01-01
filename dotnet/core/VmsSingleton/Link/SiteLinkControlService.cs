@@ -24,7 +24,8 @@ public sealed class SiteLinkControlService(
   ILinkNodeConfigReportSink? reportSink = null,
   ILinkNodeConfigArtifactSource? artifactSource = null,
   SiteOutboundJournalGateway? journalGateway = null,
-  SiteOutboundBarrierCoordinator? barrierCoordinator = null) : LinkControl.LinkControlBase
+  SiteOutboundBarrierCoordinator? barrierCoordinator = null,
+  SiteStateGateway? stateGateway = null) : LinkControl.LinkControlBase
 {
   public const uint ProtocolVersion = 1;
 
@@ -476,6 +477,27 @@ public sealed class SiteLinkControlService(
     catch (Exception ex)
     {
       throw MapJournalFailure(ex, admitted.Session, budget, context, "stream state");
+    }
+  }
+
+  public override async Task<LinkStateResponse> DeliverState(
+    LinkStateRequest request, ServerCallContext context)
+  {
+    var deadline = LinkCallHelper.ComputeDeadline(context, options, time);
+    using var budget = LinkCallBudget.Create(deadline, time, context.CancellationToken);
+    var admitted = await authenticator.AuthenticateAsync(context, budget.Token);
+    using var lease = admitted.Session.RegisterCall(budget.Token);
+    var gateway = stateGateway ?? throw new RpcException(new Status(
+      StatusCode.FailedPrecondition, "state transfer is not configured on this Site"));
+    try
+    {
+      var status = await gateway.DeliverAsync(
+        admitted, request.Transfer.ToByteArray(), deadline, lease.Token);
+      return new LinkStateResponse { Status = Google.Protobuf.ByteString.CopyFrom(status) };
+    }
+    catch (Exception ex)
+    {
+      throw MapJournalFailure(ex, admitted.Session, budget, context, "state");
     }
   }
 

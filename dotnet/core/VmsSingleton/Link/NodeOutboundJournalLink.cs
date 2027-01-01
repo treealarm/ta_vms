@@ -94,6 +94,7 @@ public sealed class NodeOutboundJournalLink(
     try
     {
       var streams = new Dictionary<string, Task>(StringComparer.Ordinal);
+      using var deliveryGate = new SemaphoreSlim(Math.Max(1, options.OutboundMaxInFlight));
       var attempt = 0;
       while (!token.IsCancellationRequested && session.IsOpen)
       {
@@ -135,7 +136,7 @@ public sealed class NodeOutboundJournalLink(
             continue;
           var copy = stream.Clone();
           streams[key] = Task.Run(() => RunStreamAsync(
-            siteClient, source, self, authorityId, session, copy, fsAppId, token), token);
+            siteClient, source, self, authorityId, session, copy, fsAppId, deliveryGate, token), token);
         }
 
         try
@@ -218,7 +219,7 @@ public sealed class NodeOutboundJournalLink(
     LinkControl.LinkControlClient siteClient,
     ProtoJournal.OutboundJournalSource.OutboundJournalSourceClient source,
     LinkMember self, string authorityId, LinkSession session, ProtoJournal.JournalStream stream,
-    string fsAppId, CancellationToken ct)
+    string fsAppId, SemaphoreSlim deliveryGate, CancellationToken ct)
   {
     var streamRef = new LinkOutboundStreamRef
     {
@@ -289,9 +290,14 @@ public sealed class NodeOutboundJournalLink(
           continue;
         }
 
-        // Inner delivery loop until the stream is empty or has more data.
+        // Inner delivery loop until the stream is empty or has more data. Every batch takes one
+        // slot of the session's in-flight packet budget; streams take turns and heartbeats use the
+        // separate control stream, so a slow export cannot starve control traffic.
         while (!ct.IsCancellationRequested && session.IsOpen)
         {
+          await deliveryGate.WaitAsync(ct);
+          try
+          {
           var pull = await source.PullBatchAsync(
             new ProtoJournal.PullOutboundBatchRequest
             {
@@ -359,6 +365,11 @@ public sealed class NodeOutboundJournalLink(
             break;
           if (!pull.HasMore)
             break;
+          }
+          finally
+          {
+            deliveryGate.Release();
+          }
         }
 
         attempt = 0;

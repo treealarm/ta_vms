@@ -42,8 +42,7 @@ public sealed class OutboundJournalIngressService(
       JournalRules.ValidateBatch(batch);
       foreach (var entry in batch.Entries)
       {
-        if (!string.Equals(
-              JournalReceivers.ForFactKind(entry.FactKind), stream.Receiver, StringComparison.Ordinal))
+        if (!JournalReceivers.AllowsFactKind(stream.Receiver, entry.FactKind))
           throw new InvalidDataException(
             $"fact kind '{entry.FactKind}' is not routed to receiver '{stream.Receiver}'");
         if (!string.Equals(entry.Epoch, stream.MembershipId, StringComparison.Ordinal))
@@ -54,6 +53,9 @@ public sealed class OutboundJournalIngressService(
           JournalSnapshots.ValidateFact(
             entry.FactKind, entry.FactUuid, entry.FactRevision, entry.Payload);
         }
+        if (string.Equals(entry.FactKind, JournalFactKinds.JournalGap, StringComparison.Ordinal) &&
+            entry.PartCount != 1)
+          throw new InvalidDataException("journal gap marker must be a single entry");
       }
     }
     catch (InvalidDataException ex)
@@ -171,6 +173,21 @@ public sealed class OutboundJournalIngressService(
   public override async Task<ProtoJournal.JournalIngressStatus> GetIngressStatus(
     ProtoJournal.GetJournalIngressStatusRequest request, ServerCallContext context) =>
     await store.GetIngressStatusAsync(request.MembershipId, context.CancellationToken);
+
+  public override async Task<ProtoJournal.JournalOperationStatus> ConfirmIncomplete(
+    ProtoJournal.ConfirmJournalIncompleteRequest request, ServerCallContext context)
+  {
+    var key = TryKey(request.Stream);
+    if (key is null)
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "journal stream identity is incomplete"));
+    if (string.IsNullOrWhiteSpace(request.OperatorId))
+      return new ProtoJournal.JournalOperationStatus
+      {
+        Success = false,
+        Detail = "operator_id is required to confirm incompleteness",
+      };
+    return await store.ConfirmIncompleteAsync(key, request.OperatorId.Trim(), context.CancellationToken);
+  }
 
   private static JournalStreamKey? TryKey(ProtoJournal.JournalStream? stream)
   {

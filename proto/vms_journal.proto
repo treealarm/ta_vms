@@ -26,6 +26,10 @@ service OutboundJournalIngress {
   rpc InstallBarrier(InstallJournalBarrierRequest) returns (JournalOperationStatus);
   rpc GetStreamState(GetJournalStreamStateRequest) returns (JournalStreamState);
   rpc GetIngressStatus(GetJournalIngressStatusRequest) returns (JournalIngressStatus);
+  // Operator confirmation of an accepted stream gap marker. The marker itself is acknowledged by
+  // the dense checkpoint, but incompleteness stays visible until an operator confirms it after
+  // reconciling the current state.
+  rpc ConfirmIncomplete(ConfirmJournalIncompleteRequest) returns (JournalOperationStatus);
 }
 
 // Stream identity: (membership_id, producer, receiver, partition). The membership epoch is part of
@@ -176,10 +180,29 @@ message JournalSourceStreamStatus {
   bool addressing_frozen = 10;
   string addressing_detail = 11;
   JournalRecoveryReport recovery = 12;
+  // Budget loss state for this stream: facts dropped instead of taking a new position; the next
+  // available dense position carries a journal.gap marker and resumes numbering.
+  JournalStreamLoss loss = 13;
+}
+
+message JournalStreamLoss {
+  bool active = 1;
+  uint64 first_local_change = 2;
+  uint64 last_local_change = 3;
+  uint64 count = 4;
+  string reason = 5;
+  google.protobuf.Timestamp first_at = 6;
+  google.protobuf.Timestamp last_at = 7;
+  uint64 gap_seq = 8;
 }
 
 message JournalSourceStatus {
   repeated JournalSourceStreamStatus streams = 1;
+  // Storage budget of the owner's outbound queue storage (outside the recording reserve).
+  uint64 storage_used_bytes = 2;
+  uint64 storage_limit_bytes = 3;
+  bool storage_warning = 4;
+  bool storage_exhausted = 5;
 }
 
 message GetJournalStreamStateRequest {
@@ -198,6 +221,20 @@ message JournalStreamState {
   uint64 unprocessed_tail_seq = 8;
   bool schema_error = 9;
   string schema_error_detail = 10;
+  // A gap marker was accepted but not yet confirmed by an operator; incompleteness persists
+  // independently of the contiguous checkpoint and of the marker's acknowledgement.
+  bool incomplete = 11;
+  string incomplete_detail = 12;
+  uint64 incomplete_gap_seq = 13;
+  uint64 incomplete_first_local_change = 14;
+  uint64 incomplete_last_local_change = 15;
+  uint64 incomplete_count = 16;
+  string incomplete_reason = 17;
+}
+
+message ConfirmJournalIncompleteRequest {
+  JournalStream stream = 1;
+  string operator_id = 2;
 }
 
 message GetJournalIngressStatusRequest {

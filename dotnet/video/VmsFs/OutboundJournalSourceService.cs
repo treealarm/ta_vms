@@ -14,10 +14,66 @@ namespace VmsFs;
 /// </summary>
 public sealed class OutboundJournalSourceService(
   NpgsqlDataSource dataSource,
-  string ownProducer) : ProtoJournal.OutboundJournalSource.OutboundJournalSourceBase
+  string ownProducer,
+  LocalDiskFailureSignal? failureSignal = null) : ProtoJournal.OutboundJournalSource.OutboundJournalSourceBase
 {
   private string EffectiveProducer(string? requested) =>
     string.IsNullOrWhiteSpace(requested) ? ownProducer : requested.Trim();
+
+  /// <summary>
+  /// Runs journal reads through the local fault boundary: a PostgreSQL disk-full error is
+  /// signalled outside the volume and surfaces as Unavailable so the transport neither advances
+  /// its cursor nor acknowledges anything.
+  /// </summary>
+  private static RpcException LocalFailure(Exception ex) =>
+    new(new Status(StatusCode.Unavailable, $"local_disk_failure: {ex.Message}"));
+
+  private async Task ReconcileAfterFailureAsync(CancellationToken ct)
+  {
+    if (failureSignal is null || !failureSignal.IsActive)
+      return;
+    try
+    {
+      await using var conn = await dataSource.OpenConnectionAsync(ct);
+      await using var cmd = new NpgsqlCommand("""
+        SELECT (SELECT count(*) FROM outbound_stream),
+               (SELECT COALESCE(sum(used_bytes), 0) FROM outbound_storage_budget),
+               (SELECT count(*) FROM outbound_change);
+        """, conn);
+      await using var reader = await cmd.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+        failureSignal.MarkReconciled();
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception)
+    {
+      // Still failing: keep the local fault active and signalled.
+    }
+  }
+
+  private async Task<T> GuardAsync<T>(string operation, Func<Task<T>> body)
+  {
+    await ReconcileAfterFailureAsync(CancellationToken.None);
+    try
+    {
+      return await body();
+    }
+    catch (RpcException)
+    {
+      throw;
+    }
+    catch (OperationCanceledException)
+    {
+      throw;
+    }
+    catch (Exception ex) when (failureSignal is not null && failureSignal.Report(ex, operation))
+    {
+      throw LocalFailure(ex);
+    }
+  }
 
   public override async Task<ProtoJournal.ListOutboundStreamsResponse> ListStreams(
     ProtoJournal.ListOutboundStreamsRequest request, ServerCallContext context)
@@ -48,7 +104,11 @@ public sealed class OutboundJournalSourceService(
     return response;
   }
 
-  public override async Task<ProtoJournal.JournalOperationStatus> InstallBarrier(
+  public override Task<ProtoJournal.JournalOperationStatus> InstallBarrier(
+    ProtoJournal.InstallJournalBarrierRequest request, ServerCallContext context) =>
+    GuardAsync("install_barrier", () => InstallBarrierCore(request, context));
+
+  private async Task<ProtoJournal.JournalOperationStatus> InstallBarrierCore(
     ProtoJournal.InstallJournalBarrierRequest request, ServerCallContext context)
   {
     if (string.IsNullOrWhiteSpace(request.MembershipId))
@@ -117,7 +177,11 @@ public sealed class OutboundJournalSourceService(
     return new ProtoJournal.JournalOperationStatus { Success = true };
   }
 
-  public override async Task<ProtoJournal.OutboundJournalBatch> PullBatch(
+  public override Task<ProtoJournal.OutboundJournalBatch> PullBatch(
+    ProtoJournal.PullOutboundBatchRequest request, ServerCallContext context) =>
+    GuardAsync("pull_batch", () => PullBatchCore(request, context));
+
+  private async Task<ProtoJournal.OutboundJournalBatch> PullBatchCore(
     ProtoJournal.PullOutboundBatchRequest request, ServerCallContext context)
   {
     var stream = request.Stream ?? new ProtoJournal.JournalStream();
@@ -287,7 +351,11 @@ public sealed class OutboundJournalSourceService(
     return batch;
   }
 
-  public override async Task<ProtoJournal.JournalOperationStatus> AckOutboundChanges(
+  public override Task<ProtoJournal.JournalOperationStatus> AckOutboundChanges(
+    ProtoJournal.AckOutboundChangesRequest request, ServerCallContext context) =>
+    GuardAsync("ack_changes", () => AckOutboundChangesCore(request, context));
+
+  private async Task<ProtoJournal.JournalOperationStatus> AckOutboundChangesCore(
     ProtoJournal.AckOutboundChangesRequest request, ServerCallContext context)
   {
     var stream = request.Stream ?? new ProtoJournal.JournalStream();
@@ -445,19 +513,26 @@ public sealed class OutboundJournalSourceService(
              COALESCE((SELECT f.reason FROM outbound_addressing_barrier f
                        WHERE f.producer = s.producer AND f.membership_id = s.membership_id), ''),
              r.receiver_cursor, r.acked_seq, r.next_seq, r.gap_from, r.gap_to,
-             r.reason, r.owner_rows, r.backup_rows, r.hint, r.created_at
+             r.reason, r.owner_rows, r.backup_rows, r.hint, r.created_at,
+             COALESCE(l.active, false), COALESCE(l.first_local_change, 0),
+             COALESCE(l.last_local_change, 0), COALESCE(l.loss_count, 0),
+             COALESCE(l.reason, ''), l.first_at, l.last_at, COALESCE(l.gap_seq, 0)
       FROM outbound_stream s
       LEFT JOIN outbound_barrier b
         ON b.producer = s.producer AND b.membership_id = s.membership_id
       LEFT JOIN outbound_recovery_report r
         ON r.membership_id = s.membership_id AND r.producer = s.producer
        AND r.receiver = s.receiver AND r.partition = s.partition
+      LEFT JOIN outbound_stream_loss l
+        ON l.membership_id = s.membership_id AND l.producer = s.producer
+       AND l.receiver = s.receiver AND l.partition = s.partition
       WHERE ($1 = '' OR s.membership_id = $1)
         AND s.producer = $2
       ORDER BY s.membership_id, s.receiver, s.partition;
       """, conn);
     cmd.Parameters.AddWithValue((request.MembershipId ?? string.Empty).Trim());
     cmd.Parameters.AddWithValue(ownProducer);
+    {
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct))
     {
@@ -501,7 +576,39 @@ public sealed class OutboundJournalSourceService(
             DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
         };
       }
+      var loss = new ProtoJournal.JournalStreamLoss
+      {
+        Active = reader.GetBoolean(25),
+        FirstLocalChange = (ulong)reader.GetInt64(26),
+        LastLocalChange = (ulong)reader.GetInt64(27),
+        Count = (ulong)reader.GetInt64(28),
+        Reason = reader.GetString(29),
+        GapSeq = (ulong)reader.GetInt64(32),
+      };
+      if (!reader.IsDBNull(30))
+        loss.FirstAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(reader.GetDateTime(30), DateTimeKind.Utc));
+      if (!reader.IsDBNull(31))
+        loss.LastAt = Timestamp.FromDateTime(
+          DateTime.SpecifyKind(reader.GetDateTime(31), DateTimeKind.Utc));
+      status.Loss = loss;
       response.Streams.Add(status);
+    }
+    }
+    await using (var budget = new NpgsqlCommand(
+      "SELECT used_bytes, limit_bytes FROM outbound_storage_budget WHERE id = 1;", conn))
+    await using (var budgetReader = await budget.ExecuteReaderAsync(ct))
+    {
+      if (await budgetReader.ReadAsync(ct))
+      {
+        var used = budgetReader.GetInt64(0);
+        var limit = budgetReader.GetInt64(1);
+        var status = OutboundStorageStatus.From(used, limit);
+        response.StorageUsedBytes = (ulong)used;
+        response.StorageLimitBytes = (ulong)limit;
+        response.StorageWarning = status.Warning;
+        response.StorageExhausted = status.Exhausted;
+      }
     }
     return response;
   }

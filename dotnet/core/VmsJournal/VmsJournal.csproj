@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <Protobuf Include="..\..\..\proto\vms_journal.proto" GrpcServices="Both" />
+    <Protobuf Include="..\..\..\proto\vms_state.proto" GrpcServices="Both" />
   </ItemGroup>
 
   <ItemGroup>

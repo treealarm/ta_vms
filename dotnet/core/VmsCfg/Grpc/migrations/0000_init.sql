@@ -1557,3 +1557,136 @@ $$;
 CREATE TRIGGER camera_setup_assignment_interval
   AFTER INSERT OR UPDATE OR DELETE ON camera_setup
   FOR EACH ROW EXECUTE FUNCTION camera_setup_assignment_interval_trigger();
+
+-- Plan 47g §2: replaceable Node runtime state source and Site projection. State is keyed by a
+-- structured (source_id, kind, state_key) identity; seq is a durable source-global monotonic
+-- sequence (also the key revision) that never resets on restart. Deltas are merged by seq and a
+-- paginated snapshot with a boundary self-checks completeness before the receiver removes absent
+-- keys. Local Dapr state-store keys stay local and are never copied into state_key.
+CREATE TABLE node_state_counter (
+  source_id text        PRIMARY KEY,
+  next_seq  bigint      NOT NULL DEFAULT 0 CHECK (next_seq >= 0),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE node_state (
+  source_id             text        NOT NULL,
+  kind                  text        NOT NULL,
+  state_key             text        NOT NULL,
+  revision              bigint      NOT NULL CHECK (revision > 0),
+  deleted               boolean     NOT NULL DEFAULT false,
+  payload               bytea       NOT NULL DEFAULT '',
+  payload_sha256        text        NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  source_version        text        NOT NULL DEFAULT '',
+  device_epoch          text        NOT NULL DEFAULT '',
+  device_seq            bigint      NOT NULL DEFAULT 0 CHECK (device_seq >= 0),
+  source_time           timestamptz NOT NULL,
+  assignment_revision   bigint      NOT NULL DEFAULT 0 CHECK (assignment_revision >= 0),
+  pair_server_id        text        NOT NULL DEFAULT '',
+  pair_fs_id            text        NOT NULL DEFAULT '',
+  pair_onvif_id         text        NOT NULL DEFAULT '',
+  producer              text        NOT NULL DEFAULT '',
+  membership_id         text        NOT NULL DEFAULT '',
+  updated_at            timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source_id, kind, state_key)
+);
+CREATE INDEX idx_node_state_not_deleted ON node_state (source_id) WHERE NOT deleted;
+
+CREATE TABLE node_state_change (
+  source_id             text        NOT NULL,
+  seq                   bigint      NOT NULL CHECK (seq > 0),
+  membership_id         text        NOT NULL,
+  producer              text        NOT NULL DEFAULT '',
+  kind                  text        NOT NULL,
+  state_key             text        NOT NULL,
+  deleted               boolean     NOT NULL DEFAULT false,
+  payload               bytea       NOT NULL DEFAULT '',
+  payload_sha256        text        NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  source_version        text        NOT NULL DEFAULT '',
+  device_epoch          text        NOT NULL DEFAULT '',
+  device_seq            bigint      NOT NULL DEFAULT 0,
+  source_time           timestamptz NOT NULL,
+  assignment_revision   bigint      NOT NULL DEFAULT 0,
+  pair_server_id        text        NOT NULL DEFAULT '',
+  pair_fs_id            text        NOT NULL DEFAULT '',
+  pair_onvif_id         text        NOT NULL DEFAULT '',
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source_id, seq)
+);
+CREATE INDEX idx_node_state_change_source ON node_state_change (source_id, seq);
+
+CREATE TABLE node_state_snapshot (
+  snapshot_id           text        PRIMARY KEY,
+  source_id             text        NOT NULL,
+  membership_id         text        NOT NULL,
+  boundary_seq          bigint      NOT NULL CHECK (boundary_seq >= 0),
+  total_pages           integer     NOT NULL CHECK (total_pages > 0),
+  total_entries         bigint      NOT NULL CHECK (total_entries >= 0),
+  digest_sha256         text        NOT NULL CHECK (digest_sha256 ~ '^[0-9a-f]{64}$'),
+  created_at            timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_node_state_snapshot_source ON node_state_snapshot (source_id, created_at DESC);
+
+CREATE TABLE node_state_snapshot_page (
+  snapshot_id text   NOT NULL REFERENCES node_state_snapshot(snapshot_id) ON DELETE CASCADE,
+  page_index  integer NOT NULL CHECK (page_index >= 0),
+  page_bytes  bytea  NOT NULL,
+  PRIMARY KEY (snapshot_id, page_index)
+);
+
+CREATE TABLE node_state_projection (
+  source_id             text        NOT NULL,
+  kind                  text        NOT NULL,
+  state_key             text        NOT NULL,
+  revision              bigint      NOT NULL CHECK (revision > 0),
+  deleted               boolean     NOT NULL DEFAULT false,
+  payload               bytea       NOT NULL DEFAULT '',
+  payload_sha256        text        NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  source_version        text        NOT NULL DEFAULT '',
+  device_epoch          text        NOT NULL DEFAULT '',
+  device_seq            bigint      NOT NULL DEFAULT 0,
+  source_time           timestamptz NOT NULL,
+  received_at           timestamptz NOT NULL DEFAULT now(),
+  membership_id         text        NOT NULL DEFAULT '',
+  producer              text        NOT NULL DEFAULT '',
+  source_session_number bigint      NOT NULL DEFAULT 0,
+  delivery_session_number bigint    NOT NULL DEFAULT 0,
+  assignment_revision   bigint      NOT NULL DEFAULT 0,
+  pair_server_id        text        NOT NULL DEFAULT '',
+  pair_fs_id            text        NOT NULL DEFAULT '',
+  pair_onvif_id         text        NOT NULL DEFAULT '',
+  updated_at            timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source_id, kind, state_key)
+);
+CREATE INDEX idx_node_state_projection_live
+  ON node_state_projection (source_id, kind)
+  WHERE NOT deleted;
+
+CREATE TABLE node_state_snapshot_inbox (
+  snapshot_id           text        PRIMARY KEY,
+  source_id             text        NOT NULL,
+  membership_id         text        NOT NULL,
+  boundary_seq          bigint      NOT NULL,
+  total_pages           integer     NOT NULL,
+  total_entries         bigint      NOT NULL,
+  digest_sha256         text        NOT NULL,
+  delivery_session_number bigint    NOT NULL DEFAULT 0,
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  updated_at            timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE node_state_snapshot_inbox_page (
+  snapshot_id text   NOT NULL REFERENCES node_state_snapshot_inbox(snapshot_id) ON DELETE CASCADE,
+  page_index  integer NOT NULL CHECK (page_index >= 0),
+  page_bytes  bytea  NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (snapshot_id, page_index)
+);
+
+CREATE TABLE node_state_last_snapshot (
+  source_id    text        PRIMARY KEY,
+  snapshot_id  text        NOT NULL,
+  boundary_seq bigint      NOT NULL DEFAULT 0,
+  digest_sha256 text       NOT NULL DEFAULT '',
+  applied_at   timestamptz NOT NULL DEFAULT now()
+);

@@ -22,6 +22,8 @@ public sealed record LinkOptions
   public const string ReconnectMaxEnv = "VMS_LINK_RECONNECT_MAX_MS";
   public const string CallTimeoutEnv = "VMS_LINK_CALL_TIMEOUT_MS";
   public const string OutboundPollEnv = "VMS_LINK_OUTBOUND_POLL_MS";
+  public const string OutboundMaxInFlightEnv = "VMS_LINK_OUTBOUND_MAX_IN_FLIGHT";
+  public const string StateReconcileEnv = "VMS_LINK_STATE_RECONCILE_MS";
 
   private static readonly string[] Required =
   [
@@ -32,6 +34,7 @@ public sealed record LinkOptions
   public const int DefaultReconnectMinMs = 1_000;
   public const int DefaultReconnectMaxMs = 60_000;
   public const int DefaultCallTimeoutMs = 30_000;
+  public const int DefaultOutboundMaxInFlight = 4;
 
   public required string Role { get; init; }
   public required int LocalPort { get; init; }
@@ -55,6 +58,19 @@ public sealed record LinkOptions
   public TimeSpan OutboundPollInterval { get; init; } = TimeSpan.FromMilliseconds(500);
 
   /// <summary>
+  /// Maximum outbound journal batches in flight per Node session. Streams take turns through this
+  /// shared budget so a slow or large stream does not occupy every data slot while control
+  /// heartbeats stay on their separate stream.
+  /// </summary>
+  public int OutboundMaxInFlight { get; init; } = 4;
+
+  /// <summary>
+  /// How often the Node starts a paginated replaceable-state snapshot in addition to the one
+  /// taken immediately after the handshake; contract 47 asks for a periodic full reconcile.
+  /// </summary>
+  public TimeSpan StateReconcileInterval { get; init; } = TimeSpan.FromMinutes(15);
+
+  /// <summary>
   /// Null when none of the VMS_LINK_* variables is set (legacy/dev layout). Throws when the link
   /// is configured only partially, when the role does not allow it, or when a value is invalid.
   /// </summary>
@@ -65,6 +81,7 @@ public sealed record LinkOptions
     string[] allVariables =
     [
       .. Required, HeartbeatEnv, ReconnectMinEnv, ReconnectMaxEnv, CallTimeoutEnv, OutboundPollEnv,
+      OutboundMaxInFlightEnv, StateReconcileEnv,
     ];
     // Forwarding variables such as VMS_LINK_FORWARD_APP_ID belong to other services and must not
     // turn a link configuration on in VmsSingleton by themselves.
@@ -121,7 +138,20 @@ public sealed record LinkOptions
       ReconnectMax = reconnectMax,
       CallTimeout = ParseInterval(CallTimeoutEnv, DefaultCallTimeoutMs),
       OutboundPollInterval = ParseInterval(OutboundPollEnv, 500),
+      OutboundMaxInFlight = ParsePositiveInt(OutboundMaxInFlightEnv, DefaultOutboundMaxInFlight),
+      StateReconcileInterval = ParseInterval(StateReconcileEnv, 15 * 60 * 1000),
     };
+  }
+
+  private static int ParsePositiveInt(string name, int defaultMilliseconds)
+  {
+    var raw = Environment.GetEnvironmentVariable(name);
+    if (string.IsNullOrWhiteSpace(raw))
+      return defaultMilliseconds;
+    if (!int.TryParse(raw, out var value) || value <= 0)
+      throw new InvalidOperationException(
+        $"Required environment variable '{name}' must be a positive integer");
+    return value;
   }
 
   private static TimeSpan ParseInterval(string name, int defaultMs)

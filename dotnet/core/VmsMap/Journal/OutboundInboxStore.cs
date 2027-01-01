@@ -323,6 +323,33 @@ public sealed class OutboundInboxStore(NpgsqlDataSource dataSource)
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
+  private static async Task RecordIncompleteAsync(
+    NpgsqlConnection conn, NpgsqlTransaction tx,
+    JournalStreamKey stream, JournalEntry entry, JournalGapSnapshot gap, CancellationToken ct)
+  {
+    await using var cmd = new NpgsqlCommand("""
+      INSERT INTO outbound_incomplete
+        (origin, gap_uuid, membership_id, producer, receiver, partition, gap_seq,
+         first_local_change, last_local_change, loss_count, reason, first_at, last_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      ON CONFLICT (origin, gap_uuid) DO NOTHING;
+      """, conn, tx);
+    cmd.Parameters.AddWithValue(entry.Origin);
+    cmd.Parameters.AddWithValue(entry.FactUuid);
+    cmd.Parameters.AddWithValue(stream.MembershipId);
+    cmd.Parameters.AddWithValue(stream.Producer);
+    cmd.Parameters.AddWithValue(stream.Receiver);
+    cmd.Parameters.AddWithValue(stream.Partition);
+    cmd.Parameters.AddWithValue((long)entry.Seq);
+    cmd.Parameters.AddWithValue(gap.FirstLocalChange);
+    cmd.Parameters.AddWithValue(gap.LastLocalChange);
+    cmd.Parameters.AddWithValue(gap.Count);
+    cmd.Parameters.AddWithValue(gap.Reason);
+    cmd.Parameters.AddWithValue(JournalSnapshots.NormalizeUtc(gap.FirstAtUtc));
+    cmd.Parameters.AddWithValue(JournalSnapshots.NormalizeUtc(gap.LastAtUtc));
+    await cmd.ExecuteNonQueryAsync(ct);
+  }
+
   private static async Task InsertInboxRowAsync(
     NpgsqlConnection conn, NpgsqlTransaction tx,
     JournalStreamKey stream, JournalEntry entry, ulong deliverySession, CancellationToken ct)
@@ -371,6 +398,19 @@ public sealed class OutboundInboxStore(NpgsqlDataSource dataSource)
     NpgsqlConnection conn, NpgsqlTransaction tx,
     JournalStreamKey stream, JournalEntry entry, ulong deliverySession, CancellationToken ct)
   {
+    if (string.Equals(entry.FactKind, JournalFactKinds.JournalGap, StringComparison.Ordinal))
+    {
+      if (entry.PartCount != 1)
+        throw new InvalidDataException("journal gap marker must be a single entry");
+      var gap = JournalSnapshots.DeserializeGap(entry.Payload);
+      if (!string.Equals(gap.MembershipId, stream.MembershipId, StringComparison.Ordinal) ||
+          !string.Equals(gap.Producer, stream.Producer, StringComparison.Ordinal) ||
+          !string.Equals(gap.Receiver, stream.Receiver, StringComparison.Ordinal) ||
+          !string.Equals(gap.Partition, stream.Partition, StringComparison.Ordinal))
+        throw new InvalidDataException("gap snapshot stream identity does not match the envelope");
+      await RecordIncompleteAsync(conn, tx, stream, entry, gap, ct);
+      return EntryChange.New;
+    }
     if (entry.PartCount == 1)
     {
       var existing = await ExistingAcceptedHashAsync(conn, tx, entry, ct);
@@ -680,24 +720,80 @@ public sealed class OutboundInboxStore(NpgsqlDataSource dataSource)
   {
     foreach (var state in states)
     {
-      await using var cmd = new NpgsqlCommand("""
+      await using (var cmd = new NpgsqlCommand("""
         SELECT count(*), COALESCE(max(last_seq), 0)
         FROM accepted_fact
         WHERE processed_at IS NULL
           AND stream_membership_id = $1 AND stream_producer = $2
           AND stream_receiver = $3 AND stream_partition = $4;
-        """, conn);
-      cmd.Parameters.AddWithValue(state.Stream.MembershipId);
-      cmd.Parameters.AddWithValue(state.Stream.Producer);
-      cmd.Parameters.AddWithValue(state.Stream.Receiver);
-      cmd.Parameters.AddWithValue(state.Stream.Partition);
-      await using var reader = await cmd.ExecuteReaderAsync(ct);
-      if (await reader.ReadAsync(ct))
+        """, conn))
       {
-        state.UnprocessedCount = (ulong)reader.GetInt64(0);
-        state.UnprocessedTailSeq = (ulong)reader.GetInt64(1);
+        cmd.Parameters.AddWithValue(state.Stream.MembershipId);
+        cmd.Parameters.AddWithValue(state.Stream.Producer);
+        cmd.Parameters.AddWithValue(state.Stream.Receiver);
+        cmd.Parameters.AddWithValue(state.Stream.Partition);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+          state.UnprocessedCount = (ulong)reader.GetInt64(0);
+          state.UnprocessedTailSeq = (ulong)reader.GetInt64(1);
+        }
+      }
+      await using (var gap = new NpgsqlCommand("""
+        SELECT gap_seq, first_local_change, last_local_change, loss_count, reason
+        FROM outbound_incomplete
+        WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4
+          AND confirmed_at IS NULL
+        ORDER BY accepted_at DESC, gap_uuid
+        LIMIT 1;
+        """, conn))
+      {
+        gap.Parameters.AddWithValue(state.Stream.MembershipId);
+        gap.Parameters.AddWithValue(state.Stream.Producer);
+        gap.Parameters.AddWithValue(state.Stream.Receiver);
+        gap.Parameters.AddWithValue(state.Stream.Partition);
+        await using var reader = await gap.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+          var gapSeq = (ulong)reader.GetInt64(0);
+          var first = (ulong)reader.GetInt64(1);
+          var last = (ulong)reader.GetInt64(2);
+          var count = (ulong)reader.GetInt64(3);
+          var reason = reader.GetString(4);
+          state.Incomplete = true;
+          state.IncompleteGapSeq = gapSeq;
+          state.IncompleteFirstLocalChange = first;
+          state.IncompleteLastLocalChange = last;
+          state.IncompleteCount = count;
+          state.IncompleteReason = reason;
+          state.IncompleteDetail =
+            $"gap at seq {gapSeq}: local changes {first}..{last} ({count}) dropped: {reason}";
+        }
       }
     }
+  }
+
+  public async Task<Vms.Journal.JournalOperationStatus> ConfirmIncompleteAsync(
+    JournalStreamKey stream, string operatorId, CancellationToken ct)
+  {
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var cmd = new NpgsqlCommand("""
+      UPDATE outbound_incomplete
+      SET confirmed_at = now(), confirmed_by = $5
+      WHERE membership_id = $1 AND producer = $2 AND receiver = $3 AND partition = $4
+        AND confirmed_at IS NULL;
+      """, conn);
+    cmd.Parameters.AddWithValue(stream.MembershipId);
+    cmd.Parameters.AddWithValue(stream.Producer);
+    cmd.Parameters.AddWithValue(stream.Receiver);
+    cmd.Parameters.AddWithValue(stream.Partition);
+    cmd.Parameters.AddWithValue(operatorId ?? string.Empty);
+    var rows = await cmd.ExecuteNonQueryAsync(ct);
+    return new Vms.Journal.JournalOperationStatus
+    {
+      Success = true,
+      Detail = rows > 0 ? "confirmed" : "no unconfirmed gap",
+    };
   }
 
   /// <summary>Pending accepted facts in the order their first transport position arrived.</summary>

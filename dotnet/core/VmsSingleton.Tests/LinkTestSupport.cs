@@ -30,6 +30,7 @@ internal static class LinkTestData
   public const string MembershipId = "membership-east-1";
   public const string LinkId = "link-east-1";
   public const string FsAppId = "vmsfs-east";
+  public const string CfgAppId = "vmscfg";
   public const string OnvifAppId = "vmsonvif-east";
   public const string LoggerAppId = "vmslogger-east";
   public const string MediaServerPairs = "vms-east:vmsfs-east:vmsonvif-east:vmslogger-east";
@@ -140,8 +141,11 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public TestNodeConfigArtifactSource SiteArtifacts { get; } = new();
   public TestNodeConfigApplier NodeConfigApplier { get; }
   public bool OutboundJournalEnabled { get; set; }
+  public bool OutboundStateEnabled { get; set; }
   public FakeJournalIngressInvoker SiteJournalIngress { get; } = new();
   public FakeJournalSourceInvoker NodeJournalSource { get; } = new();
+  public FakeStateIngressInvoker SiteStateIngress { get; } = new();
+  public FakeStateSourceInvoker NodeStateSource { get; } = new();
   public RecordingLiveSessionRecorder LiveRecorder { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
@@ -264,17 +268,25 @@ internal sealed class LinkTestWorld : IAsyncDisposable
 
   public async Task StartSiteAsync(ILinkMembership? membership = null)
   {
+    var receiverAppIds = new Dictionary<string, string>(StringComparer.Ordinal);
+    if (OutboundJournalEnabled) receiverAppIds["vmsmap"] = "vmsmap";
+    if (OutboundStateEnabled) receiverAppIds[VmsJournal.JournalReceivers.Cfg] = LinkTestData.CfgAppId;
     SiteHost = await LinkTestHost.StartSiteAsync(
       SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership, SiteGeneration,
       SiteConfigReports, SiteArtifacts,
       journalInvokers: OutboundJournalEnabled ? SiteJournalIngress.AsFactory() : null,
-      receiverAppIds: OutboundJournalEnabled
-        ? new Dictionary<string, string>(StringComparer.Ordinal) { ["vmsmap"] = "vmsmap" }
-        : null);
+      receiverAppIds: receiverAppIds.Count > 0 ? receiverAppIds : null,
+      stateInvoker: OutboundStateEnabled ? SiteStateIngress : null);
   }
 
   public async Task StartNodeAsync(ILinkMembership? membership = null)
   {
+    var nodeInvokers = new Dictionary<string, CallInvoker>(StringComparer.Ordinal)
+    {
+      [LinkTestData.FsAppId] = NodeInvokerFactory.Invoker,
+    };
+    if (OutboundStateEnabled) nodeInvokers[LinkTestData.CfgAppId] = NodeStateSource;
+    var nodeInvokerFactory = new DictionaryInvokerFactory(nodeInvokers);
     NodeHost = await LinkTestHost.StartNodeAsync(
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
@@ -288,7 +300,15 @@ internal sealed class LinkTestWorld : IAsyncDisposable
           NodeTime,
           Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeOutboundJournalLink>.Instance)
         : null,
-      liveRecorder: OutboundJournalEnabled ? LiveRecorder : null);
+      liveRecorder: OutboundJournalEnabled || OutboundStateEnabled ? LiveRecorder : null,
+      outboundState: OutboundStateEnabled
+        ? new NodeOutboundStateLink(
+          NodeOptions,
+          nodeInvokerFactory,
+          LinkTestData.CfgAppId,
+          NodeTime,
+          Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeOutboundStateLink>.Instance)
+        : null);
   }
 
   public async Task StopNodeAsync()
@@ -386,7 +406,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     ILinkNodeConfigReportSink? reportSink = null,
     ILinkNodeConfigArtifactSource? artifactSource = null,
     IServiceInvokerFactory? journalInvokers = null,
-    IReadOnlyDictionary<string, string>? receiverAppIds = null)
+    IReadOnlyDictionary<string, string>? receiverAppIds = null,
+    CallInvoker? stateInvoker = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -420,6 +441,16 @@ internal sealed class LinkTestHost : IAsyncDisposable
         Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundJournalGateway>.Instance,
         sp.GetRequiredService<SiteOutboundBarrierCoordinator>()));
     }
+    if (stateInvoker is not null)
+    {
+      var stateReceivers = new Dictionary<string, string>(StringComparer.Ordinal)
+      {
+        [VmsJournal.JournalReceivers.Cfg] = LinkTestData.CfgAppId,
+      };
+      builder.Services.AddSingleton(sp => new SiteStateGateway(
+        new StaticInvokerFactory(stateInvoker), stateReceivers,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteStateGateway>.Instance));
+    }
     builder.Services.AddSingleton<SiteLinkControlService>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {
@@ -445,7 +476,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
     long? stagingLimit = null,
     ILinkNodeConfigApplier? applier = null,
     NodeOutboundJournalLink? outboundJournal = null,
-    ILinkSessionLiveRecorder? liveRecorder = null)
+    ILinkSessionLiveRecorder? liveRecorder = null,
+    NodeOutboundStateLink? outboundState = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -476,6 +508,8 @@ internal sealed class LinkTestHost : IAsyncDisposable
       builder.Services.AddSingleton(outboundJournal);
     if (liveRecorder is not null)
       builder.Services.AddSingleton(liveRecorder);
+    if (outboundState is not null)
+      builder.Services.AddSingleton(outboundState);
     builder.Services.AddHostedService<NodeLinkSessionWorker>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {

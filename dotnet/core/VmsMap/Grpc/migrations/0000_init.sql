@@ -915,3 +915,29 @@ CREATE TABLE retention_sweep_unknown (
   object_id      uuid        NOT NULL,
   last_checked_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Incompleteness reported by an accepted journal.gap marker (plan 47g §2). The marker is acked
+-- like any dense position, but the fact that local changes were dropped stays visible until an
+-- operator confirms it after reconciling the current state. Lost changes are not recoverable.
+CREATE TABLE outbound_incomplete (
+  origin             text        NOT NULL,
+  gap_uuid           uuid        NOT NULL,
+  membership_id      text        NOT NULL,
+  producer           text        NOT NULL,
+  receiver           text        NOT NULL,
+  partition          text        NOT NULL,
+  gap_seq            bigint      NOT NULL CHECK (gap_seq > 0),
+  first_local_change bigint      NOT NULL CHECK (first_local_change > 0),
+  last_local_change  bigint      NOT NULL CHECK (last_local_change >= first_local_change),
+  loss_count         bigint      NOT NULL CHECK (loss_count > 0),
+  reason             text        NOT NULL,
+  first_at           timestamptz NOT NULL,
+  last_at            timestamptz NOT NULL,
+  accepted_at        timestamptz NOT NULL DEFAULT now(),
+  confirmed_at       timestamptz NULL,
+  confirmed_by       text        NOT NULL DEFAULT '',
+  PRIMARY KEY (origin, gap_uuid)
+);
+CREATE INDEX idx_outbound_incomplete_stream
+  ON outbound_incomplete (membership_id, producer, receiver, partition)
+  WHERE confirmed_at IS NULL;

@@ -733,6 +733,50 @@ no `daprd` binary is installed and were run against 1.18.3 and the Compose image
 clock-rollback, revocation/binding-change, call-admission, capabilities, reverse-probe, silent-peer
 and bounded-handshake regressions in-process.
 
+### Replaceable node state, budgets and quota loss (plan 47g §2)
+
+Replaceable runtime state is a separate channel from the durable journal (`proto/vms_state.proto`).
+Its wire identity is a structured `(source_id, kind, state_key)` — never a local Dapr key such as
+`ms-status-*` or `stream-stats-*`, which stay on the Node. The Node owner records a source-global
+durable `seq` under a counter row lock; the seq is also the key revision and survives restarts.
+Records carry source version, device epoch/seq, source time, assignment revision and the current
+pair (`server_id`/`fs_id`/`onvif_id`). Deltas merge at the Site projection by revision, so an older
+delta or an older snapshot copy never wins over a fresher one. Snapshot reconciliation runs right
+after the handshake and periodically (15 minutes by default, `VMS_LINK_STATE_RECONCILE_MS`): the
+source fixes a snapshot at a boundary with a page set, entry count and completeness digest; the
+Site stages pages and removes absent keys (marking them deleted at the boundary revision) only
+after the final marker, every page and the digest check out, leaving keys newer than the boundary
+untouched. Freshness is computed from the Site's receive time, not a camera or source clock.
+`NodeStateCollector` exports local heartbeat and stream statistics with the current pair and
+camera assignment revision; `NodeStateReporter` publishes storage free space and outbound queue
+pressure; the generic publish API also carries recorder, GPU, model and service/queue kinds.
+`StreamStatsCache` and `MediaServerStatusReader` read the Site projection when it has rows and keep
+the legacy shared state store only for the old contour. Diagnostics (`debug-entity-state`) remains
+best-effort pub/sub without history.
+
+The link's control stream and heartbeats have their own budget; outbound journal batches take a
+shared in-flight limit per session (`VMS_LINK_OUTBOUND_MAX_IN_FLIGHT`, default 4) and the state
+channel runs as an independent task after the handshake, so a slow export or large stream cannot
+starve control traffic. The outbound queue in `ta_fs` is limited by a separate storage budget
+outside the recording reserve (`VMS_OUTBOUND_STORAGE_BUDGET_BYTES`, optional with a bounded
+default; size it at installation as peak bytes/s × outage window plus index/WAL margin). Every
+queued row is charged its payload plus 2 KiB overhead by a trigger, and accepted rows are never
+evicted to make room. At 80% the owner raises a warning, stops optional statistics telemetry and
+pauses optional edge import (queued jobs stay in the database). When the budget is exhausted the
+owner still writes and retains the local fact/alarm, but instead of a new position updates the
+stream's pre-reserved loss row (first/last local change number, time, count and reason). Before
+ordinary numbering resumes, the next dense position is a content-free `journal.gap` marker with
+the loss range; the receiver acknowledges it normally but keeps the stream marked incomplete in
+`outbound_incomplete` until an operator confirms it through `ConfirmIncomplete` after reconciling
+the current state. Lost changes are never reconstructed from mutable retention/outage tables.
+
+A PostgreSQL disk-full failure (`SQLSTATE 53100` or an OS ENOSPC error) is treated as a local fault
+including WAL/reserve: unsafe writes are stopped through the local write gate, the journal source
+answers `Unavailable` so nothing is acknowledged or advanced, and an out-of-volume marker is
+written to `VMS_OUTBOUND_FAILURE_SIGNAL_PATH` (also always logged on stderr). After space is freed
+the reconciler verifies the archive index and journal tables are readable again and clears the
+marker; no clips are deleted for the queue outside rules 49 and `StorageSpaceCleaner`.
+
 ### Rendered-Compose link RPCs, cold start and measurements (plan 47c follow-up)
 
 - **Standard tokens and membership through rendered Compose.** With `--link-fixture` the Compose

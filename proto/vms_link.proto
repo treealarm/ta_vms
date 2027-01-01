@@ -28,6 +28,10 @@ service LinkControl {
   // Node -> Site: the receiving owner's checkpoint and barrier for one stream, read after
   // reconnect before resuming delivery and for purge reconciliation.
   rpc GetOutboundStreamState(LinkOutboundStreamStateRequest) returns (LinkOutboundStreamStateResponse);
+  // Node -> Site: one replaceable-state transfer (a delta batch or a snapshot page, serialized
+  // vms.state.StateTransfer) routed to the Site's projection owner. The reply is a serialized
+  // vms.state.StateOperationStatus.
+  rpc DeliverState(LinkStateRequest) returns (LinkStateResponse);
 }
 
 message LinkOutboundBatchRequest {
@@ -36,6 +40,14 @@ message LinkOutboundBatchRequest {
 
 message LinkOutboundBatchResponse {
   bytes ack = 1;
+}
+
+message LinkStateRequest {
+  bytes transfer = 1;
+}
+
+message LinkStateResponse {
+  bytes status = 1;
 }
 
 message LinkOutboundStreamRef {
