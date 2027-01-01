@@ -1,3 +1,4 @@
+using VmsLog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -1028,7 +1029,8 @@ public class CameraStorage(
   {
     await using var command = _dataSource.CreateCommand("""
       SELECT id, name, host, webrtc_host, rtsp_port, webrtc_port, api_port, stun_url, server_id,
-             publish_user, publish_pass, read_user, read_pass, transcode_hevc
+             publish_user, publish_pass, read_user, read_pass, transcode_hevc,
+             external, shared_across_sites, site_prefix
       FROM media_mtx_server ORDER BY name;
       """);
 
@@ -1102,14 +1104,37 @@ public class CameraStorage(
       }
     }
 
+    if (server.SharedAcrossSites)
+    {
+      if (!server.External)
+        throw new InvalidOperationException(
+          $"MediaMTX server '{server.Name}' shared across Sites must be marked external");
+      if (string.IsNullOrWhiteSpace(server.PublishUser) || string.IsNullOrEmpty(server.PublishPass) ||
+          string.IsNullOrWhiteSpace(server.ReadUser) || string.IsNullOrEmpty(server.ReadPass))
+        throw new InvalidOperationException(
+          $"MediaMTX server '{server.Name}' shared across Sites needs its own non-empty publish " +
+          "and read credentials; credentials of another Site's row must not be translated implicitly");
+      if (string.IsNullOrWhiteSpace(server.Host))
+        throw new InvalidOperationException(
+          $"MediaMTX server '{server.Name}' shared across Sites needs a host");
+    }
+    string siteId;
+    await using (var siteCommand = new NpgsqlCommand(
+      "SELECT site_id::text FROM deployment WHERE id = 1;", connection, tx))
+      siteId = (string)(await siteCommand.ExecuteScalarAsync(ct)
+        ?? throw new InvalidOperationException("deployment site_id is missing"));
+    var sitePrefix = server.SharedAcrossSites ? siteId : string.Empty;
+    MediaMtxPaths.EnsurePrefix(sitePrefix);
+
     Guid id;
     await using (var command = new NpgsqlCommand("""
       INSERT INTO media_mtx_server (
         id, name, host, webrtc_host, rtsp_port, webrtc_port, api_port, stun_url, server_id,
-        publish_user, publish_pass, read_user, read_pass, transcode_hevc)
+        publish_user, publish_pass, read_user, read_pass, transcode_hevc,
+        external, shared_across_sites, site_prefix)
       VALUES (
         COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8,
-        NULLIF($9, ''), $10, $11, $12, $13, $14)
+        NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17)
       ON CONFLICT (id) DO UPDATE SET
         name        = EXCLUDED.name,
         host        = EXCLUDED.host,
@@ -1123,7 +1148,10 @@ public class CameraStorage(
         publish_pass = EXCLUDED.publish_pass,
         read_user    = EXCLUDED.read_user,
         read_pass    = EXCLUDED.read_pass,
-        transcode_hevc = EXCLUDED.transcode_hevc
+        transcode_hevc = EXCLUDED.transcode_hevc,
+        external = EXCLUDED.external,
+        shared_across_sites = EXCLUDED.shared_across_sites,
+        site_prefix = EXCLUDED.site_prefix
       RETURNING id;
       """, connection, tx))
     {
@@ -1141,6 +1169,9 @@ public class CameraStorage(
       command.Parameters.AddWithValue(server.ReadUser?.Trim() ?? string.Empty);
       command.Parameters.AddWithValue(server.ReadPass ?? string.Empty);
       command.Parameters.AddWithValue(server.TranscodeHevc);
+      command.Parameters.AddWithValue(server.External);
+      command.Parameters.AddWithValue(server.SharedAcrossSites);
+      command.Parameters.AddWithValue(sitePrefix);
       id = (Guid)(await command.ExecuteScalarAsync(ct))!;
     }
 
@@ -1251,7 +1282,8 @@ public class CameraStorage(
     await using var connection = await _dataSource.OpenConnectionAsync(ct);
     await using var command = new NpgsqlCommand("""
       SELECT m.id, m.name, m.host, m.webrtc_host, m.rtsp_port, m.webrtc_port, m.api_port, m.stun_url,
-             m.server_id, m.publish_user, m.publish_pass, m.read_user, m.read_pass, m.transcode_hevc
+             m.server_id, m.publish_user, m.publish_pass, m.read_user, m.read_pass, m.transcode_hevc,
+             m.external, m.shared_across_sites, m.site_prefix
       FROM camera_setup cs
       JOIN media_server_node n ON n.server_id = cs.server_id
       JOIN media_mtx_server m ON m.id = COALESCE(cs.media_mtx_server_id, n.media_mtx_server_id)
@@ -1285,6 +1317,9 @@ public class CameraStorage(
       ReadUser    = reader.GetString(offset + 11),
       ReadPass    = reader.GetString(offset + 12),
       TranscodeHevc = reader.GetBoolean(offset + 13),
+      External = reader.GetBoolean(offset + 14),
+      SharedAcrossSites = reader.GetBoolean(offset + 15),
+      SitePrefix = reader.GetString(offset + 16),
     };
 
   // ── Monitor management ────────────────────────────────────────────────────

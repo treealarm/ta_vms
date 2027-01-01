@@ -862,6 +862,51 @@ queued while offline. A PTZ command carries its deadline and the actor re-checks
 current camera assignment when it leaves the serialized `CameraActor` queue; continuous moves carry
 a bounded ONVIF timeout so the device stops on its own, with explicit Stop calls remaining safe.
 
+### Live through the assigned MediaMTX (plan 47g §4)
+
+MediaMTX catalog rows distinguish a dedicated, installation-managed server from an external server
+registered by the operator and from a server shared between Sites. A shared server must be external
+and must carry its own non-empty publish and read accounts; VmsCfg assigns the Site's durable
+`site_id` as its path prefix (`site_prefix`), and every physical path on it is
+`<site_id>/<camera_id>/<stream_name>`. The external MediaMTX must scope each Site's accounts to
+that prefix with path permissions (for example `authInternalUsers` entries whose `permissions`
+allow `publish` and `read`/`playback` only for `~^<site_id>/.*`), and grant those Site accounts no
+`api` permission: a prefix on our side is not an access control. A dedicated server keeps
+`<camera_id>/<stream_name>`.
+The single path rule lives in `VmsLog.MediaMtxPaths` and its C++ twin in
+`video_srv/interfaces/web_rtc_utils.h`; `video_srv` publishes, `VmsUtils` resolves `(camera_id,
+stream_name)` lookups to that physical path, and the WHEP owner builds the same path. A shared
+server's `/v3/paths/list` cannot be scoped to one Site, and an external server's admin credentials
+are not distributed, so neither ever calls the Control API: VmsUtils reports
+`viewer_count_unavailable_reason` (`external_server`, `shared_server_api_not_isolated`, `no_api`)
+and `mediamtx_monitor` keeps allowed WebRTC streams published permanently with the push cost
+logged explicitly. A camera with no assignment still publishes nothing.
+
+WHEP signaling is bounded by the assigned server and the physical path built on the owner side.
+The browser address names only `(camera_id, stream_name)`; Site `WhepController` checks `view_live`
+by camera first, then `WhepProxyService` verifies the stream is WebRTC-enabled. In the linked Site
+profile the call goes over the authenticated 47c link (`LinkMethodCatalog` kind `live`, service
+`LiveSessionService`) to the camera owner Node's `VmsSingleton`. The Node's `LiveSessionExecutor`
+writes a pending lease through its local VmsCfg before POSTing the offer with the local read
+account, verifies that MediaMTX's `Location` is present, relative to the same origin and inside
+the camera's physical path, reads the complete answer, and only then records the open lease with
+the verified Location, origin, MediaMTX id, path and assignment revision. It returns SDP and an
+opaque session id; the read password and source URL never cross to the Site. A missing or
+unverified `Location` returns no SDP and sends no DELETE; a failure to persist the verified binding
+closes that exact session at once.
+
+`live_session` in the Node's local `ta_cfg` holds `pending`, `open`, `closing`, `closed` and
+`close_unconfirmed` rows. Renewal (`POST /api/live/whep/session/{token}/renew`, every 30 s from the
+player) rechecks rights freshly without the rights cache and the camera's current assignment on
+both sides, and extends the 55 s lease only while owner, revision, MediaMTX destination and stream
+match. A denied renewal, changed assignment, revocation or a lease that stops renewing closes the
+specific session with WHEP DELETE to its stored `Location` and origin; the Node's
+`NodeLiveSessionJanitor` closes expired leases and retries `close_unconfirmed` rows until the
+source confirms them, never listing or stopping a shared MediaMTX. A pending lease that expired
+without a verified Location cannot be addressed that way and is reported as `close_unconfirmed`
+rather than presented as stopped. The direct local proxy remains only for the dev/legacy contours
+without a linked owner Node; it applies the same path-prefix and Location verification rules.
+
 ## Node configuration ownership, storage and generations (plan 47d, in progress)
 
 A Site storage row keeps the logical `storage_id` used by camera assignments and the UI, the
@@ -935,9 +980,12 @@ membership. The canonical JSON payload contains only that node's declarative sli
 assignments, active devices/parts and `device_config`, cameras with ONVIF/RTSP, MediaMTX explicit
 and effective destinations, streams, manual override, effective `armed`, ONVIF filters and
 subscription, schedules with timezone and windows, owned storages and assignments, watches, PTZ,
-recording profiles, placed integration adapters/manifests and needed MediaMTX publish credentials —
-never computed `schedule_active`, alarm override deadlines, integration heartbeats, another node's
-secrets or read-only MediaMTX credentials. Migration `0021` stores only the envelope:
+recording profiles, placed integration adapters/manifests and the needed MediaMTX publish and read
+credentials — never computed `schedule_active`, alarm override deadlines, integration heartbeats or
+another node's secrets. The read account is needed only on the owner Node, which executes WHEP
+signaling and closes sessions at their stored source Location (plan 47g §4); the artifact is
+encrypted for exactly that node and the Site web never uses the read account for a linked session.
+Migration `0021` stores only the envelope:
 `link_membership.recipient_public_key` wraps a random AES-256-GCM data key with RSA-OAEP-SHA256,
 and the encrypted payload is bound by associated data to authority, membership, server, generation,
 schema, length and plaintext SHA-256. One `(authority, membership, server, generation)` slot holds
@@ -997,8 +1045,8 @@ declarative columns of existing `ta_cfg` tables through `NodeConfigMaterializer`
 pointer and clears the Site generation trigger rows on the Node. Runtime/pending fields survive:
 `camera_stream.alarm_override_until` is cleared only when a newer manual `override_revision`
 arrives; `camera_storage_assignment_pending`, `alarm_override_expiry_pending`, adapter
-`version`/`last_seen_at`, `device.created_at`, MediaMTX read credentials, `media_server_node`
-`enrolled_at`/`configured` and membership rows are not overwritten. A camera absent from the full
+`version`/`last_seen_at`, `device.created_at`, `media_server_node` `enrolled_at`/`configured`
+and membership rows are not overwritten. A camera absent from the full
 slice loses its local declaration while archive tables and other databases are untouched. Startup
 `InspectAsync` reports `unprovisioned` for a fresh Node and `corrupt` when the active copy is
 missing or mismatched; old copies stay stored but are never selected automatically. A rejected

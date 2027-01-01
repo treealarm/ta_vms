@@ -34,8 +34,44 @@ CREATE TABLE media_mtx_server (
   read_user    text   NOT NULL DEFAULT '',
   read_pass    text   NOT NULL DEFAULT '',
   -- Whether cameras publishing here get their HEVC re-encoded to H.264 for WebRTC.
-  transcode_hevc boolean NOT NULL DEFAULT false
+  transcode_hevc boolean NOT NULL DEFAULT false,
+  -- External servers are registered by the operator; their Control API is never used and the
+  -- read account is only handed to the owner Node. Shared servers are external and prefix every
+  -- path with this Site's durable id (<site_id>/<camera_id>/<stream_name>).
+  external boolean NOT NULL DEFAULT false,
+  shared_across_sites boolean NOT NULL DEFAULT false,
+  site_prefix text NOT NULL DEFAULT '',
+  CHECK (NOT shared_across_sites OR (external AND site_prefix <> '')),
+  CHECK (site_prefix = '' OR site_prefix !~ '[/\\]')
 );
+
+-- Owner-side WHEP session leases (plan 47g §4). Stored only in a Node's local local ta_cfg by its
+-- VmsSingleton; the Site's tables never carry a session URL. pending is written before the POST to
+-- MediaMTX; open carries the verified same-origin Location path; closing/close_unconfirmed keep a
+-- durable retry target until the DELETE is confirmed. No FK cascades: removing a camera or a
+-- MediaMTX row must not erase the binding needed to close an existing session.
+CREATE TABLE live_session (
+  session_id           text        PRIMARY KEY,
+  owner_server_id      text        NOT NULL,
+  camera_id            uuid        NOT NULL,
+  stream_name          text        NOT NULL,
+  owner                text        NOT NULL DEFAULT '',
+  media_mtx_server_id  uuid        NOT NULL,
+  physical_path        text        NOT NULL,
+  assignment_revision  bigint      NOT NULL CHECK (assignment_revision > 0),
+  server_origin        text        NOT NULL,
+  location_path        text        NOT NULL DEFAULT '',
+  state                text        NOT NULL CHECK (state IN ('pending','open','closing','closed','close_unconfirmed')),
+  close_detail         text        NOT NULL DEFAULT '',
+  expires_at           timestamptz NOT NULL,
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  updated_at           timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_live_session_due
+  ON live_session (state, expires_at);
+CREATE INDEX idx_live_session_owner
+  ON live_session (owner_server_id, state);
 
 -- Device integration registry (D0). The manifest belongs to the integration — one contract for
 -- every instance — while an instance is one Dapr address serving its own devices.

@@ -265,7 +265,9 @@ internal static class NodeConfigMaterializer
     await SaveAndTrackAsync(db, tracker, ct);
     db.ChangeTracker.Clear();
 
-    // MediaMTX catalog rows: read credentials are not part of the slice and stay local.
+    // MediaMTX catalog rows for destinations this node owns: publish and read credentials travel
+    // in the addressee-encrypted artifact so the owner Node can execute and revoke WHEP sessions
+    // without the Site web ever using the read account.
     var desiredMtx = (content.MediaMtxServers ?? [])
       .ToDictionary(s => Uuid(s.Id, "MediaMTX server id").ToString("D"), StringComparer.Ordinal);
     var existingMtx = await db.MediaMtxServers.ToListAsync(ct);
@@ -943,8 +945,12 @@ internal static class NodeConfigMaterializer
     target.ServerId = NullIfEmpty(desired.ServerId);
     target.PublishUser = desired.PublishUser;
     target.PublishPass = desired.PublishPass;
+    target.ReadUser = desired.ReadUser;
+    target.ReadPass = desired.ReadPass;
     target.TranscodeHevc = desired.TranscodeHevc;
-    // Read credentials are not serialized for a node and stay as the local row had them.
+    target.External = desired.External;
+    target.SharedAcrossSites = desired.SharedAcrossSites;
+    target.SitePrefix = desired.SitePrefix;
   }
 
   private static void ApplyCameraSetup(DbCameraSetup target, NodeConfigCamera desired, string serverId)

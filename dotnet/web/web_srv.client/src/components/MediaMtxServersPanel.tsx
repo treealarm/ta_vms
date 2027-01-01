@@ -27,16 +27,16 @@ const EMPTY: MediaMtxServerDto = {
   publishUser: '', publishPass: '', readUser: '', readPass: '',
   // Passthrough by default: nothing is re-encoded unless the viewers or the stream need it.
   transcodeHevc: false,
+  external: false,
+  sharedAcrossSites: false,
+  sitePrefix: '',
 }
 
-// A new router starts with the accounts of the shared one, or of any: the installers give every
-// MediaMTX of a deployment the same ones, and their generated passwords are shown nowhere else.
-// Cleared, they still mean what the helper texts say.
-function newServer(existing: MediaMtxServerDto[]): MediaMtxServerDto {
-  const from = existing.find((s) => !s.serverId) ?? existing[0]
-  return from
-    ? { ...EMPTY, publishUser: from.publishUser, publishPass: from.publishPass, readUser: from.readUser, readPass: from.readPass }
-    : { ...EMPTY }
+// A new router starts with empty credentials. A shared server belongs to several Sites, each with
+// its own prefix-scoped account; copying a neighbouring row's secrets here would silently grant
+// this Site the other one's rights (plan 47g §4). The administrator enters this Site's own.
+function newServer(): MediaMtxServerDto {
+  return { ...EMPTY }
 }
 
 type FormProps = {
@@ -50,12 +50,12 @@ function MediaMtxServerForm({ ref, server, onSaved, onRemoved }: FormProps) {
   const dispatch = useAppDispatch()
   const { t } = useTranslation()
   const confirm = useConfirm()
-  const { isBusy, status, servers } = useAppSelector((s) => s.mediaMtx)
+  const { isBusy, status } = useAppSelector((s) => s.mediaMtx)
   // The nodes a router can be pinned to — same list the camera form offers.
   const mediaServers = useAppSelector((s) => s.live.servers)
   const isNew = server === null
 
-  const [initial] = useState<MediaMtxServerDto>(() => server ?? newServer(servers))
+  const [initial] = useState<MediaMtxServerDto>(() => server ?? newServer())
   const [form, setForm] = useState<MediaMtxServerDto>(initial)
   // Snapshot of the saved state — used for dirty detection and Cancel
   const [snap, setSnap] = useState<MediaMtxServerDto>(initial)
@@ -71,9 +71,13 @@ function MediaMtxServerForm({ ref, server, onSaved, onRemoved }: FormProps) {
   // RTCPeerConnection can actually parse, otherwise live playback dies on every camera behind
   // this router.
   const stunUrlInvalid = Boolean(form.stunUrl.trim()) && !isValidStunUrl(form.stunUrl)
+  // A server shared between Sites must carry its own non-empty publish and read accounts:
+  // anonymous access or another Site's credentials would break path isolation.
+  const sharedCredentialsMissing = form.sharedAcrossSites && (
+    !form.publishUser.trim() || !form.publishPass || !form.readUser.trim() || !form.readPass)
 
   const applyInternal = async (): Promise<boolean> => {
-    if (stunUrlInvalid) return false
+    if (stunUrlInvalid || sharedCredentialsMissing) return false
     if (!isNew && !dirty) return true
     const result = await dispatch(upsertMediaMtxServer(form))
     if (upsertMediaMtxServer.rejected.match(result) || !result.payload.success) return false
@@ -122,7 +126,8 @@ function MediaMtxServerForm({ ref, server, onSaved, onRemoved }: FormProps) {
   // For a new form "dirty" means "complete enough to save" — navigation then
   // auto-creates it (matching the pre-refactor behavior) instead of silently
   // discarding the entered data
-  const canApply = (isNew ? Boolean(form.name.trim() && form.host.trim()) : dirty) && !stunUrlInvalid
+  const canApply = (isNew ? Boolean(form.name.trim() && form.host.trim()) : dirty) &&
+    !stunUrlInvalid && !sharedCredentialsMissing
 
   useDirtyGuard(ref, canApply, applyInternal)
 
@@ -183,6 +188,46 @@ function MediaMtxServerForm({ ref, server, onSaved, onRemoved }: FormProps) {
               <MenuItem key={s.serverId} value={s.serverId}>{s.serverId}</MenuItem>
             ))}
           </TextField>
+          <FormControlLabel
+            control={
+              <Switch
+                checked={form.external}
+                onChange={(e) => setForm((prev) => ({
+                  ...prev,
+                  external: e.target.checked,
+                  sharedAcrossSites: e.target.checked ? prev.sharedAcrossSites : false,
+                }))}
+              />
+            }
+            label={t('mediaMtx.external')}
+          />
+          <FormHelperText>{t('mediaMtx.externalHelper')}</FormHelperText>
+          <FormControlLabel
+            control={
+              <Switch
+                checked={form.sharedAcrossSites}
+                onChange={(e) => setForm((prev) => ({
+                  ...prev,
+                  sharedAcrossSites: e.target.checked,
+                  external: e.target.checked || prev.external,
+                }))}
+              />
+            }
+            label={t('mediaMtx.sharedAcrossSites')}
+          />
+          <FormHelperText>{t('mediaMtx.sharedHelper')}</FormHelperText>
+          {form.sharedAcrossSites && (
+            <Alert severity="warning">{t('mediaMtx.sharedCredentialsRequired')}</Alert>
+          )}
+          {form.sharedAcrossSites && (
+            <TextField
+              label={t('mediaMtx.sitePrefix')}
+              value={form.sitePrefix || (isNew ? t('mediaMtx.sitePrefixPending') : '')}
+              size="small"
+              InputProps={{ readOnly: true }}
+              helperText={t('mediaMtx.sitePrefixHelper')}
+            />
+          )}
           <Alert severity="warning">{t('mediaMtx.credentialsWarning')}</Alert>
           <TextField
             label={t('mediaMtx.publishUser')}
@@ -304,7 +349,12 @@ export default function MediaMtxServersPanel({ ref }: { ref?: React.Ref<ApplyIfD
           selected={selected?.id === s.id}
           onClick={() => select(s.id)}
           primary={s.name}
-          secondary={`${s.host}:${s.rtspPort} · ${s.serverId || t('mediaMtx.nodeServerIdShared')}`}
+          secondary={[
+            `${s.host}:${s.rtspPort}`,
+            s.serverId || t('mediaMtx.nodeServerIdShared'),
+            s.sharedAcrossSites ? `${t('mediaMtx.sharedListLabel')} ${s.sitePrefix}` : '',
+            s.external ? t('mediaMtx.externalListLabel') : '',
+          ].filter(Boolean).join(' · ')}
         />
       ))}
       {servers.length === 0 && (

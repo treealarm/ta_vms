@@ -24,6 +24,8 @@ public:
     // publishing cannot be demand-driven.
     bool api_configured = false;
     int  readers = 0;
+    // Why viewer counts are unavailable when api_configured is false; empty for the no-API case.
+    std::string audience_unavailable_reason;
   };
 
   struct path_ref

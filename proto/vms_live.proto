@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package vms.live;
+
+// Owner-side WHEP session control (plan 47g §4). The Site's web calls the camera owner's Node
+// through the authenticated 47c link; the Node's VmsSingleton is the only executor, keeps the
+// read credentials and the source Location, and stores the lease through its local VmsCfg.
+service LiveSessionService {
+  rpc OpenSession(LiveOpenRequest) returns (LiveOpenResponse);
+  rpc RenewSession(LiveSessionRef) returns (LiveSessionStatus);
+  rpc CloseSession(LiveSessionRef) returns (LiveSessionStatus);
+}
+
+message LiveOpenRequest {
+  string camera_id = 1;
+  string stream_name = 2;
+  string owner = 3;
+  bytes offer_sdp = 4;
+  uint64 assignment_revision = 5;
+  string expected_media_mtx_server_id = 6;
+}
+
+message LiveOpenResponse {
+  // ok, invalid_request, camera_not_found, stream_not_found, stale_assignment, no_assignment,
+  // stale_stream, stream_not_ready, media_mtx_unavailable, binding_failed, session_store_unavailable
+  string outcome = 1;
+  string detail = 2;
+  string session_id = 3;
+  string owner_server_id = 4;
+  string media_mtx_server_id = 5;
+  string physical_path = 6;
+  uint64 assignment_revision = 7;
+  int32 http_status = 8;
+  string content_type = 9;
+  bytes sdp = 10;
+  string close_state = 11;
+  uint32 lease_seconds = 12;
+  string camera_id = 13;
+}
+
+message LiveSessionRef {
+  string session_id = 1;
+  string owner_server_id = 2;
+  string camera_id = 3;
+}
+
+message LiveSessionStatus {
+  // ok, invalid_request, not_found, forbidden, closed, close_unconfirmed, stale_assignment
+  string outcome = 1;
+  string detail = 2;
+  string session_id = 3;
+  string owner_server_id = 4;
+  string camera_id = 5;
+  string media_mtx_server_id = 6;
+  uint64 assignment_revision = 7;
+  // pending, open, closing, closed, close_unconfirmed
+  string state = 8;
+  string close_detail = 9;
+  uint32 lease_seconds = 10;
+}

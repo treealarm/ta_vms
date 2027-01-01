@@ -90,6 +90,16 @@ service CfgService {
   // Read-only effective MediaMTX destination for a camera: explicit camera override -> its node
   // default -> none. Never writes an assignment and never substitutes an unavailable server.
   rpc GetCameraMediaMtxServer(SourceRequest) returns (GetCameraMediaMtxServerResponse);
+  // Local runtime lease of a WHEP session on a Node's VmsCfg (plan 47g §4). The Node's VmsSingleton
+  // is the only writer: it records pending before opening a session on MediaMTX, completes the
+  // verified Location before returning SDP, renews on a 30 s heartbeat, and marks the outcome of
+  // every close attempt. The Site's web never stores or addresses the session's source URL.
+  rpc BeginLiveSession(BeginLiveSessionRequest) returns (LiveSessionRecord);
+  rpc CompleteLiveSession(CompleteLiveSessionRequest) returns (LiveSessionRecord);
+  rpc RenewLiveSession(RenewLiveSessionRequest) returns (RenewLiveSessionResponse);
+  rpc CloseLiveSession(CloseLiveSessionRequest) returns (LiveSessionRecord);
+  rpc GetLiveSession(GetLiveSessionRequest) returns (LiveSessionRecord);
+  rpc ListLiveSessions(ListLiveSessionsRequest) returns (ListLiveSessionsResponse);
   rpc ListMonitors(ListMonitorsRequest) returns (ListMonitorsResponse);
   rpc UpsertMonitor(MonitorSetup) returns (MonitorSetup);
   rpc RemoveMonitor(RemoveMonitorRequest) returns (OperationStatus);
@@ -986,6 +996,19 @@ message MediaMtxServer {
   // It lives on the router rather than on the camera because it describes how streams are prepared
   // for the people watching through it -- the same reason stun_url is here and not on a camera.
   bool transcode_hevc = 14;
+  // An external server is registered by the operator, not created by this installation. Its
+  // Control API credentials are never distributed to web or VmsUtils; the Node's local VmsCfg
+  // still needs the read account for WHEP signalling. An external server has no viewer-count API
+  // here, so its allowed WebRTC streams are published continuously and that cost is explicit.
+  bool external = 15;
+  // The server is explicitly shared with other Sites. Every path this Site uses gets the Site's
+  // durable id as a prefix: `<site_id>/<camera_id>/<stream_name>`. A shared server must also be
+  // external, must carry its own non-empty read and publish credentials, and its shared
+  // `/v3/paths/list` must never be read (API permissions do not isolate stores).
+  bool shared_across_sites = 16;
+  // Read-only assigned path prefix from VmsCfg: the Site's durable site_id when shared, empty for
+  // a dedicated server (the old `<camera_id>/<stream_name>` layout). Ignored on UPSERT input.
+  string site_prefix = 17;
 }
 
 message MediaMtxServerRequest {
@@ -1001,6 +1024,85 @@ message ListMediaMtxServersResponse {
 message GetCameraMediaMtxServerResponse {
   bool          found  = 1;
   MediaMtxServer server = 2;
+}
+
+message BeginLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  string camera_id = 3;
+  string stream_name = 4;
+  string owner = 5;
+  string expected_media_mtx_server_id = 6;
+  uint64 expected_assignment_revision = 7;
+  uint32 lease_seconds = 8;
+}
+
+message CompleteLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  string location_path = 3;
+  uint32 lease_seconds = 4;
+}
+
+message RenewLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  string expected_media_mtx_server_id = 3;
+  uint64 expected_assignment_revision = 4;
+  uint32 lease_seconds = 5;
+}
+
+message RenewLiveSessionResponse {
+  LiveSessionRecord session = 1;
+  // False when the camera moved to another node, assignment revision or MediaMTX destination, or
+  // the stream is no longer WebRTC-enabled. The lease is not renewed; the executor must close it.
+  bool still_current = 2;
+  string detail = 3;
+}
+
+message CloseLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  // closing, closed, close_unconfirmed, pending_expired
+  string state = 3;
+  string detail = 4;
+}
+
+message GetLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+}
+
+message ListLiveSessionsRequest {
+  // Empty lists every state.
+  string state = 1;
+  bool expired_only = 2;
+  string owner_server_id = 3;
+}
+
+message LiveSessionRecord {
+  bool found = 1;
+  string session_id = 2;
+  string owner_server_id = 3;
+  string camera_id = 4;
+  string stream_name = 5;
+  string owner = 6;
+  string media_mtx_server_id = 7;
+  string physical_path = 8;
+  uint64 assignment_revision = 9;
+  // Verified origin of the MediaMTX WebRTC endpoint captured at open time; DELETE is sent here
+  // even after the camera was reassigned or the server row's address changed.
+  string server_origin = 10;
+  // Verified same-origin Location path+query returned by MediaMTX; never leaves the Node.
+  string location_path = 11;
+  string state = 12;
+  string close_detail = 13;
+  google.protobuf.Timestamp expires_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message ListLiveSessionsResponse {
+  repeated LiveSessionRecord sessions = 1;
 }
 
 message MonitorSlot {

@@ -163,6 +163,7 @@ std::optional<config_subscriber::mtx_publish_map> config_subscriber::build_media
     result[s.id()] = webrtc_publish_config{
       .rtsp_push_url = webrtc_rtsp_detail::with_userinfo(base, s.publish_user(), s.publish_pass()),
       .transcode_hevc = s.transcode_hevc(),
+      .path_prefix = s.site_prefix(),
     };
   }
   return result;

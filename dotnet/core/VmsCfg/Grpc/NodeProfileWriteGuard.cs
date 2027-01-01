@@ -24,6 +24,12 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     "ReportCameraAssignmentTailDrained",
     "ReportDevicePurgeStop",
     "AdmitCameraAssignmentFact",
+    // Local live-session leases: the Node's VmsSingleton records pending/open/close state in its
+    // own ta_cfg; the lease is runtime state, not declarative configuration from the Site.
+    "BeginLiveSession",
+    "CompleteLiveSession",
+    "RenewLiveSession",
+    "CloseLiveSession",
     // Local backup runtime: the Node's own scheduler reports executor/target verification and
     // claims/completes a backup period in its local backup_settings/backup_runs tables. The
     // declarative schedule/target still comes only from the applied Site artifact.

@@ -31,6 +31,7 @@
   <ItemGroup>
     <Protobuf Include="..\..\..\proto\vms_singleton.proto" GrpcServices="Both" />
     <Protobuf Include="..\..\..\proto\vms_link.proto" GrpcServices="Both" />
+    <Protobuf Include="..\..\..\proto\vms_live.proto" GrpcServices="Both" />
     <!-- Both sides so the link tests can host a fake VmsCfg gRPC endpoint for session numbers. -->
     <Protobuf Include="..\..\..\proto\vms_cfg.proto" GrpcServices="Both" />
     <!-- The event router reads the journal and runs its actions: an event, a node's arming, the

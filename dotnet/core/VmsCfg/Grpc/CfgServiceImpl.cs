@@ -39,7 +39,8 @@ namespace VmsCfg
     DevicePurgeBarrierService? devicePurges = null,
     NodeDevicePurgeService? nodeDevicePurges = null,
     NodeBackupService? nodeBackup = null,
-    NodeLocalApplyCaller? localApplyCaller = null) : CfgService.CfgServiceBase
+    NodeLocalApplyCaller? localApplyCaller = null,
+    LiveSessionStorage? liveSessions = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -56,6 +57,7 @@ namespace VmsCfg
     private readonly NodeDevicePurgeService? _nodeDevicePurges = nodeDevicePurges;
     private readonly NodeBackupService? _nodeBackup = nodeBackup;
     private readonly NodeLocalApplyCaller? _localApplyCaller = localApplyCaller;
+    private readonly LiveSessionStorage? _liveSessions = liveSessions;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -895,6 +897,107 @@ namespace VmsCfg
       return server is null
         ? new GetCameraMediaMtxServerResponse { Found = false }
         : new GetCameraMediaMtxServerResponse { Found = true, Server = server };
+    }
+
+    public override async Task<LiveSessionRecord> BeginLiveSession(
+      BeginLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.BeginAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+      catch (ArgumentException ex)
+      {
+        throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
+      }
+    }
+
+    public override async Task<LiveSessionRecord> CompleteLiveSession(
+      CompleteLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.CompleteAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+    }
+
+    public override async Task<RenewLiveSessionResponse> RenewLiveSession(
+      RenewLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.RenewAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+    }
+
+    public override async Task<LiveSessionRecord> CloseLiveSession(
+      CloseLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.CloseAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+    }
+
+    public override async Task<LiveSessionRecord> GetLiveSession(
+      GetLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      return await storage.GetAsync(
+        request.SessionId, request.OwnerServerId, context.CancellationToken);
+    }
+
+    public override async Task<ListLiveSessionsResponse> ListLiveSessions(
+      ListLiveSessionsRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      return await storage.ListAsync(request, context.CancellationToken);
+    }
+
+    private LiveSessionStorage RequireLiveSessions() =>
+      _liveSessions ?? throw new RpcException(new Status(
+        StatusCode.Unavailable, "live session storage is not configured in this VmsCfg"));
+
+    private static StatusCode MapLiveSessionStatus(string message)
+    {
+      if (message.Contains("camera not found", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("stream not found", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("camera is not owned", StringComparison.OrdinalIgnoreCase))
+        return StatusCode.NotFound;
+      if (message.Contains("must be", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("empty", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("Location path", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("close state", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("cannot complete", StringComparison.OrdinalIgnoreCase))
+        return StatusCode.InvalidArgument;
+      return StatusCode.FailedPrecondition;
     }
 
     public override async Task<ListMonitorsResponse> ListMonitors(

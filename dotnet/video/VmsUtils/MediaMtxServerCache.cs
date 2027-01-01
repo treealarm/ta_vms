@@ -76,7 +76,7 @@ public class MediaMtxServerCache
     _versionProbeInterval = versionProbeInterval;
   }
 
-  public async Task<MediaMtxServer?> GetAsync(string cameraId, CancellationToken ct)
+  public virtual async Task<MediaMtxServer?> GetAsync(string cameraId, CancellationToken ct)
   {
     await EnsureFreshAsync(ct);
 

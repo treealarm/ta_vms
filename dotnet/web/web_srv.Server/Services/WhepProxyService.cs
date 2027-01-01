@@ -1,5 +1,11 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using Google.Protobuf;
+using Grpc.Core;
+using Vms.Live;
+using VmsLog;
+using web_srv.Types.Dto;
 
 namespace web_srv;
 
@@ -8,14 +14,26 @@ public enum WhepProxyOutcome
   Success,
   InvalidPath,
   CameraNotFound,
+  StreamNotFound,
+  NoAssignment,
+  StaleAssignment,
+  BindingRejected,
   MediaMtxUnavailable,
   // The stream is not carrying video yet. Two ways of arriving at the same state: MediaMTX held
   // the offer waiting for a publisher until we gave up, or it answered 404 because the path is not
   // published at all. Neither is a fault — a stream stopped as idle only starts when a viewer asks
-  // — and the honest answer to the browser is "not yet, ask again", which is a very different
-  // thing to say than "the media server is broken".
+  // — and the honest answer to the browser is "not yet, ask again".
   MediaMtxStreamNotReady,
   InvalidToken,
+  CloseUnconfirmed,
+}
+
+public enum WhepRenewOutcome
+{
+  Renewed,
+  AssignmentChanged,
+  Closed,
+  Unavailable,
 }
 
 public sealed record WhepOfferResult(
@@ -23,83 +41,222 @@ public sealed record WhepOfferResult(
   int StatusCode = 0,
   string? ContentType = null,
   byte[]? Body = null,
-  string? SessionToken = null);
+  string? SessionToken = null,
+  string? Detail = null);
 
-public sealed record WhepDeleteResult(WhepProxyOutcome Outcome, int StatusCode = 0);
+public sealed record WhepDeleteResult(WhepProxyOutcome Outcome, int StatusCode = 0, string? Detail = null);
+
+public sealed record WhepRenewResult(WhepRenewOutcome Outcome, uint LeaseSeconds = 0, string? Detail = null);
 
 /// <summary>
-/// Proxies WHEP (WebRTC-HTTP Egress Protocol) signaling to the camera's assigned MediaMTX
-/// server, so the browser never addresses MediaMTX directly. Only POST (create session) and
-/// DELETE (end session) are proxied — current WHEP clients in this app use non-trickle ICE, so
-/// no PATCH is needed. Shared by `WhepController` (authenticated) and `WhepTestController`
-/// (anonymous, dev-only).
+/// WHEP gateway for live video. The browser never addresses MediaMTX directly and never supplies
+/// a physical path: the external boundary is only `(camera_id, stream_name)`, rights are checked
+/// by the caller first, and the physical path is built from the camera's assigned MediaMTX row
+/// using the same prefix rule as video_srv and VmsUtils (plan 47g §4).
 ///
-/// Holds no session state: the token handed to the browser is the session, sealed with AES-GCM
-/// (see <see cref="WhepSessionToken"/>), so any replica can close a session that any other replica
-/// opened. Both directions resolve the MediaMTX address from the camera's configuration, so a
-/// request can only ever reach a configured MediaMTX no matter what the client sends — the
-/// anti-SSRF guarantee the old lookup table gave by construction, kept by construction.
+/// In the linked Site profile the signaling executes on the camera owner's Node through the
+/// authenticated 47c link: the Node holds the read password and the source Location, records the
+/// lease in its local VmsCfg and is the only party that can close the exact session. The token
+/// handed to the browser carries the opaque session id and binding, never a source URL. The
+/// direct local proxy remains only for the dev/legacy contours with no linked owner Node.
 /// </summary>
 public sealed class WhepProxyService(
-  ICameraManager _manager, IHttpClientFactory _httpClientFactory, WhepSessionToken _tokens)
+  ICameraManager _manager,
+  IHttpClientFactory _httpClientFactory,
+  WhepSessionToken _tokens,
+  ServerPairRegistry _registry)
 {
   public const string MediaMtxHttpClientName = "mediamtx-whep";
-
-  /// <summary>
-  /// How long the gateway will hold a browser connection waiting for MediaMTX to answer an offer.
-  /// Deliberately short. A browser allows six connections per origin, so an offer parked here is
-  /// six-per-origin minus one for everything else on the page — and two of them starved the token
-  /// refresh badly enough to end the session. Failing fast and letting the viewer retry gets the
-  /// picture up at about the same moment, without spending a connection to wait for it.
-  /// But not shorter than a healthy answer: MediaMTX answers an offer for a stream it already has
-  /// in 3–4 s on some machines (an i7-12700 with six network interfaces, 2026-10-28), and at 4 s
-  /// one offer in five came back 503 and cost the viewer a retry on a stream that was there.
-  /// </summary>
+  public const int MaxOfferBytes = 256 * 1024;
   public static readonly TimeSpan MediaMtxOfferTimeout = TimeSpan.FromSeconds(6);
-
-  // How long a session token stays usable — it is the token's own expiry (see WhepSessionToken),
-  // nothing is stored here. Generous by design: this is not a security window (an expired token
-  // could only close its own session, and MediaMTX times an abandoned WebRTC session out anyway)
-  // but a ceiling on how long a viewer may run before it can no longer close what it opened. A
-  // video wall left on the same layout for days must still tear its sessions down when it changes.
+  private static readonly TimeSpan LinkedCallTimeout = TimeSpan.FromSeconds(10);
   private static readonly TimeSpan SessionTtl = TimeSpan.FromDays(30);
 
-  /// <param name="owner">
-  /// Keycloak preferred_username of the caller, empty when authentication is disabled — the same
-  /// identity idiom monitors use. Only this owner may later delete the session.
-  /// </param>
-  public async Task<WhepOfferResult> CreateOfferAsync(
-    string path, Stream offerSdpBody, string owner, CancellationToken ct)
+  public bool TryOpenOwnedSession(string token, string owner, out WhepSession session)
   {
-    if (string.IsNullOrWhiteSpace(path))
-      return new WhepOfferResult(WhepProxyOutcome.InvalidPath);
+    if (_tokens.TryOpen(token, out session) &&
+        string.Equals(session.Owner, owner, StringComparison.Ordinal))
+      return true;
+    session = null!;
+    return false;
+  }
 
-    var slashIndex = path.IndexOf('/');
-    var cameraId = slashIndex < 0 ? path : path[..slashIndex];
-    if (string.IsNullOrWhiteSpace(cameraId))
-      return new WhepOfferResult(WhepProxyOutcome.InvalidPath);
+  public async Task<WhepOfferResult> CreateOfferAsync(
+    string cameraId, string streamName, Stream offerSdpBody, string owner, CancellationToken ct)
+  {
+    if (!IsSafeSegment(cameraId) || !IsSafeSegment(streamName))
+      return new WhepOfferResult(WhepProxyOutcome.InvalidPath, Detail: "camera and stream must be single path segments");
 
-    var server = await _manager.GetCameraMediaMtxServer(cameraId, ct);
-    if (server is null || string.IsNullOrWhiteSpace(server.Host))
+    byte[] offer;
+    try
+    {
+      offer = await ReadLimitedAsync(offerSdpBody, MaxOfferBytes, ct);
+    }
+    catch (InvalidDataException ex)
+    {
+      return new WhepOfferResult(WhepProxyOutcome.InvalidPath, Detail: ex.Message);
+    }
+    if (offer.Length == 0)
+      return new WhepOfferResult(WhepProxyOutcome.InvalidPath, Detail: "offer SDP is required");
+
+    CameraSetupDto? camera;
+    try
+    {
+      camera = await _manager.Get(cameraId, ct);
+    }
+    catch (RpcException)
+    {
+      return new WhepOfferResult(WhepProxyOutcome.MediaMtxUnavailable, Detail: "camera configuration is unavailable");
+    }
+    if (camera is null)
       return new WhepOfferResult(WhepProxyOutcome.CameraNotFound);
+    var stream = camera.Streams.FirstOrDefault(s =>
+      string.Equals(s.StreamName, streamName, StringComparison.Ordinal));
+    if (stream is null)
+      return new WhepOfferResult(WhepProxyOutcome.StreamNotFound);
+    if (!stream.WebRtc || stream.Disabled == true)
+      return new WhepOfferResult(WhepProxyOutcome.StreamNotFound, Detail: "stream is not WebRTC-enabled");
+
+    if (!string.IsNullOrWhiteSpace(camera.ServerId) && _registry.IsLiveForwarded(camera.ServerId))
+      return await CreateLinkedOfferAsync(camera, streamName, offer, owner, ct);
+
+    return await CreateLocalOfferAsync(camera, streamName, offer, owner, ct);
+  }
+
+  private async Task<WhepOfferResult> CreateLinkedOfferAsync(
+    CameraSetupDto camera, string streamName, byte[] offer, string owner, CancellationToken ct)
+  {
+    var ownerServerId = camera.ServerId!;
+    if (string.IsNullOrWhiteSpace(camera.EffectiveMediaMtxServerId))
+      return new WhepOfferResult(WhepProxyOutcome.NoAssignment, Detail: "camera has no MediaMTX destination");
+    if (camera.AssignmentRevision == 0)
+      return new WhepOfferResult(WhepProxyOutcome.StaleAssignment, Detail: "camera assignment revision is missing");
+
+    LiveOpenResponse response;
+    try
+    {
+      var client = _registry.GetLiveClient(ownerServerId);
+      response = await client.OpenSessionAsync(new LiveOpenRequest
+      {
+        CameraId = camera.CameraId,
+        StreamName = streamName,
+        Owner = owner,
+        OfferSdp = ByteString.CopyFrom(offer),
+        AssignmentRevision = camera.AssignmentRevision,
+        ExpectedMediaMtxServerId = camera.EffectiveMediaMtxServerId,
+      }, new CallOptions(deadline: DateTime.UtcNow.Add(LinkedCallTimeout), cancellationToken: ct)).ResponseAsync;
+    }
+    catch (RpcException ex)
+    {
+      return ex.StatusCode switch
+      {
+        StatusCode.InvalidArgument => new WhepOfferResult(WhepProxyOutcome.InvalidPath, Detail: ex.Status.Detail),
+        StatusCode.NotFound => new WhepOfferResult(WhepProxyOutcome.CameraNotFound, Detail: ex.Status.Detail),
+        _ => new WhepOfferResult(WhepProxyOutcome.MediaMtxUnavailable,
+          Detail: $"owner node live session service is unavailable: {ex.Status.Detail}"),
+      };
+    }
+
+    switch (response.Outcome)
+    {
+      case "ok":
+        if (string.IsNullOrEmpty(response.SessionId) ||
+            response.Sdp.IsEmpty ||
+            !string.Equals(response.CloseState, "open", StringComparison.Ordinal) ||
+            !string.Equals(response.OwnerServerId, ownerServerId, StringComparison.Ordinal) ||
+            !string.Equals(response.CameraId, camera.CameraId, StringComparison.Ordinal) ||
+            !string.Equals(response.MediaMtxServerId, camera.EffectiveMediaMtxServerId, StringComparison.OrdinalIgnoreCase) ||
+            response.AssignmentRevision != camera.AssignmentRevision)
+          return new WhepOfferResult(WhepProxyOutcome.BindingRejected,
+            Detail: "owner node returned no verified session binding");
+        break;
+      case "invalid_request":
+        return new WhepOfferResult(WhepProxyOutcome.InvalidPath, Detail: response.Detail);
+      case "camera_not_found":
+        return new WhepOfferResult(WhepProxyOutcome.CameraNotFound, Detail: response.Detail);
+      case "stream_not_found":
+      case "stale_stream":
+        return new WhepOfferResult(WhepProxyOutcome.StreamNotFound, Detail: response.Detail);
+      case "stale_assignment":
+        return new WhepOfferResult(WhepProxyOutcome.StaleAssignment, Detail: response.Detail);
+      case "no_assignment":
+        return new WhepOfferResult(WhepProxyOutcome.NoAssignment, Detail: response.Detail);
+      case "stream_not_ready":
+        return new WhepOfferResult(WhepProxyOutcome.MediaMtxStreamNotReady, Detail: response.Detail);
+      case "media_mtx_unavailable":
+      case "session_store_unavailable":
+        return new WhepOfferResult(WhepProxyOutcome.MediaMtxUnavailable, Detail: response.Detail);
+      case "binding_failed":
+        return new WhepOfferResult(WhepProxyOutcome.BindingRejected, Detail: response.Detail);
+      default:
+        return new WhepOfferResult(WhepProxyOutcome.BindingRejected,
+          Detail: $"unexpected owner node outcome '{response.Outcome}'");
+    }
+
+    var sessionId = response.SessionId;
+    var token = _tokens.Seal(new WhepSession(
+      camera.CameraId,
+      streamName,
+      response.OwnerServerId,
+      response.MediaMtxServerId,
+      response.AssignmentRevision,
+      owner,
+      sessionId,
+      ManagedByNode: true,
+      LegacySessionPath: string.Empty), DateTime.UtcNow + SessionTtl);
+    return new WhepOfferResult(
+      WhepProxyOutcome.Success,
+      response.HttpStatus,
+      string.IsNullOrWhiteSpace(response.ContentType) ? "application/sdp" : response.ContentType,
+      response.Sdp.ToByteArray(),
+      token);
+  }
+
+  private async Task<WhepOfferResult> CreateLocalOfferAsync(
+    CameraSetupDto camera, string streamName, byte[] offer, string owner, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(camera.EffectiveMediaMtxServerId))
+      return new WhepOfferResult(WhepProxyOutcome.NoAssignment, Detail: "camera has no MediaMTX destination");
+    Types.Dto.MediaMtxServerDto? server;
+    try
+    {
+      server = await _manager.GetCameraMediaMtxServer(camera.CameraId, ct);
+    }
+    catch (RpcException)
+    {
+      return new WhepOfferResult(WhepProxyOutcome.MediaMtxUnavailable, Detail: "camera configuration is unavailable");
+    }
+    if (server is null || string.IsNullOrWhiteSpace(server.Host))
+      return new WhepOfferResult(WhepProxyOutcome.NoAssignment);
+    if (!string.Equals(server.Id, camera.EffectiveMediaMtxServerId, StringComparison.OrdinalIgnoreCase))
+      return new WhepOfferResult(WhepProxyOutcome.StaleAssignment, Detail: "MediaMTX assignment changed");
+
+    string physicalPath;
+    try
+    {
+      physicalPath = MediaMtxPaths.PhysicalPath(server.SitePrefix, camera.CameraId, streamName);
+    }
+    catch (ArgumentException ex)
+    {
+      return new WhepOfferResult(WhepProxyOutcome.InvalidPath, Detail: ex.Message);
+    }
 
     Uri targetUri;
     try
     {
-      targetUri = new Uri($"http://{server.Host}:{server.WebrtcPort}/{Uri.EscapeDataString(path).Replace("%2F", "/")}/whep");
+      targetUri = BuildWhepUri(server, physicalPath);
     }
     catch (UriFormatException)
     {
-      return new WhepOfferResult(WhepProxyOutcome.InvalidPath);
+      return new WhepOfferResult(WhepProxyOutcome.NoAssignment, Detail: "MediaMTX address is invalid");
     }
 
-    using var offerContent = new StreamContent(offerSdpBody);
+    using var offerContent = new StreamContent(new MemoryStream(offer));
     offerContent.Headers.ContentType = MediaTypeHeaderValue.Parse("application/sdp");
     using var request = new HttpRequestMessage(HttpMethod.Post, targetUri) { Content = offerContent };
     ApplyReadAuthorization(request, server);
 
     var client = _httpClientFactory.CreateClient(MediaMtxHttpClientName);
-
     HttpResponseMessage mtxResponse;
     try
     {
@@ -111,83 +268,245 @@ public sealed class WhepProxyService(
     }
     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
     {
-      // The HttpClient timeout, not the caller giving up: MediaMTX is still waiting for a publisher.
       return new WhepOfferResult(WhepProxyOutcome.MediaMtxStreamNotReady);
     }
 
     using (mtxResponse)
     {
-      string? token = null;
-      if (mtxResponse.Headers.Location is { } location)
+      if (mtxResponse.StatusCode == HttpStatusCode.NotFound)
+        return new WhepOfferResult(WhepProxyOutcome.MediaMtxStreamNotReady);
+      if (!mtxResponse.IsSuccessStatusCode)
+        return new WhepOfferResult(
+          (int)mtxResponse.StatusCode >= 500
+            ? WhepProxyOutcome.MediaMtxUnavailable
+            : WhepProxyOutcome.BindingRejected,
+          Detail: $"MediaMTX answered HTTP {(int)mtxResponse.StatusCode}");
+
+      var rawLocation = mtxResponse.Headers.TryGetValues("Location", out var locationValues)
+        ? locationValues.FirstOrDefault()
+        : null;
+      if (!MediaMtxPaths.TryVerifyLocation(
+            targetUri, rawLocation, physicalPath, out var verified, out var error))
+        return new WhepOfferResult(WhepProxyOutcome.BindingRejected,
+          Detail: "MediaMTX returned no verified session Location: " + error);
+
+      byte[] body;
+      try
       {
-        // What is sealed identifies the session, never a destination: the host to send the teardown
-        // to is looked up from the configured MediaMTX servers by the sealed id when the time comes.
-        var absoluteLocation = location.IsAbsoluteUri ? location : new Uri(targetUri, location);
-        token = _tokens.Seal(
-          new WhepSession(cameraId, server.Id, owner, absoluteLocation.PathAndQuery),
-          DateTime.UtcNow + SessionTtl);
+        body = await mtxResponse.Content.ReadAsByteArrayAsync(ct);
+      }
+      catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+      {
+        if (ct.IsCancellationRequested)
+          throw;
+        await TryDeleteLocalAsync(client, server, verified, ct);
+        return new WhepOfferResult(WhepProxyOutcome.MediaMtxUnavailable);
+      }
+      if (body.Length == 0)
+      {
+        await TryDeleteLocalAsync(client, server, verified, ct);
+        return new WhepOfferResult(WhepProxyOutcome.BindingRejected, Detail: "MediaMTX returned an empty SDP answer");
       }
 
-      // The camera and its MediaMTX were both resolved from configuration above, so a 404 here is
-      // never "unknown camera" — it is "this path is not published at the moment", the same state
-      // the timeout above reports. Telling the browser 404 made every on-demand start look like a
-      // failure in the console and gave the player nothing to act on.
-      if (mtxResponse.StatusCode == System.Net.HttpStatusCode.NotFound)
-        return new WhepOfferResult(WhepProxyOutcome.MediaMtxStreamNotReady);
-
-      var body = await mtxResponse.Content.ReadAsByteArrayAsync(ct);
-      var contentType = mtxResponse.Content.Headers.ContentType?.ToString() ?? "application/sdp";
-      return new WhepOfferResult(WhepProxyOutcome.Success, (int)mtxResponse.StatusCode, contentType, body, token);
+      var token = _tokens.Seal(new WhepSession(
+        camera.CameraId,
+        streamName,
+        camera.ServerId ?? string.Empty,
+        server.Id,
+        camera.AssignmentRevision,
+        owner,
+        Guid.NewGuid().ToString("N"),
+        ManagedByNode: false,
+        LegacySessionPath: verified.PathAndQuery), DateTime.UtcNow + SessionTtl);
+      return new WhepOfferResult(
+        WhepProxyOutcome.Success,
+        (int)mtxResponse.StatusCode,
+        mtxResponse.Content.Headers.ContentType?.ToString() ?? "application/sdp",
+        body,
+        token);
     }
   }
 
   public async Task<WhepDeleteResult> DeleteSessionAsync(string token, string owner, CancellationToken ct)
   {
-    // A foreign token is answered exactly like an unopenable one, so tokens can't be probed and one
-    // viewer can't tear down another's stream. Unlike the old in-memory table this is idempotent:
-    // closing twice proxies twice and MediaMTX answers 404 the second time.
-    if (!_tokens.TryOpen(token, out var session)
-      || !string.Equals(session.Owner, owner, StringComparison.Ordinal))
+    if (!TryOpenOwnedSession(token, owner, out var session))
       return new WhepDeleteResult(WhepProxyOutcome.InvalidToken);
+    return await CloseOpenedSessionAsync(session, ct);
+  }
 
-    // The address comes from the configured MediaMTX servers, never from the token, so the request
-    // can only ever reach a MediaMTX this deployment knows about. It is looked up read-only and
-    // must still address only the server the session was opened against. The sealed path is
-    // confined to the session's own camera, checked after normalization so "/cam1/../something"
-    // cannot climb out.
-    var servers = await _manager.ListMediaMtxServers(ct);
-    var server = servers.FirstOrDefault(s => string.Equals(s.Id, session.ServerId, StringComparison.Ordinal));
+  public async Task<WhepDeleteResult> CloseOpenedSessionAsync(WhepSession session, CancellationToken ct)
+  {
+    if (session.ManagedByNode)
+    {
+      if (string.IsNullOrWhiteSpace(session.OwnerServerId))
+        return new WhepDeleteResult(WhepProxyOutcome.InvalidToken);
+      try
+      {
+        var client = _registry.GetLiveClient(session.OwnerServerId);
+        var status = await client.CloseSessionAsync(new LiveSessionRef
+        {
+          SessionId = session.SessionId,
+          OwnerServerId = session.OwnerServerId,
+          CameraId = session.CameraId,
+        }, new CallOptions(deadline: DateTime.UtcNow.Add(LinkedCallTimeout), cancellationToken: ct)).ResponseAsync;
+        return status.Outcome switch
+        {
+          "ok" when status.State == "closed" =>
+            new WhepDeleteResult(WhepProxyOutcome.Success, StatusCodes.Status204NoContent),
+          "not_found" =>
+            new WhepDeleteResult(WhepProxyOutcome.Success, StatusCodes.Status204NoContent),
+          "forbidden" => new WhepDeleteResult(WhepProxyOutcome.InvalidToken),
+          "close_unconfirmed" or "closed" =>
+            new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+              StatusCodes.Status502BadGateway, status.CloseDetail),
+          _ => new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+            StatusCodes.Status502BadGateway,
+            string.IsNullOrWhiteSpace(status.CloseDetail) ? status.Detail : status.CloseDetail),
+        };
+      }
+      catch (RpcException ex)
+      {
+        return new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+          StatusCodes.Status502BadGateway,
+          $"owner node is unavailable; close is unconfirmed and will expire: {ex.Status.Detail}");
+      }
+    }
+
+    return await DeleteLocalSessionAsync(session, ct);
+  }
+
+  private async Task<WhepDeleteResult> DeleteLocalSessionAsync(WhepSession session, CancellationToken ct)
+  {
+    IReadOnlyList<Types.Dto.MediaMtxServerDto> servers;
+    try
+    {
+      servers = await _manager.ListMediaMtxServers(ct);
+    }
+    catch (RpcException)
+    {
+      return new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+        StatusCodes.Status502BadGateway, "configuration is unavailable; close is unconfirmed");
+    }
+    var server = servers.FirstOrDefault(s =>
+      string.Equals(s.Id, session.MediaMtxServerId, StringComparison.Ordinal));
     if (server is null || string.IsNullOrWhiteSpace(server.Host))
-      return new WhepDeleteResult(WhepProxyOutcome.CameraNotFound);
+      return new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+        StatusCodes.Status502BadGateway, "assigned MediaMTX server is no longer configured");
 
-    if (!Uri.TryCreate($"http://{server.Host}:{server.WebrtcPort}{session.SessionPath}", UriKind.Absolute, out var sessionUri)
-      || !sessionUri.AbsolutePath.StartsWith($"/{session.CameraId}/", StringComparison.Ordinal))
+    string physicalPath;
+    try
+    {
+      physicalPath = MediaMtxPaths.PhysicalPath(server.SitePrefix, session.CameraId, session.StreamName);
+    }
+    catch (ArgumentException)
+    {
+      return new WhepDeleteResult(WhepProxyOutcome.InvalidToken);
+    }
+    Uri origin = new($"http://{server.Host}:{server.WebrtcPort}");
+    if (!Uri.TryCreate(origin, session.LegacySessionPath, out var sessionUri) ||
+        !string.Equals(sessionUri.Scheme, origin.Scheme, StringComparison.OrdinalIgnoreCase) ||
+        !string.Equals(sessionUri.Host, origin.Host, StringComparison.OrdinalIgnoreCase) ||
+        sessionUri.Port != origin.Port ||
+        !MediaMtxPaths.LocationPathMatches(sessionUri.AbsolutePath, physicalPath))
       return new WhepDeleteResult(WhepProxyOutcome.InvalidToken);
 
     var client = _httpClientFactory.CreateClient(MediaMtxHttpClientName);
     using var request = new HttpRequestMessage(HttpMethod.Delete, sessionUri);
     ApplyReadAuthorization(request, server);
-
     try
     {
       using var mtxResponse = await client.SendAsync(request, ct);
-
-      // Closing a session MediaMTX has already dropped — it times abandoned ones out on its own —
-      // is not a failure: the session is gone, which is exactly what was asked for. Reporting the
-      // 404 through made every ordinary teardown an error in the browser console.
-      var status = mtxResponse.StatusCode == System.Net.HttpStatusCode.NotFound
-        ? StatusCodes.Status204NoContent
-        : (int)mtxResponse.StatusCode;
-      return new WhepDeleteResult(WhepProxyOutcome.Success, status);
+      if (mtxResponse.StatusCode == HttpStatusCode.NotFound || mtxResponse.IsSuccessStatusCode)
+        return new WhepDeleteResult(WhepProxyOutcome.Success, StatusCodes.Status204NoContent);
+      return new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+        StatusCodes.Status502BadGateway, $"MediaMTX DELETE answered HTTP {(int)mtxResponse.StatusCode}");
     }
-    catch (HttpRequestException)
+    catch (HttpRequestException ex)
     {
-      return new WhepDeleteResult(WhepProxyOutcome.MediaMtxUnavailable);
+      return new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+        StatusCodes.Status502BadGateway, "MediaMTX is unavailable: " + ex.Message);
     }
     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
     {
-      return new WhepDeleteResult(WhepProxyOutcome.MediaMtxStreamNotReady);
+      return new WhepDeleteResult(WhepProxyOutcome.CloseUnconfirmed,
+        StatusCodes.Status502BadGateway, "MediaMTX DELETE timed out");
     }
+  }
+
+  public async Task<WhepRenewResult> RenewSessionAsync(WhepSession session, CancellationToken ct)
+  {
+    if (!session.ManagedByNode)
+      return new WhepRenewResult(WhepRenewOutcome.Renewed, 60);
+    try
+    {
+      var client = _registry.GetLiveClient(session.OwnerServerId);
+      var status = await client.RenewSessionAsync(new LiveSessionRef
+      {
+        SessionId = session.SessionId,
+        OwnerServerId = session.OwnerServerId,
+        CameraId = session.CameraId,
+      }, new CallOptions(deadline: DateTime.UtcNow.Add(LinkedCallTimeout), cancellationToken: ct)).ResponseAsync;
+      return status.Outcome switch
+      {
+        "ok" when status.State == "open" =>
+          new WhepRenewResult(WhepRenewOutcome.Renewed,
+            status.LeaseSeconds > 0 ? status.LeaseSeconds : 60),
+        "stale_assignment" =>
+          new WhepRenewResult(WhepRenewOutcome.AssignmentChanged, Detail: status.Detail),
+        "not_found" or "forbidden" or "closed" or "close_unconfirmed" =>
+          new WhepRenewResult(WhepRenewOutcome.Closed, Detail: status.Detail),
+        _ => new WhepRenewResult(WhepRenewOutcome.Unavailable, Detail: status.Detail),
+      };
+    }
+    catch (RpcException ex)
+    {
+      return new WhepRenewResult(WhepRenewOutcome.Unavailable,
+        Detail: $"owner node live session service is unavailable: {ex.Status.Detail}");
+    }
+  }
+
+  private async Task TryDeleteLocalAsync(
+    HttpClient client, Types.Dto.MediaMtxServerDto server, Uri verifiedLocation, CancellationToken ct)
+  {
+    try
+    {
+      using var request = new HttpRequestMessage(HttpMethod.Delete, verifiedLocation);
+      ApplyReadAuthorization(request, server);
+      using var _ = await client.SendAsync(request, ct);
+    }
+    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+    {
+      // Best-effort cleanup of a session whose answer could not be used; the close result is
+      // already reported as a failed open.
+    }
+  }
+
+  private static Uri BuildWhepUri(Types.Dto.MediaMtxServerDto server, string physicalPath)
+  {
+    var escaped = string.Join('/', physicalPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+      .Select(Uri.EscapeDataString));
+    return new Uri($"http://{server.Host}:{server.WebrtcPort}/{escaped}/whep");
+  }
+
+  private static bool IsSafeSegment(string? value) =>
+    !string.IsNullOrWhiteSpace(value) &&
+    value is not ("." or "..") &&
+    !value.Any(c => c is '/' or '\\' || char.IsControl(c) || char.IsWhiteSpace(c));
+
+  private static async Task<byte[]> ReadLimitedAsync(Stream body, int limit, CancellationToken ct)
+  {
+    using var buffer = new MemoryStream();
+    var chunk = new byte[8192];
+    while (true)
+    {
+      var read = await body.ReadAsync(chunk, ct);
+      if (read == 0)
+        break;
+      if (buffer.Length + read > limit)
+        throw new InvalidDataException("offer SDP exceeds the size limit");
+      buffer.Write(chunk, 0, read);
+    }
+    return buffer.ToArray();
   }
 
   private static void ApplyReadAuthorization(
@@ -195,7 +514,6 @@ public sealed class WhepProxyService(
   {
     if (string.IsNullOrWhiteSpace(server.ReadUser))
       return;
-
     var credentials = Convert.ToBase64String(
       Encoding.UTF8.GetBytes($"{server.ReadUser.Trim()}:{server.ReadPass}"));
     request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);

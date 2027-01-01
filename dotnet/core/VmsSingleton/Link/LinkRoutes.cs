@@ -48,6 +48,9 @@ public static class LinkRoutes
   public const string DeliverState = "/vms.link.LinkControl/DeliverState";
   public const string ReportIntegrationObservations =
     "/vms.link.LinkControl/ReportIntegrationObservations";
+  public const string LiveOpenSession = "/vms.live.LiveSessionService/OpenSession";
+  public const string LiveRenewSession = "/vms.live.LiveSessionService/RenewSession";
+  public const string LiveCloseSession = "/vms.live.LiveSessionService/CloseSession";
 
   public const string ServiceKindFs = ServiceKinds.Fs;
   public const string ServiceKindMedia = ServiceKinds.Media;
@@ -67,7 +70,7 @@ public static class LinkRoutes
   // Capabilities required by the methods explicitly allowed across the link today. Generation and
   // cursor features are not introduced yet and are not required here.
   public static readonly IReadOnlyList<string> RequiredCapabilities =
-    [ServiceKindFs, ServiceKindMedia];
+    [ServiceKindFs, ServiceKindMedia, ServiceKinds.Live];
 
   public static IReadOnlyList<string> MissingCapabilities(IEnumerable<string>? declared)
   {

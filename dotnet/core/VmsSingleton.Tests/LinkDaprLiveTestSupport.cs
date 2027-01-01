@@ -595,6 +595,7 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
         {
           [LinkRoutes.ServiceKindFs] = LiveLinkData.FsAppId,
           [LinkRoutes.ServiceKindMedia] = LiveLinkData.ServerId,
+          [ServiceKinds.Live] = "vmssingleton",
         },
         Scope = new LinkMembershipScope
         {

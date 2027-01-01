@@ -69,6 +69,8 @@ public static class LinkMethodCatalog
       }, null),
     (typeof(Vms.Integration.DeviceIntegration), ServiceKinds.Integration,
       new HashSet<string>(StringComparer.Ordinal), null),
+    (typeof(Vms.Live.LiveSessionService), ServiceKinds.Live,
+      new HashSet<string>(StringComparer.Ordinal), null),
   ];
 
   public static IReadOnlyList<LinkMethodSpec> All { get; } = BuildAll();

@@ -36,6 +36,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbOnvifEventSubscription> OnvifEventSubscriptions { get; set; }
   public DbSet<DbMediaServerNode> MediaServerNodes { get; set; }
   public DbSet<DbMediaMtxServer> MediaMtxServers { get; set; }
+  public DbSet<DbLiveSession> LiveSessions { get; set; }
   public DbSet<DbDeployment> Deployments { get; set; }
   public DbSet<DbBackupSettings> BackupSettings { get; set; }
   public DbSet<DbBackupRun> BackupRuns { get; set; }
@@ -345,6 +346,30 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ReadUser).HasColumnName("read_user");
       e.Property(x => x.ReadPass).HasColumnName("read_pass");
       e.Property(x => x.TranscodeHevc).HasColumnName("transcode_hevc");
+      e.Property(x => x.External).HasColumnName("external");
+      e.Property(x => x.SharedAcrossSites).HasColumnName("shared_across_sites");
+      e.Property(x => x.SitePrefix).HasColumnName("site_prefix");
+    });
+
+    modelBuilder.Entity<DbLiveSession>(e =>
+    {
+      e.ToTable("live_session");
+      e.HasKey(x => x.SessionId);
+      e.Property(x => x.SessionId).HasColumnName("session_id");
+      e.Property(x => x.OwnerServerId).HasColumnName("owner_server_id");
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.StreamName).HasColumnName("stream_name");
+      e.Property(x => x.Owner).HasColumnName("owner");
+      e.Property(x => x.MediaMtxServerId).HasColumnName("media_mtx_server_id").HasConversion(UuidText);
+      e.Property(x => x.PhysicalPath).HasColumnName("physical_path");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.ServerOrigin).HasColumnName("server_origin");
+      e.Property(x => x.LocationPath).HasColumnName("location_path");
+      e.Property(x => x.State).HasColumnName("state");
+      e.Property(x => x.CloseDetail).HasColumnName("close_detail");
+      e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
     });
 
     modelBuilder.Entity<DbDeployment>(e =>
@@ -1258,6 +1283,28 @@ public sealed class DbMediaMtxServer
   public string ReadUser { get; set; } = string.Empty;
   public string ReadPass { get; set; } = string.Empty;
   public bool TranscodeHevc { get; set; }
+  public bool External { get; set; }
+  public bool SharedAcrossSites { get; set; }
+  public string SitePrefix { get; set; } = string.Empty;
+}
+
+public sealed class DbLiveSession
+{
+  public string SessionId { get; set; } = string.Empty;
+  public string OwnerServerId { get; set; } = string.Empty;
+  public string CameraId { get; set; } = string.Empty;
+  public string StreamName { get; set; } = string.Empty;
+  public string Owner { get; set; } = string.Empty;
+  public string MediaMtxServerId { get; set; } = string.Empty;
+  public string PhysicalPath { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public string ServerOrigin { get; set; } = string.Empty;
+  public string LocationPath { get; set; } = string.Empty;
+  public string State { get; set; } = "pending";
+  public string CloseDetail { get; set; } = string.Empty;
+  public DateTime ExpiresAt { get; set; }
+  public DateTime CreatedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
 }
 
 public sealed class DbDeployment

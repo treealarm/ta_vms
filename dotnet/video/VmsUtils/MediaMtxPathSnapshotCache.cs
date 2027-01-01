@@ -13,7 +13,7 @@ public readonly record struct MediaMtxPathState(int ReadersCount, bool HasSource
 /// the number of published streams and again with the number of media servers asking. Listing costs
 /// one request per server per snapshot no matter how many paths are involved, and the short TTL
 /// means several servers polling the same MediaMTX within the same moment share one fetch.
-public sealed class MediaMtxPathSnapshotCache(
+public class MediaMtxPathSnapshotCache(
   IHttpClientFactory httpClientFactory,
   ILogger<MediaMtxPathSnapshotCache> logger)
 {
@@ -39,7 +39,7 @@ public sealed class MediaMtxPathSnapshotCache(
 
   /// Returns null when the server's API could not be read — that is "no answer", not "no paths",
   /// and callers must not read it as "nobody is watching".
-  public async Task<IReadOnlyDictionary<string, MediaMtxPathState>?> GetAsync(
+  public virtual async Task<IReadOnlyDictionary<string, MediaMtxPathState>?> GetAsync(
     string apiUrl, string readUser, string readPass, CancellationToken ct)
   {
     var key = new CacheKey(apiUrl, readUser.Trim(), readPass);

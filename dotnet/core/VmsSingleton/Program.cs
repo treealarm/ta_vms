@@ -9,6 +9,7 @@ using VmsLog;
 using VmsSingleton;
 using VmsSingleton.EventRouting;
 using VmsSingleton.Link;
+using VmsSingleton.Live;
 using VmsSingleton.Services;
 using VmsJournal;
 using LinkOptions = VmsSingleton.Link.LinkOptions;
@@ -75,6 +76,31 @@ if (isNode)
     });
     builder.Services.AddSingleton<ILocalIntegrationResolver>(sp =>
       new CfgLocalIntegrationResolver(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<LiveNodeIdentity>(sp =>
+    {
+      var membership = sp.GetRequiredService<ILinkMembership>();
+      var document = membership.LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+      var self = document.FindByIdentity(linkOptions!.Identity)
+        ?? throw new InvalidOperationException(
+          $"Live link identity '{linkOptions!.Identity}' is not present in membership fixture '{linkOptions.MembershipPath}'");
+      return new LiveNodeIdentity(self.ServerId);
+    });
+    builder.Services.AddSingleton<ILiveSessionBackend>(sp =>
+      new CfgLiveSessionBackend(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton(_ => new HttpClient
+    {
+      Timeout = LiveSessionExecutor.MediaMtxOfferTimeout,
+    });
+    builder.Services.AddSingleton<ILiveSessionExecutor>(sp => new LiveSessionExecutor(
+      sp.GetRequiredService<ILiveSessionBackend>(),
+      sp.GetRequiredService<HttpClient>(),
+      sp.GetRequiredService<LiveNodeIdentity>(),
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<LiveSessionExecutor>>()));
+    builder.Services.AddHostedService(sp => new NodeLiveSessionJanitor(
+      sp.GetRequiredService<ILiveSessionExecutor>(),
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<NodeLiveSessionJanitor>>()));
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
     builder.Services.AddSingleton<ILinkSessionLiveRecorder>(sp => new CfgLinkSessionLiveRecorder(
@@ -246,6 +272,7 @@ if (linkOptions is not null)
   {
     app.MapGrpcService<NodeLinkFsGateway>();
     app.MapGrpcService<NodeLinkMediaGateway>();
+    app.MapGrpcService<NodeLinkLiveGateway>();
     app.MapGrpcService<NodeLinkControlService>();
     var dynamicGateway = new NodeLinkDynamicGateway(app.Services.GetRequiredService<NodeLinkService>());
     foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
@@ -255,6 +282,7 @@ if (linkOptions is not null)
   {
     app.MapGrpcService<SiteLinkFsGateway>();
     app.MapGrpcService<SiteLinkMediaGateway>();
+    app.MapGrpcService<SiteLinkLiveGateway>();
     app.MapGrpcService<SiteLinkControlService>();
     var dynamicGateway = new SiteLinkDynamicGateway(app.Services.GetRequiredService<SiteLinkService>());
     foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))

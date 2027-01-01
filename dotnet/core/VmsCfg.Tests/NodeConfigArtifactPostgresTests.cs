@@ -195,10 +195,14 @@ public sealed class NodeConfigArtifactPostgresTests
     Assert.DoesNotContain(mtxServers, m => m.GetProperty("id").GetString() == mtxB);
     var mtxOwnJson = mtxServers.Single(m => m.GetProperty("id").GetString() == mtxOwnA);
     Assert.Equal(SecretPublishOwn, mtxOwnJson.GetProperty("publish_pass").GetString());
-    Assert.False(mtxOwnJson.TryGetProperty("read_pass", out _));
-    Assert.False(mtxOwnJson.TryGetProperty("read_user", out _));
-    Assert.DoesNotContain(SecretReadOwn, plaintextText(plaintext));
-    Assert.DoesNotContain("read-shared-secret", plaintextText(plaintext));
+    // Read credentials travel only inside the addressee-encrypted artifact so the owner Node
+    // executes WHEP without the Site web ever holding the read account.
+    Assert.Equal("read-a", mtxOwnJson.GetProperty("read_user").GetString());
+    Assert.Equal(SecretReadOwn, mtxOwnJson.GetProperty("read_pass").GetString());
+    Assert.Equal(string.Empty, mtxOwnJson.GetProperty("site_prefix").GetString());
+    Assert.False(mtxOwnJson.GetProperty("shared_across_sites").GetBoolean());
+    Assert.DoesNotContain("read-b-secret", plaintextText(plaintext));
+    Assert.DoesNotContain("publish-b-secret", plaintextText(plaintext));
 
     var devices = root.GetProperty("devices").EnumerateArray().ToList();
     Assert.Contains(devices, d => d.GetProperty("id").GetString() == cameraA1);

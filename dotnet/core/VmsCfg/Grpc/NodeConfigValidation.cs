@@ -1,3 +1,4 @@
+using VmsLog;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -300,6 +301,23 @@ internal static partial class NodeConfigValidator
       ValidatePort(server.ApiPort, "api", server.Id);
       RejectNul(server.PublishUser, $"MediaMTX server '{server.Id}' publish user");
       RejectNul(server.PublishPass, $"MediaMTX server '{server.Id}' publish password");
+      RejectNul(server.ReadUser, $"MediaMTX server '{server.Id}' read user");
+      RejectNul(server.ReadPass, $"MediaMTX server '{server.Id}' read password");
+      try
+      {
+        MediaMtxPaths.EnsurePrefix(server.SitePrefix);
+      }
+      catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+      {
+        throw new NodeConfigApplyRejectedException(
+          $"MediaMTX server '{server.Id}' has an invalid site prefix: {ex.Message}");
+      }
+      if (!server.SharedAcrossSites && !string.IsNullOrEmpty(server.SitePrefix))
+        throw new NodeConfigApplyRejectedException(
+          $"MediaMTX server '{server.Id}' has a site prefix but is not shared across Sites");
+      if (server.SharedAcrossSites && string.IsNullOrEmpty(server.SitePrefix))
+        throw new NodeConfigApplyRejectedException(
+          $"MediaMTX server '{server.Id}' is shared across Sites but has no site prefix");
     }
     var nodeDefaultMtx = NullIfEmpty(node.MediaMtxServerId);
     if (nodeDefaultMtx is not null)

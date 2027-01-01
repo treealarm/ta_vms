@@ -46,9 +46,10 @@ void mediamtx_monitor::poll_loop()
 
     for (const auto& stream : streams)
     {
-      // mediamtx_path() is "camera_id/stream_name", which is how the batch keys its answers.
+      // GetMediaMtxPathsInfo keeps the (camera_id, stream_name) key, never a URL or physical path.
+      const std::string key = stream->mediamtx_key();
       const std::string path = stream->mediamtx_path();
-      const auto info_it = infos.find(path);
+      const auto info_it = infos.find(key);
       const auto info = info_it != infos.end() ? info_it->second : utils_client::path_info{};
 
       // Nothing was learned this round — VmsUtils or the API is unreachable. Silence is not an
@@ -56,17 +57,24 @@ void mediamtx_monitor::poll_loop()
       if (!info.answered)
         continue;
 
-      // No control API on the assigned server: who is watching cannot be known, so the path is kept
-      // published for as long as the camera has WebRTC enabled. The alternative would be to stop on
-      // a guess and leave viewers with nothing to connect to.
+      // No usable viewer-count API (no API, external server, or a shared server whose API does not
+      // isolate stores): who is watching cannot be known, so the path is kept published for as long
+      // as the camera has WebRTC enabled. That is a permanent push — its cost is logged explicitly.
+      // A missing assignment was handled earlier and publishes nothing at all.
       if (!info.api_configured)
       {
         if (!stream->is_web_rtc_streaming())
         {
           std::string err;
           if (stream->start_web_rtc(err))
+          {
+            const auto reason = info.audience_unavailable_reason.empty()
+              ? std::string("no viewer-count API")
+              : info.audience_unavailable_reason;
             logger::instance().info(std::format(
-              "mediamtx_monitor: started WebRTC for '{}' (server has no control API — always on)", path));
+              "mediamtx_monitor: started WebRTC for '{}' always-on ({}) — permanent push costs encoder and bandwidth",
+              path, reason));
+          }
           else
             logger::instance().warning(std::format(
               "mediamtx_monitor: failed to start WebRTC for '{}': {}", path, err));

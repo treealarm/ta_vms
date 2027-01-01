@@ -1137,6 +1137,24 @@ public sealed class SiteLinkFsGateway(SiteLinkService link) : FsService.FsServic
     link.ReadExportFileAsync(request, responseStream, context);
 }
 
+public sealed class SiteLinkLiveGateway(SiteLinkService link) : Vms.Live.LiveSessionService.LiveSessionServiceBase
+{
+  public override Task<Vms.Live.LiveOpenResponse> OpenSession(
+    Vms.Live.LiveOpenRequest request, ServerCallContext context) =>
+    link.ForwardGenericUnaryAsync<Vms.Live.LiveOpenRequest, Vms.Live.LiveOpenResponse>(
+      LinkMethodCatalog.RequireSpec(LinkRoutes.LiveOpenSession), request, context);
+
+  public override Task<Vms.Live.LiveSessionStatus> RenewSession(
+    Vms.Live.LiveSessionRef request, ServerCallContext context) =>
+    link.ForwardGenericUnaryAsync<Vms.Live.LiveSessionRef, Vms.Live.LiveSessionStatus>(
+      LinkMethodCatalog.RequireSpec(LinkRoutes.LiveRenewSession), request, context);
+
+  public override Task<Vms.Live.LiveSessionStatus> CloseSession(
+    Vms.Live.LiveSessionRef request, ServerCallContext context) =>
+    link.ForwardGenericUnaryAsync<Vms.Live.LiveSessionRef, Vms.Live.LiveSessionStatus>(
+      LinkMethodCatalog.RequireSpec(LinkRoutes.LiveCloseSession), request, context);
+}
+
 public sealed class SiteLinkMediaGateway(SiteLinkService link) : CameraControlService.CameraControlServiceBase
 {
   public override Task<Vms.Control.OperationStatus> RemoveCamera(

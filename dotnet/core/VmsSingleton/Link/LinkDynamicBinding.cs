@@ -22,8 +22,9 @@ public static class LinkDynamicBinding
     {
       if (specs.Count > 0 &&
           (specs[0].ServiceMarker == typeof(Vms.Fs.FsService) ||
-           specs[0].ServiceMarker == typeof(Vms.Control.CameraControlService)))
-        continue; // served by the typed SiteLinkFsGateway/SiteLinkMediaGateway pairs
+           specs[0].ServiceMarker == typeof(Vms.Control.CameraControlService) ||
+           specs[0].ServiceMarker == typeof(Vms.Live.LiveSessionService)))
+        continue; // served by typed FS/media/live gateways
       var builder = ServerServiceDefinition.CreateBuilder();
       foreach (var spec in specs)
       {

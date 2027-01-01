@@ -21,6 +21,7 @@ public static class ServiceKinds
   public const string Analytics = "analytics";
   public const string Logger = "logger";
   public const string Integration = "integration";
+  public const string Live = "live";
 }
 
 /// <summary>An explicitly addressed service endpoint. <see cref="ServerId"/> pins the member when

@@ -284,6 +284,73 @@ public sealed class MediaMtxDestinationPostgresTests
     Assert.True(await fixture.Camera.RemoveMediaMtxServerAsync(server, CancellationToken.None));
   }
 
+  [Fact]
+  public async Task Shared_mediatx_is_external_has_own_credentials_and_gets_the_site_prefix()
+  {
+    if (Dsn is null) return;
+    await using var fixture = await Fixture.OpenAsync();
+    var node = Unique("node-shared");
+    await fixture.AddNodeAsync(node);
+    var siteId = (string)(await fixture.SourceCommandScalarAsync(
+      "SELECT site_id::text FROM deployment WHERE id = 1;"))!;
+
+    var dedicatedId = Guid.NewGuid().ToString();
+    var dedicated = Server(dedicatedId, "dedicated", "media.example", node);
+    await fixture.Camera.UpsertMediaMtxServerAsync(dedicated, CancellationToken.None);
+    var listedDedicated = (await fixture.Camera.ListMediaMtxServersAsync(CancellationToken.None))
+      .Single(s => s.Id == dedicatedId);
+    Assert.False(listedDedicated.External);
+    Assert.False(listedDedicated.SharedAcrossSites);
+    Assert.Equal(string.Empty, listedDedicated.SitePrefix);
+
+    var sharedId = Guid.NewGuid().ToString();
+    var shared = Server(sharedId, "shared", "shared.example", string.Empty);
+    shared.SharedAcrossSites = true;
+    var notExternal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      fixture.Camera.UpsertMediaMtxServerAsync(shared, CancellationToken.None));
+    Assert.Contains("external", notExternal.Message);
+
+    shared.External = true;
+    var noCredentials = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+      fixture.Camera.UpsertMediaMtxServerAsync(shared, CancellationToken.None));
+    Assert.Contains("credentials", noCredentials.Message);
+
+    shared.PublishUser = "publish-site-a";
+    shared.PublishPass = "publish-pass-a";
+    shared.ReadUser = "read-site-a";
+    shared.ReadPass = "read-pass-a";
+    await fixture.Camera.UpsertMediaMtxServerAsync(shared, CancellationToken.None);
+    var listedShared = (await fixture.Camera.ListMediaMtxServersAsync(CancellationToken.None))
+      .Single(s => s.Id == sharedId);
+    Assert.True(listedShared.External);
+    Assert.True(listedShared.SharedAcrossSites);
+    Assert.Equal(siteId, listedShared.SitePrefix);
+    Assert.Equal("publish-site-a", listedShared.PublishUser);
+    Assert.Equal("read-site-a", listedShared.ReadUser);
+
+    var camera = Guid.NewGuid().ToString();
+    await fixture.Camera.SetupCameraAsync(new CameraSetup
+    {
+      CameraId = camera, ServerId = node, MediaMtxServerId = sharedId, Name = "camera-1",
+    }, CancellationToken.None);
+    var resolved = await fixture.Camera.ResolveMediaMtxServerAsync(camera, CancellationToken.None);
+    Assert.Equal(siteId, resolved?.SitePrefix);
+    Assert.Equal(
+      $"{siteId}/{camera}/main",
+      VmsLog.MediaMtxPaths.PhysicalPath(resolved?.SitePrefix, camera, "main"));
+
+    // Returning to a dedicated row clears the prefix instead of leaving the shared one behind.
+    await fixture.Camera.UpsertMediaMtxServerAsync(shared, CancellationToken.None);
+    await fixture.Camera.SetupCameraAsync(new CameraSetup
+    {
+      CameraId = camera, ServerId = node, MediaMtxServerId = dedicatedId, Name = "camera-1",
+    }, CancellationToken.None);
+    var dedicatedResolved = await fixture.Camera.ResolveMediaMtxServerAsync(camera, CancellationToken.None);
+    Assert.Equal(string.Empty, dedicatedResolved?.SitePrefix);
+    Assert.Equal($"{camera}/main",
+      VmsLog.MediaMtxPaths.PhysicalPath(dedicatedResolved?.SitePrefix, camera, "main"));
+  }
+
   private static MediaMtxServer Server(string id, string name, string host, string serverId) => new()
   {
     Id = id, Name = name, Host = host, RtspPort = 8554, WebrtcPort = 8889, ApiPort = 9997,
@@ -345,6 +412,12 @@ public sealed class MediaMtxDestinationPostgresTests
       command.Parameters.AddWithValue(stunUrl);
       await command.ExecuteNonQueryAsync();
       return id;
+    }
+
+    public async Task<object?> SourceCommandScalarAsync(string sql)
+    {
+      await using var command = _source.CreateCommand(sql);
+      return await command.ExecuteScalarAsync();
     }
 
     public async Task<string?> ExplicitMediaMtxAsync(string cameraId)

@@ -221,8 +221,8 @@ public sealed class NodeConfigApplyPostgresTests : IDisposable
       fixture.MediaMtxId);
     Assert.Equal("pub-user", mtxRow[0]);
     Assert.Equal("pub-secret", mtxRow[1]);
-    Assert.Equal(string.Empty, mtxRow[2]);
-    Assert.Equal(string.Empty, mtxRow[3]);
+    Assert.Equal("read-user", mtxRow[2]);
+    Assert.Equal("read-secret", mtxRow[3]);
     Assert.Equal(NodeId, mtxRow[4]);
 
     // Local runtime and pending state that the next slice must not overwrite.
@@ -262,9 +262,9 @@ public sealed class NodeConfigApplyPostgresTests : IDisposable
       "SELECT count(*) FROM camera_storage_assignment_pending WHERE camera_id = $1::uuid;", fixture.CameraId));
     Assert.Equal(1L, await node.CountAsync(
       "SELECT count(*) FROM alarm_override_expiry_pending WHERE camera_id = $1::uuid;", fixture.CameraId));
-    Assert.Equal("local-reader", await node.ScalarAsync(
+    Assert.Equal("read-user", await node.ScalarAsync(
       "SELECT read_user FROM media_mtx_server WHERE id = $1::uuid;", fixture.MediaMtxId));
-    Assert.Equal("local-read-secret", await node.ScalarAsync(
+    Assert.Equal("read-secret", await node.ScalarAsync(
       "SELECT read_pass FROM media_mtx_server WHERE id = $1::uuid;", fixture.MediaMtxId));
     Assert.Equal("9.9.9", await node.ScalarAsync(
       "SELECT version FROM integration_instance WHERE app_id = $1;", AdapterAppId));

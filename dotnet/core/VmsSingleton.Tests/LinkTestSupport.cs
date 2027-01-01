@@ -15,6 +15,7 @@ using Vms.Control;
 using Vms.Fs;
 using Vms.Link;
 using VmsSingleton.Link;
+using VmsSingleton.Live;
 using VmsLog;
 
 namespace VmsSingleton.Tests;
@@ -153,6 +154,8 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public RecordingLiveSessionRecorder LiveRecorder { get; } = new();
   public RecordingIntegrationObservationSink IntegrationObservations { get; } = new();
   public FakeLocalIntegrationResolver LocalIntegrations { get; } = new();
+  public InMemoryLiveSessionBackend LiveBackend { get; } = new();
+  public InMemoryLiveHttpHandler LiveHttp { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
@@ -262,6 +265,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
           ["analytics"] = LinkTestData.AnalyticsAppId,
           ["logger"] = LinkTestData.LoggerAppId,
           ["integration"] = "*",
+          ["live"] = "vmssingleton",
         },
         Scope = scope ?? Scope,
       },
@@ -318,6 +322,13 @@ internal sealed class LinkTestWorld : IAsyncDisposable
           Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeOutboundJournalLink>.Instance)
         : null,
       liveRecorder: OutboundJournalEnabled || OutboundStateEnabled ? LiveRecorder : null,
+      liveBackend: LiveBackend,
+      liveExecutor: new LiveSessionExecutor(
+        LiveBackend,
+        new HttpClient(LiveHttp),
+        new LiveNodeIdentity(LinkTestData.MemberServerId),
+        NodeTime,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<LiveSessionExecutor>.Instance),
       outboundState: OutboundStateEnabled
         ? new NodeOutboundStateLink(
           NodeOptions,
@@ -445,6 +456,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
     builder.Services.AddSingleton<SiteLinkFsGateway>();
     builder.Services.AddSingleton<SiteLinkMediaGateway>();
+    builder.Services.AddSingleton<SiteLinkLiveGateway>();
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource>(
       _ => artifactSource ?? new TestNodeConfigArtifactSource());
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
@@ -484,6 +496,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     app.MapGrpcService<SingletonServiceImpl>();
     app.MapGrpcService<SiteLinkFsGateway>();
     app.MapGrpcService<SiteLinkMediaGateway>();
+    app.MapGrpcService<SiteLinkLiveGateway>();
     app.MapGrpcService<SiteLinkControlService>();
     var dynamicGateway = new SiteLinkDynamicGateway(app.Services.GetRequiredService<SiteLinkService>());
     foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
@@ -503,7 +516,9 @@ internal sealed class LinkTestHost : IAsyncDisposable
     NodeOutboundJournalLink? outboundJournal = null,
     ILinkSessionLiveRecorder? liveRecorder = null,
     NodeOutboundStateLink? outboundState = null,
-    ILocalIntegrationResolver? localIntegrations = null)
+    ILocalIntegrationResolver? localIntegrations = null,
+    ILiveSessionBackend? liveBackend = null,
+    ILiveSessionExecutor? liveExecutor = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -528,6 +543,21 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
     builder.Services.AddSingleton<NodeLinkMediaGateway>();
+    builder.Services.AddSingleton<LiveNodeIdentity>(_ => new LiveNodeIdentity(LinkTestData.MemberServerId));
+    if (liveBackend is not null)
+      builder.Services.AddSingleton(liveBackend);
+    else
+      builder.Services.AddSingleton<ILiveSessionBackend>(_ => new InMemoryLiveSessionBackend());
+    if (liveExecutor is not null)
+      builder.Services.AddSingleton(liveExecutor);
+    else
+      builder.Services.AddSingleton<ILiveSessionExecutor>(sp => new LiveSessionExecutor(
+        sp.GetRequiredService<ILiveSessionBackend>(),
+        new HttpClient(new InMemoryLiveHttpHandler()),
+        sp.GetRequiredService<LiveNodeIdentity>(),
+        time ?? TimeProvider.System,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<LiveSessionExecutor>.Instance));
+    builder.Services.AddSingleton<NodeLinkLiveGateway>();
     builder.Services.AddSingleton(_ => new NodeConfigArtifactStaging(
       stagingLimit ?? NodeConfigArtifactRules.DefaultStagingLimitBytes));
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
@@ -551,6 +581,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     app.MapGrpcService<SingletonServiceImpl>();
     app.MapGrpcService<NodeLinkFsGateway>();
     app.MapGrpcService<NodeLinkMediaGateway>();
+    app.MapGrpcService<NodeLinkLiveGateway>();
     app.MapGrpcService<NodeLinkControlService>();
     var dynamicGateway = new NodeLinkDynamicGateway(app.Services.GetRequiredService<NodeLinkService>());
     foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))

@@ -241,6 +241,23 @@ public class ServerPairRegistry(
     !string.IsNullOrWhiteSpace(serverId) &&
     IsNodeForwarded(ServiceKinds.Media, serverId, serverId);
 
+  /// <summary>The fixed app id of a Node's VmsSingleton, which hosts the live-session executor.</summary>
+  public const string NodeLiveAppId = "vmssingleton";
+
+  /// <summary>True when WHEP sessions for cameras on this owner node are executed by the Node
+  /// through the authenticated link rather than by the local direct fallback.</summary>
+  public bool IsLiveForwarded(string? ownerServerId) =>
+    !string.IsNullOrWhiteSpace(ownerServerId) &&
+    IsNodeForwarded(ServiceKinds.Live, NodeLiveAppId, ownerServerId);
+
+  public Vms.Live.LiveSessionService.LiveSessionServiceClient GetLiveClient(string? ownerServerId)
+  {
+    if (string.IsNullOrWhiteSpace(ownerServerId))
+      throw new InvalidOperationException("serverId must not be empty for live session requests");
+    return new Vms.Live.LiveSessionService.LiveSessionServiceClient(
+      NodeInvoker(ServiceKinds.Live, NodeLiveAppId, ownerServerId));
+  }
+
   // ONVIF only reaches a camera from its own node's subnet, so a PTZ or snapshot call has to go to
   // the VmsOnvif sitting next to that camera's media server. There is no instance that can serve
   // them all, and no fan-out either: a camera belongs to exactly one node.
