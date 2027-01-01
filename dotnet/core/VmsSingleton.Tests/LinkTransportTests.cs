@@ -417,7 +417,10 @@ public sealed class LinkTransportTests
     var ex = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
     Assert.True(ex.StatusCode is StatusCode.DeadlineExceeded or StatusCode.Cancelled);
     var seen = await seenDeadline.Task.WaitAsync(TimeSpan.FromSeconds(5));
-    Assert.True(seen <= deadline.AddMilliseconds(50), $"downstream deadline {seen:O} exceeded caller {deadline:O}");
+    // gRPC transmits a deadline as a duration, so a busy runner can shift the absolute
+    // server-side deadline by the request latency; 1s still separates the propagated caller
+    // deadline from the 30s default call timeout.
+    Assert.True(seen <= deadline.AddSeconds(1), $"downstream deadline {seen:O} exceeded caller {deadline:O}");
     await downstreamCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
   }
 
@@ -850,7 +853,9 @@ public sealed class LinkTransportTests
 
     var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
     Assert.Equal(stagingLimitBytes, staging.CapacityBytes);
-    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteArtifacts.PreparedServerIds.Count >= 2 &&
+      staging.AvailableBytes == staging.CapacityBytes));
     Assert.Empty(world.SiteArtifacts.Fetches);
     Assert.Null(staging.Latest);
     Assert.Equal(stagingLimitBytes, staging.AvailableBytes);
@@ -878,7 +883,9 @@ public sealed class LinkTransportTests
     await world.StartBothAsync();
 
     var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
-    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteArtifacts.PreparedServerIds.Count >= 2 &&
+      staging.AvailableBytes == staging.CapacityBytes));
     Assert.Null(staging.Latest);
     Assert.Equal(staging.CapacityBytes, staging.AvailableBytes);
   }
@@ -912,7 +919,9 @@ public sealed class LinkTransportTests
     await world.StartBothAsync();
 
     var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
-    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteArtifacts.PreparedServerIds.Count >= 2 &&
+      staging.AvailableBytes == staging.CapacityBytes));
     Assert.Null(staging.Latest);
     Assert.Equal(staging.CapacityBytes, staging.AvailableBytes);
   }
@@ -940,7 +949,9 @@ public sealed class LinkTransportTests
     await world.StartBothAsync();
 
     var staging = world.NodeHost!.Services.GetRequiredService<NodeConfigArtifactStaging>();
-    Assert.True(await WaitUntilAsync(() => world.SiteArtifacts.PreparedServerIds.Count >= 2));
+    Assert.True(await WaitUntilAsync(() =>
+      world.SiteArtifacts.PreparedServerIds.Count >= 2 &&
+      staging.AvailableBytes == staging.CapacityBytes));
     Assert.Null(staging.Latest);
     Assert.Equal(staging.CapacityBytes, staging.AvailableBytes);
   }

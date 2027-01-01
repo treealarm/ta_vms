@@ -92,13 +92,15 @@ public sealed class BackupTaskRunnerTests
     var dir = Directory.CreateTempSubdirectory("tavms-backup-runner-").FullName;
     var path = Path.Combine(dir, "fake-ta-install");
     File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    if (!OperatingSystem.IsWindows())
+      File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     return path;
   }
 
   [Fact]
   public async Task Executor_availability_distinguishes_unsupported_not_configured_ready_and_error()
   {
+    if (OperatingSystem.IsWindows()) return; // the fake command is a POSIX shell script
     var runner = new ProcessBackupTaskRunner(NullLogger<ProcessBackupTaskRunner>.Instance);
     await WithEnvAsync(new()
     {
@@ -150,6 +152,7 @@ public sealed class BackupTaskRunnerTests
   [Fact]
   public async Task Verify_target_runs_the_local_task_and_reads_its_json_answer()
   {
+    if (OperatingSystem.IsWindows()) return; // the fake command is a POSIX shell script
     var runner = new ProcessBackupTaskRunner(NullLogger<ProcessBackupTaskRunner>.Instance);
     var okScript = WriteScript("""
       [ "$1" = "verify-target" ] || { echo "bad command" >&2; exit 2; }
@@ -197,6 +200,7 @@ public sealed class BackupTaskRunnerTests
   [Fact]
   public async Task Run_reports_a_failed_tasks_json_reason_instead_of_the_raw_output()
   {
+    if (OperatingSystem.IsWindows()) return; // the fake command is a POSIX shell script
     var failing = WriteScript("""
       echo '{"ok":false,"bundlePath":"","error":"backup target is read-only"}'
       exit 1
@@ -225,12 +229,14 @@ public sealed class BackupTaskRunnerTests
   [Fact]
   public async Task Run_passes_attempt_and_barrier_version_to_the_local_task()
   {
+    if (OperatingSystem.IsWindows()) return; // the fake command is a POSIX shell script
     var scriptDir = Directory.CreateTempSubdirectory("tavms-backup-runner-").FullName;
     var argsPath = Path.Combine(scriptDir, "args.txt");
     var script = Path.Combine(scriptDir, "fake-ta-install");
     File.WriteAllText(script,
       "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsPath + "'\necho '{\"ok\":true,\"bundlePath\":\"/srv/treealarm/backups/b.tvmb\"}'\n");
-    File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    if (!OperatingSystem.IsWindows())
+      File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     const string Attempt = "66666666-6666-6666-6666-666666666666";
     try
     {
