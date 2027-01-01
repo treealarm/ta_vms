@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
+using web_srv.Types;
 
 namespace VmsCfg;
 
@@ -390,6 +391,8 @@ public sealed class NodeConfigApplyService(
     await db.SaveChangesAsync(ct);
     db.ChangeTracker.Clear();
 
+    await VerifyStoragesBeforeCommitAsync(content, ct);
+
     await db.NodeConfigStates.Where(s => s.Id == 1).ExecuteUpdateAsync(setters => setters
       .SetProperty(s => s.Status, NodeConfigApplyStatuses.Applied)
       .SetProperty(s => s.Detail, string.Empty)
@@ -405,6 +408,42 @@ public sealed class NodeConfigApplyService(
     await AfterCommitAsync();
     return new NodeConfigApplyReport(
       NodeConfigApplyOutcome.Applied, descriptor.ServerId, descriptor.Generation, descriptor.Sha256);
+  }
+
+  /// <summary>
+  /// Rechecks storage paths under the apply lock immediately before committing: the configured
+  /// base may have changed, a directory may have been replaced by a link or another volume, and
+  /// an enabled volume may have gone away after validation. Any refusal rolls the pending
+  /// transaction back and leaves the active slice untouched.
+  /// </summary>
+  private async Task VerifyStoragesBeforeCommitAsync(
+    NodeConfigArtifactContent content, CancellationToken ct)
+  {
+    var storages = content.Storages ?? [];
+    if (storages.Count == 0)
+      return;
+    var baseResolution = StorageRootPath.ResolveBase(StorageRootPath.ConfiguredBase());
+    if (!baseResolution.Succeeded)
+      throw new NodeConfigApplyRejectedException(
+        $"storage roots cannot be verified before commit: {baseResolution.Error}");
+    var canonicalRoots = new List<(string Id, string Root, string Canonical)>();
+    foreach (var storage in storages)
+    {
+      var resolved = StorageRootPath.ResolveRoot(baseResolution.Path, storage.RootPath);
+      if (!resolved.Succeeded)
+        throw new NodeConfigApplyRejectedException(
+          $"storage '{storage.StorageId}' root cannot be verified before commit: {resolved.Error}");
+      foreach (var other in canonicalRoots)
+      {
+        if (StorageRootPath.PhysicalPathsOverlap(other.Canonical, resolved.Path))
+          throw new NodeConfigApplyRejectedException(
+            $"storage roots '{other.Root}' ('{other.Id}') and '{storage.RootPath}' " +
+            $"('{storage.StorageId}') overlap before commit");
+      }
+      canonicalRoots.Add((storage.StorageId, storage.RootPath, resolved.Path));
+    }
+    foreach (var storage in storages)
+      await _storageProbe.ValidateAsync(storage.RootPath, storage.Disabled, ct);
   }
 
   private async Task AfterCommitAsync()

@@ -8,8 +8,9 @@ namespace web_srv.Types;
 /// validates or stores it: VmsCfg and the gateway routinely run on Linux while the media node runs
 /// on Windows, and the other way round. So the rule is deliberately style-agnostic and does no
 /// normalization at all — separators are never converted, nothing is resolved, the string is stored
-/// and handed back exactly as typed. Whether the directory exists and can be written is answered by
-/// the file service on that node (see <c>WritableDirectoryBrowser</c> in VmsFs), not here.
+/// and handed back exactly as typed. Whether the directory exists, lies inside the node's storage
+/// base and can be written is answered locally on that node (<see cref="StorageRootPath"/> and
+/// <c>WritableDirectoryBrowser</c> in VmsFs), not here.
 /// </remarks>
 public static class HostPath
 {

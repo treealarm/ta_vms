@@ -21,8 +21,17 @@ namespace VmsCfg.Tests;
 /// PostgreSQL; runs when VMS_CFG_TEST_DSN is set.
 /// </summary>
 [Collection("VmsCfgPostgres")]
-public sealed class NodeConfigApplyPostgresTests
+public sealed class NodeConfigApplyPostgresTests : IDisposable
 {
+  private const string StorageBaseEnv = "VMS_STORAGE_BASE_PATH";
+  private const string MediaStorageDirectoryName = "media_storage";
+  private const string FirstStorageDirectoryName = "storage-a";
+  private const string SecondStorageDirectoryName = "storage-b";
+  private const string OutsideDirectoryName = "outside";
+  private const string ChangedCameraName = "changed";
+  private const string DeepDirectoryName = "deep";
+  private const string MissingRootMessagePart = "does not exist";
+  private readonly string? _savedStorageBase;
   private const string AuthorityId = "authority-apply";
   private const string NodeId = "node-apply";
   private const string MembershipId = "membership-apply";
@@ -86,6 +95,17 @@ public sealed class NodeConfigApplyPostgresTests
       }]
     }
     """;
+
+  public NodeConfigApplyPostgresTests()
+  {
+    _savedStorageBase = Environment.GetEnvironmentVariable(StorageBaseEnv);
+    // Every temp storage root used by these tests is a child of the temp directory; per-test
+    // cases that exercise the base boundary set their own narrower base explicitly.
+    Environment.SetEnvironmentVariable(StorageBaseEnv, Path.GetTempPath());
+  }
+
+  public void Dispose() =>
+    Environment.SetEnvironmentVariable(StorageBaseEnv, _savedStorageBase);
 
   [PostgresFact]
   public async Task Apply_materializes_the_site_slice_and_preserves_runtime_and_pending_fields()
@@ -767,7 +787,7 @@ public sealed class NodeConfigApplyPostgresTests
         RootPath = Path.Combine(root.Path, "absent-" + Guid.NewGuid().ToString("N")),
       }).ToList(),
     }, publicKey);
-    await AssertRejected(() => nodeFixture.ApplyAsync(missingRoot), "does not exist");
+    await AssertRejected(() => nodeFixture.ApplyAsync(missingRoot), MissingRootMessagePart);
 
     var nulSecret = Seal(content with
     {
@@ -805,6 +825,301 @@ public sealed class NodeConfigApplyPostgresTests
     Assert.Equal(NodeConfigApplyStatuses.Applied, applied.Status);
     Assert.Equal(string.Empty, applied.Detail);
     Assert.True(await node.CountAsync("SELECT count(*) FROM node_config_invalidation_job;") > 0);
+  }
+
+  [PostgresFact]
+  public async Task Apply_refuses_a_storage_root_reached_through_an_intermediate_symlink_inside_the_base()
+  {
+    if (OperatingSystem.IsWindows()) return;
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageBase = Path.Combine(root.Path, MediaStorageDirectoryName);
+    var outside = Path.Combine(root.Path, OutsideDirectoryName);
+    var deepOutside = Path.Combine(outside, DeepDirectoryName);
+    var inside = Path.Combine(storageBase, "real");
+    var deepInside = Path.Combine(inside, DeepDirectoryName);
+    Directory.CreateDirectory(storageBase);
+    Directory.CreateDirectory(deepOutside);
+    Directory.CreateDirectory(deepInside);
+    var aliasOutside = Path.Combine(storageBase, "alias-outside");
+    var aliasInside = Path.Combine(storageBase, "alias-inside");
+    Directory.CreateSymbolicLink(aliasOutside, outside);
+    Directory.CreateSymbolicLink(aliasInside, inside);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, storageBase);
+
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, deepOutside, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    var linkedOutside = Path.Combine(aliasOutside, DeepDirectoryName);
+    await site.ExecAsync(
+      "UPDATE storage SET root_path = $1 WHERE storage_id = $2::uuid;",
+      linkedOutside, fixture.LogicalStorageId);
+    var outsideArtifact = await fixture.PrepareAsync();
+    await AssertRejected(() => nodeFixture.ApplyAsync(outsideArtifact), OutsideDirectoryName);
+
+    var linkedInside = Path.Combine(aliasInside, DeepDirectoryName);
+    await site.ExecAsync(
+      "UPDATE storage SET root_path = $1 WHERE storage_id = $2::uuid;",
+      linkedInside, fixture.LogicalStorageId);
+    var insideArtifact = await fixture.PrepareAsync();
+    await AssertRejected(() => nodeFixture.ApplyAsync(insideArtifact), "symbolic link");
+    Assert.Equal(0L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
+  [PostgresFact]
+  public async Task Apply_rejects_a_storage_root_changed_after_selection_and_keeps_the_active_slice()
+  {
+    if (OperatingSystem.IsWindows()) return;
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageBase = Path.Combine(root.Path, MediaStorageDirectoryName);
+    var storageDir = Path.Combine(storageBase, FirstStorageDirectoryName);
+    var outside = Path.Combine(root.Path, OutsideDirectoryName);
+    Directory.CreateDirectory(storageDir);
+    Directory.CreateDirectory(outside);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, storageBase);
+
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, storageDir, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+
+    var first = await fixture.PrepareAsync();
+    Assert.Equal(NodeConfigApplyOutcome.Applied, (await nodeFixture.ApplyAsync(first)).Outcome);
+    await site.ExecAsync(
+      $"UPDATE camera_setup SET name = '{ChangedCameraName}' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    var content = await fixture.ContentAsync(second, privateKey);
+    await NodeConfigValidator.ValidateContentAsync(
+      content, second.Descriptor, fixture.Identity, new LocalNodeStorageAccessProbe(),
+      CancellationToken.None);
+
+    // The selected directory is replaced by a link after validation and before apply.
+    Directory.Delete(storageDir);
+    Directory.CreateSymbolicLink(storageDir, outside);
+
+    await AssertRejected(() => nodeFixture.ApplyAsync(second), OutsideDirectoryName);
+    var state = await nodeFixture.GetStateAsync();
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal(first.Descriptor.Generation, state.ActiveGeneration);
+    Assert.Equal(first.Descriptor.Sha256, state.ActiveSha256);
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(1L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
+  [PostgresFact]
+  public async Task Apply_rechecks_the_storage_root_before_commit_and_keeps_the_active_slice()
+  {
+    if (OperatingSystem.IsWindows()) return;
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageBase = Path.Combine(root.Path, MediaStorageDirectoryName);
+    var storageDir = Path.Combine(storageBase, FirstStorageDirectoryName);
+    var outside = Path.Combine(root.Path, OutsideDirectoryName);
+    Directory.CreateDirectory(storageDir);
+    Directory.CreateDirectory(outside);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, storageBase);
+
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, storageDir, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var first = await fixture.PrepareAsync();
+    await nodeFixture.ApplyAsync(first);
+    await site.ExecAsync(
+      $"UPDATE camera_setup SET name = '{ChangedCameraName}' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    var probe = new MutatingStorageProbe(() =>
+    {
+      Directory.Delete(storageDir);
+      Directory.CreateSymbolicLink(storageDir, outside);
+    });
+
+    await AssertRejected(() => nodeFixture.ApplyAsync(second, storageProbe: probe), "before commit");
+    var state = await nodeFixture.GetStateAsync();
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal(first.Descriptor.Generation, state.ActiveGeneration);
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(1L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
+  [PostgresFact]
+  public async Task Apply_rechecks_the_active_volume_before_commit_and_keeps_the_active_slice()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageBase = Path.Combine(root.Path, MediaStorageDirectoryName);
+    var storageDir = Path.Combine(storageBase, FirstStorageDirectoryName);
+    Directory.CreateDirectory(storageDir);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, storageBase);
+
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, storageDir, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var first = await fixture.PrepareAsync();
+    await nodeFixture.ApplyAsync(first);
+    await site.ExecAsync(
+      $"UPDATE camera_setup SET name = '{ChangedCameraName}' WHERE camera_id = $1::uuid;", fixture.CameraId);
+    var second = await fixture.PrepareAsync();
+    var probe = new MutatingStorageProbe(() => Directory.Delete(storageDir));
+
+    await AssertRejected(() => nodeFixture.ApplyAsync(second, storageProbe: probe), MissingRootMessagePart);
+    var state = await nodeFixture.GetStateAsync();
+    Assert.Equal(NodeConfigApplyStatuses.Applied, state.Status);
+    Assert.Equal(first.Descriptor.Generation, state.ActiveGeneration);
+    Assert.Equal("entrance", await node.ScalarAsync(
+      "SELECT name FROM camera_setup WHERE camera_id = $1::uuid;", fixture.CameraId));
+    Assert.Equal(1L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+  }
+
+  [PostgresFact]
+  public async Task Apply_allows_two_ordinary_subdirectories_of_the_storage_base()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageBase = Path.Combine(root.Path, MediaStorageDirectoryName);
+    var firstStorage = Path.Combine(storageBase, FirstStorageDirectoryName);
+    var secondStorage = Path.Combine(storageBase, SecondStorageDirectoryName);
+    Directory.CreateDirectory(firstStorage);
+    Directory.CreateDirectory(secondStorage);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, storageBase);
+
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, firstStorage, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    await site.ExecAsync("""
+      INSERT INTO storage (
+        storage_id, root_path, reserved_bytes, disabled, owner_server_id, local_storage_id)
+      VALUES ($1::uuid, $2, 1000, false, $3, $4::uuid);
+      """, Guid.NewGuid().ToString("D"), secondStorage, NodeId, Guid.NewGuid().ToString("D"));
+
+    var artifact = await fixture.PrepareAsync();
+    Assert.Equal(NodeConfigApplyOutcome.Applied, (await nodeFixture.ApplyAsync(artifact)).Outcome);
+    var roots = new List<string>();
+    await using var command = node.Source.CreateCommand(
+      "SELECT root_path FROM storage ORDER BY root_path;");
+    await using var reader = await command.ExecuteReaderAsync();
+    while (await reader.ReadAsync())
+      roots.Add(reader.GetString(0));
+    Assert.Equal(
+      new[] { firstStorage, secondStorage }.OrderBy(p => p, StringComparer.Ordinal), roots);
+  }
+
+  [PostgresFact]
+  public async Task Validation_compares_physical_storage_roots_with_the_host_case_rules()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageBase = Path.Combine(root.Path, MediaStorageDirectoryName);
+    var firstStorage = Path.Combine(storageBase, FirstStorageDirectoryName);
+    var secondStorage = Path.Combine(storageBase, "Storage-A");
+    Directory.CreateDirectory(firstStorage);
+    if (!OperatingSystem.IsWindows())
+      Directory.CreateDirectory(secondStorage);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, storageBase);
+
+    await using var site = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, firstStorage, publicKey);
+    var artifact = await fixture.PrepareAsync();
+    var content = await fixture.ContentAsync(artifact, privateKey);
+    var withSecond = content with
+    {
+      Storages = content.Storages.Concat([
+        content.Storages[0] with
+        {
+          StorageId = Guid.NewGuid().ToString("D"),
+          LocalStorageId = Guid.NewGuid().ToString("D"),
+          RootPath = secondStorage,
+        },
+      ]).ToList(),
+    };
+
+    var validation = NodeConfigValidator.ValidateContentAsync(
+      withSecond, artifact.Descriptor, fixture.Identity, new LocalNodeStorageAccessProbe(),
+      CancellationToken.None);
+    if (OperatingSystem.IsWindows())
+    {
+      var error = await Assert.ThrowsAsync<NodeConfigApplyRejectedException>(() => validation);
+      Assert.Contains("overlap", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+    else
+    {
+      await validation;
+    }
+  }
+
+  [PostgresFact]
+  public async Task Apply_allows_identical_storage_roots_on_different_nodes()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageBase = Path.Combine(root.Path, MediaStorageDirectoryName);
+    var sharedStorage = Path.Combine(storageBase, "shared");
+    Directory.CreateDirectory(sharedStorage);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, storageBase);
+
+    await using var site = await TempDatabase.CreateAsync();
+    await using var firstNode = await TempDatabase.CreateAsync();
+    await using var secondNode = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, sharedStorage, publicKey);
+    const string secondNodeId = "node-identical-root";
+    await AddTargetNodeAsync(site, secondNodeId, publicKey, sharedStorage);
+    var secondIdentity = new NodeConfigLocalIdentity(
+      secondNodeId, secondNodeId + "-fs", secondNodeId + "-onvif", secondNodeId + "-logger",
+      string.Empty, string.Empty);
+    await using var firstFixture = await NodeFixture.CreateAsync(
+      firstNode, fixture.Identity, privateKey);
+    await using var secondFixture = await NodeFixture.CreateAsync(
+      secondNode, secondIdentity, privateKey);
+
+    var firstArtifact = await fixture.PrepareAsync();
+    Assert.Equal(
+      NodeConfigApplyOutcome.Applied, (await firstFixture.ApplyAsync(firstArtifact)).Outcome);
+    var secondArtifact = await site.ArtifactsForSite()
+      .PrepareDownloadAsync(secondNodeId, CancellationToken.None);
+    var secondContent = await fixture.ContentAsync(secondArtifact, privateKey);
+    Assert.Equal(sharedStorage, Assert.Single(secondContent.Storages).RootPath);
+    Assert.Equal(
+      NodeConfigApplyOutcome.Applied, (await secondFixture.ApplyAsync(secondArtifact)).Outcome);
+    Assert.Equal(sharedStorage, await firstNode.ScalarAsync("SELECT root_path FROM storage LIMIT 1;"));
+    Assert.Equal(sharedStorage, await secondNode.ScalarAsync("SELECT root_path FROM storage LIMIT 1;"));
+  }
+
+  [PostgresFact]
+  public async Task Apply_refuses_a_storage_root_when_the_storage_base_cannot_be_verified()
+  {
+    PostgresFactAttribute.RequireDsn();
+    using var root = new TempDirectory();
+    var storageDir = Path.Combine(root.Path, FirstStorageDirectoryName);
+    Directory.CreateDirectory(storageDir);
+    Environment.SetEnvironmentVariable(StorageBaseEnv, string.Empty);
+
+    await using var site = await TempDatabase.CreateAsync();
+    await using var node = await TempDatabase.CreateAsync();
+    var (publicKey, privateKey) = NewRsaKey();
+    var fixture = await SiteFixture.CreateAsync(site, storageDir, publicKey);
+    await using var nodeFixture = await NodeFixture.CreateAsync(node, fixture.Identity, privateKey);
+    var artifact = await fixture.PrepareAsync();
+
+    await AssertRejected(() => nodeFixture.ApplyAsync(artifact), "not configured");
+    Assert.Equal(0L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
+
+    Environment.SetEnvironmentVariable(StorageBaseEnv, Path.Combine(root.Path, "missing-base"));
+    await AssertRejected(() => nodeFixture.ApplyAsync(artifact), MissingRootMessagePart);
+    Assert.Equal(0L, await node.CountAsync("SELECT count(*) FROM node_config_copy;"));
   }
 
   [PostgresFact]
@@ -3372,6 +3687,20 @@ public sealed class NodeConfigApplyPostgresTests
     return content;
   }
 
+  private sealed class MutatingStorageProbe(Action afterFirstValidation)
+    : INodeStorageAccessProbe
+  {
+    private readonly LocalNodeStorageAccessProbe _inner = new();
+    private int _calls;
+
+    public async Task ValidateAsync(string rootPath, bool disabled, CancellationToken ct)
+    {
+      await _inner.ValidateAsync(rootPath, disabled, ct);
+      if (Interlocked.Increment(ref _calls) == 1)
+        afterFirstValidation();
+    }
+  }
+
   private sealed class NodeFixture : IAsyncDisposable
   {
     private NodeFixture(TempDatabase db, NodeConfigLocalIdentity identity, string privateKey)
@@ -3403,8 +3732,8 @@ public sealed class NodeConfigApplyPostgresTests
 
     public Task<NodeConfigApplyReport> ApplyAsync(
       NodeConfigArtifactDownload artifact, NodeConfigInvalidationDispatcher? dispatcher = null,
-      NodeConfigProcessExporter? exporter = null) =>
-      Service(dispatcher, exporter).ApplyAsync(artifact, CancellationToken.None);
+      NodeConfigProcessExporter? exporter = null, INodeStorageAccessProbe? storageProbe = null) =>
+      Service(dispatcher, exporter, storageProbe).ApplyAsync(artifact, CancellationToken.None);
 
     public NodeConfigInvalidationDispatcher Dispatcher(INodeConfigBusPublisher publisher) =>
       new(Db.Factory, Db.Source, publisher, NullLogger<NodeConfigInvalidationDispatcher>.Instance);
@@ -3418,8 +3747,9 @@ public sealed class NodeConfigApplyPostgresTests
     public Task<NodeConfigApplyState> GetStateAsync() =>
       Service().GetStateAsync(CancellationToken.None);
 
-    public NodeConfigApplyService ApplyService(NodeConfigProcessExporter? exporter = null) =>
-      Service(processExporter: exporter);
+    public NodeConfigApplyService ApplyService(
+      NodeConfigProcessExporter? exporter = null, INodeStorageAccessProbe? storageProbe = null) =>
+      Service(processExporter: exporter, storageProbe: storageProbe);
 
     public IntegrationRegistry LocalRegistry() => new(
       Db.Source, Db.Factory, NullLogger<IntegrationRegistry>.Instance,
@@ -3427,9 +3757,11 @@ public sealed class NodeConfigApplyPostgresTests
 
     private NodeConfigApplyService Service(
       NodeConfigInvalidationDispatcher? dispatcher = null,
-      NodeConfigProcessExporter? processExporter = null) => new(
+      NodeConfigProcessExporter? processExporter = null,
+      INodeStorageAccessProbe? storageProbe = null) => new(
       Db.Factory, Db.Source, NullLogger<NodeConfigApplyService>.Instance,
       DeploymentProfile.FromRole("node", null), Identity, () => PrivateKey,
+      storageProbe: storageProbe,
       invalidationDispatcher: dispatcher,
       processExporter: processExporter);
 

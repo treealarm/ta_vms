@@ -737,10 +737,12 @@ never regenerated for an existing disk; legacy rows keep their historical storag
 volume stays with its owner when its last camera leaves instead of being reassigned. Storage
 assignment and default assignment validate the explicit owner, not inferred camera usage. The
 storage form picks the owning node and browses through its allowed storage base: VmsFs restricts
-`ListDirectories` with `storage_base_only` to `VMS_STORAGE_BASE_PATH` (refusing paths outside,
-including symlink escapes), the Site reaches it through the allowlisted typed link request, and
-`AddStorage`/a changed root is confirmed by the node's writable answer with the canonical path
-before the Site stores it. Disabling or re-reserving an existing storage stays possible while its
+`ListDirectories` with `storage_base_only` to `VMS_STORAGE_BASE_PATH` through the shared local
+check (`StorageRootPath`: it canonicalizes the base and every component of the requested root,
+honours directory boundaries and the host's path case rules, and refuses symbolic links/junctions
+inside the base; an unverifiable path is refused before any writability probe), the Site reaches it
+through the allowlisted typed link request, and `AddStorage`/a changed root is confirmed by the
+node's writable answer with the canonical path before the Site stores it. Disabling or re-reserving an existing storage stays possible while its
 node is offline.
 
 The Site's VmsCfg keeps a declarative configuration generation per addressable node `server_id`
@@ -842,12 +844,17 @@ length, hash, ciphertext size), decrypts with the Node's private key (`VMS_NODE_
 until 47h provisions it), and validates the decrypted slice before any write: exact authority,
 membership, server and generation; the node's own pair from `MEDIA_SERVER_PAIRS`; complete
 profile/schedule/storage/MediaMTX/device/integration references; schedule timezones and windows;
-storage identity, overlap and enabled-root writability through `INodeStorageAccessProbe`; the
+storage identity, the same local base-membership check as the picker, overlap over physical
+(canonical) paths and enabled-root writability through `INodeStorageAccessProbe`; the
 MediaMTX explicit → node default → none rule; well-formed secrets (no NUL); and map-slice
 length/hash. The apply holds a per-server advisory transaction lock, rechecks the artifact
 membership active (`FOR SHARE`) and the active state row (`FOR UPDATE`), refuses a stale
 generation, returns the already saved copy for an identical generation and rejects a different
-byte set for the same generation. One transaction saves the immutable copy, materializes only
+byte set for the same generation. Immediately before commit the same storage checks are repeated
+under the lock — base membership, physical-path overlaps and active-volume availability — so a
+root or volume changed after validation rejects the artifact without changing the active slice;
+identical roots on different nodes remain allowed because these checks are local and per node.
+One transaction saves the immutable copy, materializes only
 declarative columns of existing `ta_cfg` tables through `NodeConfigMaterializer`, moves the active
 pointer and clears the Site generation trigger rows on the Node. Runtime/pending fields survive:
 `camera_stream.alarm_override_until` is cleared only when a newer manual `override_revision`

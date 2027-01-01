@@ -60,21 +60,22 @@ public static class WritableDirectoryBrowser
 
   // The storage-root picker on a node may only choose inside the locally configured media
   // storage base (VMS_STORAGE_BASE_PATH). An empty request lists the base itself as the single
-  // selectable entry; a non-empty path outside it is refused, never listed.
+  // selectable entry; a non-empty path outside it or reached through a link inside it is refused
+  // before any writability probe writes a file.
   private static ListDirectoriesResponse ListWithinStorageBase(string? requestedPath, bool includeFiles)
   {
-    var configuredBase = Environment.GetEnvironmentVariable("VMS_STORAGE_BASE_PATH");
-    if (string.IsNullOrWhiteSpace(configuredBase) || !IsAbsolute(configuredBase))
+    var baseResolution = StorageRootPath.ResolveBase(StorageRootPath.ConfiguredBase());
+    if (!baseResolution.Succeeded)
     {
       return new ListDirectoriesResponse
       {
         Path = "",
         ParentPath = "",
-        Message = "Storage base is not configured on this node",
+        Message = baseResolution.Error,
       };
     }
 
-    var basePath = CanonicalPath(configuredBase);
+    var basePath = baseResolution.Path;
     if (string.IsNullOrWhiteSpace(requestedPath))
     {
       var response = new ListDirectoriesResponse
@@ -89,66 +90,24 @@ public static class WritableDirectoryBrowser
       return response;
     }
 
-    var requested = CanonicalPath(requestedPath);
-    if (!IsWithinBase(requested, basePath))
+    var rootResolution = StorageRootPath.ResolveRoot(basePath, requestedPath);
+    if (!rootResolution.Succeeded)
     {
       return new ListDirectoriesResponse
       {
-        Path = requested,
+        Path = requestedPath,
         ParentPath = "",
-        Message = "Path is outside this node's allowed storage base",
+        Message = rootResolution.Error,
       };
     }
 
-    var children = ListChildren(requested, includeFiles);
-    if (string.Equals(TrimTrailingSeparators(requested), TrimTrailingSeparators(basePath),
+    var requested = rootResolution.Path;
+    var children = ListChildren(requested, includeFiles, skipLinks: true);
+    if (string.Equals(
+          requested, basePath,
           OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
       children.ParentPath = "";
     return children;
-  }
-
-  private static string CanonicalPath(string path)
-  {
-    var full = Path.GetFullPath(path);
-    try
-    {
-      var info = new DirectoryInfo(full);
-      if (info.Exists && info.LinkTarget is not null)
-      {
-        var target = info.ResolveLinkTarget(returnFinalTarget: true);
-        if (target is not null)
-          full = Path.GetFullPath(target.FullName);
-      }
-    }
-    catch (Exception)
-    {
-      // A dangling/inaccessible link stays its lexical path and the probe below reports it.
-    }
-    return TrimTrailingSeparators(full);
-  }
-
-  private static bool IsWithinBase(string path, string basePath)
-  {
-    var comparison = OperatingSystem.IsWindows()
-      ? StringComparison.OrdinalIgnoreCase
-      : StringComparison.Ordinal;
-    var candidate = TrimTrailingSeparators(path);
-    var root = TrimTrailingSeparators(basePath);
-    if (string.Equals(candidate, root, comparison))
-      return true;
-    var separator = OperatingSystem.IsWindows() ? '\\' : '/';
-    if (root.Length > 0 && (root[^1] == '/' || root[^1] == '\\'))
-      return candidate.StartsWith(root, comparison);
-    return candidate.StartsWith(root + separator, comparison);
-  }
-
-  private static string TrimTrailingSeparators(string path)
-  {
-    var root = Path.GetPathRoot(path);
-    var trimmed = path.TrimEnd('/', '\\');
-    return trimmed.Length < (root?.TrimEnd('/', '\\').Length ?? 0)
-      ? root ?? path
-      : trimmed;
   }
 
   // ── Roots ───────────────────────────────────────────────────────────────────────────────────
@@ -296,7 +255,8 @@ public static class WritableDirectoryBrowser
 
   // ── Children ────────────────────────────────────────────────────────────────────────────────
 
-  private static ListDirectoriesResponse ListChildren(string path, bool includeFiles)
+  private static ListDirectoriesResponse ListChildren(
+    string path, bool includeFiles, bool skipLinks = false)
   {
     var response = new ListDirectoriesResponse
     {
@@ -337,8 +297,12 @@ public static class WritableDirectoryBrowser
           truncated = true;
           break;
         }
-        // A symlink is followed deliberately: an admin who points the archive at a symlinked
-        // directory means the target, and the probe inside Describe decides whether it is usable.
+        // Inside the storage base links and junctions are not selectable: the shared local check
+        // refuses them, so they are neither probed nor offered. Outside the base a symlink is
+        // followed deliberately: an admin who points the archive at a symlinked directory means
+        // the target, and the probe inside Describe decides whether it is usable.
+        if (skipLinks && StorageRootPath.IsLinkOrJunction(child))
+          continue;
         response.Entries.Add(Describe(child, LeafName(child)));
       }
 
@@ -354,6 +318,8 @@ public static class WritableDirectoryBrowser
             truncated = true;
             break;
           }
+          if (skipLinks && StorageRootPath.IsLinkOrJunction(file))
+            continue;
           var entry = new DirectoryEntry
           {
             Path = file, Name = LeafName(file), IsFile = true, Writable = false,

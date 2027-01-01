@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using VmsIntegration.Manifest;
+using web_srv.Types;
 
 namespace VmsCfg;
 
@@ -27,20 +28,26 @@ public interface INodeStorageAccessProbe
   Task ValidateAsync(string rootPath, bool disabled, CancellationToken ct);
 }
 
-/// <summary>Default local volume check: an enabled storage root must be an existing, writable
-/// directory. A disabled volume may be offline or pulled for maintenance and is not probed.</summary>
+/// <summary>Default local volume check: an enabled storage root must resolve inside the node's
+/// configured storage base to an existing, writable directory. A disabled volume may be offline or
+/// pulled for maintenance and is only checked for base membership, never probed.</summary>
 public sealed class LocalNodeStorageAccessProbe : INodeStorageAccessProbe
 {
   public Task ValidateAsync(string rootPath, bool disabled, CancellationToken ct)
   {
-    if (string.IsNullOrWhiteSpace(rootPath) || !Path.IsPathRooted(rootPath))
+    var baseResolution = StorageRootPath.ResolveBase(StorageRootPath.ConfiguredBase());
+    if (!baseResolution.Succeeded)
       throw new NodeConfigApplyRejectedException(
-        $"storage root '{rootPath}' must be an absolute local path");
+        $"storage root '{rootPath}' cannot be verified: {baseResolution.Error}");
+    var rootResolution = StorageRootPath.ResolveRoot(baseResolution.Path, rootPath);
+    if (!rootResolution.Succeeded)
+      throw new NodeConfigApplyRejectedException(rootResolution.Error);
     if (disabled)
       return Task.CompletedTask;
-    if (!Directory.Exists(rootPath))
+    var root = rootResolution.Path;
+    if (!Directory.Exists(root))
       throw new NodeConfigApplyRejectedException($"storage root '{rootPath}' does not exist");
-    var probe = Path.Combine(rootPath, ".ta-node-config-probe-" + Guid.NewGuid().ToString("N"));
+    var probe = Path.Combine(root, ".ta-node-config-probe-" + Guid.NewGuid().ToString("N"));
     try
     {
       using var stream = new FileStream(
@@ -237,7 +244,8 @@ internal static partial class NodeConfigValidator
     var storages = new Dictionary<string, NodeConfigStorage>(StringComparer.Ordinal);
     var localStorageIds = new HashSet<string>(StringComparer.Ordinal);
     var storageLocal = new Dictionary<string, string>(StringComparer.Ordinal);
-    var storageRoots = new List<(string Id, string Root)>();
+    var canonicalRoots = new List<(string Id, string Root, string Canonical)>();
+    var canonicalBase = StorageRootPath.ResolveBase(StorageRootPath.ConfiguredBase());
     foreach (var storage in content.Storages ?? [])
     {
       RequireUuid(storage.StorageId, "storage id");
@@ -257,14 +265,21 @@ internal static partial class NodeConfigValidator
           !Path.IsPathRooted(storage.RootPath.Trim()))
         throw new NodeConfigApplyRejectedException(
           $"storage '{storage.StorageId}' root must be an absolute local path");
-      foreach (var other in storageRoots)
+      if (!canonicalBase.Succeeded)
+        throw new NodeConfigApplyRejectedException(
+          $"storage '{storage.StorageId}' root cannot be verified: {canonicalBase.Error}");
+      var resolvedRoot = StorageRootPath.ResolveRoot(canonicalBase.Path, storage.RootPath);
+      if (!resolvedRoot.Succeeded)
+        throw new NodeConfigApplyRejectedException(
+          $"storage '{storage.StorageId}' root is not allowed: {resolvedRoot.Error}");
+      foreach (var other in canonicalRoots)
       {
-        if (StorageDb.PathsOverlap(other.Root, storage.RootPath))
+        if (StorageRootPath.PhysicalPathsOverlap(other.Canonical, resolvedRoot.Path))
           throw new NodeConfigApplyRejectedException(
             $"storage roots '{other.Root}' ('{other.Id}') and '{storage.RootPath}' " +
             $"('{storage.StorageId}') overlap on node '{serverId}'");
       }
-      storageRoots.Add((storage.StorageId, storage.RootPath));
+      canonicalRoots.Add((storage.StorageId, storage.RootPath, resolvedRoot.Path));
       storageLocal[storage.StorageId] = storage.LocalStorageId;
     }
 
