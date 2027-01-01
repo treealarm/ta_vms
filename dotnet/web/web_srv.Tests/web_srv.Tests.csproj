@@ -22,6 +22,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\web_srv.Server\web_srv.Server.csproj" />
+    <ProjectReference Include="..\..\core\VmsSingleton\VmsSingleton.csproj" Aliases="singleton" />
   </ItemGroup>
 
 </Project>

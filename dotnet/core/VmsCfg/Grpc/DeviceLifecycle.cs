@@ -64,8 +64,11 @@ public sealed class DeviceLifecycleService(
   IEnumerable<IDeviceLifecycleHandler> handlers,
   IDeviceConfigNotifier notifier,
   IDevicePurgeNotifier purgeNotifier,
-  ILogger<DeviceLifecycleService> logger)
+  ILogger<DeviceLifecycleService> logger,
+  DeploymentProfile? profile = null)
 {
+  private readonly DeploymentProfile _profile = profile ?? DeploymentProfile.FromEnvironment();
+
   public async Task<ListDevicesResponse> ListAsync(
     ListDevicesRequest request, CancellationToken ct)
   {
@@ -187,7 +190,11 @@ public sealed class DeviceLifecycleService(
       ?? throw NotFound(request.Id);
     RequireStatus(current, DeviceStatuses.Active, "update");
 
-    if (string.Equals(descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+    // Until 47i the shared-configuration contours (dev without TAVMS_ROLE, legacy standalone)
+    // keep the baseline write path: a camera is moved to another server by an ordinary update
+    // and never passes through a Site move operation. The new Site always fences the move.
+    if (_profile.NewSiteProfile
+        && string.Equals(descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
     {
       await StorageLocks.AcquireCameraAsync(db, current.Id, ct);
       var oldServer = await db.CameraSetups.AsNoTracking()
@@ -288,7 +295,8 @@ public sealed class DeviceLifecycleService(
     await IntegrationLocks.AcquireDeviceAssignmentAsync(db, kind.Descriptor.Integration, ct);
     var current = await storage.GetForUpdateAsync(db, id, ct) ?? throw NotFound(id);
     RequireStatus(current, DeviceStatuses.Active, "move it to the trash");
-    if (string.Equals(kind.Descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+    if (_profile.NewSiteProfile
+        && string.Equals(kind.Descriptor.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
     {
       await StorageLocks.AcquireCameraAsync(db, current.Id, ct);
       var activeMove = await db.CameraMoveOperations.AsNoTracking()
@@ -342,9 +350,12 @@ public sealed class DeviceLifecycleService(
 
     if (string.Equals(current.Status, DeviceStatuses.Deleting, StringComparison.Ordinal))
     {
-      // Legacy deleting rows from before the purge barrier existed get one lazily.
-      await DevicePurgeBarrierStorage.EnsureAsync(db, current, ct);
-      await db.SaveChangesAsync(ct);
+      if (_profile.NewSiteProfile)
+      {
+        // Legacy deleting rows from before the purge barrier existed get one lazily.
+        await DevicePurgeBarrierStorage.EnsureAsync(db, current, ct);
+        await db.SaveChangesAsync(ct);
+      }
       await tx.CommitAsync(ct);
       return new OperationStatus { Success = true };
     }
@@ -352,8 +363,11 @@ public sealed class DeviceLifecycleService(
     RequireStatus(current, DeviceStatuses.Trashed, "delete it permanently");
     current.Status = DeviceStatuses.Deleting;
     await db.SaveChangesAsync(ct);
-    await DevicePurgeBarrierStorage.EnsureAsync(db, current, ct);
-    await db.SaveChangesAsync(ct);
+    if (_profile.NewSiteProfile)
+    {
+      await DevicePurgeBarrierStorage.EnsureAsync(db, current, ct);
+      await db.SaveChangesAsync(ct);
+    }
     await tx.CommitAsync(ct);
 
     await NotifyPurgeRequestedAsync(current, ct);
@@ -365,6 +379,20 @@ public sealed class DeviceLifecycleService(
   {
     var rows = await storage.ListPendingPurgeAsync(ct);
     var response = new ListDevicesPendingPurgeResponse();
+    if (!_profile.NewSiteProfile)
+    {
+      // The shared-configuration contour has no Node executors to wait for: the history owners
+      // purge directly and VmsCfg finishes the device at once. Reported from the explicit profile,
+      // never guessed from whether a link happens to be configured.
+      response.Devices.AddRange(rows.Select(row => new PendingPurgeDevice
+      {
+        Id = row.Id,
+        Kind = row.Kind,
+        BarrierReady = true,
+      }));
+      return response;
+    }
+
     await using var db = await dbFactory.CreateDbContextAsync(ct);
     var ids = rows
       .Where(row => Guid.TryParse(row.Id, out _))
@@ -410,17 +438,21 @@ public sealed class DeviceLifecycleService(
     }
 
     RequireStatus(current, DeviceStatuses.Deleting, "finish deleting it");
-    // The history purge barrier is the durable gate: a device stays deleting until every known
-    // owner of its intervals and queues confirmed the stop (or a retired node's carrier fate was
-    // confirmed by an administrator). VmsCfg re-checks it here so a direct call cannot bypass it.
-    await DevicePurgeBarrierStorage.RequireReadyAsync(db, current, ct);
+    if (_profile.NewSiteProfile)
+    {
+      // The history purge barrier is the durable gate: a device stays deleting until every known
+      // owner of its intervals and queues confirmed the stop (or a retired node's carrier fate was
+      // confirmed by an administrator). VmsCfg re-checks it here so a direct call cannot bypass it.
+      await DevicePurgeBarrierStorage.RequireReadyAsync(db, current, ct);
+    }
     var kind = await integrations.GetKindAsync(current.Kind, current.Integration, ct);
     if (kind is null)
     {
       // The integration was unregistered after the device entered the trash; the registry row is
       // still VmsCfg's and its foreign keys cascade the kind's detail tables.
       db.Devices.Remove(current);
-      await DevicePurgeBarrierStorage.RemoveAsync(db, ParseDeviceGuid(current.Id), ct);
+      if (_profile.NewSiteProfile)
+        await DevicePurgeBarrierStorage.RemoveAsync(db, ParseDeviceGuid(current.Id), ct);
       await db.SaveChangesAsync(ct);
       await tx.CommitAsync(ct);
       return new OperationStatus { Success = true };
@@ -428,7 +460,8 @@ public sealed class DeviceLifecycleService(
 
     var handler = Handler(kind.Value.Descriptor);
     var result = await handler.DeleteAsync(db, current, ct);
-    await DevicePurgeBarrierStorage.RemoveAsync(db, ParseDeviceGuid(current.Id), ct);
+    if (_profile.NewSiteProfile)
+      await DevicePurgeBarrierStorage.RemoveAsync(db, ParseDeviceGuid(current.Id), ct);
     await tx.CommitAsync(ct);
     await AfterCommitAsync(result, ct);
     return new OperationStatus { Success = true };
@@ -459,7 +492,7 @@ public sealed class DeviceLifecycleService(
       .ToList();
     IReadOnlyDictionary<Guid, DevicePurgeBarrierSnapshot> snapshots =
       new Dictionary<Guid, DevicePurgeBarrierSnapshot>();
-    if (deletingIds.Count > 0)
+    if (_profile.NewSiteProfile && deletingIds.Count > 0)
     {
       await using var db = await dbFactory.CreateDbContextAsync(ct);
       snapshots = await DevicePurgeBarrierStorage.GetSnapshotsAsync(db, deletingIds, ct);
@@ -479,11 +512,17 @@ public sealed class DeviceLifecycleService(
           ? Timestamp.FromDateTime(DateTime.SpecifyKind(at, DateTimeKind.Utc))
           : null,
       };
-      if (row.Status == DeviceStatuses.Deleting && Guid.TryParse(row.Id, out var id)
-          && snapshots.TryGetValue(id, out var snapshot))
+      if (row.Status == DeviceStatuses.Deleting && Guid.TryParse(row.Id, out var id))
       {
-        proto.PurgeReady = snapshot.Ready;
-        proto.PurgeOwners.AddRange(snapshot.Owners.Select(ToOwnerProto));
+        if (!_profile.NewSiteProfile)
+        {
+          proto.PurgeReady = true;
+        }
+        else if (snapshots.TryGetValue(id, out var snapshot))
+        {
+          proto.PurgeReady = snapshot.Ready;
+          proto.PurgeOwners.AddRange(snapshot.Owners.Select(ToOwnerProto));
+        }
       }
       response.Devices.Add(proto);
     }

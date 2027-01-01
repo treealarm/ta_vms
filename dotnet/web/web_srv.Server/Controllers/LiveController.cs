@@ -18,9 +18,13 @@ public class LiveController(
   ICameraManager _manager,
   ServerPairRegistry _registry,
   IRightsService _access,
-  OnvifRouter _onvifRouter
+  OnvifRouter _onvifRouter,
+  VmsCfg.DeploymentProfile? profile = null
   ) : ControllerBase
 {
+  private readonly VmsCfg.DeploymentProfile _profile =
+    profile ?? VmsCfg.DeploymentProfile.FromEnvironment();
+
   private static readonly TimeSpan MediaCallTimeout    = TimeSpan.FromSeconds(5);
   private static readonly TimeSpan MediaCallBestEffort = TimeSpan.FromSeconds(1);
   // Retention status is decoration on the camera card, and it is read on the per-card poll that
@@ -148,6 +152,34 @@ public class LiveController(
     }
 
     var normalized = CameraManager.Normalize(request);
+
+    if (!_profile.NewSiteProfile)
+    {
+      // Shared-configuration contour (dev without TAVMS_ROLE, legacy standalone): until 47i the
+      // server change is an ordinary camera update and the old media server is asked to remove
+      // the camera best-effort, exactly as before the fenced Site move existed.
+      try
+      {
+        await _manager.Add(normalized, ct);
+      }
+      catch (RpcException ex)
+      {
+        return Ok(new ApiResponse(false, $"Config service error: {MediaServerError(ex)}"));
+      }
+
+      var oldServerId = current.ServerId;
+      if (!string.IsNullOrWhiteSpace(oldServerId) && oldServerId != normalized.ServerId)
+      {
+        try
+        {
+          await GetMediaClient(oldServerId).RemoveCameraAsync(
+            new SourceRequest { SourceId = cameraId }, BestEffortCallOptions(ct));
+        }
+        catch (RpcException) { /* best-effort */ }
+      }
+
+      return Ok(new ApiResponse(true, "ok"));
+    }
 
     try
     {

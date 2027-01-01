@@ -100,7 +100,7 @@ public sealed class SiteIdentityPostgresTests
 
   private static NodeRegistry Registry(TempDatabase db, DeploymentProfile profile)
   {
-    var storage = new CameraStorage(db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    var storage = new CameraStorage(db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance, profile);
     return new NodeRegistry(db.Factory, storage, NullLogger<NodeRegistry>.Instance, profile);
   }
 
@@ -200,11 +200,11 @@ public sealed class SiteIdentityPostgresTests
     return rows;
   }
 
-  private static CfgServiceImpl CfgClient(TempDatabase db, NodeRegistry nodes, IntegrationRegistry integrations)
+  private static CfgServiceImpl CfgClient(TempDatabase db, NodeRegistry nodes, IntegrationRegistry integrations, DeploymentProfile profile)
   {
     var settings = new VmsCfgBusSettings("orderpubsub", "statestore");
     var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
-    var storage = new CameraStorage(db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+    var storage = new CameraStorage(db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance, profile);
     var scheduleDb = new ScheduleDb(db.Factory);
     return new CfgServiceImpl(
       storage,
@@ -466,7 +466,7 @@ public sealed class SiteIdentityPostgresTests
       var profile = DeploymentProfile.FromEnvironment();
       var integrations = await StartupAfterMigrationAsync(db, profile);
       var nodes = Registry(db, profile);
-      var cfg = CfgClient(db, nodes, integrations);
+      var cfg = CfgClient(db, nodes, integrations, profile);
       var cameraId = await InsertCameraAsync(db, "vms");
       await integrations.SyncOnvifInstancesAsync(CancellationToken.None);
 
@@ -512,7 +512,7 @@ public sealed class SiteIdentityPostgresTests
       var profile = DeploymentProfile.FromEnvironment();
       var integrations = await StartupAfterMigrationAsync(db, profile);
       var nodes = Registry(db, profile);
-      var cfg = CfgClient(db, nodes, integrations);
+      var cfg = CfgClient(db, nodes, integrations, profile);
 
       // Admit one of the two imported rows; the other stays registered without admission.
       await using (var admit = db.Source.CreateCommand(

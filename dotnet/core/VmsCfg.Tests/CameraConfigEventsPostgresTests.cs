@@ -162,8 +162,9 @@ public class CameraConfigEventsPostgresTests
     await EnsureServerAsync(source, ServerB);
 
     var settings = new VmsCfgBusSettings(PubSubName, StateStoreName);
+    var siteProfile = DeploymentProfile.FromRole("site", null);
     var storage = new CameraStorage(
-      source, factory, null!, null!, NullLogger<CameraStorage>.Instance);
+      source, factory, null!, null!, NullLogger<CameraStorage>.Instance, siteProfile);
     var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
     var scheduleDb = new ScheduleDb(factory);
     var storageDb = new StorageDb(factory);
@@ -174,7 +175,7 @@ public class CameraConfigEventsPostgresTests
     var runtimeNotifier = new RecordingRuntimeConfigNotifier(scheduleDb, settings);
     var cameraConfig = new CameraConfigService(
       storage, nodes, storageDb, factory, deviceNotifier,
-      NullLogger<CameraConfigService>.Instance);
+      NullLogger<CameraConfigService>.Instance, siteProfile);
     var registry = new DeviceRegistryStorage(source, factory);
     var devices = new DeviceLifecycleService(
       registry,
@@ -186,7 +187,8 @@ public class CameraConfigEventsPostgresTests
       ],
       deviceNotifier,
       new NoPurgeNotifier(),
-      NullLogger<DeviceLifecycleService>.Instance);
+      NullLogger<DeviceLifecycleService>.Instance,
+      siteProfile);
     var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
     if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PUBSUB_NAME")))
       Environment.SetEnvironmentVariable("PUBSUB_NAME", PubSubName);

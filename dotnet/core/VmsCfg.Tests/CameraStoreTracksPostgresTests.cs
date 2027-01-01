@@ -32,7 +32,7 @@ public class CameraStoreTracksPostgresTests
     var options = new DbContextOptionsBuilder<VmsCfgDbContext>().UseNpgsql(source).Options;
     var storage = new CameraStorage(
       source, new PooledDbContextFactory<VmsCfgDbContext>(options), null!, null!,
-      NullLogger<CameraStorage>.Instance);
+      NullLogger<CameraStorage>.Instance, DeploymentProfile.FromRole("site", null));
 
     return (source, storage);
   }

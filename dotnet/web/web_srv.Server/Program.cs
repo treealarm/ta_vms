@@ -55,6 +55,7 @@ builder.Services.AddSingleton(_ =>
 
 builder.Services.AddSingleton<IServiceInvokerFactory>(_ => DaprServiceInvokerFactory.FromEnvironment());
 builder.Services.AddSingleton(AnalyticsAvailability.FromEnvironment());
+builder.Services.AddSingleton(VmsCfg.DeploymentProfile.FromEnvironment());
 builder.Services.AddSingleton<ServerPairRegistry>();
 builder.Services.AddSingleton<CfgHealthProbe>();
 builder.Services.AddSingleton<IAdapterHealthClient, DaprAdapterHealthClient>();

@@ -88,7 +88,7 @@ public class IntegrationInstanceLifecyclePostgresTests
       // A node with a camera on it is not removable; the projection must not make it look empty.
       var nodes = new NodeRegistry(
         f.Factory,
-        new CameraStorage(f.Source, f.Factory, null!, null!, NullLogger<CameraStorage>.Instance),
+        new CameraStorage(f.Source, f.Factory, null!, null!, NullLogger<CameraStorage>.Instance, DeploymentProfile.FromRole("site", null)),
         NullLogger<NodeRegistry>.Instance);
       var refusal = await Assert.ThrowsAsync<RpcException>(
         () => nodes.RemoveAsync(serverId, default));
@@ -595,7 +595,8 @@ public class IntegrationInstanceLifecyclePostgresTests
       [new ManifestDeviceLifecycleHandler(storage)],
       new SilentNotifier(),
       new NoPurgeNotifier(),
-      NullLogger<DeviceLifecycleService>.Instance);
+      NullLogger<DeviceLifecycleService>.Instance,
+      DeploymentProfile.FromRole("site", null));
 
     return new Fixture { Source = source, Factory = factory, Registry = registry, Devices = devices };
   }

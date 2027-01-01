@@ -22,8 +22,11 @@ public sealed class CameraConfigService(
   StorageDb storageDb,
   IDbContextFactory<VmsCfgDbContext> dbFactory,
   IDeviceConfigNotifier deviceNotifier,
-  ILogger<CameraConfigService> logger)
+  ILogger<CameraConfigService> logger,
+  DeploymentProfile? profile = null)
 {
+  private readonly DeploymentProfile _profile = profile ?? DeploymentProfile.FromEnvironment();
+
   /// <summary>
   /// Writes a camera the way an administrator's save does — the registry row, the camera detail,
   /// the default storage and the announcements — for a caller with no call context: the demo
@@ -71,7 +74,11 @@ public sealed class CameraConfigService(
       .Where(c => c.CameraId == request.CameraId)
       .Select(c => c.ServerId)
       .FirstOrDefaultAsync(ct);
-    if (existing is not null && !string.Equals(oldServer, request.ServerId, StringComparison.Ordinal))
+    // The new Site fences every server change through its move operation; the shared-configuration
+    // contours (dev, legacy standalone) keep the baseline update path until 47i.
+    if (_profile.NewSiteProfile
+        && existing is not null
+        && !string.Equals(oldServer, request.ServerId, StringComparison.Ordinal))
       throw new RpcException(new Status(
         StatusCode.FailedPrecondition,
         "moving a camera between nodes is a Site move operation; use BeginCameraMove"));

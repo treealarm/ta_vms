@@ -94,8 +94,9 @@ public class DeviceRegistryPostgresTests
 
     await EnsureServerAsync(source);
 
+    var siteProfile = DeploymentProfile.FromRole("site", null);
     var storage = new CameraStorage(
-      source, factory, null!, null!, NullLogger<CameraStorage>.Instance);
+      source, factory, null!, null!, NullLogger<CameraStorage>.Instance, siteProfile);
     var integrations = new IntegrationRegistry(source, factory, NullLogger<IntegrationRegistry>.Instance);
     await integrations.EnsureBuiltinAsync(default);
     await EnsureOnvifInstanceAsync(source, factory);
@@ -110,7 +111,8 @@ public class DeviceRegistryPostgresTests
       new StorageDb(factory),
       factory,
       deviceEvents,
-      NullLogger<CameraConfigService>.Instance);
+      NullLogger<CameraConfigService>.Instance,
+      siteProfile);
 
     var registry = new DeviceRegistryStorage(source, factory);
     var devices = new DeviceLifecycleService(
@@ -120,7 +122,8 @@ public class DeviceRegistryPostgresTests
       [new CameraLifecycleHandler(cameraConfig, storage), new ManifestDeviceLifecycleHandler(registry)],
       deviceEvents,
       purgeEvents,
-      NullLogger<DeviceLifecycleService>.Instance);
+      NullLogger<DeviceLifecycleService>.Instance,
+      siteProfile);
 
     return new Fixture
     {

@@ -120,19 +120,6 @@ public sealed class DeviceHistoryPurgeService(
         continue;
       }
 
-      // The Site's durable purge barrier must be ready: every known owner of the device's
-      // intervals and queues confirmed that history writing stopped, or a permanently retired
-      // node's carrier fate was confirmed by an administrator. History owners are not asked to
-      // delete anything while a writer or an unreachable node could still append.
-      if (!device.BarrierReady)
-      {
-        logger.LogDebug(
-          "Device '{DeviceId}' of kind '{Kind}' stays deleting: purge barrier is not ready",
-          device.Id, device.Kind);
-        left = true;
-        continue;
-      }
-
       var completed = await ProcessDeviceAsync(device.Kind, device.Id, deadline, pause, ct);
       if (!completed)
         left = true;

@@ -994,7 +994,14 @@ admitted, validly applied configuration.
 
 Camera move operations and assignment fencing (plan 47d §3): moving a camera between nodes is a
 Site operation (`camera_move_operation`, migration `0028`), not a direct `UpdateDevice` write —
-the camera write paths refuse a server change with `BeginCameraMove`. Each camera carries a
+under the explicit new Site profile (`TAVMS_ROLE=site`) the camera write paths refuse a server
+change with `BeginCameraMove`, and `BeginCameraMove` itself refuses any other profile. Until 47i
+the shared-configuration contours (the dev stack without `TAVMS_ROLE`, legacy `standalone`/`core`)
+keep the baseline operations and never wait for an autonomous Node: `ChangeCameraParent` updates
+the camera's `server_id` through the ordinary camera write and asks the old media server to remove
+the camera best-effort, and `CameraStorage` keeps the baseline volume check (refusing a storage
+shared with a camera of another node) instead of the Site's owner check. The mode is chosen by the
+explicit profile, never by whether a link is configured or reachable. Each camera carries a
 monotonic `camera_setup.assignment_revision`; a move validates the active camera, target node, a
 compatible target storage (chosen by the Site or named explicitly), node-local PTZ/MediaMTX
 dependencies and, for a bound camera, an integration-matching instance placed on the target before
@@ -1052,6 +1059,12 @@ the barrier incomplete. A node that permanently left the deployment (no active
 `archive_retained` / `archive_transferred` through `ConfirmDevicePurgeCarrier`, and only that
 disposition satisfies its owners. `CompleteDevicePurge` re-checks the barrier under its
 transaction; moving, trashing or removing a node never creates a barrier or starts a purge.
+The barrier belongs to the explicit new Site profile: in the shared-configuration contours until
+47i `BeginDevicePurge` creates no barrier, `ListDevicesPendingPurge` and the trash list report the
+device ready, and `CompleteDevicePurge` deletes the registry row directly. `DeviceHistoryPurgeService`
+still obeys the reported `BarrierReady` field — it never treats a missing link or a Site with an
+unreachable Node as permission to bypass the barrier; legacy readiness comes from VmsCfg's
+profile, not from link availability.
 
 The Node side keeps a durable tombstone (`node_device_purge_tombstone`, `node_device_purge_stop`).
 Its artifact carries `device_purges` for devices whose deleting barrier lists the node; the apply

@@ -31,7 +31,7 @@ public class CameraStatePostgresTests
     // The camera state methods touch neither cache: only the database and the log are theirs.
     var storage = new CameraStorage(
       source, new PooledDbContextFactory<VmsCfgDbContext>(options), null!, null!,
-      NullLogger<CameraStorage>.Instance);
+      NullLogger<CameraStorage>.Instance, DeploymentProfile.FromRole("site", null));
 
     var cameraId = Guid.NewGuid().ToString();
     await CameraFixtures.InsertCameraAsync(source, cameraId, "srv1", "Hall");

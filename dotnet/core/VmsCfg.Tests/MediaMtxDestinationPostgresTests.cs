@@ -300,7 +300,7 @@ public sealed class MediaMtxDestinationPostgresTests
     {
       _source = source;
       Factory = factory;
-      Camera = new CameraStorage(source, factory, null!, null!, NullLogger<CameraStorage>.Instance);
+      Camera = new CameraStorage(source, factory, null!, null!, NullLogger<CameraStorage>.Instance, DeploymentProfile.FromRole("site", null));
       Nodes = new NodeRegistry(factory, Camera, NullLogger<NodeRegistry>.Instance);
     }
 

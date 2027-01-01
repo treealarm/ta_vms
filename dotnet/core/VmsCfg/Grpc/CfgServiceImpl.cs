@@ -1802,6 +1802,11 @@ namespace VmsCfg
       if (_profile is { NodeProfile: true })
         throw new RpcException(new Status(
           StatusCode.FailedPrecondition, "camera moves are owned by the Site's VmsCfg"));
+      if (_profile is not { NewSiteProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition,
+          "camera moves require the Site profile; the shared-configuration contour moves a " +
+          "camera through UpdateDevice"));
       var service = RequireCameraMoves();
       try
       {

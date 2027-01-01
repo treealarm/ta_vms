@@ -661,7 +661,8 @@ public sealed class StorageOwnershipPostgresTests
       var options = new DbContextOptionsBuilder<VmsCfgDbContext>().UseNpgsql(source).Options;
       var factory = new PooledDbContextFactory<VmsCfgDbContext>(options);
       StorageDb = new StorageDb(factory);
-      Camera = new CameraStorage(source, null!, null!, null!, NullLogger<CameraStorage>.Instance);
+      Camera = new CameraStorage(source, null!, null!, null!, NullLogger<CameraStorage>.Instance,
+        DeploymentProfile.FromRole("site", null));
     }
 
     public StorageDb StorageDb { get; }

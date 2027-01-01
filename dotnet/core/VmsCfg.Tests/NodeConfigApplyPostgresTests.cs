@@ -435,7 +435,7 @@ public sealed class NodeConfigApplyPostgresTests
       var storage = new CameraStorage(
         node.Source, node.Factory, scheduleCache,
         new StreamStatsCache(dapr, NullLogger<StreamStatsCache>.Instance),
-        NullLogger<CameraStorage>.Instance);
+        NullLogger<CameraStorage>.Instance, DeploymentProfile.FromRole("node", null));
       var nodes = new NodeRegistry(node.Factory, storage, NullLogger<NodeRegistry>.Instance);
       var storageDb = new StorageDb(node.Factory);
       var integrations = new IntegrationRegistry(
@@ -1506,13 +1506,14 @@ public sealed class NodeConfigApplyPostgresTests
       cameraMoves: moves);
     var context = TestServerCallContext.Default;
 
+    var siteProfile = DeploymentProfile.FromRole("site", null);
     var directStorage = new CameraStorage(
-      site.Source, site.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+      site.Source, site.Factory, null!, null!, NullLogger<CameraStorage>.Instance, siteProfile);
     var directConfig = new CameraConfigService(
       directStorage,
       new NodeRegistry(site.Factory, directStorage, NullLogger<NodeRegistry>.Instance),
       new StorageDb(site.Factory), site.Factory, new NoopDeviceConfigNotifier(),
-      NullLogger<CameraConfigService>.Instance);
+      NullLogger<CameraConfigService>.Instance, siteProfile);
     var directMove = await Assert.ThrowsAsync<RpcException>(() => directConfig.ConfigureCameraAsync(
       new CameraSetup { CameraId = fixture.CameraId, ServerId = targetNodeId, Name = "entrance" },
       CancellationToken.None));
@@ -2263,8 +2264,9 @@ public sealed class NodeConfigApplyPostgresTests
       cameraMoves: moves,
       devicePurges: new DevicePurgeBarrierService(site.Factory));
     var context = TestServerCallContext.Default;
+    var siteProfile = DeploymentProfile.FromRole("site", null);
     var directStorage = new CameraStorage(
-      site.Source, site.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+      site.Source, site.Factory, null!, null!, NullLogger<CameraStorage>.Instance, siteProfile);
     var integrations = new IntegrationRegistry(
       site.Source, site.Factory, NullLogger<IntegrationRegistry>.Instance);
     var registry = new DeviceRegistryStorage(site.Source, site.Factory);
@@ -2272,7 +2274,7 @@ public sealed class NodeConfigApplyPostgresTests
       directStorage,
       new NodeRegistry(site.Factory, directStorage, NullLogger<NodeRegistry>.Instance),
       new StorageDb(site.Factory), site.Factory, new NoopDeviceConfigNotifier(),
-      NullLogger<CameraConfigService>.Instance);
+      NullLogger<CameraConfigService>.Instance, siteProfile);
     var devices = new DeviceLifecycleService(
       registry,
       site.Factory,
@@ -2281,7 +2283,8 @@ public sealed class NodeConfigApplyPostgresTests
        new ManifestDeviceLifecycleHandler(registry)],
       new NoopDeviceConfigNotifier(),
       new NoopDevicePurgeNotifier(),
-      NullLogger<DeviceLifecycleService>.Instance);
+      NullLogger<DeviceLifecycleService>.Instance,
+      siteProfile);
 
     // A real Site move records both ownership intervals; the move itself neither starts a purge
     // nor creates a barrier.
@@ -2444,7 +2447,8 @@ public sealed class NodeConfigApplyPostgresTests
       string.Empty, CancellationToken.None);
     Assert.DoesNotContain(oldDevices.Rows, r => r.Device.Id == fixture.CameraId);
     var oldStorage = new CameraStorage(
-      oldNodeDb.Source, oldNodeDb.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+      oldNodeDb.Source, oldNodeDb.Factory, null!, null!, NullLogger<CameraStorage>.Instance,
+      DeploymentProfile.FromRole("node", null));
     Assert.Empty(await oldStorage.ListAnalyticsWatchesAsync(
       fixture.CameraId, NodeId, CancellationToken.None));
 
@@ -3236,7 +3240,8 @@ public sealed class NodeConfigApplyPostgresTests
       [],
       new NoopDeviceConfigNotifier(),
       new NoopDevicePurgeNotifier(),
-      NullLogger<DeviceLifecycleService>.Instance);
+      NullLogger<DeviceLifecycleService>.Instance,
+      DeploymentProfile.FromRole("site", null));
   }
 
   private static async Task<Guid> AddTargetNodeAsync(

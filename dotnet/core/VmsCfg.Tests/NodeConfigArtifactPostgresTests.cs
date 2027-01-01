@@ -659,7 +659,8 @@ public sealed class NodeConfigArtifactPostgresTests
     var manualProfile = Guid.NewGuid();
     await db.AddProfileAsync(manualProfile, "manual-override", "continuous");
     var storage = new CameraStorage(
-      db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance);
+      db.Source, db.Factory, null!, null!, NullLogger<CameraStorage>.Instance,
+      DeploymentProfile.FromRole("site", null));
     var service = new NodeConfigArtifactService(
       db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance);
 
