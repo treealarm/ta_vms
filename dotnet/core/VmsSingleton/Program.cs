@@ -236,11 +236,13 @@ if (linkOptions is not null)
   if (isNode)
   {
     app.MapGrpcService<NodeLinkFsGateway>();
+    app.MapGrpcService<NodeLinkMediaGateway>();
     app.MapGrpcService<NodeLinkControlService>();
   }
   else
   {
     app.MapGrpcService<SiteLinkFsGateway>();
+    app.MapGrpcService<SiteLinkMediaGateway>();
     app.MapGrpcService<SiteLinkControlService>();
   }
 }

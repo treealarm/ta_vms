@@ -11,12 +11,12 @@ namespace VmsLog;
 public static class LinkInvocation
 {
   public const string TargetAppIdHeader = "x-vms-target-app-id";
+  public const string TargetServiceKindHeader = "x-vms-target-service-kind";
   public const string TargetServerIdHeader = "x-vms-target-server-id";
   public const string SessionHeader = "x-vms-link-session";
 
   // Configuration of the local forwarding path; unset means the legacy direct-Dapr path.
   public const string ForwardAppIdEnv = "VMS_LINK_FORWARD_APP_ID";
-  public const string RemoteAppIdsEnv = "VMS_LINK_REMOTE_APP_IDS";
 
   // The only caller headers that may cross the contour boundary. Authentication, routing and Dapr
   // control headers are deliberately absent: the boundary authenticates by mTLS and rebuilds the
@@ -32,13 +32,23 @@ public static class LinkInvocation
   /// header. Dapr's own app id and streaming metadata are still added by
   /// <see cref="DaprInvocation"/> around the local hop.
   /// </summary>
-  public static CallInvoker CreateForwardedInvoker(string targetAppId, string forwardAppId)
+  public static CallInvoker CreateForwardedInvoker(string targetAppId, string forwardAppId) =>
+    CreateForwardedInvoker(targetAppId, forwardAppId, serviceKind: null, targetServerId: null);
+
+  public static CallInvoker CreateForwardedInvoker(
+    string targetAppId, string forwardAppId, string? serviceKind, string? targetServerId)
   {
     if (string.IsNullOrWhiteSpace(targetAppId))
       throw new InvalidOperationException("target app id must not be empty");
     if (string.IsNullOrWhiteSpace(forwardAppId))
       throw new InvalidOperationException("forward app id must not be empty");
-    return new LinkTargetCallInvoker(DaprInvocation.CreateInvoker(forwardAppId), targetAppId);
+    return new LinkTargetCallInvoker(
+      DaprInvocation.CreateInvoker(forwardAppId),
+      new ServiceTarget(
+        targetAppId.Trim(),
+        ServiceContour.Node,
+        string.IsNullOrWhiteSpace(serviceKind) ? null : serviceKind.Trim(),
+        string.IsNullOrWhiteSpace(targetServerId) ? null : targetServerId.Trim()));
   }
 
   /// <summary>Returns a fresh metadata set for the mTLS hop: only allowlisted caller headers plus
@@ -85,44 +95,68 @@ public static class LinkInvocation
     return value;
   }
 
-  public static CallOptions WithTarget(CallOptions options, string targetAppId)
+  public static CallOptions WithTarget(CallOptions options, string targetAppId) =>
+    WithTarget(options, new ServiceTarget(targetAppId));
+
+  public static CallOptions WithTarget(CallOptions options, ServiceTarget target)
   {
     var headers = new Metadata();
     if (options.Headers is not null)
     {
       foreach (var entry in options.Headers)
       {
-        if (string.Equals(entry.Key, TargetAppIdHeader, StringComparison.OrdinalIgnoreCase))
+        if (IsTargetHeader(entry.Key))
           continue;
         headers.Add(entry);
       }
     }
-    headers.Add(TargetAppIdHeader, targetAppId);
+    headers.Add(TargetAppIdHeader, target.AppId);
+    if (!string.IsNullOrWhiteSpace(target.ServiceKind))
+      headers.Add(TargetServiceKindHeader, target.ServiceKind);
+    if (!string.IsNullOrWhiteSpace(target.ServerId))
+      headers.Add(TargetServerIdHeader, target.ServerId);
     return options.WithHeaders(headers);
   }
+
+  private static bool IsTargetHeader(string key) =>
+    string.Equals(key, TargetAppIdHeader, StringComparison.OrdinalIgnoreCase) ||
+    string.Equals(key, TargetServiceKindHeader, StringComparison.OrdinalIgnoreCase) ||
+    string.Equals(key, TargetServerIdHeader, StringComparison.OrdinalIgnoreCase);
 }
 
-/// <summary>Adds the local target app id metadata to every call shape while leaving streaming
+/// <summary>Adds the local target metadata to every call shape while leaving streaming
 /// metadata to the wrapped <see cref="DaprInvocation"/> invoker.</summary>
-public sealed class LinkTargetCallInvoker(CallInvoker inner, string targetAppId) : CallInvoker
+public sealed class LinkTargetCallInvoker : CallInvoker
 {
+  private readonly CallInvoker _inner;
+  private readonly ServiceTarget _target;
+
+  public LinkTargetCallInvoker(CallInvoker inner, string targetAppId)
+    : this(inner, new ServiceTarget(targetAppId)) { }
+
+  public LinkTargetCallInvoker(CallInvoker inner, ServiceTarget target)
+  {
+    _inner = inner;
+    _target = target;
+  }
+
   public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
-    inner.AsyncUnaryCall(method, host, LinkInvocation.WithTarget(options, targetAppId), request);
+    _inner.AsyncUnaryCall(method, host, LinkInvocation.WithTarget(options, _target), request);
 
   public override TResponse BlockingUnaryCall<TRequest, TResponse>(
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
-    inner.BlockingUnaryCall(method, host, LinkInvocation.WithTarget(options, targetAppId), request);
+    _inner.BlockingUnaryCall(method, host, LinkInvocation.WithTarget(options, _target), request);
 
   public override AsyncServerStreamingCall<TResponse> AsyncServerStreamingCall<TRequest, TResponse>(
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
-    inner.AsyncServerStreamingCall(method, host, LinkInvocation.WithTarget(options, targetAppId), request);
+    _inner.AsyncServerStreamingCall(method, host, LinkInvocation.WithTarget(options, _target), request);
 
   public override AsyncClientStreamingCall<TRequest, TResponse> AsyncClientStreamingCall<TRequest, TResponse>(
     Method<TRequest, TResponse> method, string? host, CallOptions options) =>
-    inner.AsyncClientStreamingCall(method, host, LinkInvocation.WithTarget(options, targetAppId));
+    _inner.AsyncClientStreamingCall(method, host, LinkInvocation.WithTarget(options, _target));
 
   public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
     Method<TRequest, TResponse> method, string? host, CallOptions options) =>
-    inner.AsyncDuplexStreamingCall(method, host, LinkInvocation.WithTarget(options, targetAppId));
+    _inner.AsyncDuplexStreamingCall(method, host, LinkInvocation.WithTarget(options, _target));
 }

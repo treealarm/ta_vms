@@ -34,6 +34,8 @@ public sealed class MediaServerPairResolver : ILocalServiceResolver
         continue;
       var services = new Dictionary<string, string>(StringComparer.Ordinal)
       {
+        // The media server is addressed by the node's own server id in the old Dapr pairing.
+        ["media"] = serverId,
         ["fs"] = parts[1],
         ["onvif"] = parts[2],
         ["logger"] = parts[3],

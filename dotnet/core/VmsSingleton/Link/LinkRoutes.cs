@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using Grpc.Core;
+using Vms.Control;
 using Vms.Fs;
+using VmsLog;
 
 namespace VmsSingleton.Link;
 
@@ -16,12 +18,20 @@ public static class LinkRoutes
 {
   public const string GetFsActivity = "/vms.fs.FsService/GetFsActivity";
   public const string ReadArchiveTs = "/vms.fs.FsService/ReadArchiveTs";
+  public const string StatArchiveTs = "/vms.fs.FsService/StatArchiveTs";
+  public const string GetRecordingsAround = "/vms.fs.FsService/GetRecordingsAround";
+  public const string StatExportFile = "/vms.fs.FsService/StatExportFile";
+  public const string ReadExportFile = "/vms.fs.FsService/ReadExportFile";
+  public const string ListExportFiles = "/vms.fs.FsService/ListExportFiles";
   // Storage-root inventory/confirmation for the Site's storage form. The request must stay
   // within the node's locally configured storage base (VMS_STORAGE_BASE_PATH).
   public const string ListDirectories = "/vms.fs.FsService/ListDirectories";
-  // Internal lookup used by ReadArchiveTs on both boundaries to prove the clip's owner from the
-  // FS index before any byte is read; it is not exposed on the Site's local Dapr listener.
+  // Lookup by clip UID. The Site uses it to find the historical owner among allowed pairs and
+  // ReadArchiveTs uses it on both boundaries to prove the clip's owner from the index.
   public const string GetRecordingByUid = "/vms.fs.FsService/GetRecordingByUid";
+  // Media-server frame of an archived clip. The Site passes only clip_uid; the Node proves the
+  // owner and resolves the file path locally before calling its local media server.
+  public const string GetArchiveFrameJpeg = "/vms.control.CameraControlService/GetArchiveFrameJpeg";
   public const string OpenSession = "/vms.link.LinkControl/OpenSession";
   // Bounded typed reverse-direction readiness probe on the Node's pinned link entry.
   public const string Probe = "/vms.link.LinkControl/Probe";
@@ -36,11 +46,14 @@ public static class LinkRoutes
   // Node -> Site replaceable state delivery (deltas and snapshot pages) on the Site's link entry.
   public const string DeliverState = "/vms.link.LinkControl/DeliverState";
 
-  public const string ServiceKindFs = "fs";
+  public const string ServiceKindFs = ServiceKinds.Fs;
+  public const string ServiceKindMedia = ServiceKinds.Media;
 
   // Bounds applied on both ends of every call independent of the caller's request.
   public const uint MaxGetFsActivityLimit = 1_000;
   public const ulong MaxArchiveTransferBytes = 64UL * 1024 * 1024;
+  public const ulong MaxArchiveFrameBytes = 16UL * 1024 * 1024;
+  public const uint MaxExportListingDefault = 1_000;
   // Bounded admission of data calls per member on each hop; the control stream is not a data call.
   public const int MaxConcurrentCallsPerSession = 8;
   // Contract 47: clock disagreement beyond five seconds is reported in diagnostics.
@@ -50,7 +63,8 @@ public static class LinkRoutes
 
   // Capabilities required by the methods explicitly allowed across the link today. Generation and
   // cursor features are not introduced yet and are not required here.
-  public static readonly IReadOnlyList<string> RequiredCapabilities = [ServiceKindFs];
+  public static readonly IReadOnlyList<string> RequiredCapabilities =
+    [ServiceKindFs, ServiceKindMedia];
 
   public static IReadOnlyList<string> MissingCapabilities(IEnumerable<string>? declared)
   {
@@ -72,8 +86,14 @@ public static class LinkRoutes
     {
       [GetFsActivity] = new(GetFsActivity, ServiceKindFs),
       [ReadArchiveTs] = new(ReadArchiveTs, ServiceKindFs),
+      [StatArchiveTs] = new(StatArchiveTs, ServiceKindFs),
+      [GetRecordingsAround] = new(GetRecordingsAround, ServiceKindFs),
+      [StatExportFile] = new(StatExportFile, ServiceKindFs),
+      [ReadExportFile] = new(ReadExportFile, ServiceKindFs),
+      [ListExportFiles] = new(ListExportFiles, ServiceKindFs),
       [GetRecordingByUid] = new(GetRecordingByUid, ServiceKindFs),
       [ListDirectories] = new(ListDirectories, ServiceKindFs),
+      [GetArchiveFrameJpeg] = new(GetArchiveFrameJpeg, ServiceKindMedia),
     };
 
   public static bool TryGetRoute(string? methodPath, out LinkRoute route)
@@ -247,6 +267,149 @@ public static class LinkRoutes
     var filtered = new GetFsActivityResponse();
     filtered.Events.AddRange(response.Events.Where(e => scope.AllowsCameraAndClip(e.CameraId, e.ClipUid)));
     return filtered;
+  }
+
+  public static StatArchiveTsRequest FilterStatArchiveTsRequest(
+    StatArchiveTsRequest request, LinkMembershipScope scope)
+  {
+    if (string.IsNullOrWhiteSpace(request.ClipUid))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "clip_uid is required"));
+    var clipUid = LinkIdentifier.Normalize(request.ClipUid);
+    if (!scope.AllowsClip(clipUid))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, $"clip '{request.ClipUid}' is outside the link scope"));
+    if (string.Equals(clipUid, request.ClipUid, StringComparison.Ordinal))
+      return request;
+    var copy = request.Clone();
+    copy.ClipUid = clipUid;
+    return copy;
+  }
+
+  /// <summary>The absolute path is an implementation detail of the owning Node: it is used there
+  /// for the local media call and never leaves the Node over the link.</summary>
+  public static StatArchiveTsResponse StripArchivePath(StatArchiveTsResponse response)
+  {
+    if (string.IsNullOrEmpty(response.FilePath))
+      return response;
+    var copy = response.Clone();
+    if (string.IsNullOrEmpty(copy.ContentType))
+      copy.ContentType = MediaTypeForPath(copy.FilePath);
+    copy.FilePath = string.Empty;
+    return copy;
+  }
+
+  public static string MediaTypeForPath(string? path) =>
+    path?.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) == true ? "video/x-matroska" :
+    path?.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) == true ? "video/mp4" :
+    "video/mp2t";
+
+  public static GetRecordingsAroundRequest FilterGetRecordingsAroundRequest(
+    GetRecordingsAroundRequest request, LinkMembershipScope scope)
+  {
+    if (string.IsNullOrWhiteSpace(request.CameraId))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "camera_id is required"));
+    if (!scope.AllowsCamera(request.CameraId))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, $"camera '{request.CameraId}' is outside the link scope"));
+    return request;
+  }
+
+  public static GetRecordingsResponse FilterGetRecordingsResponse(
+    GetRecordingsResponse response, LinkMembershipScope scope)
+  {
+    if (scope.CameraIds.Count == 0 && scope.ClipUids.Count == 0)
+      return response;
+    var filtered = new GetRecordingsResponse();
+    filtered.Recordings.AddRange(response.Recordings.Where(r =>
+      scope.AllowsCameraAndClip(r.CameraId, r.ClipUid)));
+    return filtered;
+  }
+
+  /// <summary>Export paths are relative to the Node's export base and start with the camera id.
+  /// The path is only accepted when it names an allowed camera and contains no traversal.</summary>
+  public static string RequireAllowedExportPath(string? relPath, LinkMembershipScope scope)
+  {
+    if (string.IsNullOrWhiteSpace(relPath))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "rel_path is required"));
+    if (Path.IsPathRooted(relPath) || relPath.Contains('\\') ||
+        relPath.Split('/').Any(segment => segment is ".." or "." or ""))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "invalid export rel_path"));
+    var cameraId = relPath.Split('/', 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(cameraId))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "export rel_path has no camera id"));
+    if (!scope.AllowsCamera(cameraId))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, $"camera '{cameraId}' is outside the link scope"));
+    return relPath;
+  }
+
+  public static ExportFileRequest FilterExportFileRequest(
+    ExportFileRequest request, LinkMembershipScope scope)
+  {
+    RequireAllowedExportPath(request.RelPath, scope);
+    return request;
+  }
+
+  public static ReadExportFileRequest FilterReadExportFileRequest(
+    ReadExportFileRequest request, LinkMembershipScope scope)
+  {
+    RequireAllowedExportPath(request.RelPath, scope);
+    if (request.Length > MaxArchiveTransferBytes)
+      throw new RpcException(new Status(
+        StatusCode.InvalidArgument,
+        $"length exceeds the link maximum of {MaxArchiveTransferBytes} bytes"));
+    return request;
+  }
+
+  public static ListExportFilesRequest FilterListExportFilesRequest(
+    ListExportFilesRequest request, LinkMembershipScope scope)
+  {
+    if (!string.IsNullOrWhiteSpace(request.CameraId) && !scope.AllowsCamera(request.CameraId))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, $"camera '{request.CameraId}' is outside the link scope"));
+    return request;
+  }
+
+  public static ListExportFilesResponse FilterListExportFilesResponse(
+    ListExportFilesResponse response, LinkMembershipScope scope)
+  {
+    if (scope.CameraIds.Count == 0)
+      return response;
+    var filtered = new ListExportFilesResponse();
+    filtered.Files.AddRange(response.Files.Where(f =>
+      scope.AllowsCamera(string.IsNullOrWhiteSpace(f.CameraId)
+        ? f.RelPath.Split('/', 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()
+        : f.CameraId)));
+    return filtered;
+  }
+
+  public static ArchiveFrameJpegRequest FilterGetArchiveFrameJpegRequest(
+    ArchiveFrameJpegRequest request, LinkMembershipScope scope)
+  {
+    if (!string.IsNullOrWhiteSpace(request.FilePath))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, "archive frame path is resolved by the owning Node"));
+    if (string.IsNullOrWhiteSpace(request.ClipUid))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "clip_uid is required"));
+    var clipUid = LinkIdentifier.Normalize(request.ClipUid);
+    if (!scope.AllowsClip(clipUid))
+      throw new RpcException(new Status(
+        StatusCode.PermissionDenied, $"clip '{request.ClipUid}' is outside the link scope"));
+    if (string.Equals(clipUid, request.ClipUid, StringComparison.Ordinal))
+      return request;
+    var copy = request.Clone();
+    copy.ClipUid = clipUid;
+    return copy;
+  }
+
+  public static ArchiveFrameJpegResponse FilterGetArchiveFrameJpegResponse(
+    ArchiveFrameJpegResponse response)
+  {
+    if ((ulong)response.Jpeg.Length > MaxArchiveFrameBytes)
+      throw new RpcException(new Status(
+        StatusCode.ResourceExhausted,
+        $"archive frame exceeds the link maximum of {MaxArchiveFrameBytes} bytes"));
+    return response;
   }
 }
 

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Vms.Control;
 using Vms.Fs;
 using Vms.Link;
 using VmsLog;
@@ -16,16 +17,55 @@ public interface ISiteLinkFsClient
 {
   Task<GetFsActivityResponse> GetFsActivityAsync(
     string targetAppId, GetFsActivityRequest request, DateTime? deadline,
-    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct);
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
 
   Task<ListDirectoriesResponse> ListDirectoriesAsync(
     string targetAppId, ListDirectoriesRequest request, DateTime? deadline,
-    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct);
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
+
+  Task<GetRecordingByUidResponse> GetRecordingByUidAsync(
+    string targetAppId, GetRecordingByUidRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
+
+  Task<StatArchiveTsResponse> StatArchiveTsAsync(
+    string targetAppId, StatArchiveTsRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
+
+  Task<GetRecordingsResponse> GetRecordingsAroundAsync(
+    string targetAppId, GetRecordingsAroundRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
+
+  Task<StatExportFileResponse> StatExportFileAsync(
+    string targetAppId, ExportFileRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
+
+  Task<ListExportFilesResponse> ListExportFilesAsync(
+    string targetAppId, ListExportFilesRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
 
   Task ReadArchiveTsAsync(
     string targetAppId, ReadArchiveTsRequest request,
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
-    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct);
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
+
+  Task ReadExportFileAsync(
+    string targetAppId, ReadExportFileRequest request,
+    IServerStreamWriter<ReadArchiveTsChunk> responseStream,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
+
+  Task<ArchiveFrameJpegResponse> GetArchiveFrameJpegAsync(
+    string targetAppId, ArchiveFrameJpegRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null);
 }
 
 /// <summary>
@@ -67,16 +107,38 @@ public sealed class SiteLinkService(
     var targetAppId = LinkInvocation.GetSingle(requestHeaders, LinkInvocation.TargetAppIdHeader);
     if (string.IsNullOrWhiteSpace(targetAppId))
       throw new RpcException(new Status(StatusCode.InvalidArgument, "target app id metadata is required"));
-    return await ResolveTargetAsync(route, targetAppId, ct);
+    var targetServerId = LinkInvocation.GetSingle(requestHeaders, LinkInvocation.TargetServerIdHeader);
+    return await ResolveTargetAsync(route, targetAppId, targetServerId, ct);
   }
 
   public async Task<(LinkMembershipDocument Document, LinkMember Member)> ResolveTargetAsync(
-    LinkRoute route, string targetAppId, CancellationToken ct)
+    LinkRoute route, string targetAppId, CancellationToken ct) =>
+    await ResolveTargetAsync(route, targetAppId, targetServerId: null, ct);
+
+  public async Task<(LinkMembershipDocument Document, LinkMember Member)> ResolveTargetAsync(
+    LinkRoute route, string targetAppId, string? targetServerId, CancellationToken ct)
   {
     if (string.IsNullOrWhiteSpace(targetAppId))
       throw new RpcException(new Status(StatusCode.InvalidArgument, "target app id is required"));
     var document = await membership.LoadAsync(ct);
-    var member = LinkRoutes.ResolveTargetMember(document, route.ServiceKind, targetAppId);
+    LinkMember member;
+    if (string.IsNullOrWhiteSpace(targetServerId))
+    {
+      member = LinkRoutes.ResolveTargetMember(document, route.ServiceKind, targetAppId);
+    }
+    else
+    {
+      member = document.FindByServerId(targetServerId)
+        ?? throw new RpcException(new Status(
+          StatusCode.NotFound, $"target member '{targetServerId}' is not in the membership"));
+      if (!member.Active)
+        throw new RpcException(new Status(StatusCode.PermissionDenied, "link membership is not active"));
+      if (!member.Services.TryGetValue(route.ServiceKind, out var configured) ||
+          !string.Equals(configured?.Trim(), targetAppId.Trim(), StringComparison.OrdinalIgnoreCase))
+        throw new RpcException(new Status(
+          StatusCode.PermissionDenied,
+          $"target '{targetAppId}' is not a linked '{route.ServiceKind}' service of member '{targetServerId}'"));
+    }
     return (document, member);
   }
 
@@ -135,6 +197,7 @@ public sealed class SiteLinkService(
     GetFsActivityAsync(
       LinkRoutes.RequireRoute(LinkRoutes.GetFsActivity),
       RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
       request,
       context.Deadline == DateTime.MaxValue ? null : context.Deadline,
       context.RequestHeaders,
@@ -143,13 +206,14 @@ public sealed class SiteLinkService(
 
   public Task<GetFsActivityResponse> GetFsActivityAsync(
     string targetAppId, GetFsActivityRequest request, DateTime? deadline,
-    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
     GetFsActivityAsync(
       LinkRoutes.RequireRoute(LinkRoutes.GetFsActivity),
-      targetAppId, request, deadline, callerHeaders, responseTrailers, ct);
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
 
   private async Task<GetFsActivityResponse> GetFsActivityAsync(
-    LinkRoute route, string targetAppId, GetFsActivityRequest request, DateTime? deadline,
+    LinkRoute route, string targetAppId, string? targetServerId, GetFsActivityRequest request, DateTime? deadline,
     Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
   {
     var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options, time);
@@ -158,7 +222,7 @@ public sealed class SiteLinkService(
     LinkMember member;
     try
     {
-      (document, member) = await ResolveTargetAsync(route, targetAppId, budget.Token);
+      (document, member) = await ResolveTargetAsync(route, targetAppId, targetServerId, budget.Token);
     }
     catch (OperationCanceledException) when (budget.Expired)
     {
@@ -198,6 +262,7 @@ public sealed class SiteLinkService(
     ListDirectoriesAsync(
       LinkRoutes.RequireRoute(LinkRoutes.ListDirectories),
       RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
       request,
       context.Deadline == DateTime.MaxValue ? null : context.Deadline,
       context.RequestHeaders,
@@ -206,13 +271,14 @@ public sealed class SiteLinkService(
 
   public Task<ListDirectoriesResponse> ListDirectoriesAsync(
     string targetAppId, ListDirectoriesRequest request, DateTime? deadline,
-    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
     ListDirectoriesAsync(
       LinkRoutes.RequireRoute(LinkRoutes.ListDirectories),
-      targetAppId, request, deadline, callerHeaders, responseTrailers, ct);
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
 
   private async Task<ListDirectoriesResponse> ListDirectoriesAsync(
-    LinkRoute route, string targetAppId, ListDirectoriesRequest request, DateTime? deadline,
+    LinkRoute route, string targetAppId, string? targetServerId, ListDirectoriesRequest request, DateTime? deadline,
     Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
   {
     var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options, time);
@@ -221,7 +287,7 @@ public sealed class SiteLinkService(
     LinkMember member;
     try
     {
-      (document, member) = await ResolveTargetAsync(route, targetAppId, budget.Token);
+      (document, member) = await ResolveTargetAsync(route, targetAppId, targetServerId, budget.Token);
     }
     catch (OperationCanceledException) when (budget.Expired)
     {
@@ -262,6 +328,7 @@ public sealed class SiteLinkService(
     ReadArchiveTsAsync(
       LinkRoutes.RequireRoute(LinkRoutes.ReadArchiveTs),
       RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
       request,
       responseStream,
       context.Deadline == DateTime.MaxValue ? null : context.Deadline,
@@ -272,13 +339,14 @@ public sealed class SiteLinkService(
   public Task ReadArchiveTsAsync(
     string targetAppId, ReadArchiveTsRequest request,
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
-    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
     ReadArchiveTsAsync(
       LinkRoutes.RequireRoute(LinkRoutes.ReadArchiveTs),
-      targetAppId, request, responseStream, deadline, callerHeaders, responseTrailers, ct);
+      targetAppId, targetServerId, request, responseStream, deadline, callerHeaders, responseTrailers, ct);
 
   private async Task ReadArchiveTsAsync(
-    LinkRoute route, string targetAppId, ReadArchiveTsRequest request,
+    LinkRoute route, string targetAppId, string? targetServerId, ReadArchiveTsRequest request,
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
     DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
   {
@@ -288,7 +356,7 @@ public sealed class SiteLinkService(
     LinkMember member;
     try
     {
-      (document, member) = await ResolveTargetAsync(route, targetAppId, budget.Token);
+      (document, member) = await ResolveTargetAsync(route, targetAppId, targetServerId, budget.Token);
     }
     catch (OperationCanceledException) when (budget.Expired)
     {
@@ -338,6 +406,300 @@ public sealed class SiteLinkService(
       RecordCallOutcome(member, session, ex, mapped, budget);
       if (ex is not RpcException and not OperationCanceledException)
         logger.LogWarning(ex, "SiteLink stream to node '{ServerId}' failed", member.ServerId);
+      throw mapped;
+    }
+    finally
+    {
+      call?.Dispose();
+    }
+  }
+
+  private async Task<TResponse> ForwardUnaryAsync<TRequest, TResponse>(
+    string methodPath, string targetAppId, string? targetServerId, TRequest request,
+    Func<LinkMember, TRequest> filterRequest,
+    Func<LinkMember, TRequest, TResponse, TResponse> filterResponse,
+    Func<CallInvoker, TRequest, CallOptions, AsyncUnaryCall<TResponse>> call,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string operation) where TRequest : class
+  {
+    var route = LinkRoutes.RequireRoute(methodPath);
+    var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options, time);
+    using var budget = LinkCallBudget.Create(callDeadline, time, ct);
+    LinkMembershipDocument document;
+    LinkMember member;
+    try
+    {
+      (document, member) = await ResolveTargetAsync(route, targetAppId, targetServerId, budget.Token);
+    }
+    catch (OperationCanceledException) when (budget.Expired)
+    {
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, "link call deadline exceeded"));
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw new RpcException(new Status(StatusCode.Cancelled, "call cancelled"));
+    }
+    var filtered = filterRequest(member);
+    var session = RequireSession(member, document);
+    using var lease = session.RegisterCall(budget.Token);
+    try
+    {
+      using var callHandle = call(
+        GetInvoker(member, session), filtered,
+        BuildCallOptions(callerHeaders, member, session, callDeadline, lease.Token));
+      var response = await callHandle.ResponseAsync;
+      var scoped = filterResponse(member, filtered, response);
+      state.RecordReverse(member.ServerId, session, true, null, "ok");
+      LinkCallHelper.CopyAllowedTrailers(callHandle.GetTrailers(), responseTrailers);
+      return scoped;
+    }
+    catch (Exception ex)
+    {
+      var mapped = LinkCallHelper.MapFailure(ex, ct, lease, budget);
+      RecordCallOutcome(member, session, ex, mapped, budget);
+      if (ex is not RpcException and not OperationCanceledException)
+        logger.LogWarning(ex, "SiteLink {Operation} call to node '{ServerId}' failed", operation, member.ServerId);
+      throw mapped;
+    }
+  }
+
+  public Task<GetRecordingByUidResponse> GetRecordingByUidAsync(
+    GetRecordingByUidRequest request, ServerCallContext context) =>
+    GetRecordingByUidInternalAsync(
+      RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
+      request,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders, context.ResponseTrailers, context.CancellationToken);
+
+  public Task<GetRecordingByUidResponse> GetRecordingByUidAsync(
+    string targetAppId, GetRecordingByUidRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
+    GetRecordingByUidInternalAsync(
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private Task<GetRecordingByUidResponse> GetRecordingByUidInternalAsync(
+    string targetAppId, string? targetServerId, GetRecordingByUidRequest request,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ForwardUnaryAsync(
+      LinkRoutes.GetRecordingByUid, targetAppId, targetServerId, request,
+      member => LinkRoutes.FilterGetRecordingByUidRequest(request, member.Scope),
+      (member, filtered, response) =>
+        LinkRoutes.FilterGetRecordingByUidResponse(response, filtered.ClipUids, member.Scope),
+      (invoker, filtered, callOptions) =>
+        new FsService.FsServiceClient(invoker).GetRecordingByUidAsync(filtered, callOptions),
+      deadline, callerHeaders, responseTrailers, ct, "recording lookup");
+
+  public Task<StatArchiveTsResponse> StatArchiveTsAsync(
+    StatArchiveTsRequest request, ServerCallContext context) =>
+    StatArchiveTsInternalAsync(
+      RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
+      request,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders, context.ResponseTrailers, context.CancellationToken);
+
+  public Task<StatArchiveTsResponse> StatArchiveTsAsync(
+    string targetAppId, StatArchiveTsRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
+    StatArchiveTsInternalAsync(
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private Task<StatArchiveTsResponse> StatArchiveTsInternalAsync(
+    string targetAppId, string? targetServerId, StatArchiveTsRequest request,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ForwardUnaryAsync(
+      LinkRoutes.StatArchiveTs, targetAppId, targetServerId, request,
+      member => LinkRoutes.FilterStatArchiveTsRequest(request, member.Scope),
+      (member, filtered, response) => LinkRoutes.StripArchivePath(response),
+      (invoker, filtered, callOptions) =>
+        new FsService.FsServiceClient(invoker).StatArchiveTsAsync(filtered, callOptions),
+      deadline, callerHeaders, responseTrailers, ct, "archive stat");
+
+  public Task<GetRecordingsResponse> GetRecordingsAroundAsync(
+    GetRecordingsAroundRequest request, ServerCallContext context) =>
+    GetRecordingsAroundInternalAsync(
+      RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
+      request,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders, context.ResponseTrailers, context.CancellationToken);
+
+  public Task<GetRecordingsResponse> GetRecordingsAroundAsync(
+    string targetAppId, GetRecordingsAroundRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
+    GetRecordingsAroundInternalAsync(
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private Task<GetRecordingsResponse> GetRecordingsAroundInternalAsync(
+    string targetAppId, string? targetServerId, GetRecordingsAroundRequest request,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ForwardUnaryAsync(
+      LinkRoutes.GetRecordingsAround, targetAppId, targetServerId, request,
+      member => LinkRoutes.FilterGetRecordingsAroundRequest(request, member.Scope),
+      (member, filtered, response) => LinkRoutes.FilterGetRecordingsResponse(response, member.Scope),
+      (invoker, filtered, callOptions) =>
+        new FsService.FsServiceClient(invoker).GetRecordingsAroundAsync(filtered, callOptions),
+      deadline, callerHeaders, responseTrailers, ct, "recordings around");
+
+  public Task<StatExportFileResponse> StatExportFileAsync(
+    ExportFileRequest request, ServerCallContext context) =>
+    StatExportFileInternalAsync(
+      RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
+      request,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders, context.ResponseTrailers, context.CancellationToken);
+
+  public Task<StatExportFileResponse> StatExportFileAsync(
+    string targetAppId, ExportFileRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
+    StatExportFileInternalAsync(
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private Task<StatExportFileResponse> StatExportFileInternalAsync(
+    string targetAppId, string? targetServerId, ExportFileRequest request,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ForwardUnaryAsync(
+      LinkRoutes.StatExportFile, targetAppId, targetServerId, request,
+      member => LinkRoutes.FilterExportFileRequest(request, member.Scope),
+      (member, filtered, response) => response,
+      (invoker, filtered, callOptions) =>
+        new FsService.FsServiceClient(invoker).StatExportFileAsync(filtered, callOptions),
+      deadline, callerHeaders, responseTrailers, ct, "export stat");
+
+  public Task<ListExportFilesResponse> ListExportFilesAsync(
+    ListExportFilesRequest request, ServerCallContext context) =>
+    ListExportFilesInternalAsync(
+      RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
+      request,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders, context.ResponseTrailers, context.CancellationToken);
+
+  public Task<ListExportFilesResponse> ListExportFilesAsync(
+    string targetAppId, ListExportFilesRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
+    ListExportFilesInternalAsync(
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private Task<ListExportFilesResponse> ListExportFilesInternalAsync(
+    string targetAppId, string? targetServerId, ListExportFilesRequest request,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ForwardUnaryAsync(
+      LinkRoutes.ListExportFiles, targetAppId, targetServerId, request,
+      member => LinkRoutes.FilterListExportFilesRequest(request, member.Scope),
+      (member, filtered, response) => LinkRoutes.FilterListExportFilesResponse(response, member.Scope),
+      (invoker, filtered, callOptions) =>
+        new FsService.FsServiceClient(invoker).ListExportFilesAsync(filtered, callOptions),
+      deadline, callerHeaders, responseTrailers, ct, "export listing");
+
+  public Task<ArchiveFrameJpegResponse> GetArchiveFrameJpegAsync(
+    ArchiveFrameJpegRequest request, ServerCallContext context) =>
+    GetArchiveFrameJpegInternalAsync(
+      RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
+      request,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders, context.ResponseTrailers, context.CancellationToken);
+
+  public Task<ArchiveFrameJpegResponse> GetArchiveFrameJpegAsync(
+    string targetAppId, ArchiveFrameJpegRequest request, DateTime? deadline,
+    Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
+    GetArchiveFrameJpegInternalAsync(
+      targetAppId, targetServerId, request, deadline, callerHeaders, responseTrailers, ct);
+
+  private Task<ArchiveFrameJpegResponse> GetArchiveFrameJpegInternalAsync(
+    string targetAppId, string? targetServerId, ArchiveFrameJpegRequest request,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct) =>
+    ForwardUnaryAsync(
+      LinkRoutes.GetArchiveFrameJpeg, targetAppId, targetServerId, request,
+      member => LinkRoutes.FilterGetArchiveFrameJpegRequest(request, member.Scope),
+      (member, filtered, response) => LinkRoutes.FilterGetArchiveFrameJpegResponse(response),
+      (invoker, filtered, callOptions) =>
+        new CameraControlService.CameraControlServiceClient(invoker)
+          .GetArchiveFrameJpegAsync(filtered, callOptions),
+      deadline, callerHeaders, responseTrailers, ct, "archive frame");
+
+  public Task ReadExportFileAsync(
+    ReadExportFileRequest request,
+    IServerStreamWriter<ReadArchiveTsChunk> responseStream,
+    ServerCallContext context) =>
+    ReadExportFileInternalAsync(
+      RequireTargetHeader(context.RequestHeaders),
+      LinkInvocation.GetSingle(context.RequestHeaders, LinkInvocation.TargetServerIdHeader),
+      request, responseStream,
+      context.Deadline == DateTime.MaxValue ? null : context.Deadline,
+      context.RequestHeaders, context.ResponseTrailers, context.CancellationToken);
+
+  public Task ReadExportFileAsync(
+    string targetAppId, ReadExportFileRequest request,
+    IServerStreamWriter<ReadArchiveTsChunk> responseStream,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct,
+    string? targetServerId = null) =>
+    ReadExportFileInternalAsync(
+      targetAppId, targetServerId, request, responseStream, deadline,
+      callerHeaders, responseTrailers, ct);
+
+  private async Task ReadExportFileInternalAsync(
+    string targetAppId, string? targetServerId, ReadExportFileRequest request,
+    IServerStreamWriter<ReadArchiveTsChunk> responseStream,
+    DateTime? deadline, Metadata? callerHeaders, Metadata? responseTrailers, CancellationToken ct)
+  {
+    var route = LinkRoutes.RequireRoute(LinkRoutes.ReadExportFile);
+    var callDeadline = LinkCallHelper.ComputeDeadline(deadline, options, time);
+    using var budget = LinkCallBudget.Create(callDeadline, time, ct);
+    LinkMembershipDocument document;
+    LinkMember member;
+    try
+    {
+      (document, member) = await ResolveTargetAsync(route, targetAppId, targetServerId, budget.Token);
+    }
+    catch (OperationCanceledException) when (budget.Expired)
+    {
+      throw new RpcException(new Status(StatusCode.DeadlineExceeded, "link call deadline exceeded"));
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw new RpcException(new Status(StatusCode.Cancelled, "call cancelled"));
+    }
+    var filtered = LinkRoutes.FilterReadExportFileRequest(request, member.Scope);
+    var session = RequireSession(member, document);
+    using var lease = session.RegisterCall(budget.Token);
+    var client = new FsService.FsServiceClient(GetInvoker(member, session));
+    var limitBytes = filtered.Length == 0
+      ? LinkRoutes.MaxArchiveTransferBytes
+      : Math.Min(filtered.Length, LinkRoutes.MaxArchiveTransferBytes);
+    AsyncServerStreamingCall<ReadArchiveTsChunk>? call = null;
+    ulong transferred = 0;
+    try
+    {
+      call = client.ReadExportFile(
+        filtered, BuildCallOptions(callerHeaders, member, session, callDeadline, lease.Token));
+      while (await call.ResponseStream.MoveNext(lease.Token))
+      {
+        var chunk = call.ResponseStream.Current;
+        transferred += (ulong)chunk.Data.Length;
+        if (transferred > limitBytes)
+          throw new RpcException(new Status(
+            StatusCode.ResourceExhausted, "export transfer exceeded the link limit"));
+        await responseStream.WriteAsync(chunk, lease.Token);
+      }
+      state.RecordReverse(member.ServerId, session, true, null, "ok");
+      LinkCallHelper.CopyAllowedTrailers(call.GetTrailers(), responseTrailers);
+    }
+    catch (Exception ex)
+    {
+      var mapped = LinkCallHelper.MapFailure(ex, ct, lease, budget);
+      RecordCallOutcome(member, session, ex, mapped, budget);
+      if (ex is not RpcException and not OperationCanceledException)
+        logger.LogWarning(ex, "SiteLink export stream to node '{ServerId}' failed", member.ServerId);
       throw mapped;
     }
     finally
@@ -469,9 +831,42 @@ public sealed class SiteLinkFsGateway(SiteLinkService link) : FsService.FsServic
     ListDirectoriesRequest request, ServerCallContext context) =>
     link.ListDirectoriesAsync(request, context);
 
+  public override Task<GetRecordingByUidResponse> GetRecordingByUid(
+    GetRecordingByUidRequest request, ServerCallContext context) =>
+    link.GetRecordingByUidAsync(request, context);
+
+  public override Task<StatArchiveTsResponse> StatArchiveTs(
+    StatArchiveTsRequest request, ServerCallContext context) =>
+    link.StatArchiveTsAsync(request, context);
+
+  public override Task<GetRecordingsResponse> GetRecordingsAround(
+    GetRecordingsAroundRequest request, ServerCallContext context) =>
+    link.GetRecordingsAroundAsync(request, context);
+
+  public override Task<StatExportFileResponse> StatExportFile(
+    ExportFileRequest request, ServerCallContext context) =>
+    link.StatExportFileAsync(request, context);
+
+  public override Task<ListExportFilesResponse> ListExportFiles(
+    ListExportFilesRequest request, ServerCallContext context) =>
+    link.ListExportFilesAsync(request, context);
+
   public override Task ReadArchiveTs(
     ReadArchiveTsRequest request,
     IServerStreamWriter<ReadArchiveTsChunk> responseStream,
     ServerCallContext context) =>
     link.ReadArchiveTsAsync(request, responseStream, context);
+
+  public override Task ReadExportFile(
+    ReadExportFileRequest request,
+    IServerStreamWriter<ReadArchiveTsChunk> responseStream,
+    ServerCallContext context) =>
+    link.ReadExportFileAsync(request, responseStream, context);
+}
+
+public sealed class SiteLinkMediaGateway(SiteLinkService link) : CameraControlService.CameraControlServiceBase
+{
+  public override Task<ArchiveFrameJpegResponse> GetArchiveFrameJpeg(
+    ArchiveFrameJpegRequest request, ServerCallContext context) =>
+    link.GetArchiveFrameJpegAsync(request, context);
 }

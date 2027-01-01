@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Vms.Control;
 using Vms.Fs;
 using Vms.Link;
 using VmsSingleton.Link;
@@ -251,6 +252,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
         Services = services ?? new Dictionary<string, string>(StringComparer.Ordinal)
         {
           ["fs"] = LinkTestData.FsAppId,
+          ["media"] = LinkTestData.MemberServerId,
         },
         Scope = scope ?? Scope,
       },
@@ -284,6 +286,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
     var nodeInvokers = new Dictionary<string, CallInvoker>(StringComparer.Ordinal)
     {
       [LinkTestData.FsAppId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.MemberServerId] = NodeInvokerFactory.Invoker,
     };
     if (OutboundStateEnabled) nodeInvokers[LinkTestData.CfgAppId] = NodeStateSource;
     var nodeInvokerFactory = new DictionaryInvokerFactory(nodeInvokers);
@@ -426,6 +429,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
     builder.Services.AddSingleton<SiteLinkFsGateway>();
+    builder.Services.AddSingleton<SiteLinkMediaGateway>();
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource>(
       _ => artifactSource ?? new TestNodeConfigArtifactSource());
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
@@ -462,6 +466,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     LinkWebHost.UseLinkRouting(app, options, isNode: false);
     app.MapGrpcService<SingletonServiceImpl>();
     app.MapGrpcService<SiteLinkFsGateway>();
+    app.MapGrpcService<SiteLinkMediaGateway>();
     app.MapGrpcService<SiteLinkControlService>();
     await app.StartAsync();
     return new LinkTestHost(app, options.LocalPort, options.LinkPort);
@@ -499,6 +504,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton(invokers);
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
+    builder.Services.AddSingleton<NodeLinkMediaGateway>();
     builder.Services.AddSingleton(_ => new NodeConfigArtifactStaging(
       stagingLimit ?? NodeConfigArtifactRules.DefaultStagingLimitBytes));
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
@@ -521,6 +527,7 @@ internal sealed class LinkTestHost : IAsyncDisposable
     LinkWebHost.UseLinkRouting(app, options, isNode: true);
     app.MapGrpcService<SingletonServiceImpl>();
     app.MapGrpcService<NodeLinkFsGateway>();
+    app.MapGrpcService<NodeLinkMediaGateway>();
     app.MapGrpcService<NodeLinkControlService>();
     await app.StartAsync();
     return new LinkTestHost(app, options.LocalPort, options.LinkPort);
@@ -538,7 +545,8 @@ internal sealed class FakeFsInvokerFactory(FakeFsInvoker? invoker = null) : ISer
   public FakeFsInvoker Invoker { get; } = invoker ?? new FakeFsInvoker();
 
   public CallInvoker Get(string appId) =>
-    string.Equals(appId, LinkTestData.FsAppId, StringComparison.OrdinalIgnoreCase)
+    string.Equals(appId, LinkTestData.FsAppId, StringComparison.OrdinalIgnoreCase) ||
+    string.Equals(appId, LinkTestData.MemberServerId, StringComparison.OrdinalIgnoreCase)
       ? Invoker
       : throw new InvalidOperationException($"Unexpected local app id '{appId}'");
 }
@@ -566,11 +574,35 @@ internal sealed class FakeFsInvoker : CallInvoker
 
   public Func<GetRecordingByUidRequest, CallOptions, Task<GetRecordingByUidResponse>>? GetRecordingByUidHandler { get; set; }
 
+  public Func<GetRecordingsAroundRequest, CallOptions, Task<GetRecordingsResponse>> GetRecordingsAroundHandler { get; set; } =
+    (_, _) => Task.FromResult(new GetRecordingsResponse());
+
+  public Func<StatArchiveTsRequest, CallOptions, Task<StatArchiveTsResponse>> StatArchiveTsHandler { get; set; } =
+    (request, _) => Task.FromResult(new StatArchiveTsResponse
+    {
+      Exists = true,
+      SizeBytes = 4096,
+      FilePath = $"/var/lib/ta_vms/storage/{request.ClipUid}.ts",
+      ContentType = "video/mp2t",
+    });
+
+  public Func<ExportFileRequest, CallOptions, Task<StatExportFileResponse>> StatExportFileHandler { get; set; } =
+    (_, _) => Task.FromResult(new StatExportFileResponse { Exists = true, SizeBytes = 2048 });
+
+  public Func<ListExportFilesRequest, CallOptions, Task<ListExportFilesResponse>> ListExportFilesHandler { get; set; } =
+    (_, _) => Task.FromResult(new ListExportFilesResponse());
+
   public Func<ListDirectoriesRequest, CallOptions, Task<ListDirectoriesResponse>> ListDirectoriesHandler { get; set; } =
     (_, _) => Task.FromResult(new ListDirectoriesResponse());
 
   public Func<ReadArchiveTsRequest, CallOptions, IAsyncEnumerator<ReadArchiveTsChunk>> ReadArchiveTsHandler { get; set; } =
     (_, _) => new ListEnumerator<ReadArchiveTsChunk>([]);
+
+  public Func<ReadExportFileRequest, CallOptions, IAsyncEnumerator<ReadArchiveTsChunk>> ReadExportFileHandler { get; set; } =
+    (_, _) => new ListEnumerator<ReadArchiveTsChunk>([]);
+
+  public Func<ArchiveFrameJpegRequest, CallOptions, Task<ArchiveFrameJpegResponse>> GetArchiveFrameJpegHandler { get; set; } =
+    (_, _) => Task.FromResult(new ArchiveFrameJpegResponse { Success = true, MimeType = "image/jpeg" });
 
   private void Record(string method, CallOptions options, object request)
   {
@@ -638,7 +670,37 @@ internal sealed class FakeFsInvoker : CallInvoker
         () => new Metadata(),
         () => { });
     }
+    if (method.Name == "GetRecordingsAround")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((GetRecordingsAroundRequest)(object)request!, r => GetRecordingsAroundHandler(r, options));
+    if (method.Name == "StatArchiveTs")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((StatArchiveTsRequest)(object)request!, r => StatArchiveTsHandler(r, options));
+    if (method.Name == "StatExportFile")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((ExportFileRequest)(object)request!, r => StatExportFileHandler(r, options));
+    if (method.Name == "ListExportFiles")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((ListExportFilesRequest)(object)request!, r => ListExportFilesHandler(r, options));
+    if (method.Name == "GetArchiveFrameJpeg")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((ArchiveFrameJpegRequest)(object)request!, r => GetArchiveFrameJpegHandler(r, options));
     throw new NotSupportedException(method.Name);
+  }
+
+  private static AsyncUnaryCall<TResponse> WrapUnary<TRequest, TResponse>(
+    TRequest request, Func<TRequest, Task<TResponse>> handler)
+  {
+    Task<TResponse> task;
+    try
+    {
+      task = handler(request);
+    }
+    catch (Exception ex)
+    {
+      task = Task.FromException<TResponse>(ex);
+    }
+    return new AsyncUnaryCall<TResponse>(
+      task,
+      Task.FromResult(new Metadata()),
+      () => Status.DefaultSuccess,
+      () => new Metadata(),
+      () => { });
   }
 
   private Task<GetRecordingByUidResponse> HandleRecordingLookup(
@@ -663,10 +725,13 @@ internal sealed class FakeFsInvoker : CallInvoker
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
   {
     Record(method.Name, options, request!);
-    if (method.Name != "ReadArchiveTs")
+    IAsyncEnumerator<ReadArchiveTsChunk> enumerator;
+    if (method.Name == "ReadArchiveTs")
+      enumerator = ReadArchiveTsHandler((ReadArchiveTsRequest)(object)request!, options);
+    else if (method.Name == "ReadExportFile")
+      enumerator = ReadExportFileHandler((ReadExportFileRequest)(object)request!, options);
+    else
       throw new NotSupportedException(method.Name);
-    var typed = (ReadArchiveTsRequest)(object)request!;
-    var enumerator = ReadArchiveTsHandler(typed, options);
     return (AsyncServerStreamingCall<TResponse>)(object)new AsyncServerStreamingCall<ReadArchiveTsChunk>(
       new EnumeratorReader<ReadArchiveTsChunk>(enumerator),
       Task.FromResult(new Metadata()),
@@ -1038,7 +1103,7 @@ internal static class RawLinkHello
       ProtocolMax = SiteLinkControlService.ProtocolVersion,
     };
     if (fsCapability)
-      hello.Capabilities.Add(LinkRoutes.ServiceKindFs);
+      hello.Capabilities.AddRange(LinkRoutes.RequiredCapabilities);
     return hello;
   }
 }

@@ -162,8 +162,12 @@ message AnalyticsPushKey {
 }
 
 message ArchiveFrameJpegRequest {
+  // Local-only field filled by the Node link gateway after it resolved the clip path from the
+  // local FS index. A Site call must leave it empty and use clip_uid.
   string file_path = 1;
   int64 offset_ms = 2;
+  // The clip whose frame is requested. The Node proves its ownership and resolves the path.
+  string clip_uid = 3;
 }
 
 message ArchiveFrameJpegResponse {

@@ -392,13 +392,24 @@ public sealed partial class FsServiceImpl(
       var info = new FileInfo(abs);
       if (!info.Exists)
         return new StatArchiveTsResponse { Exists = false, Message = "not found" };
-      return new StatArchiveTsResponse { Exists = true, SizeBytes = (ulong)info.Length, FilePath = abs };
+      return new StatArchiveTsResponse
+      {
+        Exists = true,
+        SizeBytes = (ulong)info.Length,
+        FilePath = abs,
+        ContentType = MediaTypeForPath(abs),
+      };
     }
     catch (Exception ex)
     {
       return new StatArchiveTsResponse { Exists = false, Message = ex.Message };
     }
   }
+
+  private static string MediaTypeForPath(string path) =>
+    path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ? "video/x-matroska" :
+    path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ? "video/mp4" :
+    "video/mp2t";
 
   public override async Task ReadArchiveTs(
     ReadArchiveTsRequest request,

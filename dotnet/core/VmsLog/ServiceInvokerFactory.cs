@@ -3,71 +3,82 @@ using Grpc.Core;
 
 namespace VmsLog;
 
-/// <summary>Creates the gRPC invoker a service uses to address another app id through its local
-/// Dapr sidecar. Callers keep generated clients and protobuf messages; only the invoker is owned
-/// outside each routing registry.</summary>
+/// <summary>Creates the gRPC invoker a service uses to address another service. Callers keep
+/// generated clients and protobuf messages; only the invoker is owned outside each routing
+/// registry.</summary>
 public interface IServiceInvokerFactory
 {
+  /// <summary>The local direct-Dapr invoker for an app id in this contour.</summary>
   CallInvoker Get(string appId);
+
+  /// <summary>The invoker for an explicitly chosen contour, service kind and target. The default
+  /// implementation keeps legacy test doubles working by falling back to the app id; production
+  /// factories override it so the contour and kind are part of the cache key and a Node target is
+  /// never served by a same-named local service.</summary>
+  CallInvoker Get(ServiceTarget target) => Get(target.AppId);
+
+  /// <summary>True when a Node target is currently addressed through the link gateway rather than
+  /// the ordinary local Dapr path. Callers use this only to choose a Node-side resolution step
+  /// (for example resolving an archive clip path on the Node instead of locally).</summary>
+  bool IsForwarded(ServiceTarget target) => false;
 }
 
 /// <summary>
-/// One cached invoker per target app id. When the Site's link forwarding is configured, target
-/// app ids that belong to linked nodes are addressed through this contour's SiteLink gateway with
-/// the target app id in a separate metadata field; every other app id keeps the ordinary Dapr
-/// invocation path. With neither variable set the factory is the legacy direct-Dapr factory.
+/// One cached invoker per explicit target. The cache key includes the contour, service kind,
+/// pinned member server id and app id; local app ids and linked Node app ids therefore never
+/// collide even when both are named <c>vmslogger</c>. When the Site's link forwarding is configured
+/// every Node target goes through this contour's SiteLink gateway with the target in separate
+/// metadata fields; when forwarding is not configured (legacy standalone or a Node contour) a Node
+/// target keeps the ordinary local Dapr path. A Node target never silently falls back to a local
+/// service when forwarding is configured and the route is missing: the gateway rejects it.
 /// </summary>
 public sealed class DaprServiceInvokerFactory : IServiceInvokerFactory
 {
   private readonly ConcurrentDictionary<string, CallInvoker> _invokers = new(StringComparer.Ordinal);
   private readonly string? _forwardAppId;
-  private readonly IReadOnlySet<string> _linkedAppIds;
 
-  public DaprServiceInvokerFactory(string? forwardAppId = null, IEnumerable<string>? linkedAppIds = null)
+  public DaprServiceInvokerFactory(string? forwardAppId = null)
   {
     _forwardAppId = string.IsNullOrWhiteSpace(forwardAppId) ? null : forwardAppId.Trim();
-    _linkedAppIds = new HashSet<string>(
-      (linkedAppIds ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()),
-      StringComparer.OrdinalIgnoreCase);
-    if (_forwardAppId is null && _linkedAppIds.Count > 0)
-      throw new InvalidOperationException(
-        $"'{LinkInvocation.ForwardAppIdEnv}' is required when '{LinkInvocation.RemoteAppIdsEnv}' is set");
   }
 
-  /// <summary>Reads the forwarding configuration. An unset forward app id with no remote app ids
-  /// keeps the legacy direct-Dapr behavior; a half-configured forwarding path fails at startup.</summary>
+  /// <summary>Reads the forwarding configuration. An unset forward app id keeps the ordinary
+  /// direct-Dapr path for every contour; when set, it must name the SiteLink gateway app id.</summary>
   public static DaprServiceInvokerFactory FromEnvironment()
   {
     var forward = Environment.GetEnvironmentVariable(LinkInvocation.ForwardAppIdEnv);
-    var remote = Environment.GetEnvironmentVariable(LinkInvocation.RemoteAppIdsEnv);
-    var hasForward = !string.IsNullOrWhiteSpace(forward);
-    var hasRemote = !string.IsNullOrWhiteSpace(remote);
-    if (!hasForward && !hasRemote)
-      return new DaprServiceInvokerFactory();
-    if (!hasForward)
-      throw new InvalidOperationException(
-        $"'{LinkInvocation.RemoteAppIdsEnv}' is set but '{LinkInvocation.ForwardAppIdEnv}' is not set");
-    if (!hasRemote)
-      throw new InvalidOperationException(
-        $"'{LinkInvocation.ForwardAppIdEnv}' is set but '{LinkInvocation.RemoteAppIdsEnv}' is not set");
-    var linked = remote!
-      .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-      .ToArray();
-    if (linked.Length == 0)
-      throw new InvalidOperationException(
-        $"'{LinkInvocation.RemoteAppIdsEnv}' must list at least one target app id");
-    return new DaprServiceInvokerFactory(forward, linked);
+    return new DaprServiceInvokerFactory(forward);
   }
 
   public CallInvoker Get(string appId)
   {
     if (string.IsNullOrWhiteSpace(appId))
       throw new InvalidOperationException("app id must not be empty");
-    return _invokers.GetOrAdd(appId, Create);
+    return _invokers.GetOrAdd("local\n" + appId.Trim(), _ => DaprInvocation.CreateInvoker(appId.Trim()));
   }
 
-  private CallInvoker Create(string appId) =>
-    _forwardAppId is not null && _linkedAppIds.Contains(appId)
-      ? LinkInvocation.CreateForwardedInvoker(appId, _forwardAppId)
-      : DaprInvocation.CreateInvoker(appId);
+  public CallInvoker Get(ServiceTarget target)
+  {
+    if (string.IsNullOrWhiteSpace(target.AppId))
+      throw new InvalidOperationException("app id must not be empty");
+    var appId = target.AppId.Trim();
+    if (target.Contour == ServiceContour.Local)
+      return Get(appId);
+
+    if (_forwardAppId is null)
+      return Get(appId);
+
+    if (string.IsNullOrWhiteSpace(target.ServiceKind))
+      throw new InvalidOperationException(
+        $"a linked Node target '{appId}' requires an explicit service kind");
+    var kind = target.ServiceKind.Trim();
+    var serverId = string.IsNullOrWhiteSpace(target.ServerId) ? string.Empty : target.ServerId.Trim();
+    var key = $"node\n{kind}\n{serverId}\n{appId}";
+    return _invokers.GetOrAdd(key, _ =>
+      LinkInvocation.CreateForwardedInvoker(
+        appId, _forwardAppId, kind, string.IsNullOrEmpty(serverId) ? null : serverId));
+  }
+
+  public bool IsForwarded(ServiceTarget target) =>
+    target.Contour == ServiceContour.Node && _forwardAppId is not null;
 }

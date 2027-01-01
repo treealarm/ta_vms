@@ -619,7 +619,7 @@ public sealed class LinkScopeTests
         LinkId = WestLinkId,
         ProtocolMin = SiteLinkControlService.ProtocolVersion,
         ProtocolMax = SiteLinkControlService.ProtocolVersion,
-        Capabilities = { LinkRoutes.ServiceKindFs },
+        Capabilities = { LinkRoutes.RequiredCapabilities },
       });
     var westWelcome = await westRaw.Welcome.WaitAsync(TimeSpan.FromSeconds(5));
     Assert.Equal(WestServerId, westWelcome.MemberId);

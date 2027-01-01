@@ -156,23 +156,54 @@ public sealed class LinkInvocationTests
   }
 
   [Fact]
-  public void Invoker_factory_forwards_only_linked_app_ids_and_caches_each_invoker()
+  public void Invoker_factory_separates_local_and_node_targets_with_the_same_app_id()
   {
-    var factory = new DaprServiceInvokerFactory(Forward, [Target, "vmsonvif-east"]);
+    var factory = new DaprServiceInvokerFactory(Forward);
+    var nodeTarget = ServiceTarget.Node(ServiceKinds.Logger, Target, Server);
+    var otherMember = ServiceTarget.Node(ServiceKinds.Logger, Target, "vms-west");
 
-    var first = factory.Get(Target);
-    var second = factory.Get(Target);
-    var direct = factory.Get("vmscfg");
+    var nodeInvoker = factory.Get(nodeTarget);
+    var sameNodeAgain = factory.Get(nodeTarget);
+    var localInvoker = factory.Get(Target);
+    var otherMemberInvoker = factory.Get(otherMember);
 
-    Assert.Same(first, second);
-    Assert.IsType<LinkTargetCallInvoker>(first);
-    Assert.IsNotType<LinkTargetCallInvoker>(direct);
+    Assert.Same(nodeInvoker, sameNodeAgain);
+    Assert.NotSame(nodeInvoker, localInvoker);
+    Assert.NotSame(nodeInvoker, otherMemberInvoker);
+    Assert.IsType<LinkTargetCallInvoker>(nodeInvoker);
+    Assert.IsNotType<LinkTargetCallInvoker>(localInvoker);
+    Assert.True(factory.IsForwarded(nodeTarget));
+    Assert.False(factory.IsForwarded(ServiceTarget.Local(Target)));
   }
 
   [Fact]
-  public void Invoker_factory_fails_when_the_forwarding_configuration_is_half_set()
+  public void Node_target_never_falls_back_to_local_or_omits_the_service_kind()
   {
-    Assert.Throws<InvalidOperationException>(() => new DaprServiceInvokerFactory(null, [Target]));
+    var withLink = new DaprServiceInvokerFactory(Forward);
+    Assert.Throws<InvalidOperationException>(
+      () => withLink.Get(ServiceTarget.Node("", Target, Server)));
+
+    var legacy = new DaprServiceInvokerFactory();
+    var legacyNode = legacy.Get(ServiceTarget.Node(ServiceKinds.Fs, Target, Server));
+    var legacyLocal = legacy.Get(Target);
+    Assert.Same(legacyNode, legacyLocal);
+    Assert.False(legacy.IsForwarded(ServiceTarget.Node(ServiceKinds.Fs, Target, Server)));
+  }
+
+  [Fact]
+  public void Forwarded_invoker_carries_service_kind_and_pinned_member_headers()
+  {
+    var inner = new RecordingInvoker();
+    var invoker = new LinkTargetCallInvoker(
+      inner, ServiceTarget.Node(ServiceKinds.Logger, Target, Server));
+
+    invoker.AsyncUnaryCall(UnaryMethod(), null, new CallOptions(), "request");
+
+    Assert.Equal(Target, inner.LastHeaders!.Single(e => e.Key == LinkInvocation.TargetAppIdHeader).Value);
+    Assert.Equal(ServiceKinds.Logger,
+      inner.LastHeaders!.Single(e => e.Key == LinkInvocation.TargetServiceKindHeader).Value);
+    Assert.Equal(Server,
+      inner.LastHeaders!.Single(e => e.Key == LinkInvocation.TargetServerIdHeader).Value);
   }
 
   private static Method<string, string> UnaryMethod() =>

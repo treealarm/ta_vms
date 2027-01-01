@@ -574,7 +574,7 @@ public sealed class LinkTransportTests
         LinkId = LinkTestData.LinkId,
         ProtocolMin = SiteLinkControlService.ProtocolVersion,
         ProtocolMax = SiteLinkControlService.ProtocolVersion,
-        Capabilities = { "fs" },
+        Capabilities = { LinkRoutes.RequiredCapabilities },
         ConnectionNumber = 2,
       },
     });
@@ -795,7 +795,7 @@ public sealed class LinkTransportTests
         LinkId = LinkTestData.LinkId,
         ProtocolMin = SiteLinkControlService.ProtocolVersion,
         ProtocolMax = SiteLinkControlService.ProtocolVersion,
-        Capabilities = { LinkRoutes.ServiceKindFs },
+        Capabilities = { LinkRoutes.RequiredCapabilities },
         ConnectionNumber = 2,
       },
     });
