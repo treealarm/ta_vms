@@ -666,6 +666,45 @@ session. Code inside the Site's `VmsSingleton` uses `ISiteLinkFsClient` directly
 its own Dapr app id; other node RPCs (event-router retention, ONVIF relay, analytics purge) stay on
 their existing Dapr path until the 47g client transfer adds their typed routes.
 
+### Outbound journal exchange (plan 47g)
+
+Store facts leave a Node through a durable outbound journal owned by the producing service
+(`ta_fs` in VmsFs and its `OutboundJournalSource` API), not through RabbitMQ publication. A fact
+change and its journal row share one transaction; the stream identity is
+`(membership_id, producer, receiver, partition)` with a dense `seq` allocated under the counter row
+lock. Each row is an immutable canonical snapshot with a monotonic fact revision, a change UUID,
+the occurrence time, the live session number when the fact occurred (0 when no link was up), the
+assignment revision and the configuration generation; retention carries its expected end and the
+receiver computes expiration. Large facts split into verified parts sharing the fact UUID. The
+local accessor pages rows (`PullBatch`), records the sent high-water mark, accepts only the
+contiguous confirmed prefix as an acknowledgement (`AckOutboundChanges`) and reconciles the
+receiver's cursor before the first delivery of a session, turning unsent purge positions into
+content-free tombstones while leaving accepted bytes alone.
+
+`NodeLink` pulls through that owner API and delivers serialized batches over the Site's link entry
+(`LinkControl/DeliverOutboundBatch`); `SiteLink` checks the authenticated membership and producer,
+stamps the authenticated session as the delivery session and routes the stream to exactly one
+receiving owner (retention and outages to `VmsMap`, inventory to `VmsCfg`, detections to archival
+`VmsAnalytics`). The receivers keep their own `outbound_inbox`/`accepted_fact` tables behind the
+`OutboundJournalIngress` API: one transaction locks the membership session barrier
+`(membership_id, session_number, allowed)` and the stream, fixes the batch, advances the contiguous
+checkpoint and answers the ack; duplicates return the previous ack, a gap reports the expected
+position, a content substitution is quarantined with diagnostics and a schema error stops only
+that stream. On session open, replace and close `SiteLink` installs the monotonic barrier at every
+receiver independently (a lower number can never replace a higher one and `allowed=false` is
+irreversible for its number), and `NodeLink` installs the matching producer barrier and live
+session marker in the Node's local `VmsCfg` (`GetLinkMembership`, `MarkLinkSessionLive`,
+`ClearLinkSessionLive`). An idle poll interval is configurable with the optional
+`VMS_LINK_OUTBOUND_POLL_MS`.
+
+Projection runs after the durable ack, never inside it: accepted facts are applied in order per
+stream with the mark in the same transaction. `VmsMap` projects a retention episode through one
+verified `AlarmService` entry (`RecordVerifiedAsync`) — one map record per `event_uuid`, renewals
+move the projected end, an elapsed end or a non-live/old-owner fact writes history without opening
+a live alarm, tombstones cut late records off with an explicit result — and its sweep reads the
+accepted revision by episode UUID while recording an unknown tail separately from a confirmed end.
+The legacy `retention-event-created` pub/sub signal remains only for the shared legacy contour.
+
 `VmsSingleton.Tests/LinkDaprLiveTests` runs the full chain through real `daprd` sidecars with the
 SQLite resolver and `dapr-stream` metadata on both hops: Site client → Site daprd → Site
 `vmssingleton` → mTLS link → Node `vmssingleton` → Node daprd → VmsFs fixture. It covers scope

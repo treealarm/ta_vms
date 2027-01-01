@@ -205,3 +205,52 @@
 - [ ] Проверить квоту, изоляцию потоков, восстановимый хвост, невосстановимый пробел и rollback
   БД. Доказать, что медленный экспорт не задерживает управление. Для недоступного Node проверить
   неполную выдачу, запрет чужого объекта и отсутствие поздней команды после reconnect.
+
+## Прогресс и результаты
+
+**2026-01-01, начало 47g, ветка `autonomous-nodes/47g-node-outbound-journal-and-site-exchange`.**
+Сделано по §1 (без полного закрытия пунктов — остались перечисленные ниже части):
+
+- Общая библиотека `dotnet/core/VmsJournal` + `proto/vms_journal.proto`: формат конверта, виды
+  фактов и маршрутизация получателю, канонические снимки retention/outage/tombstone, лимиты
+  пакета (256 фактов / 1 МиБ), разбиение больших фактов на проверяемые части с тем же UUID,
+  монотонные правила барьера, backoff и валидация снимка. Тесты `VmsJournal.Tests` 7/7.
+- `VmsFs`: схема `ta_fs` (ревизии retention/outage, `retention_event_deliveries` без каскада с
+  сохранённым исходом, `outbound_stream/outbound_change/outbound_barrier`); запись факта и outbox
+  в одной транзакции для `RetainEventAsync` и `SourceOutageStore` (создание, продление,
+  закрытие, коррекция старта, переоткрытие, backfill, слияние с удалением старой строки);
+  плотный `seq` под блокировкой строки счётчика; повтор delivery key после очистки эпизода
+  отвечает сохранённым исходом, вне окна повтора — `PermanentFailure`; purge заменяет
+  ещё не отправленные позиции маркерами удаления, отправленные не подтверждённые — оставляет до
+  сверки; API `OutboundJournalSource` (ListStreams/PullBatch/AckOutboundChanges/InstallBarrier/
+  GetSourceStatus) с `recovery_required`, запретом ack выше отправленного и разрешением
+  отложенных purge маркеров при reconcile. `VmsFs.Tests` 154/154 на PostgreSQL.
+- `VmsCfg`: `GetLinkMembership`, `MarkLinkSessionLive`, `ClearLinkSessionLive`; локальная
+  `link_membership.live_session_number` для штампа источника.
+- `VmsMap`: приёмник `OutboundJournalIngress` (барьер под той же блокировкой, inbox + смежный
+  checkpoint в одной транзакции, повтор/пропуск/карантин подмены/ошибка схемы только своего
+  потока, сборка многочастных фактов, дедупликация accepted_fact по неизменному происхождению,
+  UUID и ревизии), принятый журнал `retention_episode`/`source_outage`/`journal_tombstone`,
+  проекция `OutboundProjectionService` + worker: один вход `AlarmService.RecordVerifiedAsync`,
+  одна запись на `event_uuid`, обновление окончания, истёкшая или не из живой сессии/старого
+  владельца ревизия пишет историю без живой тревоги, tombstone отсекает поздние записи с явным
+  результатом `tombstoned`; `AlarmService.SweepAsync` читает принятую ревизию по UUID и отмечает
+  неизвестный хвост в `retention_sweep_unknown` отдельно от подтверждённого окончания;
+  `raise_alarm=false` сохранён. `VmsMap.Tests` 819/819 (с PostgreSQL).
+- Транспорт `VmsSingleton`: `NodeLink` ставит барьер производителя и живой сессии, опрашивает
+  потоки через API владельца (`PullBatch`/`AckOutboundChanges`/`ListStreams`), доставляет пакет
+  через `LinkControl/DeliverOutboundBatch` и возвращает durable ack; `SiteLink` проверяет
+  членство/производителя/родителя, проставляет номер сессии доставки, маршрутизирует по
+  получателю, отдаёт `GetOutboundStreamState`; координатор барьеров ставит монотонный барьер
+  каждому получателю независимо при открытии/замене/закрытии сессии и повторяет в фоне при
+  сбое. `VmsSingleton.Tests` 180/180, включая сквозной поток через mTLS, reconnect с новой
+  сессией и доставкой offline-факта как истории, отказ подделанного членства/производителя.
+- `docs/architecture/distributed.md` дополнен разделом о границе outbound journal/Site exchange.
+
+**Осталось по §1:** барьер смены членства в журнале производителя и перенос/переимпорт фактов
+промежутка в новую эпоху (связан с 47h), долговечное повторение барьеров «по журналу связи»
+после перезапуска Site, отчёт о пробеле `recovery_required` со сверкой с журналом владельца и
+резервной копией (сейчас есть состояние и явная причина), отдельный сквозной тест гонки
+purge/reconnect на реальном стенде (unit-тесты обеих веток reconcile и reconnect-транспорта
+есть, живой Compose-прогон — нет). **§2 (состояние, квоты, бюджеты), §3 (обратный путь к
+оборудованию) и §4 (live через MediaMTX) не начаты.**
