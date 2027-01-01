@@ -90,6 +90,16 @@ service CfgService {
   // Read-only effective MediaMTX destination for a camera: explicit camera override -> its node
   // default -> none. Never writes an assignment and never substitutes an unavailable server.
   rpc GetCameraMediaMtxServer(SourceRequest) returns (GetCameraMediaMtxServerResponse);
+  // Local runtime lease of a WHEP session on a Node's VmsCfg (plan 47g §4). The Node's VmsSingleton
+  // is the only writer: it records pending before opening a session on MediaMTX, completes the
+  // verified Location before returning SDP, renews on a 30 s heartbeat, and marks the outcome of
+  // every close attempt. The Site's web never stores or addresses the session's source URL.
+  rpc BeginLiveSession(BeginLiveSessionRequest) returns (LiveSessionRecord);
+  rpc CompleteLiveSession(CompleteLiveSessionRequest) returns (LiveSessionRecord);
+  rpc RenewLiveSession(RenewLiveSessionRequest) returns (RenewLiveSessionResponse);
+  rpc CloseLiveSession(CloseLiveSessionRequest) returns (LiveSessionRecord);
+  rpc GetLiveSession(GetLiveSessionRequest) returns (LiveSessionRecord);
+  rpc ListLiveSessions(ListLiveSessionsRequest) returns (ListLiveSessionsResponse);
   rpc ListMonitors(ListMonitorsRequest) returns (ListMonitorsResponse);
   rpc UpsertMonitor(MonitorSetup) returns (MonitorSetup);
   rpc RemoveMonitor(RemoveMonitorRequest) returns (OperationStatus);
@@ -166,6 +176,13 @@ service CfgService {
   // the body.
   rpc RegisterIntegration(RegisterIntegrationRequest) returns (OperationStatus);
   rpc Heartbeat(IntegrationHeartbeat) returns (OperationStatus);
+  // Site runtime observation: the authenticated link transport delivers a Node's adapter
+  // registration, manifest and heartbeat as facts. It never creates declarations or device
+  // assignments; refused on a Node profile.
+  rpc ReportIntegrationObservation(ReportIntegrationObservationRequest) returns (OperationStatus);
+  // Node local observation feed for the link, and Site inspection for a node's observations.
+  rpc ListIntegrationObservations(ListIntegrationObservationsRequest)
+      returns (ListIntegrationObservationsResponse);
   // Internal route for ProbeDevice/ExecuteCommand/Discover/Health. Never exposed to the browser.
   rpc ResolveIntegrationRoute(IntegrationRouteRequest) returns (IntegrationRoute);
   // Kinds for GUI creation and for VmsMap. No app_id here.
@@ -215,6 +232,17 @@ service CfgService {
   // by test provisioning until plan 47h adds the product join protocol.
   rpc ReserveLinkSession(LinkSessionReservationRequest) returns (LinkSessionReservation);
   rpc RecordLinkSession(RecordLinkSessionRequest) returns (OperationStatus);
+  // Node local runtime (47g): a producer reads the active membership and the session number of the
+  // link that is live right now (0 when no session is connected), and NodeLink records or clears
+  // that live marker as the control session opens and closes. The accepted maximum above stays
+  // durable; the live marker is only the session currently admitted.
+  rpc GetLinkMembership(GetLinkMembershipRequest) returns (LinkMembershipState);
+  rpc MarkLinkSessionLive(MarkLinkSessionLiveRequest) returns (OperationStatus);
+  rpc ClearLinkSessionLive(ClearLinkSessionLiveRequest) returns (OperationStatus);
+  // Site durable link journal for 47g barrier recovery: every active membership whose session
+  // number was ever reserved, with the last reserved number so the Site can retry closing its
+  // receiver barriers after a restart.
+  rpc ListLinkMemberships(ListLinkMembershipsRequest) returns (ListLinkMembershipsResponse);
   // Declarative configuration generation for one addressable node server_id (47d). On the Site
   // this is the desired generation bumped in the same transaction as every affecting write; on a
   // Node it is the generation of the applied slice from node_config_state (0 when unprovisioned or
@@ -968,6 +996,19 @@ message MediaMtxServer {
   // It lives on the router rather than on the camera because it describes how streams are prepared
   // for the people watching through it -- the same reason stun_url is here and not on a camera.
   bool transcode_hevc = 14;
+  // An external server is registered by the operator, not created by this installation. Its
+  // Control API credentials are never distributed to web or VmsUtils; the Node's local VmsCfg
+  // still needs the read account for WHEP signalling. An external server has no viewer-count API
+  // here, so its allowed WebRTC streams are published continuously and that cost is explicit.
+  bool external = 15;
+  // The server is explicitly shared with other Sites. Every path this Site uses gets the Site's
+  // durable id as a prefix: `<site_id>/<camera_id>/<stream_name>`. A shared server must also be
+  // external, must carry its own non-empty read and publish credentials, and its shared
+  // `/v3/paths/list` must never be read (API permissions do not isolate stores).
+  bool shared_across_sites = 16;
+  // Read-only assigned path prefix from VmsCfg: the Site's durable site_id when shared, empty for
+  // a dedicated server (the old `<camera_id>/<stream_name>` layout). Ignored on UPSERT input.
+  string site_prefix = 17;
 }
 
 message MediaMtxServerRequest {
@@ -983,6 +1024,85 @@ message ListMediaMtxServersResponse {
 message GetCameraMediaMtxServerResponse {
   bool          found  = 1;
   MediaMtxServer server = 2;
+}
+
+message BeginLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  string camera_id = 3;
+  string stream_name = 4;
+  string owner = 5;
+  string expected_media_mtx_server_id = 6;
+  uint64 expected_assignment_revision = 7;
+  uint32 lease_seconds = 8;
+}
+
+message CompleteLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  string location_path = 3;
+  uint32 lease_seconds = 4;
+}
+
+message RenewLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  string expected_media_mtx_server_id = 3;
+  uint64 expected_assignment_revision = 4;
+  uint32 lease_seconds = 5;
+}
+
+message RenewLiveSessionResponse {
+  LiveSessionRecord session = 1;
+  // False when the camera moved to another node, assignment revision or MediaMTX destination, or
+  // the stream is no longer WebRTC-enabled. The lease is not renewed; the executor must close it.
+  bool still_current = 2;
+  string detail = 3;
+}
+
+message CloseLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+  // closing, closed, close_unconfirmed, pending_expired
+  string state = 3;
+  string detail = 4;
+}
+
+message GetLiveSessionRequest {
+  string session_id = 1;
+  string owner_server_id = 2;
+}
+
+message ListLiveSessionsRequest {
+  // Empty lists every state.
+  string state = 1;
+  bool expired_only = 2;
+  string owner_server_id = 3;
+}
+
+message LiveSessionRecord {
+  bool found = 1;
+  string session_id = 2;
+  string owner_server_id = 3;
+  string camera_id = 4;
+  string stream_name = 5;
+  string owner = 6;
+  string media_mtx_server_id = 7;
+  string physical_path = 8;
+  uint64 assignment_revision = 9;
+  // Verified origin of the MediaMTX WebRTC endpoint captured at open time; DELETE is sent here
+  // even after the camera was reassigned or the server row's address changed.
+  string server_origin = 10;
+  // Verified same-origin Location path+query returned by MediaMTX; never leaves the Node.
+  string location_path = 11;
+  string state = 12;
+  string close_detail = 13;
+  google.protobuf.Timestamp expires_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message ListLiveSessionsResponse {
+  repeated LiveSessionRecord sessions = 1;
 }
 
 message MonitorSlot {
@@ -1547,6 +1667,31 @@ message IntegrationHeartbeat {
   string app_id = 2;
 }
 
+message IntegrationObservation {
+  string integration_id = 1;
+  string app_id = 2;
+  uint32 api_version = 3;
+  string version = 4;
+  // Canonical JSON declared by the adapter; validated against the Site manifest, never stored as
+  // the declared manifest by the observation ingress.
+  string manifest_json = 5;
+  google.protobuf.Timestamp registered_at = 6;
+  google.protobuf.Timestamp last_seen_at = 7;
+}
+
+message ReportIntegrationObservationRequest {
+  string server_id = 1;
+  repeated IntegrationObservation observations = 2;
+}
+
+message ListIntegrationObservationsRequest {
+  string server_id = 1;
+}
+
+message ListIntegrationObservationsResponse {
+  repeated IntegrationObservation observations = 1;
+}
+
 message IntegrationRouteRequest {
   string integration_id = 1;
   // A concrete device. Empty asks for an integration-level route, which is only valid while one
@@ -1560,6 +1705,9 @@ message IntegrationRoute {
   string app_id = 2;
   // The instance is known and its last_seen is fresh.
   bool available = 3;
+  // The node that applies the instance; empty when no machine does. The gateway routes a node
+  // instance through its pinned member rather than the local Dapr contour.
+  string placement_node = 4;
 }
 
 message ListDeviceKindsRequest {
@@ -1959,6 +2107,53 @@ message RecordLinkSessionRequest {
   string membership_id = 3;
   string link_id = 4;
   uint64 session_number = 5;
+}
+
+message GetLinkMembershipRequest {
+  // Empty selects the single active membership of this local VmsCfg.
+  string member_id = 1;
+}
+
+message LinkMembershipState {
+  bool found = 1;
+  string authority_id = 2;
+  string member_id = 3;
+  string membership_id = 4;
+  string link_id = 5;
+  bool active = 6;
+  uint64 accepted_session_number = 7;
+  uint64 live_session_number = 8;
+}
+
+message MarkLinkSessionLiveRequest {
+  string member_id = 1;
+  string membership_id = 2;
+  uint64 session_number = 3;
+}
+
+message ClearLinkSessionLiveRequest {
+  string member_id = 1;
+  string membership_id = 2;
+  // A non-zero number clears only the matching live session; 0 forces the marker clear (startup
+  // after a crash cannot leave a dead session looking live).
+  uint64 session_number = 3;
+}
+
+message ListLinkMembershipsRequest {
+}
+
+message LinkMembershipListEntry {
+  string authority_id = 1;
+  string member_id = 2;
+  string membership_id = 3;
+  string link_id = 4;
+  bool active = 5;
+  // The highest session number ever reserved for this membership (0 before the first reserve).
+  uint64 last_reserved_session_number = 6;
+}
+
+message ListLinkMembershipsResponse {
+  repeated LinkMembershipListEntry memberships = 1;
 }
 
 message NodeConfigGenerationRequest {

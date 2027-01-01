@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dapr.Client;
 using Vms.Cfg;
+using VmsJournal;
 
 namespace VmsCfg;
 
@@ -23,7 +24,10 @@ namespace VmsCfg;
 /// The short cache on top exists because a wall of tiles polls the catalogue continuously while
 /// these values change on the order of seconds.
 /// </summary>
-public sealed class StreamStatsCache(DaprClient dapr, ILogger<StreamStatsCache> logger)
+public sealed class StreamStatsCache(
+  DaprClient dapr,
+  ILogger<StreamStatsCache> logger,
+  NodeStateStorage? nodeState = null)
 {
   private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(2);
 
@@ -36,7 +40,9 @@ public sealed class StreamStatsCache(DaprClient dapr, ILogger<StreamStatsCache> 
   /// </summary>
   private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(2);
 
-  private static readonly string StateStoreName =
+  // Read only on the legacy shared-store path: a Site that reads its local Node state projection
+  // does not need DAPR_STATE_STORE_NAME to initialise this type.
+  private static string StateStoreName =>
     Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")
       ?? throw new InvalidOperationException("Required environment variable 'DAPR_STATE_STORE_NAME' is not set");
 
@@ -77,6 +83,31 @@ public sealed class StreamStatsCache(DaprClient dapr, ILogger<StreamStatsCache> 
   /// </summary>
   public async Task ApplyAsync(IReadOnlyList<CameraSetup> cameras, CancellationToken ct)
   {
+    if (cameras.Count == 0)
+      return;
+
+    // A Site in the manifest contour reads the local projection of Node state records (plan 47g
+    // §2): the stream statistics are tied to the camera pair and assignment revision there, not
+    // read from a remote Dapr state-store key. The legacy shared-store path remains for the
+    // legacy/dev contour where no projection rows exist.
+    if (nodeState is not null)
+    {
+      var stateKeys = cameras
+        .SelectMany(c => c.Streams.Select(s => StateKeys.StreamStats(c.CameraId, s.StreamName)))
+        .Distinct()
+        .ToList();
+      if (stateKeys.Count > 0)
+      {
+        var projected = await nodeState.ReadProjectionAsync(
+          StateKinds.StreamStats, stateKeys, null, ct);
+        if (projected.Count > 0)
+        {
+          ApplyProjection(cameras, projected);
+          return;
+        }
+      }
+    }
+
     var keys = cameras
       .SelectMany(c => c.Streams.Select(s => KeyOf(c.CameraId, s.StreamName)))
       .Distinct()
@@ -94,6 +125,50 @@ public sealed class StreamStatsCache(DaprClient dapr, ILogger<StreamStatsCache> 
         if (!snapshots.TryGetValue(KeyOf(camera.CameraId, stream.StreamName), out var snap) || snap is null)
           continue;
 
+        stream.Stats = new StreamStats
+        {
+          Width = snap.Width,
+          Height = snap.Height,
+          Codec = snap.Codec,
+          Fps = snap.Fps,
+          BitrateBps = snap.BitrateBps,
+          ObservedAtMs = snap.ObservedAtMs,
+          TranscodeEncoder = snap.TranscodeEncoder,
+        };
+      }
+    }
+  }
+
+  private static void ApplyProjection(
+    IReadOnlyList<CameraSetup> cameras, IReadOnlyList<ProjectedNodeState> projected)
+  {
+    var byKey = projected.ToDictionary(p => p.StateKey, StringComparer.Ordinal);
+    foreach (var camera in cameras)
+    {
+      foreach (var stream in camera.Streams)
+      {
+        if (!byKey.TryGetValue(StateKeys.StreamStats(camera.CameraId, stream.StreamName),
+                out var row))
+          continue;
+        // A record from an old owner or an older assignment revision is history, not the current
+        // stream measurement.
+        if (!string.IsNullOrEmpty(row.PairServerId) &&
+            !string.Equals(row.PairServerId, camera.ServerId, StringComparison.Ordinal))
+          continue;
+        if (row.AssignmentRevision > 0 && camera.AssignmentRevision > 0 &&
+            row.AssignmentRevision != camera.AssignmentRevision)
+          continue;
+        Snapshot? snap;
+        try
+        {
+          snap = JsonSerializer.Deserialize<Snapshot>(row.Payload, JsonOptions);
+        }
+        catch (JsonException)
+        {
+          continue;
+        }
+        if (snap is null)
+          continue;
         stream.Stats = new StreamStats
         {
           Width = snap.Width,

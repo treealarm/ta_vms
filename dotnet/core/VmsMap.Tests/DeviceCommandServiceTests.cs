@@ -29,6 +29,7 @@ public class DeviceCommandServiceTests
   private const string User = "alice";
   private const string AppId = "test-adapter";
   private const string AdapterDown = "adapter is down";
+  private const string PlacementNode = "node-a";
 
   private sealed class FakeCatalog(
     DeviceSummaryInfo? summary,
@@ -66,14 +67,17 @@ public class DeviceCommandServiceTests
   {
     public List<ExecuteCommandRequest> Requests { get; } = [];
     public List<TimeSpan> Timeouts { get; } = [];
+    public List<string?> Servers { get; } = [];
     public Exception? Error { get; init; }
     public ExecuteCommandResponse Response { get; init; } = new() { Accepted = true };
 
     public Task<ExecuteCommandResponse> ExecuteAsync(
-      string appId, ExecuteCommandRequest request, TimeSpan timeout, CancellationToken ct)
+      string appId, ExecuteCommandRequest request, TimeSpan timeout, CancellationToken ct,
+      string? serverId = null)
     {
       Requests.Add(request);
       Timeouts.Add(timeout);
+      Servers.Add(serverId);
       if (Error is not null)
         throw Error;
       return Task.FromResult(Response);
@@ -94,13 +98,13 @@ public class DeviceCommandServiceTests
   private sealed record Fixture(
     DeviceCommandService Service, FakeAdapter Adapter, FakeJournal Journal);
 
-  private static DeviceKindDescriptor Descriptor(uint timeoutSeconds = 5)
+  private static DeviceKindDescriptor Descriptor(uint timeoutSeconds = 5, bool idempotent = true)
   {
     var descriptor = new DeviceKindDescriptor { Kind = Kind, Integration = Integration };
     descriptor.Commands.Add(new CommandDescriptor
     {
       Id = CommandId,
-      Idempotent = true,
+      Idempotent = idempotent,
       TimeoutSeconds = timeoutSeconds,
     });
     return descriptor;
@@ -111,6 +115,7 @@ public class DeviceCommandServiceTests
     IntegrationId = Integration,
     AppId = AppId,
     Available = available,
+    PlacementNode = PlacementNode,
   };
 
   private static async Task<Fixture> CreateAsync(
@@ -285,6 +290,28 @@ public class DeviceCommandServiceTests
     Assert.All(fixture.Adapter.Requests, request => Assert.Equal(RequestId, request.RequestId));
     Assert.All(fixture.Journal.Entries, entry => Assert.Equal("timeout", entry.Outcome));
     Assert.All(fixture.Journal.Entries, entry => Assert.Equal(RequestId, entry.RequestId));
+  }
+
+  [Fact]
+  public async Task ANonIdempotentCommandWithAnAmbiguousFailureIsJournalledAsUnknown()
+  {
+    var fixture = await CreateAsync(
+      grantControl: true,
+      descriptor: Descriptor(idempotent: false),
+      adapterError: new RpcException(new Status(
+        StatusCode.DeadlineExceeded, "adapter did not answer")));
+
+    var error = await Assert.ThrowsAsync<RpcException>(() => ExecuteAsync(fixture));
+
+    Assert.Equal(StatusCode.DeadlineExceeded, error.StatusCode);
+    Assert.Contains("unknown", error.Status.Detail, StringComparison.OrdinalIgnoreCase);
+    var entry = Assert.Single(fixture.Journal.Entries);
+    Assert.Equal("unknown", entry.Outcome);
+    Assert.Equal(RequestId, entry.RequestId);
+    Assert.Equal(AppId, entry.TargetAppId);
+    Assert.Equal(PlacementNode, entry.PlacementNode);
+    Assert.Equal((uint)5, entry.TimeoutSeconds);
+    Assert.Equal(PlacementNode, Assert.Single(fixture.Adapter.Servers));
   }
 
   [Fact]

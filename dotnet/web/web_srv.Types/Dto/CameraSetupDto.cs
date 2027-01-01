@@ -102,6 +102,12 @@ public record MediaMtxServerDto
   /// which MediaMTX carries over WebRTC to any browser that can decode it.
   /// </summary>
   public bool TranscodeHevc { get; init; }
+  /// <summary>External server registered by the operator: no Control API and no viewer counts.</summary>
+  public bool External { get; init; }
+  /// <summary>Explicitly shared with other Sites: paths carry <see cref="SitePrefix"/>.</summary>
+  public bool SharedAcrossSites { get; init; }
+  /// <summary>Read-only assigned prefix from VmsCfg: this Site's durable id when shared, else empty.</summary>
+  public string SitePrefix { get; init; } = string.Empty;
 }
 
 public record CameraSetupDto

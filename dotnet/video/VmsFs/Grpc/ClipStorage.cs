@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
 using Vms.Fs;
+using VmsJournal;
 
 namespace VmsFs;
 
@@ -38,8 +39,19 @@ public sealed class ClipStorage(
   NpgsqlDataSource dataSource,
   CameraConfigCache configCache,
   StorageListCache storageListCache,
-  FsActivityLog activityLog)
+  FsActivityLog activityLog,
+  OutboundJournal? outbound = null)
 {
+  private readonly OutboundJournal? _outbound = outbound;
+
+  /// <summary>
+  /// How long a retained delivery outcome is kept for an allowed repeat after the episode row is
+  /// gone; a repeat of an older call is rejected as stale instead of opening a second episode.
+  /// </summary>
+  internal static TimeSpan RetentionDeliveryWindow => TimeSpan.FromSeconds(
+    int.TryParse(Environment.GetEnvironmentVariable("VMS_RETENTION_DELIVERY_WINDOW_SECONDS"), out var s) && s > 0
+      ? s : 7 * 24 * 3600);
+
   /// <summary>
   /// How recently a clip's file must have been touched to count as still being written. Longer than
   /// the liveness heartbeat, so a live writer is never mistaken for a dead one during a quiet moment.
@@ -169,6 +181,9 @@ public sealed class ClipStorage(
     var config = await configCache.GetAsync(cameraId, ct, streamName);
     var policyPre  = config?.PreRecordSeconds  ?? 30;
     var policyPost = config?.PostRecordSeconds ?? 30;
+    var outboundContext = _outbound is null
+      ? null
+      : await _outbound.TryResolveContextAsync(cameraId, ct);
 
     await using var conn = await dataSource.OpenConnectionAsync(ct);
     await using var tx = await conn.BeginTransactionAsync(ct);
@@ -194,20 +209,20 @@ public sealed class ClipStorage(
       await cameraLock.ExecuteNonQueryAsync(ct);
     }
 
-    // A repeated delivery with the same key is answered from the stored mapping: the first call
+    // A repeated delivery with the same key is answered from the saved outcome: the first call
     // already opened/extended the episode and notified the world, so the repeat must neither
-    // extend it again nor emit a second retention-event-created.
+    // extend it again nor emit a second retention-event-created. The outcome survives the episode
+    // row (no cascade), so a repeat within the window is still answered after cleanup; outside
+    // the window it is stale and must not open a new episode.
     if (deliveryKey is not null)
     {
       Guid? existingUuid = null;
-      DateTime existingEnd = default;
+      DateTime existingOverrideUntil = default;
       var existingRaiseAlarm = true;
-      var existingPostSeconds = 0;
       await using (var findDelivery = new NpgsqlCommand("""
-        SELECT r.event_uuid, r.alarm_end_ts, r.raise_alarm, r.post_record_seconds
-        FROM retention_event_deliveries d
-        JOIN retention_events r ON r.event_uuid = d.event_uuid
-        WHERE d.delivery_key = $1
+        SELECT event_uuid, override_until, raise_alarm
+        FROM retention_event_deliveries
+        WHERE delivery_key = $1
         """, conn, tx))
       {
         findDelivery.Parameters.AddWithValue(deliveryKey);
@@ -215,17 +230,23 @@ public sealed class ClipStorage(
         if (await reader.ReadAsync(ct))
         {
           existingUuid = reader.GetGuid(0);
-          existingEnd = reader.GetDateTime(1).ToUniversalTime();
+          existingOverrideUntil = reader.GetDateTime(1).ToUniversalTime();
           existingRaiseAlarm = reader.GetBoolean(2);
-          existingPostSeconds = reader.GetInt32(3);
         }
       }
 
       if (existingUuid is { } duplicateUuid)
       {
         await tx.CommitAsync(ct);
-        // The duplicate answers from the episode's saved window, not the current configuration.
-        return (duplicateUuid, existingEnd.AddSeconds(existingPostSeconds), existingRaiseAlarm, Applied: false);
+        // The duplicate answers from the saved outcome, not the current configuration.
+        return (duplicateUuid, existingOverrideUntil, existingRaiseAlarm, Applied: false);
+      }
+
+      if (alarmStart < DateTime.UtcNow - RetentionDeliveryWindow)
+      {
+        await tx.RollbackAsync(ct);
+        throw new StaleRetainEventException(
+          $"retention delivery key '{deliveryKey}' is outside the repeat window");
       }
     }
 
@@ -280,7 +301,8 @@ public sealed class ClipStorage(
             object_id = COALESCE($3, object_id),
             -- COALESCE keeps whatever opened the episode: a renewal that omits the cause must not
             -- erase it, and the first trigger is the one that describes why the episode exists.
-            trigger = COALESCE(trigger, $4)
+            trigger = COALESCE(trigger, $4),
+            revision = revision + 1
         WHERE event_uuid = $1;
         """, conn, tx);
       ext.Parameters.AddWithValue(eventUuid);
@@ -336,16 +358,77 @@ public sealed class ClipStorage(
     if (deliveryKey is not null)
     {
       await using var recordDelivery = new NpgsqlCommand("""
-        INSERT INTO retention_event_deliveries (delivery_key, event_uuid)
-        VALUES ($1, $2);
+        INSERT INTO retention_event_deliveries
+          (delivery_key, event_uuid, override_until, raise_alarm, recorded_at)
+        VALUES ($1, $2, $3, $4, now());
         """, conn, tx);
       recordDelivery.Parameters.AddWithValue(deliveryKey);
       recordDelivery.Parameters.AddWithValue(eventUuid);
+      recordDelivery.Parameters.AddWithValue(alarmEnd.AddSeconds(postSeconds));
+      recordDelivery.Parameters.AddWithValue(raiseAlarm);
       await recordDelivery.ExecuteNonQueryAsync(ct);
+    }
+
+    if (_outbound is not null)
+    {
+      var snapshot = await ReadRetentionSnapshotAsync(conn, tx, eventUuid, ct);
+      await _outbound.RecordRetentionAsync(conn, tx, outboundContext, snapshot, ct);
     }
 
     await tx.CommitAsync(ct);
     return (eventUuid, alarmEnd.AddSeconds(postSeconds), raiseAlarm, Applied: true);
+  }
+
+  private static async Task<RetentionEpisodeSnapshot> ReadRetentionSnapshotAsync(
+    NpgsqlConnection conn, NpgsqlTransaction tx, Guid eventUuid, CancellationToken ct)
+  {
+    await using var cmd = new NpgsqlCommand("""
+      SELECT event_id, camera_id::text, stream_name, alarm_start_ts, alarm_end_ts,
+             object_id, trigger, raise_alarm, pre_record_seconds, post_record_seconds, revision
+      FROM retention_events
+      WHERE event_uuid = $1;
+      """, conn, tx);
+    cmd.Parameters.AddWithValue(eventUuid);
+    await using var reader = await cmd.ExecuteReaderAsync(ct);
+    if (!await reader.ReadAsync(ct))
+      throw new InvalidOperationException($"retention episode '{eventUuid}' disappeared inside its transaction");
+    var alarmEnd = reader.GetDateTime(4).ToUniversalTime();
+    var post = reader.GetInt32(9);
+    return new RetentionEpisodeSnapshot(
+      eventUuid.ToString("D"),
+      reader.GetString(0),
+      reader.GetString(1),
+      reader.IsDBNull(2) ? null : reader.GetString(2),
+      reader.GetDateTime(3).ToUniversalTime(),
+      alarmEnd,
+      alarmEnd.AddSeconds(post),
+      reader.IsDBNull(5) ? null : reader.GetString(5),
+      reader.IsDBNull(6) ? null : reader.GetString(6),
+      reader.GetBoolean(7),
+      reader.GetInt32(8),
+      post,
+      reader.GetInt64(10));
+  }
+
+  /// <summary>
+  /// Deletes one retention episode after preparing its purge marker. The delivery outcomes stay
+  /// for an allowed repeat and late facts are cut off by the tombstone; already sent but
+  /// unacknowledged journal rows are reconciled before their bytes are replaced.
+  /// </summary>
+  public async Task<bool> DeleteRetentionEpisodeAsync(
+    Guid eventUuid, string result, CancellationToken ct)
+  {
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+    if (_outbound is not null)
+      await _outbound.PreparePurgeAsync(
+        conn, tx, JournalFactKinds.RetentionEpisode, eventUuid, result, ct);
+    await using var delete = new NpgsqlCommand(
+      "DELETE FROM retention_events WHERE event_uuid = $1;", conn, tx);
+    delete.Parameters.AddWithValue(eventUuid);
+    var deleted = await delete.ExecuteNonQueryAsync(ct) > 0;
+    await tx.CommitAsync(ct);
+    return deleted;
   }
 
   public async Task<List<Recording>> GetRecordingsFromToAsync(GetRecordingsFromToRequest request, CancellationToken ct)

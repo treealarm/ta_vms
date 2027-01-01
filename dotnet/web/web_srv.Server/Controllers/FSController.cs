@@ -792,18 +792,28 @@ public sealed class FSController(
     if (rec is null)
       return NotFound(new { error = "no recording found for the given timestamp" });
 
-    var stat = await jpegFsClient.StatArchiveTsAsync(
-      new StatArchiveTsRequest { ClipUid = rec.ClipUid }, cancellationToken: ct);
-
-    if (!stat.Exists)
-      return NotFound(new { error = stat.Message });
-
     var offsetMs = (long)(tsUtc - rec.StartTs.ToDateTime()).TotalMilliseconds;
     if (offsetMs < 0) offsetMs = 0;
 
+    ArchiveFrameJpegRequest frameRequest;
+    if (registry.IsMediaForwarded(cam.ServerId))
+    {
+      // Over the link the Site passes the clip UID; the owning Node proves ownership and resolves
+      // the file path locally, so the path never travels between contours.
+      frameRequest = new ArchiveFrameJpegRequest { ClipUid = rec.ClipUid, OffsetMs = offsetMs };
+    }
+    else
+    {
+      var stat = await jpegFsClient.StatArchiveTsAsync(
+        new StatArchiveTsRequest { ClipUid = rec.ClipUid }, cancellationToken: ct);
+
+      if (!stat.Exists)
+        return NotFound(new { error = stat.Message });
+      frameRequest = new ArchiveFrameJpegRequest { FilePath = stat.FilePath, OffsetMs = offsetMs };
+    }
+
     var mediaResp = await GetMediaClient(cam.ServerId).GetArchiveFrameJpegAsync(
-      new ArchiveFrameJpegRequest { FilePath = stat.FilePath, OffsetMs = offsetMs },
-      FrameCallOptions(ct));
+      frameRequest, FrameCallOptions(ct));
 
     if (!mediaResp.Success)
       return StatusCode(500, new { error = mediaResp.Message });

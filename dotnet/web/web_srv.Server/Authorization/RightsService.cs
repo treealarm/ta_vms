@@ -13,6 +13,14 @@ public interface IRightsService
   Task<bool> IsAllowedAsync(ClaimsPrincipal user, string cameraId, string action, CancellationToken ct);
 
   /// <summary>
+  /// The same check without a possibly stale cache entry: live-session renewal uses it so a
+  /// revoked right stops the lease on its next 30 s check even if the version signal was missed.
+  /// A failed read denies instead of serving stale rights. Test doubles may keep the default.
+  /// </summary>
+  Task<bool> IsAllowedFreshAsync(ClaimsPrincipal user, string cameraId, string action, CancellationToken ct) =>
+    IsAllowedAsync(user, cameraId, action, ct);
+
+  /// <summary>
   /// Which objects this action is permitted on. List endpoints filter with it; query-backed ones
   /// push it down as a filter so paging stays correct.
   /// </summary>
@@ -79,6 +87,38 @@ public sealed class RightsService : IRightsService
 
     var scope = await ScopeAsync(user, action, ct);
     return scope.Contains(cameraId);
+  }
+
+  public async Task<bool> IsAllowedFreshAsync(
+    ClaimsPrincipal user, string cameraId, string action, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(cameraId))
+      return false;
+    if (!AuthGate.KeycloakEnabled || user.IsInRole(RoleConstants.Admin))
+      return true;
+
+    MapProto.EffectiveRightsResponse? fresh;
+    try
+    {
+      fresh = await _map.GetEffectiveRightsAsync(
+        new MapProto.EffectiveRightsRequest { Caller = CallerOf(user) },
+        new CallOptions(
+          deadline: DateTime.UtcNow.Add(MapCallTimeout),
+          cancellationToken: ct));
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+      // Renewal must not extend on a stale grant: an unreadable rights source denies.
+      _logger.LogWarning(ex, "Fresh rights read for '{Username}' failed; denying renewal",
+        user.Identity?.Name ?? string.Empty);
+      return false;
+    }
+    if (fresh.Mode == MapProto.RightsMode.Open)
+      return true;
+    return fresh.Nodes.Any(n =>
+      n.Actions.Contains(action, StringComparer.Ordinal) &&
+      (string.Equals(n.CameraId, cameraId, StringComparison.Ordinal) ||
+       string.Equals(n.ObjectId, cameraId, StringComparison.Ordinal)));
   }
 
   public async Task<RightsScope> ScopeAsync(

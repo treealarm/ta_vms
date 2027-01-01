@@ -1,5 +1,6 @@
 using Npgsql;
 using NpgsqlTypes;
+using VmsJournal;
 
 namespace VmsFs;
 
@@ -14,7 +15,8 @@ public sealed record SourceOutage(
   string State,
   long FilledMs,
   int Attempts,
-  string Message);
+  string Message,
+  long Revision = 1);
 
 /// <summary>
 /// Reads and writes the outage intervals derived from source heartbeats.
@@ -23,8 +25,48 @@ public sealed record SourceOutage(
 /// Raw SQL rather than EF here for the same reason <see cref="ClipStorage"/> uses it: every write is
 /// an upsert keyed on <c>(camera_id, stream_name, started_ts)</c>, which EF cannot express.
 /// </remarks>
-public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
+public sealed class SourceOutageStore(NpgsqlDataSource dataSource, OutboundJournal? outbound = null)
 {
+  private readonly OutboundJournal? _outbound = outbound;
+
+  private const string OutageColumns =
+    "outage_uid, camera_id::text, stream_name, started_ts, ended_ts, cause, state, filled_ms, attempts, message, revision";
+
+  private async Task RecordSnapshotAsync(
+    NpgsqlConnection conn, NpgsqlTransaction tx, OutboundSourceContext? context,
+    Guid outageUid, CancellationToken ct)
+  {
+    if (_outbound is null)
+      return;
+    SourceOutage? row = null;
+    await using (var cmd = new NpgsqlCommand($"""
+      SELECT {OutageColumns} FROM source_outages WHERE outage_uid = $1;
+      """, conn, tx))
+    {
+      cmd.Parameters.AddWithValue(outageUid);
+      await using var reader = await cmd.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+        row = ReadOutage(reader);
+    }
+    if (row is null)
+      return;
+    await _outbound.RecordOutageAsync(conn, tx, context, new SourceOutageSnapshot(
+      row.OutageUid.ToString("D"),
+      row.CameraId,
+      row.StreamName,
+      DateTime.SpecifyKind(row.StartedTs, DateTimeKind.Utc),
+      row.EndedTs is { } ended ? DateTime.SpecifyKind(ended, DateTimeKind.Utc) : null,
+      row.Cause,
+      row.State,
+      row.FilledMs,
+      row.Attempts,
+      row.Message,
+      row.Revision), ct);
+  }
+
+  private async Task<OutboundSourceContext?> ResolveContextAsync(string cameraId, CancellationToken ct) =>
+    _outbound is null ? null : await _outbound.TryResolveContextAsync(cameraId, ct);
+
   /// <summary>
   /// Opens an outage, or extends the previous one when the source was only briefly alive between
   /// them. Returns the row's start, which the caller uses as the interval's identity.
@@ -42,57 +84,111 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
     TimeSpan coalesceWindow,
     CancellationToken ct)
   {
-    await using var cmd = dataSource.CreateCommand("""
-      WITH recent AS (
-        SELECT outage_uid, started_ts
-        FROM source_outages
-        WHERE camera_id = $1::uuid AND stream_name = $2
-          AND ended_ts IS NOT NULL
-          AND ended_ts >= $3 - $5::interval
-        ORDER BY started_ts DESC
-        LIMIT 1
-      ), reopened AS (
-        UPDATE source_outages SET ended_ts = NULL
-        WHERE outage_uid = (SELECT outage_uid FROM recent)
-        RETURNING started_ts
-      ), inserted AS (
-        INSERT INTO source_outages (camera_id, stream_name, started_ts, cause)
-        SELECT $1::uuid, $2, $3, $4
-        WHERE NOT EXISTS (SELECT 1 FROM recent)
-        ON CONFLICT (camera_id, stream_name, started_ts) DO NOTHING
-        RETURNING started_ts
-      )
-      -- Explicit priority rather than relying on UNION ALL evaluation order: reopened wins over
-      -- inserted, and $3 is only the answer when neither branch produced a row.
-      SELECT started_ts FROM (
-        SELECT 0 AS pri, started_ts FROM reopened
-        UNION ALL SELECT 1, started_ts FROM inserted
-        UNION ALL SELECT 2, $3
-      ) x ORDER BY pri LIMIT 1;
-      """);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cause);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Interval, coalesceWindow);
+    var context = await ResolveContextAsync(cameraId, ct);
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
 
-    var result = await cmd.ExecuteScalarAsync(ct);
-    return result is DateTime dt ? dt : startedTs;
+    Guid? changedUid = null;
+    DateTime resultStarted = startedTs;
+    await using (var find = new NpgsqlCommand("""
+      SELECT outage_uid, started_ts FROM source_outages
+      WHERE camera_id = $1::uuid AND stream_name = $2
+        AND ended_ts IS NOT NULL
+        AND ended_ts >= $3 - $5::interval
+      ORDER BY started_ts DESC
+      LIMIT 1
+      FOR UPDATE;
+      """, conn, tx))
+    {
+      find.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+      find.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+      find.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
+      find.Parameters.AddWithValue(NpgsqlDbType.Text, cause);
+      find.Parameters.AddWithValue(NpgsqlDbType.Interval, coalesceWindow);
+      await using var reader = await find.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+      {
+        var uid = reader.GetGuid(0);
+        resultStarted = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+        await reader.CloseAsync();
+        await using var reopen = new NpgsqlCommand("""
+          UPDATE source_outages
+          SET ended_ts = NULL, revision = revision + 1
+          WHERE outage_uid = $1;
+          """, conn, tx);
+        reopen.Parameters.AddWithValue(NpgsqlDbType.Uuid, uid);
+        await reopen.ExecuteNonQueryAsync(ct);
+        changedUid = uid;
+      }
+    }
+
+    if (changedUid is null)
+    {
+      await using var insert = new NpgsqlCommand("""
+        INSERT INTO source_outages (camera_id, stream_name, started_ts, cause)
+        VALUES ($1::uuid, $2, $3, $4)
+        ON CONFLICT (camera_id, stream_name, started_ts) DO NOTHING
+        RETURNING outage_uid, started_ts;
+        """, conn, tx);
+      insert.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+      insert.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+      insert.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
+      insert.Parameters.AddWithValue(NpgsqlDbType.Text, cause);
+      await using var reader = await insert.ExecuteReaderAsync(ct);
+      if (await reader.ReadAsync(ct))
+      {
+        changedUid = reader.GetGuid(0);
+        resultStarted = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+      }
+      else
+      {
+        // Same instant already present: keep the existing identity without inventing a change.
+        await reader.CloseAsync();
+        await using var existing = new NpgsqlCommand("""
+          SELECT started_ts FROM source_outages
+          WHERE camera_id = $1::uuid AND stream_name = $2 AND started_ts = $3;
+          """, conn, tx);
+        existing.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+        existing.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+        existing.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
+        var value = await existing.ExecuteScalarAsync(ct);
+        if (value is DateTime dt)
+          resultStarted = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+      }
+    }
+
+    if (changedUid is { } uidChanged)
+      await RecordSnapshotAsync(conn, tx, context, uidChanged, ct);
+    await tx.CommitAsync(ct);
+    return resultStarted;
   }
 
   /// <summary>Closes the open interval of a stream. No-op when nothing is open.</summary>
   public async Task CloseAsync(string cameraId, string streamName, DateTime endedTs, CancellationToken ct)
   {
-    await using var cmd = dataSource.CreateCommand("""
+    var context = await ResolveContextAsync(cameraId, ct);
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+    var changed = new List<Guid>();
+    await using (var cmd = new NpgsqlCommand("""
       -- An interval can never end before it began. The two boundaries come from different reports,
       -- and one of them being stale must not produce a row that reads backwards.
-      UPDATE source_outages SET ended_ts = GREATEST($3, started_ts)
-      WHERE camera_id = $1::uuid AND stream_name = $2 AND ended_ts IS NULL;
-      """);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, endedTs);
-    await cmd.ExecuteNonQueryAsync(ct);
+      UPDATE source_outages
+      SET ended_ts = GREATEST($3, started_ts), revision = revision + 1
+      WHERE camera_id = $1::uuid AND stream_name = $2 AND ended_ts IS NULL
+      RETURNING outage_uid;
+      """, conn, tx))
+    {
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, endedTs);
+      await using var reader = await cmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        changed.Add(reader.GetGuid(0));
+    }
+    foreach (var uid in changed)
+      await RecordSnapshotAsync(conn, tx, context, uid, ct);
+    await tx.CommitAsync(ct);
   }
 
   /// <summary>
@@ -107,19 +203,32 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
   public async Task<int> ReopenFilledAsync(
     string cameraId, string streamName, DateTime from, DateTime to, CancellationToken ct)
   {
-    await using var cmd = dataSource.CreateCommand("""
+    var context = await ResolveContextAsync(cameraId, ct);
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+    var changed = new List<Guid>();
+    await using (var cmd = new NpgsqlCommand("""
       UPDATE source_outages
-      SET state = 'open', next_retry_ts = NULL, message = ''
+      SET state = 'open', next_retry_ts = NULL, message = '', revision = revision + 1
       WHERE camera_id = $1::uuid AND stream_name = $2
         AND state = 'filled'
         AND started_ts < $4
-        AND COALESCE(ended_ts, now()) > $3;
-      """);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, from);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, to);
-    return await cmd.ExecuteNonQueryAsync(ct);
+        AND COALESCE(ended_ts, now()) > $3
+      RETURNING outage_uid;
+      """, conn, tx))
+    {
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, from);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, to);
+      await using var reader = await cmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        changed.Add(reader.GetGuid(0));
+    }
+    foreach (var uid in changed)
+      await RecordSnapshotAsync(conn, tx, context, uid, ct);
+    await tx.CommitAsync(ct);
+    return changed.Count;
   }
 
   /// <summary>
@@ -136,20 +245,33 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
   public async Task<int> AdvanceOpenStartAsync(
     string cameraId, string streamName, DateTime startedTs, CancellationToken ct)
   {
-    await using var cmd = dataSource.CreateCommand("""
-      UPDATE source_outages o SET started_ts = $3
+    var context = await ResolveContextAsync(cameraId, ct);
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+    Guid? changed = null;
+    await using (var cmd = new NpgsqlCommand("""
+      UPDATE source_outages o SET started_ts = $3, revision = revision + 1
       WHERE o.camera_id = $1::uuid AND o.stream_name = $2
         AND o.ended_ts IS NULL
         AND o.started_ts < $3
         -- (camera, stream, start) is unique, and a closed row may already sit on that instant.
         AND NOT EXISTS (
           SELECT 1 FROM source_outages c
-          WHERE c.camera_id = $1::uuid AND c.stream_name = $2 AND c.started_ts = $3);
-      """);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
-    return await cmd.ExecuteNonQueryAsync(ct);
+          WHERE c.camera_id = $1::uuid AND c.stream_name = $2 AND c.started_ts = $3)
+      RETURNING o.outage_uid;
+      """, conn, tx))
+    {
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
+      var value = await cmd.ExecuteScalarAsync(ct);
+      if (value is Guid uid)
+        changed = uid;
+    }
+    if (changed is { } uidChanged)
+      await RecordSnapshotAsync(conn, tx, context, uidChanged, ct);
+    await tx.CommitAsync(ct);
+    return changed is null ? 0 : 1;
   }
 
   /// <summary>
@@ -170,23 +292,57 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
     string cameraId, string streamName, DateTime startedTs, DateTime endedTs, string cause,
     CancellationToken ct)
   {
-    await using var cmd = dataSource.CreateCommand("""
-      WITH dropped AS (
-        DELETE FROM source_outages
-        WHERE camera_id = $1::uuid AND stream_name = $2
-          AND ended_ts - started_ts < interval '1 second'
-          AND started_ts BETWEEN $3 AND $4
-      )
+    var context = await ResolveContextAsync(cameraId, ct);
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+
+    var dropped = new List<(Guid Uid, long Revision)>();
+    await using (var delete = new NpgsqlCommand("""
+      DELETE FROM source_outages
+      WHERE camera_id = $1::uuid AND stream_name = $2
+        AND ended_ts - started_ts < interval '1 second'
+        AND started_ts BETWEEN $3 AND $4
+      RETURNING outage_uid, revision;
+      """, conn, tx))
+    {
+      delete.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+      delete.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+      delete.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
+      delete.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, endedTs);
+      await using var reader = await delete.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        dropped.Add((reader.GetGuid(0), reader.GetInt64(1)));
+    }
+
+    if (_outbound is not null)
+    {
+      foreach (var (uid, revision) in dropped)
+        await _outbound.RecordTombstoneAsync(
+          conn, tx, context, JournalFactKinds.SourceOutage, uid, "merged", revision, ct);
+    }
+
+    Guid? insertedUid = null;
+    await using (var insert = new NpgsqlCommand("""
       INSERT INTO source_outages (camera_id, stream_name, started_ts, ended_ts, cause)
       VALUES ($1::uuid, $2, $3, $4, $5)
-      ON CONFLICT (camera_id, stream_name, started_ts) DO NOTHING;
-      """);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, endedTs);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, cause);
-    return await cmd.ExecuteNonQueryAsync(ct) > 0;
+      ON CONFLICT (camera_id, stream_name, started_ts) DO NOTHING
+      RETURNING outage_uid;
+      """, conn, tx))
+    {
+      insert.Parameters.AddWithValue(NpgsqlDbType.Text, cameraId);
+      insert.Parameters.AddWithValue(NpgsqlDbType.Text, streamName);
+      insert.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, startedTs);
+      insert.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, endedTs);
+      insert.Parameters.AddWithValue(NpgsqlDbType.Text, cause);
+      var value = await insert.ExecuteScalarAsync(ct);
+      if (value is Guid uid)
+        insertedUid = uid;
+    }
+    if (insertedUid is { } newUid)
+      await RecordSnapshotAsync(conn, tx, context, newUid, ct);
+
+    await tx.CommitAsync(ct);
+    return insertedUid is not null;
   }
 
   /// <summary>Streams that are silent right now — the tracker's state after a restart.</summary>
@@ -266,7 +422,7 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
 
     await using var cmd = dataSource.CreateCommand("""
       SELECT outage_uid, camera_id::text, stream_name, started_ts, ended_ts, cause,
-             state, filled_ms, attempts, message
+             state, filled_ms, attempts, message, revision
       FROM source_outages
       WHERE ($1::text IS NULL OR camera_id = $1::uuid)
         AND ($2::timestamptz IS NULL OR COALESCE(ended_ts, now()) >= $2)
@@ -304,7 +460,8 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
     reader.GetString(6),
     reader.GetInt64(7),
     reader.GetInt32(8),
-    reader.GetString(9));
+    reader.GetString(9),
+    reader.GetInt64(10));
 
   /// <summary>
   /// Closed gaps that are still worth trying, oldest first. The camera holds about an hour, so a
@@ -341,7 +498,7 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
 
     await using var cmd = dataSource.CreateCommand("""
       SELECT outage_uid, camera_id::text, stream_name, started_ts, ended_ts, cause,
-             state, filled_ms, attempts, message
+             state, filled_ms, attempts, message, revision
       FROM source_outages
       WHERE ended_ts IS NOT NULL
         AND ended_ts <= $1
@@ -393,17 +550,37 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
   public async Task<bool> UpdateOutcomeAsync(
     Guid outageUid, string state, long filledMs, int attempts, string message, CancellationToken ct)
   {
-    await using var cmd = dataSource.CreateCommand("""
+    string? cameraId = null;
+    if (_outbound is not null)
+    {
+      await using var lookup = dataSource.CreateCommand(
+        "SELECT camera_id::text FROM source_outages WHERE outage_uid = $1;");
+      lookup.Parameters.AddWithValue(NpgsqlDbType.Uuid, outageUid);
+      cameraId = await lookup.ExecuteScalarAsync(ct) as string;
+    }
+    var context = cameraId is null ? null : await ResolveContextAsync(cameraId, ct);
+
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+    bool updated;
+    await using (var cmd = new NpgsqlCommand("""
       UPDATE source_outages
-      SET state = $2, filled_ms = $3, attempts = $4, message = $5
-      WHERE outage_uid = $1;
-      """);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Uuid, outageUid);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, state);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Bigint, filledMs);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, attempts);
-    cmd.Parameters.AddWithValue(NpgsqlDbType.Text, message ?? string.Empty);
-    return await cmd.ExecuteNonQueryAsync(ct) > 0;
+      SET state = $2, filled_ms = $3, attempts = $4, message = $5, revision = revision + 1
+      WHERE outage_uid = $1
+      RETURNING outage_uid;
+      """, conn, tx))
+    {
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Uuid, outageUid);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, state);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Bigint, filledMs);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Integer, attempts);
+      cmd.Parameters.AddWithValue(NpgsqlDbType.Text, message ?? string.Empty);
+      updated = await cmd.ExecuteScalarAsync(ct) is not null;
+    }
+    if (updated)
+      await RecordSnapshotAsync(conn, tx, context, outageUid, ct);
+    await tx.CommitAsync(ct);
+    return updated;
   }
 
   /// <summary>
@@ -414,9 +591,46 @@ public sealed class SourceOutageStore(NpgsqlDataSource dataSource)
   /// </summary>
   public async Task<int> DeleteClosedOlderThanAsync(DateTime cutoffUtc, CancellationToken ct)
   {
-    await using var cmd = dataSource.CreateCommand(
-      "DELETE FROM source_outages WHERE ended_ts IS NOT NULL AND ended_ts < $1;");
-    cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, cutoffUtc);
-    return await cmd.ExecuteNonQueryAsync(ct);
+    var contexts = new Dictionary<string, OutboundSourceContext?>(StringComparer.Ordinal);
+    if (_outbound is not null)
+    {
+      await using var cameras = dataSource.CreateCommand(
+        "SELECT DISTINCT camera_id::text FROM source_outages WHERE ended_ts IS NOT NULL AND ended_ts < $1;");
+      cameras.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, cutoffUtc);
+      var ids = new List<string>();
+      await using (var reader = await cameras.ExecuteReaderAsync(ct))
+      {
+        while (await reader.ReadAsync(ct))
+          ids.Add(reader.GetString(0));
+      }
+      foreach (var id in ids)
+        contexts[id] = await ResolveContextAsync(id, ct);
+    }
+
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var tx = await conn.BeginTransactionAsync(ct);
+    var deleted = new List<(Guid Uid, string CameraId, long Revision)>();
+    await using (var cmd = new NpgsqlCommand("""
+      DELETE FROM source_outages
+      WHERE ended_ts IS NOT NULL AND ended_ts < $1
+      RETURNING outage_uid, camera_id::text, revision;
+      """, conn, tx))
+    {
+      cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, cutoffUtc);
+      await using var reader = await cmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+        deleted.Add((reader.GetGuid(0), reader.GetString(1), reader.GetInt64(2)));
+    }
+    if (_outbound is not null)
+    {
+      foreach (var (uid, cameraId, revision) in deleted)
+      {
+        contexts.TryGetValue(cameraId, out var context);
+        await _outbound.RecordTombstoneAsync(
+          conn, tx, context, JournalFactKinds.SourceOutage, uid, "purged", revision, ct);
+      }
+    }
+    await tx.CommitAsync(ct);
+    return deleted.Count;
   }
 }

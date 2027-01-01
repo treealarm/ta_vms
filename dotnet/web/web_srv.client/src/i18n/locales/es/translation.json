@@ -461,7 +461,17 @@
     "transcodeHevc": "Transcodificar HEVC a H.264",
     "transcodeHevcHelper": "Desactivado: las cámaras H.265 pasan sin tocarse y MediaMTX las entrega por WebRTC a los navegadores capaces de decodificarlas, sin recodificar nada. Actívalo cuando los usuarios no puedan reproducirlas: Firefox no admite HEVC en WebRTC, Chrome depende de la plataforma y un flujo con fotogramas B se rechaza sea cual sea el navegador.",
     "confirmDeleteServer": "¿Eliminar el servidor «{{name}}»?",
-    "confirmDeleteServerMessage": "Primero hay que quitar o cambiar las anulaciones de cámara y los predeterminados de nodo que usan este servidor. Un servidor sin referencias se puede eliminar; no se puede deshacer."
+    "confirmDeleteServerMessage": "Primero hay que quitar o cambiar las anulaciones de cámara y los predeterminados de nodo que usan este servidor. Un servidor sin referencias se puede eliminar; no se puede deshacer.",
+    "external": "Servidor externo",
+    "externalHelper": "Registrado por el operador, no creado por esta instalación. No se usa la Control API; los flujos WebRTC permitidos se publican continuamente y el push ocupa codificador y ancho de banda de forma permanente.",
+    "sharedAcrossSites": "Compartido con otros Site",
+    "sharedHelper": "Las rutas usan el prefijo del Site <site_id>/<camera_id>/<stream_name>. El servidor también debe ser externo.",
+    "sharedCredentialsRequired": "Introduzca las credenciales propias de publicación y lectura de este Site limitadas a su prefijo. Un servidor compartido no otorga derechos sobre flujos ajenos, su gestión ni su parada.",
+    "sitePrefix": "Prefijo de rutas asignado",
+    "sitePrefixPending": "Lo asigna VmsCfg tras guardar",
+    "sitePrefixHelper": "Toda ruta física de este Site en el servidor empieza por este prefijo.",
+    "sharedListLabel": "compartido, prefijo:",
+    "externalListLabel": "externo"
   },
   "logs": {
     "title": "Diario de registros",

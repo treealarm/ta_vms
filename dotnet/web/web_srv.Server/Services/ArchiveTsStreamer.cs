@@ -7,20 +7,47 @@ namespace web_srv;
 
 public sealed class ArchiveTsStreamer(ServerPairRegistry registry) : IArchiveTsStreamer
 {
+  private static readonly TimeSpan StatTimeout = TimeSpan.FromSeconds(5);
+
   public async Task<ArchiveStreamResult> OpenAsync(
     string clipUid, ulong offset, ulong length, string? rangeHeader, CancellationToken ct)
   {
-    // Fan-out to all FS instances (parallel, short deadline) — clipUid is local to the FS that
-    // stored it; keep streaming from the instance that owns the clip.
-    var statResults = (await registry.FanOutFsAsync(
-      (c, o) => c.StatArchiveTsAsync(new StatArchiveTsRequest { ClipUid = clipUid }, o).ResponseAsync, ct)).Results;
-    var ownerHit = statResults.FirstOrDefault(r => r.Value.Exists);
+    // The clip UID, not a path, selects the historical owner: every allowed FS pair is asked by
+    // UID (bounded fan-out), and only the answering Node resolves the file path for stat and read.
+    var lookup = await registry.FanOutFsAsync(
+      (c, o) => c.GetRecordingByUidAsync(
+        new GetRecordingByUidRequest { ClipUids = { clipUid } }, o).ResponseAsync, ct);
+    var owners = lookup.Results
+      .Where(r => r.Value.Recordings.Any(rec => ClipMatches(rec.ClipUid, clipUid)))
+      .ToList();
 
-    if (ownerHit is null)
+    if (owners.Count == 0)
+    {
+      if (!lookup.Complete)
+        return new ArchiveStreamResult.Error("archive owner lookup was incomplete");
       return new ArchiveStreamResult.NotFound("clip not found");
+    }
+    if (owners.Count > 1)
+      return new ArchiveStreamResult.Error("clip is owned by more than one archive source");
 
+    var ownerHit = owners[0];
     var owner = ownerHit.Client;
-    var stat = ownerHit.Value;
+    StatArchiveTsResponse stat;
+    try
+    {
+      stat = await owner.StatArchiveTsAsync(
+        new StatArchiveTsRequest { ClipUid = clipUid },
+        new CallOptions(deadline: DateTime.UtcNow.Add(StatTimeout), cancellationToken: ct));
+    }
+    catch (RpcException ex)
+    {
+      return ex.StatusCode == StatusCode.NotFound
+        ? new ArchiveStreamResult.NotFound(ex.Status.Detail)
+        : new ArchiveStreamResult.Error(ex.Status.Detail);
+    }
+
+    if (!stat.Exists)
+      return new ArchiveStreamResult.NotFound("clip not found");
 
     var fileSize = stat.SizeBytes;
     if (offset > fileSize)
@@ -47,8 +74,15 @@ public sealed class ArchiveTsStreamer(ServerPairRegistry registry) : IArchiveTsS
     RangeInfo? range = httpRange is not null ? new RangeInfo(httpRange.Start, httpRange.Length, entityLen) : null;
     var contentLength = (long)(httpRange?.Length ?? entityLen);
 
-    return new ArchiveStreamResult.Ok(ContentType(stat.FilePath), contentLength, range, StreamChunksAsync(owner, req, ct));
+    var contentType = string.IsNullOrWhiteSpace(stat.ContentType)
+      ? ContentType(stat.FilePath)
+      : stat.ContentType;
+    return new ArchiveStreamResult.Ok(contentType, contentLength, range, StreamChunksAsync(owner, req, ct));
   }
+
+  private static bool ClipMatches(string? left, string? right) =>
+    Guid.TryParse(left, out var a) && Guid.TryParse(right, out var b) ? a == b
+      : string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
 
   private static async IAsyncEnumerable<ReadOnlyMemory<byte>> StreamChunksAsync(
     FsService.FsServiceClient fsClient,

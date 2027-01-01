@@ -1056,7 +1056,7 @@ public sealed class LinkSessionLifecycleTests
         LinkId = hello.LinkId,
       };
       if (welcomeCapability)
-        welcome.Capabilities.Add(LinkRoutes.ServiceKindFs);
+        welcome.Capabilities.AddRange(LinkRoutes.RequiredCapabilities);
       await responseStream.WriteAsync(new LinkFrame { Welcome = welcome }, context.CancellationToken);
       var write = sendHeartbeats
         ? Task.Run(async () =>

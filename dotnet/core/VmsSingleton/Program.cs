@@ -9,7 +9,9 @@ using VmsLog;
 using VmsSingleton;
 using VmsSingleton.EventRouting;
 using VmsSingleton.Link;
+using VmsSingleton.Live;
 using VmsSingleton.Services;
+using VmsJournal;
 using LinkOptions = VmsSingleton.Link.LinkOptions;
 
 // The one process in the system that must never be replicated — see CLAUDE.md. It holds work that
@@ -63,6 +65,9 @@ if (isNode)
     builder.Services.AddSingleton<NodeLinkState>();
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
+    builder.Services.AddSingleton<ILinkIntegrationObservationSource>(sp =>
+      new CfgLinkIntegrationObservationSource(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<NodeIntegrationObservationLink>();
     builder.Services.AddSingleton<ILocalServiceResolver>(sp =>
     {
       var membership = sp.GetRequiredService<ILinkMembership>();
@@ -72,8 +77,44 @@ if (isNode)
           $"Link identity '{linkOptions.Identity}' is not present in membership fixture '{linkOptions.MembershipPath}'");
       return MediaServerPairResolver.FromEnvironment(self.ServerId);
     });
+    builder.Services.AddSingleton<ILocalIntegrationResolver>(sp =>
+      new CfgLocalIntegrationResolver(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<LiveNodeIdentity>(sp =>
+    {
+      var membership = sp.GetRequiredService<ILinkMembership>();
+      var document = membership.LoadAsync(CancellationToken.None).GetAwaiter().GetResult();
+      var self = document.FindByIdentity(linkOptions!.Identity)
+        ?? throw new InvalidOperationException(
+          $"Live link identity '{linkOptions!.Identity}' is not present in membership fixture '{linkOptions.MembershipPath}'");
+      return new LiveNodeIdentity(self.ServerId);
+    });
+    builder.Services.AddSingleton<ILiveSessionBackend>(sp =>
+      new CfgLiveSessionBackend(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton(_ => new HttpClient
+    {
+      Timeout = LiveSessionExecutor.MediaMtxOfferTimeout,
+    });
+    builder.Services.AddSingleton<ILiveSessionExecutor>(sp => new LiveSessionExecutor(
+      sp.GetRequiredService<ILiveSessionBackend>(),
+      sp.GetRequiredService<HttpClient>(),
+      sp.GetRequiredService<LiveNodeIdentity>(),
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<LiveSessionExecutor>>()));
+    builder.Services.AddHostedService(sp => new NodeLiveSessionJanitor(
+      sp.GetRequiredService<ILiveSessionExecutor>(),
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<NodeLiveSessionJanitor>>()));
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
+    builder.Services.AddSingleton<ILinkSessionLiveRecorder>(sp => new CfgLinkSessionLiveRecorder(
+      sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    builder.Services.AddSingleton<NodeOutboundJournalLink>();
+    builder.Services.AddSingleton(sp => new NodeOutboundStateLink(
+      sp.GetRequiredService<LinkOptions>(),
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      nodeCfgAppId,
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<NodeOutboundStateLink>>()));
     builder.Services.AddSingleton<NodeConfigArtifactStaging>();
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
     builder.Services.AddSingleton<ILinkNodeConfigApplier>(sp =>
@@ -103,7 +144,10 @@ else
 
   builder.Services.AddSingleton<IMapGateway, MapGateway>();
   builder.Services.AddSingleton<MediaServerRegistry>();
-  builder.Services.AddSingleton<INodeActions, NodeActions>();
+  builder.Services.AddSingleton<INodeActions>(sp => new NodeActions(
+    sp.GetRequiredService<MediaServerRegistry>(),
+    sp.GetService<ISiteLinkFsClient>(),
+    sp.GetService<ISiteLinkMethodClient>()));
   builder.Services.AddSingleton<IRunStore>(sp => new DaprEventRunStore(
     sp.GetRequiredService<DaprClient>(), stateStoreName));
   builder.Services.AddSingleton<IRoutingDiagnostics, EntityStateRoutingDiagnostics>();
@@ -148,7 +192,8 @@ else
   builder.Services.AddSingleton<IAnalyticsInstanceDirectory>(sp =>
     new CfgAnalyticsInstanceDirectory(
       sp.GetRequiredService<CfgService.CfgServiceClient>(),
-      sp.GetRequiredService<AnalyticsAvailability>()));
+      sp.GetRequiredService<AnalyticsAvailability>(),
+      sp.GetService<ISiteLinkMethodClient>()));
 
   builder.Services.AddSingleton<IDeviceHistoryOwner, MapDeviceHistoryOwner>();
   builder.Services.AddSingleton<IDeviceHistoryOwner, AnalyticsDeviceHistoryOwner>();
@@ -171,9 +216,36 @@ else
     builder.Services.AddSingleton<SiteLinkState>();
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
+    builder.Services.AddSingleton<ISiteLinkMethodClient>(sp => sp.GetRequiredService<SiteLinkService>());
     builder.Services.AddSingleton<SiteLinkFsGateway>();
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource, CfgLinkNodeConfigArtifactSource>();
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
+    builder.Services.AddSingleton<ILinkIntegrationObservationSink>(sp =>
+      new CfgLinkIntegrationObservationSink(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+    var receiverAppIds = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+      [JournalReceivers.Map] = mapAppId,
+      [JournalReceivers.Cfg] = cfgAppId,
+    };
+    var analyticsAppId = Environment.GetEnvironmentVariable("DAPR_ANALYTICS_APP_ID");
+    if (!string.IsNullOrWhiteSpace(analyticsAppId))
+      receiverAppIds[JournalReceivers.Analytics] = analyticsAppId.Trim();
+    builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
+    builder.Services.AddSingleton(sp => new SiteOutboundBarrierCoordinator(
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      receiverAppIds,
+      sp.GetRequiredService<TimeProvider>(),
+      sp.GetRequiredService<ILogger<SiteOutboundBarrierCoordinator>>()));
+    builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      receiverAppIds,
+      sp.GetRequiredService<ILogger<SiteOutboundJournalGateway>>(),
+      sp.GetRequiredService<SiteOutboundBarrierCoordinator>()));
+    builder.Services.AddSingleton(sp => new SiteStateGateway(
+      sp.GetRequiredService<IServiceInvokerFactory>(),
+      receiverAppIds,
+      sp.GetRequiredService<ILogger<SiteStateGateway>>()));
+    builder.Services.AddHostedService<SiteOutboundBarrierRecoveryService>();
     builder.Services.AddSingleton<SiteLinkControlService>();
   }
 }
@@ -202,12 +274,22 @@ if (linkOptions is not null)
   if (isNode)
   {
     app.MapGrpcService<NodeLinkFsGateway>();
+    app.MapGrpcService<NodeLinkMediaGateway>();
+    app.MapGrpcService<NodeLinkLiveGateway>();
     app.MapGrpcService<NodeLinkControlService>();
+    var dynamicGateway = new NodeLinkDynamicGateway(app.Services.GetRequiredService<NodeLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
   }
   else
   {
     app.MapGrpcService<SiteLinkFsGateway>();
+    app.MapGrpcService<SiteLinkMediaGateway>();
+    app.MapGrpcService<SiteLinkLiveGateway>();
     app.MapGrpcService<SiteLinkControlService>();
+    var dynamicGateway = new SiteLinkDynamicGateway(app.Services.GetRequiredService<SiteLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
   }
 }
 

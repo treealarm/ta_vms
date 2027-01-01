@@ -13,6 +13,7 @@ using VmsMap.Demo;
 using VmsMap.Domain;
 using VmsMap.Domain.Control;
 using VmsMap.Grpc;
+using VmsMap.Journal;
 using VmsMap.Outbox;
 using VmsMap.PubSub;
 using VmsMap.Watch;
@@ -33,6 +34,7 @@ builder.Services.AddDaprPubSubClient();
 // after it: cameras live in VmsCfg's database, so this is the check that replaced the foreign key.
 builder.Services.AddSingleton(_ =>
   new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(cfgAppId)));
+builder.Services.AddSingleton<IServiceInvokerFactory>(_ => DaprServiceInvokerFactory.FromEnvironment());
 // The generic device catalog is the one view of the registry; the camera catalog is an adapter
 // over it that adds the streams, the ONVIF endpoint and the geo flag.
 builder.Services.AddSingleton<IDeviceCatalog>(sp => new VmsCfgDeviceCatalog(
@@ -226,6 +228,7 @@ builder.Services.AddScoped<CameraStateWriter>();
 // The alarm entity: transitions, the ALARM state and the lifecycle events in one transaction.
 builder.Services.AddScoped<AlarmStore>();
 builder.Services.AddScoped<AlarmService>();
+builder.Services.AddScoped<IAcceptedRetentionJournal, DbAcceptedRetentionJournal>();
 builder.Services.AddScoped<CameraPresenceStore>();
 builder.Services.AddScoped<CameraPresenceService>();
 builder.Services.AddScoped<WatchSnapshotService>();
@@ -271,6 +274,13 @@ builder.Services.AddHostedService<CameraGeoFollower>();
 builder.Services.AddHostedService<TrackRetentionService>();
 
 builder.Services.AddScoped<MapServiceImpl>();
+// Plan 47g §1: the Site's receiving inbox for the outbound journal, served to SiteLink through
+// the owner's local API.
+builder.Services.AddSingleton<OutboundInboxStore>();
+builder.Services.AddSingleton<OutboundProjectionSignal>();
+builder.Services.AddSingleton<OutboundProjectionService>();
+builder.Services.AddHostedService<OutboundProjectionWorker>();
+builder.Services.AddSingleton<OutboundJournalIngressService>();
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -299,6 +309,7 @@ await maintenanceGate.AfterMigrationsAsync(CancellationToken.None);
 app.UseVmsDaprAppToken();
 
 app.MapGrpcService<MapServiceImpl>();
+app.MapGrpcService<OutboundJournalIngressService>();
 
 await app.RunAsync();
 

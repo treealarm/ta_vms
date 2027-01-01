@@ -3,6 +3,7 @@ using Dapr.Client;
 using Google.Protobuf.WellKnownTypes;
 using Vms.Fs;
 using Vms.Onvif;
+using VmsSingleton.Link;
 
 namespace VmsSingleton.EventRouting;
 
@@ -11,7 +12,10 @@ namespace VmsSingleton.EventRouting;
 /// VmsOnvif. Which of the node's services to call comes from VmsCfg's registry, never from a
 /// deployment-wide app id — a camera lives on one machine, and its video stays there.
 /// </summary>
-public sealed class NodeActions(MediaServerRegistry servers) : INodeActions
+public sealed class NodeActions(
+  MediaServerRegistry servers,
+  ISiteLinkFsClient? fsLink = null,
+  ISiteLinkMethodClient? methodLink = null) : INodeActions
 {
   private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
@@ -20,19 +24,28 @@ public sealed class NodeActions(MediaServerRegistry servers) : INodeActions
   {
     var node = await Require(cameraId, ct);
 
-    var client = new FsService.FsServiceClient(DaprInvocation.CreateInvoker(node.FsId));
-    var response = await client.RetainEventAsync(
-      new RetainEventRequest
-      {
-        EventId = command.EventId,
-        CameraId = cameraId,
-        AlarmStartTs = Timestamp.FromDateTime(
-          DateTime.SpecifyKind(command.AlarmStartTs, DateTimeKind.Utc)),
-        TimeoutSeconds = (uint)command.TimeoutSeconds,
-        RaiseAlarm = command.RaiseAlarm,
-      },
-      deadline: DateTime.UtcNow.Add(CallTimeout),
-      cancellationToken: ct);
+    var request = new RetainEventRequest
+    {
+      EventId = command.EventId,
+      CameraId = cameraId,
+      AlarmStartTs = Timestamp.FromDateTime(
+        DateTime.SpecifyKind(command.AlarmStartTs, DateTimeKind.Utc)),
+      TimeoutSeconds = (uint)command.TimeoutSeconds,
+      RaiseAlarm = command.RaiseAlarm,
+    };
+    Vms.Fs.OperationStatus response;
+    if (fsLink is not null)
+    {
+      response = await fsLink.RetainEventAsync(
+        node.FsId, request, DateTime.UtcNow.Add(CallTimeout), null, null, ct,
+        targetServerId: node.ServerId);
+    }
+    else
+    {
+      var client = new FsService.FsServiceClient(DaprInvocation.CreateInvoker(node.FsId));
+      response = await client.RetainEventAsync(
+        request, deadline: DateTime.UtcNow.Add(CallTimeout), cancellationToken: ct);
+    }
 
     if (response.Status != Vms.Fs.OperationStatus.Types.Status.Success)
       throw new InvalidOperationException(
@@ -44,12 +57,25 @@ public sealed class NodeActions(MediaServerRegistry servers) : INodeActions
   {
     var node = await Require(cameraId, ct);
 
-    var client = new DeviceIoService.DeviceIoServiceClient(
-      DaprInvocation.CreateInvoker(node.OnvifId));
-    var response = await client.SetRelayOutputStateAsync(
-      new SetRelayOutputStateRequest { SourceId = cameraId, Token = token, Active = active },
-      deadline: DateTime.UtcNow.Add(CallTimeout),
-      cancellationToken: ct);
+    var request = new SetRelayOutputStateRequest
+    {
+      SourceId = cameraId, Token = token, Active = active,
+    };
+    DeviceIoResponse response;
+    if (methodLink is not null &&
+        LinkMethodCatalog.TryGet("/vms.onvif.DeviceIoService/SetRelayOutputState", out var spec))
+    {
+      response = await methodLink.ForwardMethodAsync<SetRelayOutputStateRequest, DeviceIoResponse>(
+        spec.Path, node.OnvifId, node.ServerId, request, DateTime.UtcNow.Add(CallTimeout),
+        null, null, ct);
+    }
+    else
+    {
+      var client = new DeviceIoService.DeviceIoServiceClient(
+        DaprInvocation.CreateInvoker(node.OnvifId));
+      response = await client.SetRelayOutputStateAsync(
+        request, deadline: DateTime.UtcNow.Add(CallTimeout), cancellationToken: ct);
+    }
 
     if (!response.Success)
       throw new InvalidOperationException(

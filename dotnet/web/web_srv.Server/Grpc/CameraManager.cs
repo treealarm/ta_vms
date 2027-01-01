@@ -381,6 +381,9 @@ public class CameraManager : ICameraManager
     ReadUser    = s.ReadUser,
     ReadPass    = s.ReadPass,
     TranscodeHevc = s.TranscodeHevc,
+    External = s.External,
+    SharedAcrossSites = s.SharedAcrossSites,
+    SitePrefix = s.SitePrefix,
   };
 
   private static MediaMtxServer ToMediaMtxProto(MediaMtxServerDto dto) => new()
@@ -399,6 +402,9 @@ public class CameraManager : ICameraManager
     ReadUser    = dto.ReadUser ?? string.Empty,
     ReadPass    = dto.ReadPass ?? string.Empty,
     TranscodeHevc = dto.TranscodeHevc,
+    External = dto.External,
+    SharedAcrossSites = dto.SharedAcrossSites,
+    SitePrefix = dto.SitePrefix ?? string.Empty,
   };
 
   private static MediaServerNodeDto ToDto(MediaServerNode server) => new()

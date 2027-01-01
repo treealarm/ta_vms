@@ -1,3 +1,5 @@
+using Vms.Cfg;
+
 namespace VmsSingleton.Link;
 
 /// <summary>
@@ -34,6 +36,8 @@ public sealed class MediaServerPairResolver : ILocalServiceResolver
         continue;
       var services = new Dictionary<string, string>(StringComparer.Ordinal)
       {
+        // The media server is addressed by the node's own server id in the old Dapr pairing.
+        ["media"] = serverId,
         ["fs"] = parts[1],
         ["onvif"] = parts[2],
         ["logger"] = parts[3],
@@ -52,5 +56,47 @@ public sealed class MediaServerPairResolver : ILocalServiceResolver
       return appId;
     throw new InvalidOperationException(
       $"This node's MEDIA_SERVER_PAIRS entry has no '{serviceKind}' service");
+  }
+}
+
+/// <summary>
+/// Resolves a dynamic integration instance app id on this Node. The Site may name the app id over
+/// the link, but the Node accepts it only when the applied local VmsCfg declares that instance
+/// placed on this node; the app id is never taken on trust from the Site's membership document
+/// alone. Placement comes from the applied node configuration, not from the adapter's first
+/// heartbeat observation, so commands and health probes work before the adapter reports one.
+/// </summary>
+public interface ILocalIntegrationResolver
+{
+  Task<string> ResolveAppIdAsync(string appId, string serverId, CancellationToken ct);
+}
+
+public sealed class CfgLocalIntegrationResolver(CfgService.CfgServiceClient cfgClient)
+  : ILocalIntegrationResolver
+{
+  public async Task<string> ResolveAppIdAsync(string appId, string serverId, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(appId))
+      throw new InvalidOperationException("integration app id must not be empty");
+    var integrations = await cfgClient.ListIntegrationsAsync(
+      new ListIntegrationsRequest(), cancellationToken: ct);
+    foreach (var summary in integrations.Integrations)
+    {
+      if (summary.Instances == 0)
+        continue;
+      var instances = await cfgClient.ListIntegrationInstancesAsync(
+        new ListIntegrationInstancesRequest { IntegrationId = summary.IntegrationId },
+        cancellationToken: ct);
+      var match = instances.Instances.FirstOrDefault(i =>
+        string.Equals(i.AppId, appId, StringComparison.OrdinalIgnoreCase));
+      if (match is null)
+        continue;
+      if (!string.Equals(match.PlacementNode, serverId, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException(
+          $"integration instance '{appId}' is placed on '{match.PlacementNode}', not on this node");
+      return match.AppId;
+    }
+    throw new InvalidOperationException(
+      $"integration instance '{appId}' is not placed on this node");
   }
 }

@@ -455,7 +455,17 @@
     "transcodeHevc": "HEVC nach H.264 transcodieren",
     "transcodeHevcHelper": "Aus: H.265-Kameras werden unverändert durchgereicht, und MediaMTX überträgt sie per WebRTC an Browser, die sie decodieren können — es wird nichts neu codiert. Einschalten, wo Betrachter das nicht abspielen können: Firefox hat kein HEVC in WebRTC, Chrome hängt von der Plattform ab, und ein Stream mit B-Frames wird unabhängig von der Browser-Unterstützung abgelehnt.",
     "confirmDeleteServer": "Server „{{name}}“ löschen?",
-    "confirmDeleteServerMessage": "Zuerst müssen Überschreibungen von Kameras und Knotenstandards geändert werden, die diesen Server noch nutzen. Ein Server ohne Referenzen kann gelöscht werden; das lässt sich nicht rückgängig machen."
+    "confirmDeleteServerMessage": "Zuerst müssen Überschreibungen von Kameras und Knotenstandards geändert werden, die diesen Server noch nutzen. Ein Server ohne Referenzen kann gelöscht werden; das lässt sich nicht rückgängig machen.",
+    "external": "Externer Server",
+    "externalHelper": "Vom Betreiber registriert, nicht von dieser Installation erstellt. Die Control API wird nicht verwendet; erlaubte WebRTC-Streams werden dauerhaft publiziert und belegen dauerhaft Encoder und Bandbreite.",
+    "sharedAcrossSites": "Mit anderen Sites geteilt",
+    "sharedHelper": "Pfade verwenden das Site-Präfix <site_id>/<camera_id>/<stream_name>. Der Server muss extern sein.",
+    "sharedCredentialsRequired": "Geben Sie die eigenen Publish- und Lese-Zugangsdaten dieser Site nur für ihr Präfix ein. Ein geteilter Server gewährt keine Rechte an fremden Streams, seiner Verwaltung oder seinem Stopp.",
+    "sitePrefix": "Zugewiesenes Pfadpräfix",
+    "sitePrefixPending": "Wird nach dem Speichern von VmsCfg zugewiesen",
+    "sitePrefixHelper": "Jeder physische Pfad dieser Site auf dem Server beginnt mit diesem Präfix.",
+    "sharedListLabel": "geteilt, Präfix:",
+    "externalListLabel": "extern"
   },
   "logs": {
     "title": "Protokolljournal",

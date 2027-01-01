@@ -594,6 +594,8 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
         Services = services ?? new Dictionary<string, string>(StringComparer.Ordinal)
         {
           [LinkRoutes.ServiceKindFs] = LiveLinkData.FsAppId,
+          [LinkRoutes.ServiceKindMedia] = LiveLinkData.ServerId,
+          [ServiceKinds.Live] = "vmssingleton",
         },
         Scope = new LinkMembershipScope
         {
@@ -901,7 +903,8 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
   {
     using var _ = SiteClientEnv();
     var factory = DaprServiceInvokerFactory.FromEnvironment();
-    return new FsService.FsServiceClient(factory.Get(LiveLinkData.FsAppId));
+    return new FsService.FsServiceClient(factory.Get(
+      ServiceTarget.Node(ServiceKinds.Fs, LiveLinkData.FsAppId, LiveLinkData.ServerId)));
   }
 
   public FsService.FsServiceClient CreateDirectSiteFsClient(string appId)
@@ -926,7 +929,6 @@ internal sealed class LiveLinkWorld : IAsyncDisposable
     ["DAPR_HOST_IP"] = "127.0.0.1",
     ["DAPR_API_TOKEN"] = LiveLinkData.SiteClientDaprToken,
     [LinkInvocation.ForwardAppIdEnv] = LiveLinkData.SiteSingletonAppId,
-    [LinkInvocation.RemoteAppIdsEnv] = LiveLinkData.FsAppId,
   });
 
   public GrpcChannel CreateNodeLinkChannelFromSite()
@@ -1125,14 +1127,14 @@ internal sealed class LiveMetadataWorld : IAsyncDisposable
     ["DAPR_HOST_IP"] = "127.0.0.1",
     ["DAPR_API_TOKEN"] = LiveLinkData.SiteClientDaprToken,
     [LinkInvocation.ForwardAppIdEnv] = forward ? LiveLinkData.InspectorAppId : null,
-    [LinkInvocation.RemoteAppIdsEnv] = forward ? LiveLinkData.FsAppId : null,
   });
 
   public FsService.FsServiceClient CreateForwardedClient()
   {
     using var _ = CallerEnv(forward: true);
     var factory = DaprServiceInvokerFactory.FromEnvironment();
-    return new FsService.FsServiceClient(factory.Get(LiveLinkData.FsAppId));
+    return new FsService.FsServiceClient(factory.Get(
+      ServiceTarget.Node(ServiceKinds.Fs, LiveLinkData.FsAppId, LiveLinkData.ServerId)));
   }
 
   public FsService.FsServiceClient CreateWrappedClient()

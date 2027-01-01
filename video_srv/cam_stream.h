@@ -72,7 +72,14 @@ public:
     std::scoped_lock lock(m_sinks_mutex);
     return !m_webrtc.rtsp_push_url.empty();
   }
-  std::string mediamtx_path() const { return m_camera_id + "/" + m_stream_name; }
+  // Key used with VmsUtils' GetMediaMtxPathsInfo: always (camera_id, stream_name), never the
+  // physical URL; VmsUtils resolves the assigned server's path prefix itself.
+  std::string mediamtx_key() const { return m_camera_id + "/" + m_stream_name; }
+  // Physical path on the assigned MediaMTX (with the Site prefix when shared).
+  std::string mediamtx_path() const
+  {
+    return resolve_mediamtx_path(m_webrtc.path_prefix, m_camera_id, m_stream_name);
+  }
   recording_policy_mode get_recording_policy_mode() const { return m_recording_policy_mode; }
   std::string current_segment_path() const { return m_writer ? utf8_string(m_writer->current_segment_path()) : std::string(); }
 

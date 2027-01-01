@@ -10,16 +10,26 @@ internal static class WhepResultMapper
     switch (result.Outcome)
     {
       case WhepProxyOutcome.InvalidPath:
-        return controller.BadRequest("path must not be empty");
+        return controller.BadRequest(result.Detail ?? "camera id and stream name are required");
       case WhepProxyOutcome.CameraNotFound:
-        return controller.NotFound("No MediaMTX destination configured for this camera");
+        return controller.NotFound("camera not found");
+      case WhepProxyOutcome.StreamNotFound:
+        return controller.NotFound(result.Detail ?? "stream not found");
+      case WhepProxyOutcome.NoAssignment:
+        return controller.NotFound(result.Detail ?? "No MediaMTX destination configured for this camera");
+      case WhepProxyOutcome.StaleAssignment:
+        return controller.StatusCode(StatusCodes.Status409Conflict,
+          result.Detail ?? "camera assignment changed; retry the offer");
+      case WhepProxyOutcome.BindingRejected:
+        return controller.StatusCode(StatusCodes.Status502BadGateway,
+          result.Detail ?? "MediaMTX session binding was rejected");
       case WhepProxyOutcome.MediaMtxUnavailable:
-        return controller.StatusCode(StatusCodes.Status502BadGateway, "MediaMTX is unavailable");
+        return controller.StatusCode(StatusCodes.Status502BadGateway,
+          result.Detail ?? "MediaMTX is unavailable");
       case WhepProxyOutcome.MediaMtxStreamNotReady:
-        // The stream is on its way up (EnsurePushAsync has already asked for it) — the viewer just
-        // has to ask again. Retry-After is advisory here; the player has its own backoff.
         controller.Response.Headers.RetryAfter = "1";
-        return controller.StatusCode(StatusCodes.Status503ServiceUnavailable, "stream is still starting, retry");
+        return controller.StatusCode(StatusCodes.Status503ServiceUnavailable,
+          result.Detail ?? "stream is still starting, retry");
     }
 
     if (result.SessionToken is { } token)
@@ -34,11 +44,10 @@ internal static class WhepResultMapper
   public static IActionResult ToActionResult(this WhepDeleteResult result, ControllerBase controller) => result.Outcome switch
   {
     WhepProxyOutcome.InvalidToken => controller.BadRequest("invalid session token"),
-    // The camera the token names has lost its MediaMTX assignment since the session started, so
-    // there is nowhere to send the teardown — the session is MediaMTX's to time out now.
-    WhepProxyOutcome.CameraNotFound => controller.NotFound("No MediaMTX destination configured for this camera"),
-    WhepProxyOutcome.MediaMtxUnavailable => controller.StatusCode(StatusCodes.Status502BadGateway, "MediaMTX is unavailable"),
-    WhepProxyOutcome.MediaMtxStreamNotReady => controller.StatusCode(StatusCodes.Status504GatewayTimeout, "MediaMTX did not answer"),
-    _ => controller.StatusCode(result.StatusCode),
+    WhepProxyOutcome.Success => controller.StatusCode(StatusCodes.Status204NoContent),
+    WhepProxyOutcome.CloseUnconfirmed =>
+      controller.StatusCode(StatusCodes.Status502BadGateway,
+        result.Detail ?? "session close is unconfirmed and will be retried"),
+    _ => controller.StatusCode(StatusCodes.Status502BadGateway, result.Detail ?? "session could not be closed"),
   };
 }

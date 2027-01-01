@@ -4,7 +4,9 @@
 #include <cstdlib>
 #include <chrono>
 #include <format>
+#include <map>
 #include <stdexcept>
+#include <string_view>
 
 #include <grpcpp/grpcpp.h>
 
@@ -41,6 +43,34 @@ const char* codec_name_of(AVCodecID id)
 {
   const char* name = avcodec_get_name(id);
   return name ? name : "unknown";
+}
+
+/// Minimal JSON string escaping for hand-built payloads: stream and camera names are config
+/// values, not codec names, and must not be able to break the object.
+std::string json_escape(std::string_view value)
+{
+  std::string out;
+  out.reserve(value.size());
+  for (const char c : value)
+  {
+    switch (c)
+    {
+      case '"':  out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (static_cast<unsigned char>(c) < 0x20)
+          out += std::format("\\u{:04x}", static_cast<unsigned char>(c));
+        else
+          out += c;
+        break;
+    }
+  }
+  return out;
 }
 }
 
@@ -96,6 +126,64 @@ void state_store_client::save_stream_stats(
   {
     logger::instance().warning(std::format(
       "state_store stream stats failed for server '{}': {}",
+      m_server_id,
+      status.error_message()));
+  }
+}
+
+void state_store_client::save_recorder_states(
+  const std::vector<camera_manager::stream_state>& streams, int ttl_seconds)
+{
+  if (streams.empty())
+    return;
+
+  std::map<std::string, std::vector<const camera_manager::stream_state*>> by_camera;
+  for (const auto& s : streams)
+    by_camera[s.camera_id].push_back(&s);
+
+  dapr::proto::runtime::v1::SaveStateRequest request;
+  request.set_store_name(m_store_name);
+
+  for (const auto& [camera_id, camera_streams] : by_camera)
+  {
+    bool recording = false;
+    std::string stream_json;
+    for (const auto* s : camera_streams)
+    {
+      recording = recording || s->is_recording;
+      if (!stream_json.empty())
+        stream_json += ",";
+      stream_json += std::format(
+        R"({{"stream_name":"{}","is_recording":{},"recording_policy":"{}","source_alive":{},"segment_open":{},"web_rtc_enabled":{},"web_rtc_streaming":{}}})",
+        json_escape(s->stream_name),
+        s->is_recording ? "true" : "false",
+        recording_policy_mode_name(s->recording_policy),
+        s->source_alive ? "true" : "false",
+        !s->current_segment.empty() ? "true" : "false",
+        s->is_web_rtc_enabled ? "true" : "false",
+        s->is_web_rtc_streaming ? "true" : "false");
+    }
+
+    auto* item = request.add_states();
+    item->set_key(std::format("recorder-state-{}", camera_id));
+    item->set_value(std::format(
+      R"({{"recording":{},"streams":[{}]}})",
+      recording ? "true" : "false",
+      stream_json));
+    (*item->mutable_metadata())["ttlInSeconds"] = std::to_string(ttl_seconds);
+  }
+
+  google::protobuf::Empty response;
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+
+  grpc::Status status = m_stub->SaveState(&context, request, &response);
+
+  if (!status.ok())
+  {
+    logger::instance().warning(std::format(
+      "state_store recorder states failed for server '{}': {}",
       m_server_id,
       status.error_message()));
   }

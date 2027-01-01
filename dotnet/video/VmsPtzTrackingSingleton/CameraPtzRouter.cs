@@ -26,6 +26,7 @@ namespace VmsPtzTrackingSingleton;
 /// </remarks>
 public sealed class CameraPtzRouter(
   CfgService.CfgServiceClient cfg,
+  IServiceInvokerFactory invokers,
   ILogger<CameraPtzRouter> logger)
 {
   private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(1);
@@ -40,12 +41,12 @@ public sealed class CameraPtzRouter(
   /// the next one.
   /// </param>
   public sealed record Route(
-    string OnvifAppId, string ProfileToken, bool HasTelemetry, bool GeoFromDevice);
+    string OnvifAppId, string ProfileToken, bool HasTelemetry, bool GeoFromDevice,
+    string? ServerId = null);
 
   private sealed record Entry(Route? Route, DateTime FetchedAt);
 
   private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
-  private readonly ConcurrentDictionary<string, CallInvoker> _invokers = new(StringComparer.Ordinal);
 
   // Node ids change far more rarely than camera rows, but they come from the same event, so one
   // lock and one timestamp cover both.
@@ -91,7 +92,8 @@ public sealed class CameraPtzRouter(
             onvifAppId,
             setup.Streams.Select(s => s.ProfileToken).FirstOrDefault(t => !string.IsNullOrEmpty(t)) ?? string.Empty,
             setup.HasTelemetry,
-            setup.GeoFromDevice);
+            setup.GeoFromDevice,
+            setup.ServerId);
 
       _entries[cameraId] = new Entry(route, DateTime.UtcNow);
       return route;
@@ -103,10 +105,10 @@ public sealed class CameraPtzRouter(
     }
   }
 
-  public PtzService.PtzServiceClient PtzClient(string onvifAppId) =>
-    // One invoker per app id, reused: a tracking loop sends commands in bursts, and building a new
-    // connection to daprd for each one is what ServerPairRegistry avoids for the joystick already.
-    new(_invokers.GetOrAdd(onvifAppId, appId => DaprInvocation.CreateInvoker(appId)));
+  public PtzService.PtzServiceClient PtzClient(string onvifAppId, string? serverId = null) =>
+    // The factory owns one cached invoker per explicit Node target; a tracking loop sends
+    // commands in bursts and must not build a fresh channel per command.
+    new(invokers.Get(ServiceTarget.Node(ServiceKinds.Onvif, onvifAppId, serverId)));
 
   private async Task<string?> OnvifAppIdAsync(string serverId, CancellationToken ct)
   {

@@ -19,7 +19,8 @@ public interface INodeWriteGate
 public sealed class LocalNodeWriteGate(
   CfgService.CfgServiceClient cfg,
   ILogger logger,
-  bool enabled) : INodeWriteGate
+  bool enabled,
+  LocalDiskFailureSignal? failureSignal = null) : INodeWriteGate
 {
   private static readonly TimeSpan WarnInterval = TimeSpan.FromMinutes(1);
   private readonly Lock _warnGate = new();
@@ -27,6 +28,11 @@ public sealed class LocalNodeWriteGate(
 
   public async Task<string?> CheckAsync(CancellationToken ct)
   {
+    // A full disk (including WAL/reserve) is a local fault: no unsafe write is admitted until the
+    // background reconciler proved the FS/journal tables readable again.
+    if (failureSignal?.IsActive == true)
+      return Blocked($"local disk failure: {failureSignal.Detail}");
+
     if (!enabled)
       return null;
 

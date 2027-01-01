@@ -29,6 +29,11 @@ message MediaMtxPathInfo {
   // asked who is watching, so reader counts mean nothing and the caller must publish unconditionally
   // rather than infer "no viewers" from silence.
   bool  api_configured = 6;
+  // Why viewer counts cannot be obtained even though a media server is assigned: empty when
+  // api_configured is true; otherwise "no_api", "external_server" or "shared_server_api_not_isolated".
+  // The caller publishes the allowed WebRTC stream continuously in that case and logs this reason
+  // with the permanent push cost.
+  string viewer_count_unavailable_reason = 7;
 }
 
 message GetMediaMtxPathsInfoResponse {

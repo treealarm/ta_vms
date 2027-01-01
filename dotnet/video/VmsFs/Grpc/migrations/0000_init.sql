@@ -106,7 +106,9 @@ CREATE TABLE retention_events (
   -- The retention window is fixed when the episode is created; camera profile changes and a
   -- removed camera never move an existing episode's boundaries. No defaults: code writes both.
   pre_record_seconds  integer NOT NULL,
-  post_record_seconds integer NOT NULL
+  post_record_seconds integer NOT NULL,
+  -- Plan 47g: monotonic revision of this episode's outbound fact snapshot (1 on create).
+  revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0)
 );
 
 CREATE INDEX idx_retention_events_camera_time
@@ -157,6 +159,8 @@ CREATE TABLE source_outages (
   attempts      integer     NOT NULL DEFAULT 0,
   next_retry_ts timestamptz NULL,
   message       text        NOT NULL DEFAULT '',
+  -- Plan 47g: monotonic revision of this interval's outbound fact snapshot (1 on create).
+  revision      bigint      NOT NULL DEFAULT 1 CHECK (revision > 0),
 
   UNIQUE (camera_id, stream_name, started_ts)
 );
@@ -292,11 +296,19 @@ CREATE TRIGGER clips_metadata_purge_on_rewrite
 
 -- Idempotency of RetainEvent by the caller's stable delivery key. One row per applied call:
 -- several deliveries with different keys can extend the same episode, so the key cannot live as
--- a single column on retention_events.
+-- a single column on retention_events. Plan 47g: the saved outcome is independent of the episode
+-- row (no cascade), so a repeat within the repeat window still answers with the saved result
+-- after the episode was cleaned up, and a repeat outside the window is rejected as stale instead
+-- of opening a new episode.
 CREATE TABLE retention_event_deliveries (
-  delivery_key text PRIMARY KEY,
-  event_uuid   uuid NOT NULL REFERENCES retention_events(event_uuid) ON DELETE CASCADE
+  delivery_key   text        PRIMARY KEY,
+  event_uuid     uuid        NOT NULL,
+  override_until timestamptz NOT NULL,
+  raise_alarm    boolean     NOT NULL,
+  recorded_at    timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_retention_event_deliveries_recorded
+  ON retention_event_deliveries (recorded_at);
 
 -- The last known recording policy of each camera stream. The archive must answer questions about
 -- a camera VmsCfg no longer describes or cannot describe right now; the snapshot is kept after
@@ -309,6 +321,142 @@ CREATE TABLE camera_policy_snapshots (
   recording_mode      integer  NOT NULL,             -- Vms.Cfg.RecordingMode: 0 off, 1 continuous, 2 prealarm
   state               text     NOT NULL CHECK (state IN ('active', 'removed')),
   PRIMARY KEY (camera_id, stream_name)
+);
+
+
+-- Plan 47g §1: durable outbound journal of store facts. A fact change and its journal row commit
+-- in the same transaction. Stream identity is (membership_id, producer, receiver, partition); its
+-- dense seq is allocated under the counter row lock, never nextval or time.
+CREATE TABLE outbound_stream (
+  membership_id      text        NOT NULL,
+  producer           text        NOT NULL,
+  receiver           text        NOT NULL,
+  partition          text        NOT NULL,
+  target_parent      text        NOT NULL DEFAULT '',
+  next_seq           bigint      NOT NULL DEFAULT 0 CHECK (next_seq >= 0),
+  acked_seq          bigint      NOT NULL DEFAULT 0 CHECK (acked_seq >= 0 AND acked_seq <= next_seq),
+  sent_through       bigint      NOT NULL DEFAULT 0 CHECK (sent_through >= 0 AND sent_through <= next_seq),
+  recovery_required  boolean     NOT NULL DEFAULT false,
+  recovery_detail    text        NOT NULL DEFAULT '',
+  updated_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition)
+);
+
+-- One row per transport position. A fact larger than one batch part is split into verified parts
+-- that share the fact UUID and revision: each part has its own dense seq and change UUID, carries
+-- the hash of the whole snapshot and the hash of its own bytes.
+CREATE TABLE outbound_change (
+  membership_id        text        NOT NULL,
+  producer             text        NOT NULL,
+  receiver             text        NOT NULL,
+  partition            text        NOT NULL,
+  seq                  bigint      NOT NULL CHECK (seq > 0),
+  change_uid           uuid        NOT NULL,
+  fact_kind            text        NOT NULL,
+  fact_uuid            uuid        NOT NULL,
+  fact_revision        bigint      NOT NULL,
+  part_index           integer     NOT NULL DEFAULT 0 CHECK (part_index >= 0),
+  part_count           integer     NOT NULL DEFAULT 1 CHECK (part_count > 0 AND part_index < part_count),
+  payload              bytea       NOT NULL CHECK (octet_length(payload) > 0),
+  part_sha256          text        NOT NULL CHECK (part_sha256 ~ '^[0-9a-f]{64}$'),
+  payload_sha256       text        NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  total_length         bigint      NOT NULL CHECK (total_length > 0),
+  occurred_at          timestamptz NOT NULL,
+  source_session_number bigint     NOT NULL DEFAULT 0 CHECK (source_session_number >= 0),
+  assignment_revision  bigint      NOT NULL DEFAULT 0 CHECK (assignment_revision >= 0),
+  config_generation    bigint      NOT NULL DEFAULT 0 CHECK (config_generation >= 0),
+  target_parent        text        NOT NULL DEFAULT '',
+  epoch                text        NOT NULL,
+  origin               text        NOT NULL,
+  -- A purge that could not replace this row yet because it may already have been sent; resolved
+  -- by reconciliation with the receiver before the row is rewritten or released.
+  purge_requested      boolean     NOT NULL DEFAULT false,
+  purge_result         text        NOT NULL DEFAULT '',
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition, seq),
+  UNIQUE (membership_id, producer, receiver, partition, change_uid)
+);
+CREATE UNIQUE INDEX ux_outbound_change_fact_part
+  ON outbound_change
+    (membership_id, producer, receiver, partition, fact_kind, fact_uuid, fact_revision, part_index)
+  WHERE fact_kind NOT LIKE '%.tombstone';
+CREATE INDEX idx_outbound_change_fact
+  ON outbound_change (fact_kind, fact_uuid);
+
+-- Source-side session barrier: a newer session number replaces an older one, and allowed=false is
+-- irreversible for its number; a stale session can neither pull nor acknowledge.
+CREATE TABLE outbound_barrier (
+  producer       text        NOT NULL,
+  membership_id  text        NOT NULL,
+  session_number bigint      NOT NULL DEFAULT 0 CHECK (session_number >= 0),
+  allowed        boolean     NOT NULL DEFAULT false,
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (producer, membership_id)
+);
+
+-- Plan 47g §1: addressing of the producer's journal. The current membership epoch receives new
+-- facts; when it changes, an addressing barrier freezes every previous epoch's stream so its
+-- unconfirmed tail stays local instead of flowing to the new store (47h reconciliation).
+CREATE TABLE outbound_addressing (
+  producer      text        PRIMARY KEY,
+  authority_id  text        NOT NULL,
+  membership_id text        NOT NULL,
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE outbound_addressing_barrier (
+  producer      text        NOT NULL,
+  membership_id text        NOT NULL,
+  reason        text        NOT NULL DEFAULT '',
+  frozen_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (producer, membership_id)
+);
+
+-- Facts written while no active membership addressing exists (no live membership or an
+-- unavailable source context). They are preserved locally without a receiver assignment until an
+-- explicit reconciliation (plan 47h) addresses or disposes of them; they are never sent blindly to
+-- a new store.
+CREATE TABLE outbound_unassigned (
+  change_uid            uuid        PRIMARY KEY,
+  producer              text        NOT NULL,
+  fact_kind             text        NOT NULL,
+  fact_uuid             uuid        NOT NULL,
+  fact_revision         bigint        NOT NULL,
+  part_index            integer       NOT NULL DEFAULT 0 CHECK (part_index >= 0),
+  part_count            integer       NOT NULL DEFAULT 1 CHECK (part_count > 0 AND part_index < part_count),
+  payload               bytea         NOT NULL CHECK (octet_length(payload) > 0),
+  part_sha256           text          NOT NULL CHECK (part_sha256 ~ '^[0-9a-f]{64}$'),
+  payload_sha256        text          NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  total_length          bigint        NOT NULL CHECK (total_length > 0),
+  occurred_at           timestamptz   NOT NULL,
+  source_session_number bigint        NOT NULL DEFAULT 0 CHECK (source_session_number >= 0),
+  assignment_revision   bigint        NOT NULL DEFAULT 0 CHECK (assignment_revision >= 0),
+  config_generation     bigint        NOT NULL DEFAULT 0 CHECK (config_generation >= 0),
+  origin                text          NOT NULL,
+  reason                text          NOT NULL DEFAULT '',
+  created_at            timestamptz   NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_outbound_unassigned_fact
+  ON outbound_unassigned (fact_kind, fact_uuid);
+
+-- Explicit gap report for recovery_required: which positions are missing, what the owner journal
+-- still holds and whether the Node backup journal contains candidate positions for the gap.
+CREATE TABLE outbound_recovery_report (
+  membership_id  text        NOT NULL,
+  producer       text        NOT NULL,
+  receiver       text        NOT NULL,
+  partition      text        NOT NULL,
+  receiver_cursor bigint     NOT NULL DEFAULT 0,
+  acked_seq      bigint      NOT NULL DEFAULT 0,
+  next_seq       bigint      NOT NULL DEFAULT 0,
+  gap_from       bigint      NOT NULL DEFAULT 0,
+  gap_to         bigint      NOT NULL DEFAULT 0,
+  reason         text        NOT NULL DEFAULT '',
+  owner_rows     bigint      NOT NULL DEFAULT 0,
+  backup_rows    bigint      NOT NULL DEFAULT 0,
+  hint           text        NOT NULL DEFAULT '',
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition)
 );
 
 -- Plan 47d §3: a durable owner checkpoint and change journal for Node local backups. The backup
@@ -372,4 +520,98 @@ CREATE TRIGGER node_backup_journal_source_outages
   FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
 CREATE TRIGGER node_backup_journal_edge_import_jobs
   AFTER INSERT OR UPDATE OR DELETE ON edge_import_jobs
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_stream
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_stream
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_change
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_change
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_barrier
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_barrier
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_addressing
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_addressing
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_addressing_barrier
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_addressing_barrier
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_unassigned
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_unassigned
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_recovery_report
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_recovery_report
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_retention_event_deliveries
+  AFTER INSERT OR UPDATE OR DELETE ON retention_event_deliveries
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+
+-- Plan 47g §2: outbound queue storage budget, local change numbering and per-stream loss record.
+-- The queue budget is separate from the recording reserve and is enforced before inserting a new
+-- transport position; accepted positions are never evicted to make room. The loss row exists
+-- from the moment the stream is created so exhaustion updates it instead of allocating a position.
+CREATE TABLE outbound_storage_budget (
+  id           smallint    PRIMARY KEY CHECK (id = 1),
+  limit_bytes  bigint      NOT NULL DEFAULT 0 CHECK (limit_bytes >= 0),
+  used_bytes   bigint      NOT NULL DEFAULT 0 CHECK (used_bytes >= 0),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO outbound_storage_budget (id, limit_bytes, used_bytes) VALUES (1, 0, 0);
+
+CREATE TABLE outbound_local_counter (
+  producer   text        PRIMARY KEY,
+  next_local bigint      NOT NULL DEFAULT 0 CHECK (next_local >= 0),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE outbound_stream_loss (
+  membership_id        text        NOT NULL,
+  producer             text        NOT NULL,
+  receiver             text        NOT NULL,
+  partition            text        NOT NULL,
+  active               boolean     NOT NULL DEFAULT false,
+  first_local_change   bigint      NOT NULL DEFAULT 0 CHECK (first_local_change >= 0),
+  last_local_change    bigint      NOT NULL DEFAULT 0 CHECK (last_local_change >= 0),
+  loss_count           bigint      NOT NULL DEFAULT 0 CHECK (loss_count >= 0),
+  reason               text        NOT NULL DEFAULT '',
+  first_at             timestamptz NULL,
+  last_at              timestamptz NULL,
+  gap_seq              bigint      NOT NULL DEFAULT 0 CHECK (gap_seq >= 0),
+  updated_at           timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition)
+);
+
+-- Every outbound_change row and unassigned fact counts its payload plus the fixed entry overhead.
+-- The trigger keeps the shared budget row exact under concurrent streams and ack/purge deletes.
+CREATE FUNCTION outbound_storage_budget_adjust() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  delta bigint;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    delta := octet_length(NEW.payload) + 2048;
+  ELSIF TG_OP = 'DELETE' THEN
+    delta := -(octet_length(OLD.payload) + 2048);
+  ELSE
+    delta := (octet_length(NEW.payload) + 2048) - (octet_length(OLD.payload) + 2048);
+  END IF;
+  UPDATE outbound_storage_budget
+  SET used_bytes = GREATEST(0, used_bytes + delta), updated_at = now()
+  WHERE id = 1;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE TRIGGER outbound_change_storage_budget
+  AFTER INSERT OR UPDATE OF payload OR DELETE ON outbound_change
+  FOR EACH ROW EXECUTE FUNCTION outbound_storage_budget_adjust();
+CREATE TRIGGER outbound_unassigned_storage_budget
+  AFTER INSERT OR UPDATE OF payload OR DELETE ON outbound_unassigned
+  FOR EACH ROW EXECUTE FUNCTION outbound_storage_budget_adjust();
+
+CREATE TRIGGER node_backup_journal_outbound_local_counter
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_local_counter
+  FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();
+CREATE TRIGGER node_backup_journal_outbound_stream_loss
+  AFTER INSERT OR UPDATE OR DELETE ON outbound_stream_loss
   FOR EACH ROW EXECUTE FUNCTION node_backup_journal_row();

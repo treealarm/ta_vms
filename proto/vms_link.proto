@@ -21,6 +21,58 @@ service LinkControl {
   // Node -> Site: streams the ciphertext of the descriptor last prepared for this member in this
   // session, in parts of at most 1 MiB. The Site never rebuilds the bytes between parts.
   rpc FetchNodeConfigArtifact(LinkNodeConfigArtifactFetchRequest) returns (stream LinkNodeConfigArtifactChunk);
+  // Node -> Site: one validated outbound journal batch (serialized vms.journal.OutboundJournalBatch)
+  // delivered to the single receiving owner. The reply is a serialized
+  // vms.journal.OutboundJournalAck; durable reception is the receiver's contiguous checkpoint.
+  rpc DeliverOutboundBatch(LinkOutboundBatchRequest) returns (LinkOutboundBatchResponse);
+  // Node -> Site: the receiving owner's checkpoint and barrier for one stream, read after
+  // reconnect before resuming delivery and for purge reconciliation.
+  rpc GetOutboundStreamState(LinkOutboundStreamStateRequest) returns (LinkOutboundStreamStateResponse);
+  // Node -> Site: one replaceable-state transfer (a delta batch or a snapshot page, serialized
+  // vms.state.StateTransfer) routed to the Site's projection owner. The reply is a serialized
+  // vms.state.StateOperationStatus.
+  rpc DeliverState(LinkStateRequest) returns (LinkStateResponse);
+  // Node -> Site: verified adapter observations (registration, manifest and heartbeat) from the
+  // Node's local VmsCfg, recorded on the Site as facts rather than edits.
+  rpc ReportIntegrationObservations(LinkIntegrationObservationBatch)
+      returns (LinkOperationStatus);
+}
+
+message LinkOutboundBatchRequest {
+  bytes batch = 1;
+}
+
+message LinkOutboundBatchResponse {
+  bytes ack = 1;
+}
+
+message LinkStateRequest {
+  bytes transfer = 1;
+}
+
+message LinkStateResponse {
+  bytes status = 1;
+}
+
+message LinkOutboundStreamRef {
+  string membership_id = 1;
+  string producer = 2;
+  string receiver = 3;
+  string partition = 4;
+}
+
+message LinkOutboundStreamStateRequest {
+  LinkOutboundStreamRef stream = 1;
+}
+
+message LinkOutboundStreamStateResponse {
+  uint64 checkpoint_seq = 1;
+  uint64 barrier_session = 2;
+  bool barrier_allowed = 3;
+  bool recovery_required = 4;
+  string recovery_detail = 5;
+  bool schema_error = 6;
+  string schema_error_detail = 7;
 }
 
 message LinkNodeConfigArtifactRequest {
@@ -182,4 +234,23 @@ message NodeBackupExecutionState {
   string last_error = 14;
   google.protobuf.Timestamp observed_at = 15;
   bool ready = 16;
+}
+
+message LinkIntegrationObservation {
+  string integration_id = 1;
+  string app_id = 2;
+  uint32 api_version = 3;
+  string version = 4;
+  string manifest_json = 5;
+  google.protobuf.Timestamp registered_at = 6;
+  google.protobuf.Timestamp last_seen_at = 7;
+}
+
+message LinkIntegrationObservationBatch {
+  repeated LinkIntegrationObservation observations = 1;
+}
+
+message LinkOperationStatus {
+  bool success = 1;
+  string message = 2;
 }

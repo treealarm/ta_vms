@@ -97,8 +97,7 @@ public static class LinkWebHost
     var value = path.Value ?? string.Empty;
     if (value.StartsWith("/vms.singleton.SingletonService/", StringComparison.Ordinal))
       return true;
-    return !isNode && (value == LinkRoutes.GetFsActivity || value == LinkRoutes.ReadArchiveTs ||
-                       value == LinkRoutes.ListDirectories);
+    return !isNode && LinkRoutes.IsAllowed(value);
   }
 
   private static bool IsAllowedLinkPath(PathString path, bool isNode)
@@ -108,6 +107,10 @@ public static class LinkWebHost
       ? LinkRoutes.IsAllowed(value) || value == LinkRoutes.Probe
       : value == LinkRoutes.OpenSession ||
         value == LinkRoutes.PrepareNodeConfigArtifact ||
-        value == LinkRoutes.FetchNodeConfigArtifact;
+        value == LinkRoutes.FetchNodeConfigArtifact ||
+        value == LinkRoutes.DeliverOutboundBatch ||
+        value == LinkRoutes.GetOutboundStreamState ||
+        value == LinkRoutes.DeliverState ||
+        value == LinkRoutes.ReportIntegrationObservations;
   }
 }

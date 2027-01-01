@@ -23,14 +23,17 @@ namespace VmsMap.Clients
 
     private readonly IMediaServerRegistry _servers;
     private readonly ILogger<VmsFsCameraVideoStateSource> _logger;
+    private readonly IServiceInvokerFactory _invokers;
     private readonly ConcurrentDictionary<string, FsService.FsServiceClient> _clients =
       new(StringComparer.Ordinal);
 
     public VmsFsCameraVideoStateSource(
-      IMediaServerRegistry servers, ILogger<VmsFsCameraVideoStateSource> logger)
+      IMediaServerRegistry servers, ILogger<VmsFsCameraVideoStateSource> logger,
+      IServiceInvokerFactory invokers)
     {
       _servers = servers ?? throw new ArgumentNullException(nameof(servers));
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+      _invokers = invokers ?? throw new ArgumentNullException(nameof(invokers));
     }
 
     public async Task<IReadOnlyDictionary<string, IReadOnlyDictionary<string, VideoChannelState>>>
@@ -46,7 +49,7 @@ namespace VmsMap.Clients
         try
         {
           var fsId = await _servers.FsForServerAsync(group.Key, ct);
-          var client = Client(fsId);
+          var client = Client(fsId, group.Key);
           var cameraIds = group.Select(c => c.CameraId).ToList();
 
           for (var offset = 0; offset < cameraIds.Count; offset += BatchSize)
@@ -101,8 +104,8 @@ namespace VmsMap.Clients
     };
 
     // One invoker per node, reused: an event walk and a sweep may both ask the same VmsFs.
-    private FsService.FsServiceClient Client(string fsAppId) =>
-      _clients.GetOrAdd(fsAppId, appId => new FsService.FsServiceClient(
-        DaprInvocation.CreateInvoker(appId)));
+    private FsService.FsServiceClient Client(string fsAppId, string? serverId) =>
+      _clients.GetOrAdd(fsAppId + "\n" + serverId, _ => new FsService.FsServiceClient(
+        _invokers.Get(ServiceTarget.Node(ServiceKinds.Fs, fsAppId, serverId))));
   }
 }

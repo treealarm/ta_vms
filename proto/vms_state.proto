@@ -1,0 +1,176 @@
+syntax = "proto3";
+
+package vms.state;
+
+import "google/protobuf/timestamp.proto";
+
+// Plan 47g §2: replaceable runtime state shared between a Node owner and the Site projection.
+// Unlike the outbound journal, state is not a history: each key carries a monotonically
+// increasing source revision, deltas are merged by key and a paginated snapshot with a boundary
+// and completeness digest repairs whatever a disconnect missed. Keys are structured state
+// identifiers, never the owner service's local Dapr state-store key.
+
+service OutboundStateSource {
+  rpc PublishState(PublishStateRequest) returns (StateOperationStatus);
+  rpc DeleteState(DeleteStateRequest) returns (StateOperationStatus);
+  rpc PullStateChanges(PullStateChangesRequest) returns (StateChangeBatch);
+  rpc BeginStateSnapshot(BeginStateSnapshotRequest) returns (StateSnapshotDescriptor);
+  rpc PullStateSnapshotPage(PullStateSnapshotPageRequest) returns (StateSnapshotPage);
+  rpc GetStateSourceStatus(GetStateSourceStatusRequest) returns (StateSourceStatus);
+}
+
+service OutboundStateIngress {
+  rpc DeliverStateChanges(StateChangeBatch) returns (StateOperationStatus);
+  rpc DeliverStateSnapshotPage(StateSnapshotPage) returns (StateOperationStatus);
+  rpc GetStateIngressStatus(GetStateIngressStatusRequest) returns (StateIngressStatus);
+}
+
+message StateRecord {
+  string membership_id = 1;
+  string producer = 2;
+  string source_id = 3;
+  string kind = 4;
+  string state_key = 5;
+  // Source-global monotonically increasing sequence, also the key's revision. It survives a
+  // restart of the source owner; an older value never overwrites a newer one.
+  uint64 seq = 6;
+  string source_version = 7;
+  string device_epoch = 8;
+  uint64 device_seq = 9;
+  google.protobuf.Timestamp source_time = 10;
+  uint64 assignment_revision = 11;
+  string pair_server_id = 12;
+  string pair_fs_id = 13;
+  string pair_onvif_id = 14;
+  bytes payload = 15;
+  string payload_sha256 = 16;
+  bool deleted = 17;
+}
+
+message StateChangeBatch {
+  string membership_id = 1;
+  string source_id = 2;
+  // Exclusive lower bound this batch starts after (the receiver cursor), and the highest sequence
+  // included by the batch (or the same lower bound when empty).
+  uint64 from_seq = 3;
+  uint64 next_seq = 4;
+  bool has_more = 5;
+  repeated StateRecord records = 6;
+  // Stamped by the authenticated link transport, never trusted from the source payload.
+  uint64 delivery_session_number = 7;
+}
+
+message PullStateChangesRequest {
+  string membership_id = 1;
+  string source_id = 2;
+  uint64 after_seq = 3;
+  uint32 max_records = 4;
+  uint32 max_bytes = 5;
+}
+
+message StateOperationStatus {
+  bool success = 1;
+  string detail = 2;
+  uint64 seq = 3;
+  bool duplicate = 4;
+}
+
+message PublishStateRequest {
+  string membership_id = 1;
+  string producer = 2;
+  string source_id = 3;
+  string kind = 4;
+  string state_key = 5;
+  string source_version = 6;
+  string device_epoch = 7;
+  uint64 device_seq = 8;
+  google.protobuf.Timestamp source_time = 9;
+  uint64 assignment_revision = 10;
+  string pair_server_id = 11;
+  string pair_fs_id = 12;
+  string pair_onvif_id = 13;
+  bytes payload = 14;
+  string payload_sha256 = 15;
+}
+
+message DeleteStateRequest {
+  string membership_id = 1;
+  string producer = 2;
+  string source_id = 3;
+  string kind = 4;
+  string state_key = 5;
+  google.protobuf.Timestamp source_time = 6;
+  uint64 assignment_revision = 7;
+  string pair_server_id = 8;
+  string pair_fs_id = 9;
+  string pair_onvif_id = 10;
+}
+
+message BeginStateSnapshotRequest {
+  string membership_id = 1;
+  string source_id = 2;
+}
+
+message StateSnapshotDescriptor {
+  string snapshot_id = 1;
+  uint64 boundary_seq = 2;
+  uint32 total_pages = 3;
+  uint64 total_entries = 4;
+  string digest_sha256 = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+message PullStateSnapshotPageRequest {
+  string snapshot_id = 1;
+  uint32 page_index = 2;
+}
+
+message StateSnapshotPage {
+  string snapshot_id = 1;
+  string membership_id = 10;
+  string source_id = 11;
+  uint64 boundary_seq = 2;
+  uint32 page_index = 3;
+  uint32 total_pages = 4;
+  uint64 total_entries = 5;
+  string digest_sha256 = 6;
+  repeated StateRecord records = 7;
+  bool final_page = 8;
+  uint64 delivery_session_number = 9;
+}
+
+// One Node -> Site state delivery over the authenticated link. The Site gateway validates the
+// member identity, stamps the session and routes the transfer to the single Site receiver.
+message StateTransfer {
+  oneof body {
+    StateChangeBatch changes = 1;
+    StateSnapshotPage snapshot_page = 2;
+  }
+}
+
+message GetStateSourceStatusRequest {
+  string source_id = 1;
+}
+
+message StateSourceStatus {
+  string source_id = 1;
+  uint64 next_seq = 2;
+  uint64 live_keys = 3;
+  uint64 changes_kept = 4;
+  repeated StateSnapshotDescriptor snapshots = 5;
+}
+
+message GetStateIngressStatusRequest {
+  string source_id = 1;
+}
+
+message StateIngressStatus {
+  string source_id = 1;
+  uint64 projected_keys = 2;
+  uint64 tombstones = 3;
+  uint64 max_seq = 4;
+  uint64 pending_snapshot_pages = 5;
+  string last_snapshot_id = 6;
+  uint64 last_snapshot_boundary_seq = 7;
+  string last_snapshot_digest = 8;
+}

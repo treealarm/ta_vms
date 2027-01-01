@@ -30,6 +30,10 @@ builder.Services.AddSingleton<StorageSpaceCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageSpaceCleaner>());
 builder.Services.AddSingleton<AlarmRecordingService>();
 builder.Services.AddSingleton<IRetentionEventNotifier, DaprRetentionEventNotifier>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<LocalDiskFailureSignal>();
+builder.Services.AddSingleton<LocalDiskFailureReconciler>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<LocalDiskFailureReconciler>());
 var database = FsDatabaseConnection.Resolve(Environment.GetEnvironmentVariable);
 Console.Error.WriteLine($"VmsFs: using {database.Describe()}");
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database.ConnectionString));
@@ -42,7 +46,8 @@ builder.Services.AddSingleton(_ =>
 builder.Services.AddSingleton<INodeWriteGate>(sp => new LocalNodeWriteGate(
   sp.GetRequiredService<CfgService.CfgServiceClient>(),
   sp.GetRequiredService<ILogger<LocalNodeWriteGate>>(),
-  NodeConfigConsumerTracker.IsNodeProcess()));
+  NodeConfigConsumerTracker.IsNodeProcess(),
+  sp.GetRequiredService<LocalDiskFailureSignal>()));
 builder.Services.AddSingleton<ICameraPolicySnapshotStore, PostgresCameraPolicySnapshotStore>();
 builder.Services.AddSingleton<CameraConfigCache>();
 builder.Services.AddSingleton<CameraSetupCache>();
@@ -80,6 +85,22 @@ builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<ILogger<NodeConfigConsumerTracker>>(),
     enabled: NodeConfigConsumerTracker.IsNodeProcess());
 });
+builder.Services.AddSingleton<IOutboundSourceContextProvider>(sp =>
+  new CfgOutboundSourceContextProvider(
+    sp.GetRequiredService<CfgService.CfgServiceClient>(),
+    sp.GetRequiredService<CameraSetupCache>(),
+    sp.GetRequiredService<NodeConfigConsumerTracker>(),
+    ownAppId ?? "vmsfs"));
+// Optional: the queue storage budget is sized at installation (peak bytes/s x outage window with
+// index/WAL margin); the default keeps a node without the variable on a bounded budget.
+var outboundBudgetBytes = ParseOutboundBudget(Environment.GetEnvironmentVariable("VMS_OUTBOUND_STORAGE_BUDGET_BYTES"));
+builder.Services.AddSingleton(sp => new OutboundJournal(
+  sp.GetRequiredService<IOutboundSourceContextProvider>(),
+  sp.GetRequiredService<TimeProvider>(),
+  sp.GetRequiredService<ILogger<OutboundJournal>>(),
+  ownAppId ?? "vmsfs",
+  outboundBudgetBytes,
+  sp.GetRequiredService<NpgsqlDataSource>()));
 builder.Services.AddSingleton(sp =>
 {
   var cfg = sp.GetRequiredService<CfgService.CfgServiceClient>();
@@ -188,10 +209,15 @@ builder.Services.AddSingleton<LivenessSweeper>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<LivenessSweeper>());
 builder.Services.AddSingleton<EdgeImportScheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EdgeImportScheduler>());
+builder.Services.AddHostedService<NodeStateReporter>();
 builder.Services.AddSingleton<RoiTranscodeScheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RoiTranscodeScheduler>());
 builder.Services.AddHostedService<EdgeExportCleaner>();
 builder.Services.AddSingleton<FsServiceImpl>();
+builder.Services.AddSingleton(sp => new OutboundJournalSourceService(
+  sp.GetRequiredService<NpgsqlDataSource>(),
+  ownAppId ?? "vmsfs",
+  sp.GetRequiredService<LocalDiskFailureSignal>()));
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -203,6 +229,7 @@ app.UseVmsDaprAppToken();
 await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 
 app.MapGrpcService<FsServiceImpl>();
+app.MapGrpcService<OutboundJournalSourceService>();
 
 // Resolve this node's pairing in VmsCfg in the background so startup is not blocked.
 if (!string.IsNullOrWhiteSpace(ownAppId))
@@ -263,6 +290,16 @@ static async Task<(string ServerId, string OnvifAppId, string? RoiAppId)> Resolv
     }
     await Task.Delay(5_000);
   }
+}
+
+static long ParseOutboundBudget(string? raw)
+{
+  if (string.IsNullOrWhiteSpace(raw))
+    return OutboundStorageDefaults.DefaultBudgetBytes;
+  if (!long.TryParse(raw, out var value) || value <= 0)
+    throw new InvalidOperationException(
+      "Optional environment variable 'VMS_OUTBOUND_STORAGE_BUDGET_BYTES' must be a positive integer");
+  return value;
 }
 
 static string Require(string name) =>

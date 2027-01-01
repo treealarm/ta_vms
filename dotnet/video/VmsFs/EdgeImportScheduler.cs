@@ -34,7 +34,8 @@ public sealed class EdgeImportScheduler(
   ClipStorage clips,
   ILogger<EdgeImportScheduler> logger,
   INodeWriteGate? writeGate = null,
-  NodeConfigConsumerTracker? consumerTracker = null) : IHostedService, IDisposable
+  NodeConfigConsumerTracker? consumerTracker = null,
+  OutboundJournal? journal = null) : IHostedService, IDisposable
 {
   private static TimeSpan EnvSeconds(string name, int fallback) =>
     TimeSpan.FromSeconds(
@@ -127,6 +128,7 @@ public sealed class EdgeImportScheduler(
   private bool _disabledLogged;
   private volatile bool _scopeReady;
   private DateTime _gateBlockedWarnedAt = DateTime.MinValue;
+  private DateTime _pressureWarnedAt = DateTime.MinValue;
 
   /// <summary>This node and the ONVIF service on it, both from the pairing in VmsCfg.</summary>
   public void SetScope(string? serverId, string? onvifAppId)
@@ -191,6 +193,18 @@ public sealed class EdgeImportScheduler(
       {
         _gateBlockedWarnedAt = DateTime.UtcNow;
         logger.LogWarning("Edge backfill: writes are held: {Reason}", blocked);
+      }
+      return;
+    }
+    // At 80% of the outbound queue budget optional edge import winds down first; queued jobs stay
+    // in the database and resume once the pressure clears.
+    if (journal is not null && await journal.IsStorageWarningAsync(ct))
+    {
+      if (DateTime.UtcNow - _pressureWarnedAt >= TimeSpan.FromMinutes(1))
+      {
+        _pressureWarnedAt = DateTime.UtcNow;
+        logger.LogWarning(
+          "Edge backfill: optional import is paused while the outbound storage budget is above 80%");
       }
       return;
     }

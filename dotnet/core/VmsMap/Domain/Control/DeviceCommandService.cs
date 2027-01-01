@@ -78,6 +78,7 @@ namespace VmsMap.Domain.Control
         ?? throw Invalid($"command '{commandId}' is not declared by kind '{summary.Kind}'");
 
       var timeoutSeconds = TimeoutSeconds(command.TimeoutSeconds);
+      var idempotent = command.Idempotent;
 
       var route = await catalog.ResolveRouteAsync(summary.Integration, deviceId, ct);
       if (route is null || string.IsNullOrEmpty(route.AppId) || !route.Available)
@@ -101,42 +102,67 @@ namespace VmsMap.Domain.Control
         request.Params = parameters;
 
       var timeout = TimeSpan.FromSeconds(timeoutSeconds);
+      DeviceCommandEntry Entry(
+        string outcome, string? error, string? resultJson) => new(
+        node, summary.Id, summary.Kind, commandId, outcome, requestId,
+        caller.Username, error, resultJson,
+        route.AppId, route.PlacementNode, (uint)timeoutSeconds);
+
       ExecuteCommandResponse response;
       try
       {
-        response = await adapters.ExecuteAsync(route.AppId, request, timeout, ct);
+        response = await adapters.ExecuteAsync(
+          route.AppId, request, timeout, ct, route.PlacementNode);
       }
       catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded)
       {
-        await JournalAsync(new DeviceCommandEntry(
-          node, summary.Id, summary.Kind, commandId, "timeout", requestId,
-          caller.Username, Describe(ex), null), ct);
+        var outcome = idempotent ? "timeout" : "unknown";
+        var error = idempotent
+          ? Describe(ex)
+          : $"command outcome is unknown after timeout; reconcile the device state before retrying: {Describe(ex)}";
+        await JournalAsync(Entry(outcome, error, null), ct);
         throw new RpcException(new Status(
           StatusCode.DeadlineExceeded,
-          $"command '{commandId}' did not answer within {timeoutSeconds} s"));
+          idempotent
+            ? $"command '{commandId}' did not answer within {timeoutSeconds} s"
+            : $"command '{commandId}' did not answer within {timeoutSeconds} s; outcome unknown — reconcile state"));
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        // The caller stopped waiting; it does not undo anything the adapter already did.
+        var outcome = idempotent ? "cancelled" : "unknown";
+        var error = idempotent
+          ? "command cancelled by caller"
+          : "command cancelled by caller after dispatch; outcome may be unknown — reconcile state";
+        using var journalBudget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await JournalAsync(Entry(outcome, error, null), journalBudget.Token);
+        throw new RpcException(new Status(StatusCode.Cancelled, error));
       }
       catch (RpcException ex)
       {
         if (ct.IsCancellationRequested)
           throw;
 
-        await JournalAsync(new DeviceCommandEntry(
-          node, summary.Id, summary.Kind, commandId, "error", requestId,
-          caller.Username, Describe(ex), null), ct);
-        throw Unavailable(Describe(ex));
+        var outcome = idempotent ? "error" : "unknown";
+        var error = idempotent
+          ? Describe(ex)
+          : $"command outcome is unknown; reconcile the device state before retrying: {Describe(ex)}";
+        await JournalAsync(Entry(outcome, error, null), ct);
+        throw Unavailable(error);
       }
       catch (Exception ex) when (ex is not OperationCanceledException)
       {
-        await JournalAsync(new DeviceCommandEntry(
-          node, summary.Id, summary.Kind, commandId, "error", requestId,
-          caller.Username, ex.Message, null), ct);
-        throw Unavailable(ex.Message);
+        var outcome = idempotent ? "error" : "unknown";
+        var error = idempotent
+          ? ex.Message
+          : $"command outcome is unknown; reconcile the device state before retrying: {ex.Message}";
+        await JournalAsync(Entry(outcome, error, null), ct);
+        throw Unavailable(error);
       }
 
-      await JournalAsync(new DeviceCommandEntry(
-        node, summary.Id, summary.Kind, commandId,
-        response.Accepted ? "accepted" : "rejected", requestId,
-        caller.Username, response.Error,
+      await JournalAsync(Entry(
+        response.Accepted ? "accepted" : "rejected",
+        response.Error,
         response.Result is null ? null : JsonFormatter.Default.Format(response.Result)), ct);
 
       return new DeviceCommandOutcome(

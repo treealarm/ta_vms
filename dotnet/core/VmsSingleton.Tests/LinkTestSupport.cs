@@ -11,9 +11,11 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Vms.Control;
 using Vms.Fs;
 using Vms.Link;
 using VmsSingleton.Link;
+using VmsSingleton.Live;
 using VmsLog;
 
 namespace VmsSingleton.Tests;
@@ -30,9 +32,13 @@ internal static class LinkTestData
   public const string MembershipId = "membership-east-1";
   public const string LinkId = "link-east-1";
   public const string FsAppId = "vmsfs-east";
+  public const string CfgAppId = "vmscfg";
   public const string OnvifAppId = "vmsonvif-east";
   public const string LoggerAppId = "vmslogger-east";
-  public const string MediaServerPairs = "vms-east:vmsfs-east:vmsonvif-east:vmslogger-east";
+  public const string AnalyticsAppId = "vmsanalytics-east";
+  public const string IntegrationAppId = "vmsbacnet-east";
+  public const string MediaServerPairs =
+    "vms-east:vmsfs-east:vmsonvif-east:vmslogger-east::vmsanalytics-east";
   public const string AllowedCamera = "camera-1";
   public const string DeniedCamera = "camera-2";
   public const string AllowedClip = "11111111-1111-1111-1111-111111111111";
@@ -139,6 +145,17 @@ internal sealed class LinkTestWorld : IAsyncDisposable
   public RecordingNodeConfigReportSink SiteConfigReports { get; } = new();
   public TestNodeConfigArtifactSource SiteArtifacts { get; } = new();
   public TestNodeConfigApplier NodeConfigApplier { get; }
+  public bool OutboundJournalEnabled { get; set; }
+  public bool OutboundStateEnabled { get; set; }
+  public FakeJournalIngressInvoker SiteJournalIngress { get; } = new();
+  public FakeJournalSourceInvoker NodeJournalSource { get; } = new();
+  public FakeStateIngressInvoker SiteStateIngress { get; } = new();
+  public FakeStateSourceInvoker NodeStateSource { get; } = new();
+  public RecordingLiveSessionRecorder LiveRecorder { get; } = new();
+  public RecordingIntegrationObservationSink IntegrationObservations { get; } = new();
+  public FakeLocalIntegrationResolver LocalIntegrations { get; } = new();
+  public InMemoryLiveSessionBackend LiveBackend { get; } = new();
+  public InMemoryLiveHttpHandler LiveHttp { get; } = new();
   public LinkTestHost? SiteHost { get; private set; }
   public LinkTestHost? NodeHost { get; private set; }
   public SiteLinkState? SiteState => SiteHost?.Services.GetService<SiteLinkState>();
@@ -212,6 +229,7 @@ internal sealed class LinkTestWorld : IAsyncDisposable
       ReconnectMax = TimeSpan.FromMilliseconds(100),
       CallTimeout = _callTimeout,
       GenerationCheckInterval = _generationCheckInterval,
+      OutboundPollInterval = TimeSpan.FromMilliseconds(50),
     };
 
   public LinkMembershipDocument BuildDocument(
@@ -242,6 +260,12 @@ internal sealed class LinkTestWorld : IAsyncDisposable
         Services = services ?? new Dictionary<string, string>(StringComparer.Ordinal)
         {
           ["fs"] = LinkTestData.FsAppId,
+          ["media"] = LinkTestData.MemberServerId,
+          ["onvif"] = LinkTestData.OnvifAppId,
+          ["analytics"] = LinkTestData.AnalyticsAppId,
+          ["logger"] = LinkTestData.LoggerAppId,
+          ["integration"] = "*",
+          ["live"] = "vmssingleton",
         },
         Scope = scope ?? Scope,
       },
@@ -259,18 +283,60 @@ internal sealed class LinkTestWorld : IAsyncDisposable
 
   public async Task StartSiteAsync(ILinkMembership? membership = null)
   {
+    var receiverAppIds = new Dictionary<string, string>(StringComparer.Ordinal);
+    if (OutboundJournalEnabled) receiverAppIds["vmsmap"] = "vmsmap";
+    if (OutboundStateEnabled) receiverAppIds[VmsJournal.JournalReceivers.Cfg] = LinkTestData.CfgAppId;
     SiteHost = await LinkTestHost.StartSiteAsync(
       SiteOptions, SiteMaterial, MembershipPath, SiteTime, membership, SiteGeneration,
-      SiteConfigReports, SiteArtifacts);
+      SiteConfigReports, SiteArtifacts,
+      journalInvokers: OutboundJournalEnabled ? SiteJournalIngress.AsFactory() : null,
+      receiverAppIds: receiverAppIds.Count > 0 ? receiverAppIds : null,
+      stateInvoker: OutboundStateEnabled ? SiteStateIngress : null,
+      integrationObservationSink: IntegrationObservations);
   }
 
   public async Task StartNodeAsync(ILinkMembership? membership = null)
   {
+    var nodeInvokers = new Dictionary<string, CallInvoker>(StringComparer.Ordinal)
+    {
+      [LinkTestData.FsAppId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.MemberServerId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.OnvifAppId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.AnalyticsAppId] = NodeInvokerFactory.Invoker,
+      [LinkTestData.LoggerAppId] = NodeInvokerFactory.Invoker,
+    };
+    if (OutboundStateEnabled) nodeInvokers[LinkTestData.CfgAppId] = NodeStateSource;
+    var nodeInvokerFactory = new DictionaryInvokerFactory(nodeInvokers);
     NodeHost = await LinkTestHost.StartNodeAsync(
       NodeOptions, NodeMaterial, MembershipPath,
       MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
       NodeInvokerFactory, NodeTime, membership, NodeGeneration, NodeConfigReport,
-      _nodeStagingLimit, NodeConfigApplier);
+      _nodeStagingLimit, NodeConfigApplier,
+      localIntegrations: LocalIntegrations,
+      outboundJournal: OutboundJournalEnabled
+        ? new NodeOutboundJournalLink(
+          NodeOptions,
+          new StaticInvokerFactory(NodeJournalSource),
+          MediaServerPairResolver.Parse(LinkTestData.MediaServerPairs, LinkTestData.MemberServerId),
+          NodeTime,
+          Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeOutboundJournalLink>.Instance)
+        : null,
+      liveRecorder: OutboundJournalEnabled || OutboundStateEnabled ? LiveRecorder : null,
+      liveBackend: LiveBackend,
+      liveExecutor: new LiveSessionExecutor(
+        LiveBackend,
+        new HttpClient(LiveHttp),
+        new LiveNodeIdentity(LinkTestData.MemberServerId),
+        NodeTime,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<LiveSessionExecutor>.Instance),
+      outboundState: OutboundStateEnabled
+        ? new NodeOutboundStateLink(
+          NodeOptions,
+          nodeInvokerFactory,
+          LinkTestData.CfgAppId,
+          NodeTime,
+          Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeOutboundStateLink>.Instance)
+        : null);
   }
 
   public async Task StopNodeAsync()
@@ -366,7 +432,11 @@ internal sealed class LinkTestHost : IAsyncDisposable
     TimeProvider? time = null, ILinkMembership? membership = null,
     ILinkConfigGeneration? generation = null,
     ILinkNodeConfigReportSink? reportSink = null,
-    ILinkNodeConfigArtifactSource? artifactSource = null)
+    ILinkNodeConfigArtifactSource? artifactSource = null,
+    IServiceInvokerFactory? journalInvokers = null,
+    IReadOnlyDictionary<string, string>? receiverAppIds = null,
+    CallInvoker? stateInvoker = null,
+    ILinkIntegrationObservationSink? integrationObservationSink = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -385,9 +455,35 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<SiteLinkService>();
     builder.Services.AddSingleton<ISiteLinkFsClient>(sp => sp.GetRequiredService<SiteLinkService>());
     builder.Services.AddSingleton<SiteLinkFsGateway>();
+    builder.Services.AddSingleton<SiteLinkMediaGateway>();
+    builder.Services.AddSingleton<SiteLinkLiveGateway>();
     builder.Services.AddSingleton<ILinkNodeConfigArtifactSource>(
       _ => artifactSource ?? new TestNodeConfigArtifactSource());
     builder.Services.AddSingleton<SiteLinkAuthenticator>();
+    if (integrationObservationSink is not null)
+      builder.Services.AddSingleton(integrationObservationSink);
+    if (journalInvokers is not null)
+    {
+      builder.Services.AddSingleton(journalInvokers);
+      var receivers = receiverAppIds ?? new Dictionary<string, string>();
+      builder.Services.AddSingleton(sp => new SiteOutboundBarrierCoordinator(
+        journalInvokers, receivers, time ?? TimeProvider.System,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundBarrierCoordinator>.Instance));
+      builder.Services.AddSingleton(sp => new SiteOutboundJournalGateway(
+        journalInvokers, receivers,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteOutboundJournalGateway>.Instance,
+        sp.GetRequiredService<SiteOutboundBarrierCoordinator>()));
+    }
+    if (stateInvoker is not null)
+    {
+      var stateReceivers = new Dictionary<string, string>(StringComparer.Ordinal)
+      {
+        [VmsJournal.JournalReceivers.Cfg] = LinkTestData.CfgAppId,
+      };
+      builder.Services.AddSingleton(sp => new SiteStateGateway(
+        new StaticInvokerFactory(stateInvoker), stateReceivers,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<SiteStateGateway>.Instance));
+    }
     builder.Services.AddSingleton<SiteLinkControlService>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {
@@ -399,7 +495,12 @@ internal sealed class LinkTestHost : IAsyncDisposable
     LinkWebHost.UseLinkRouting(app, options, isNode: false);
     app.MapGrpcService<SingletonServiceImpl>();
     app.MapGrpcService<SiteLinkFsGateway>();
+    app.MapGrpcService<SiteLinkMediaGateway>();
+    app.MapGrpcService<SiteLinkLiveGateway>();
     app.MapGrpcService<SiteLinkControlService>();
+    var dynamicGateway = new SiteLinkDynamicGateway(app.Services.GetRequiredService<SiteLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
     await app.StartAsync();
     return new LinkTestHost(app, options.LocalPort, options.LinkPort);
   }
@@ -411,7 +512,13 @@ internal sealed class LinkTestHost : IAsyncDisposable
     ILinkConfigGeneration? generation = null,
     ILinkNodeConfigReportSource? reportSource = null,
     long? stagingLimit = null,
-    ILinkNodeConfigApplier? applier = null)
+    ILinkNodeConfigApplier? applier = null,
+    NodeOutboundJournalLink? outboundJournal = null,
+    ILinkSessionLiveRecorder? liveRecorder = null,
+    NodeOutboundStateLink? outboundState = null,
+    ILocalIntegrationResolver? localIntegrations = null,
+    ILiveSessionBackend? liveBackend = null,
+    ILiveSessionExecutor? liveExecutor = null)
   {
     var builder = WebApplication.CreateBuilder();
     builder.Logging.ClearProviders();
@@ -430,14 +537,38 @@ internal sealed class LinkTestHost : IAsyncDisposable
     builder.Services.AddSingleton<NodeLinkAuthenticator>();
     builder.Services.AddSingleton<NodeLinkControlService>();
     builder.Services.AddSingleton(localServices);
+    if (localIntegrations is not null)
+      builder.Services.AddSingleton(localIntegrations);
     builder.Services.AddSingleton(invokers);
     builder.Services.AddSingleton<NodeLinkService>();
     builder.Services.AddSingleton<NodeLinkFsGateway>();
+    builder.Services.AddSingleton<NodeLinkMediaGateway>();
+    builder.Services.AddSingleton<LiveNodeIdentity>(_ => new LiveNodeIdentity(LinkTestData.MemberServerId));
+    if (liveBackend is not null)
+      builder.Services.AddSingleton(liveBackend);
+    else
+      builder.Services.AddSingleton<ILiveSessionBackend>(_ => new InMemoryLiveSessionBackend());
+    if (liveExecutor is not null)
+      builder.Services.AddSingleton(liveExecutor);
+    else
+      builder.Services.AddSingleton<ILiveSessionExecutor>(sp => new LiveSessionExecutor(
+        sp.GetRequiredService<ILiveSessionBackend>(),
+        new HttpClient(new InMemoryLiveHttpHandler()),
+        sp.GetRequiredService<LiveNodeIdentity>(),
+        time ?? TimeProvider.System,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<LiveSessionExecutor>.Instance));
+    builder.Services.AddSingleton<NodeLinkLiveGateway>();
     builder.Services.AddSingleton(_ => new NodeConfigArtifactStaging(
       stagingLimit ?? NodeConfigArtifactRules.DefaultStagingLimitBytes));
     builder.Services.AddSingleton<NodeConfigArtifactReceiver>();
     if (applier is not null)
       builder.Services.AddSingleton(applier);
+    if (outboundJournal is not null)
+      builder.Services.AddSingleton(outboundJournal);
+    if (liveRecorder is not null)
+      builder.Services.AddSingleton(liveRecorder);
+    if (outboundState is not null)
+      builder.Services.AddSingleton(outboundState);
     builder.Services.AddHostedService<NodeLinkSessionWorker>();
     builder.WebHost.ConfigureKestrel(kestrel =>
     {
@@ -449,7 +580,12 @@ internal sealed class LinkTestHost : IAsyncDisposable
     LinkWebHost.UseLinkRouting(app, options, isNode: true);
     app.MapGrpcService<SingletonServiceImpl>();
     app.MapGrpcService<NodeLinkFsGateway>();
+    app.MapGrpcService<NodeLinkMediaGateway>();
+    app.MapGrpcService<NodeLinkLiveGateway>();
     app.MapGrpcService<NodeLinkControlService>();
+    var dynamicGateway = new NodeLinkDynamicGateway(app.Services.GetRequiredService<NodeLinkService>());
+    foreach (var definition in LinkDynamicBinding.BuildDefinitions(dynamicGateway))
+      app.MapGrpcService(_ => definition);
     await app.StartAsync();
     return new LinkTestHost(app, options.LocalPort, options.LinkPort);
   }
@@ -461,12 +597,25 @@ internal sealed class LinkTestHost : IAsyncDisposable
   }
 }
 
+internal sealed class FakeLocalIntegrationResolver : ILocalIntegrationResolver
+{
+  public HashSet<string> Placed { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+  public Task<string> ResolveAppIdAsync(string appId, string serverId, CancellationToken ct)
+  {
+    if (!Placed.Contains(appId))
+      throw new InvalidOperationException($"integration instance '{appId}' is not placed on '{serverId}'");
+    return Task.FromResult(appId);
+  }
+}
+
 internal sealed class FakeFsInvokerFactory(FakeFsInvoker? invoker = null) : IServiceInvokerFactory
 {
   public FakeFsInvoker Invoker { get; } = invoker ?? new FakeFsInvoker();
 
   public CallInvoker Get(string appId) =>
-    string.Equals(appId, LinkTestData.FsAppId, StringComparison.OrdinalIgnoreCase)
+    appId is LinkTestData.FsAppId or LinkTestData.MemberServerId or LinkTestData.OnvifAppId
+      or LinkTestData.AnalyticsAppId or LinkTestData.LoggerAppId or LinkTestData.IntegrationAppId
       ? Invoker
       : throw new InvalidOperationException($"Unexpected local app id '{appId}'");
 }
@@ -494,11 +643,44 @@ internal sealed class FakeFsInvoker : CallInvoker
 
   public Func<GetRecordingByUidRequest, CallOptions, Task<GetRecordingByUidResponse>>? GetRecordingByUidHandler { get; set; }
 
+  public Func<GetRecordingsAroundRequest, CallOptions, Task<GetRecordingsResponse>> GetRecordingsAroundHandler { get; set; } =
+    (_, _) => Task.FromResult(new GetRecordingsResponse());
+
+  public Func<StatArchiveTsRequest, CallOptions, Task<StatArchiveTsResponse>> StatArchiveTsHandler { get; set; } =
+    (request, _) => Task.FromResult(new StatArchiveTsResponse
+    {
+      Exists = true,
+      SizeBytes = 4096,
+      FilePath = $"/var/lib/ta_vms/storage/{request.ClipUid}.ts",
+      ContentType = "video/mp2t",
+    });
+
+  public Func<ExportFileRequest, CallOptions, Task<StatExportFileResponse>> StatExportFileHandler { get; set; } =
+    (_, _) => Task.FromResult(new StatExportFileResponse { Exists = true, SizeBytes = 2048 });
+
+  public Func<ListExportFilesRequest, CallOptions, Task<ListExportFilesResponse>> ListExportFilesHandler { get; set; } =
+    (_, _) => Task.FromResult(new ListExportFilesResponse());
+
   public Func<ListDirectoriesRequest, CallOptions, Task<ListDirectoriesResponse>> ListDirectoriesHandler { get; set; } =
     (_, _) => Task.FromResult(new ListDirectoriesResponse());
 
   public Func<ReadArchiveTsRequest, CallOptions, IAsyncEnumerator<ReadArchiveTsChunk>> ReadArchiveTsHandler { get; set; } =
     (_, _) => new ListEnumerator<ReadArchiveTsChunk>([]);
+
+  public Func<ReadExportFileRequest, CallOptions, IAsyncEnumerator<ReadArchiveTsChunk>> ReadExportFileHandler { get; set; } =
+    (_, _) => new ListEnumerator<ReadArchiveTsChunk>([]);
+
+  public Func<ArchiveFrameJpegRequest, CallOptions, Task<ArchiveFrameJpegResponse>> GetArchiveFrameJpegHandler { get; set; } =
+    (_, _) => Task.FromResult(new ArchiveFrameJpegResponse { Success = true, MimeType = "image/jpeg" });
+
+  /// <summary>Method name to a typed response factory for services exercised through the generic
+  /// link gateway in tests (ONVIF, PTZ, device I/O, analytics, logger, media control).</summary>
+  public Dictionary<string, Func<object, CallOptions, object>> UnaryHandlers { get; } =
+    new(StringComparer.Ordinal);
+
+  /// <summary>Method name to a row enumerator factory for typed server streams.</summary>
+  public Dictionary<string, Func<object, CallOptions, IAsyncEnumerator<object>>> StreamHandlers { get; } =
+    new(StringComparer.Ordinal);
 
   private void Record(string method, CallOptions options, object request)
   {
@@ -509,6 +691,25 @@ internal sealed class FakeFsInvoker : CallInvoker
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
   {
     Record(method.Name, options, request!);
+    if (UnaryHandlers.TryGetValue(method.Name, out var genericHandler))
+    {
+      Task<TResponse> genericTask;
+      try
+      {
+        var value = genericHandler(request!, options);
+        genericTask = Task.FromResult((TResponse)value);
+      }
+      catch (Exception ex)
+      {
+        genericTask = Task.FromException<TResponse>(ex);
+      }
+      return new AsyncUnaryCall<TResponse>(
+        genericTask,
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
+    }
     if (method.Name == "GetFsActivity")
     {
       var typed = (GetFsActivityRequest)(object)request!;
@@ -566,7 +767,37 @@ internal sealed class FakeFsInvoker : CallInvoker
         () => new Metadata(),
         () => { });
     }
+    if (method.Name == "GetRecordingsAround")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((GetRecordingsAroundRequest)(object)request!, r => GetRecordingsAroundHandler(r, options));
+    if (method.Name == "StatArchiveTs")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((StatArchiveTsRequest)(object)request!, r => StatArchiveTsHandler(r, options));
+    if (method.Name == "StatExportFile")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((ExportFileRequest)(object)request!, r => StatExportFileHandler(r, options));
+    if (method.Name == "ListExportFiles")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((ListExportFilesRequest)(object)request!, r => ListExportFilesHandler(r, options));
+    if (method.Name == "GetArchiveFrameJpeg")
+      return (AsyncUnaryCall<TResponse>)(object)WrapUnary((ArchiveFrameJpegRequest)(object)request!, r => GetArchiveFrameJpegHandler(r, options));
     throw new NotSupportedException(method.Name);
+  }
+
+  private static AsyncUnaryCall<TResponse> WrapUnary<TRequest, TResponse>(
+    TRequest request, Func<TRequest, Task<TResponse>> handler)
+  {
+    Task<TResponse> task;
+    try
+    {
+      task = handler(request);
+    }
+    catch (Exception ex)
+    {
+      task = Task.FromException<TResponse>(ex);
+    }
+    return new AsyncUnaryCall<TResponse>(
+      task,
+      Task.FromResult(new Metadata()),
+      () => Status.DefaultSuccess,
+      () => new Metadata(),
+      () => { });
   }
 
   private Task<GetRecordingByUidResponse> HandleRecordingLookup(
@@ -591,10 +822,23 @@ internal sealed class FakeFsInvoker : CallInvoker
     Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
   {
     Record(method.Name, options, request!);
-    if (method.Name != "ReadArchiveTs")
+    if (StreamHandlers.TryGetValue(method.Name, out var genericStream))
+    {
+      var rows = genericStream(request!, options);
+      return new AsyncServerStreamingCall<TResponse>(
+        new CastStreamReader<TResponse>(rows),
+        Task.FromResult(new Metadata()),
+        () => Status.DefaultSuccess,
+        () => new Metadata(),
+        () => { });
+    }
+    IAsyncEnumerator<ReadArchiveTsChunk> enumerator;
+    if (method.Name == "ReadArchiveTs")
+      enumerator = ReadArchiveTsHandler((ReadArchiveTsRequest)(object)request!, options);
+    else if (method.Name == "ReadExportFile")
+      enumerator = ReadExportFileHandler((ReadExportFileRequest)(object)request!, options);
+    else
       throw new NotSupportedException(method.Name);
-    var typed = (ReadArchiveTsRequest)(object)request!;
-    var enumerator = ReadArchiveTsHandler(typed, options);
     return (AsyncServerStreamingCall<TResponse>)(object)new AsyncServerStreamingCall<ReadArchiveTsChunk>(
       new EnumeratorReader<ReadArchiveTsChunk>(enumerator),
       Task.FromResult(new Metadata()),
@@ -610,6 +854,17 @@ internal sealed class FakeFsInvoker : CallInvoker
   public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
     Method<TRequest, TResponse> method, string? host, CallOptions options) =>
     throw new NotSupportedException();
+}
+
+internal sealed class CastStreamReader<T>(IAsyncEnumerator<object> rows) : IAsyncStreamReader<T>
+{
+  public T Current => (T)rows.Current;
+
+  public ValueTask<bool> MoveNextAsync() => rows.MoveNextAsync();
+
+  public Task<bool> MoveNext(CancellationToken cancellationToken) => rows.MoveNextAsync().AsTask();
+
+  public ValueTask DisposeAsync() => rows.DisposeAsync();
 }
 
 internal sealed class EnumeratorReader<T>(IAsyncEnumerator<T> enumerator) : IAsyncStreamReader<T>
@@ -732,6 +987,25 @@ internal sealed class TestNodeConfigReportSource : ILinkNodeConfigReportSource
 
   public Task<NodeConfigExecutionReport?> GetAsync(string serverId, CancellationToken ct) =>
     Task.FromResult(Report);
+}
+
+internal sealed class RecordingIntegrationObservationSink : ILinkIntegrationObservationSink
+{
+  private readonly object _gate = new();
+  private readonly List<(string ServerId, IReadOnlyList<Vms.Link.LinkIntegrationObservation> Rows)> _reports = [];
+
+  public IReadOnlyList<(string ServerId, IReadOnlyList<Vms.Link.LinkIntegrationObservation> Rows)> Reports
+  {
+    get { lock (_gate) return _reports.ToList(); }
+  }
+
+  public Task ReportAsync(
+    string serverId, IReadOnlyList<Vms.Link.LinkIntegrationObservation> observations,
+    CancellationToken ct)
+  {
+    lock (_gate) _reports.Add((serverId, observations.ToList()));
+    return Task.CompletedTask;
+  }
 }
 
 internal sealed class RecordingNodeConfigReportSink : ILinkNodeConfigReportSink
@@ -966,7 +1240,7 @@ internal static class RawLinkHello
       ProtocolMax = SiteLinkControlService.ProtocolVersion,
     };
     if (fsCapability)
-      hello.Capabilities.Add(LinkRoutes.ServiceKindFs);
+      hello.Capabilities.AddRange(LinkRoutes.RequiredCapabilities);
     return hello;
   }
 }

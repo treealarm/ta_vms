@@ -36,6 +36,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbOnvifEventSubscription> OnvifEventSubscriptions { get; set; }
   public DbSet<DbMediaServerNode> MediaServerNodes { get; set; }
   public DbSet<DbMediaMtxServer> MediaMtxServers { get; set; }
+  public DbSet<DbLiveSession> LiveSessions { get; set; }
   public DbSet<DbDeployment> Deployments { get; set; }
   public DbSet<DbBackupSettings> BackupSettings { get; set; }
   public DbSet<DbBackupRun> BackupRuns { get; set; }
@@ -45,6 +46,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbIntegrationManifest> IntegrationManifests { get; set; }
   public DbSet<DbIntegrationInstance> IntegrationInstances { get; set; }
   public DbSet<DbIntegrationInstancePlacement> IntegrationInstancePlacements { get; set; }
+  public DbSet<DbIntegrationObservation> IntegrationObservations { get; set; }
   public DbSet<DbDevice> Devices { get; set; }
   public DbSet<DbDeviceConfig> DeviceConfigs { get; set; }
   public DbSet<DbNodeConfigGeneration> NodeConfigGenerations { get; set; }
@@ -344,6 +346,30 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.ReadUser).HasColumnName("read_user");
       e.Property(x => x.ReadPass).HasColumnName("read_pass");
       e.Property(x => x.TranscodeHevc).HasColumnName("transcode_hevc");
+      e.Property(x => x.External).HasColumnName("external");
+      e.Property(x => x.SharedAcrossSites).HasColumnName("shared_across_sites");
+      e.Property(x => x.SitePrefix).HasColumnName("site_prefix");
+    });
+
+    modelBuilder.Entity<DbLiveSession>(e =>
+    {
+      e.ToTable("live_session");
+      e.HasKey(x => x.SessionId);
+      e.Property(x => x.SessionId).HasColumnName("session_id");
+      e.Property(x => x.OwnerServerId).HasColumnName("owner_server_id");
+      e.Property(x => x.CameraId).HasColumnName("camera_id").HasConversion(UuidText);
+      e.Property(x => x.StreamName).HasColumnName("stream_name");
+      e.Property(x => x.Owner).HasColumnName("owner");
+      e.Property(x => x.MediaMtxServerId).HasColumnName("media_mtx_server_id").HasConversion(UuidText);
+      e.Property(x => x.PhysicalPath).HasColumnName("physical_path");
+      e.Property(x => x.AssignmentRevision).HasColumnName("assignment_revision");
+      e.Property(x => x.ServerOrigin).HasColumnName("server_origin");
+      e.Property(x => x.LocationPath).HasColumnName("location_path");
+      e.Property(x => x.State).HasColumnName("state");
+      e.Property(x => x.CloseDetail).HasColumnName("close_detail");
+      e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+      e.Property(x => x.CreatedAt).HasColumnName("created_at");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
     });
 
     modelBuilder.Entity<DbDeployment>(e =>
@@ -465,6 +491,20 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.DeploymentNode).HasColumnName("deployment_node");
     });
 
+    modelBuilder.Entity<DbIntegrationObservation>(e =>
+    {
+      e.ToTable("integration_observation");
+      e.HasKey(x => new { x.ServerId, x.AppId });
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.IntegrationId).HasColumnName("integration_id");
+      e.Property(x => x.AppId).HasColumnName("app_id");
+      e.Property(x => x.ApiVersion).HasColumnName("api_version");
+      e.Property(x => x.Version).HasColumnName("version");
+      e.Property(x => x.Manifest).HasColumnName("manifest").HasColumnType("jsonb");
+      e.Property(x => x.RegisteredAt).HasColumnName("registered_at");
+      e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
+    });
+
     modelBuilder.Entity<DbNodeConfigGeneration>(e =>
     {
       e.ToTable("node_config_generation");
@@ -484,6 +524,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Active).HasColumnName("active");
       e.Property(x => x.NextSessionNumber).HasColumnName("next_session_number");
       e.Property(x => x.AcceptedSessionNumber).HasColumnName("accepted_session_number");
+      e.Property(x => x.LiveSessionNumber).HasColumnName("live_session_number");
       e.Property(x => x.RecipientPublicKey).HasColumnName("recipient_public_key");
     });
 
@@ -897,6 +938,7 @@ public sealed class DbLinkMembership
   public bool Active { get; set; } = true;
   public long NextSessionNumber { get; set; } = 1;
   public long AcceptedSessionNumber { get; set; }
+  public long LiveSessionNumber { get; set; }
   public string RecipientPublicKey { get; set; } = string.Empty;
 }
 
@@ -1241,6 +1283,28 @@ public sealed class DbMediaMtxServer
   public string ReadUser { get; set; } = string.Empty;
   public string ReadPass { get; set; } = string.Empty;
   public bool TranscodeHevc { get; set; }
+  public bool External { get; set; }
+  public bool SharedAcrossSites { get; set; }
+  public string SitePrefix { get; set; } = string.Empty;
+}
+
+public sealed class DbLiveSession
+{
+  public string SessionId { get; set; } = string.Empty;
+  public string OwnerServerId { get; set; } = string.Empty;
+  public string CameraId { get; set; } = string.Empty;
+  public string StreamName { get; set; } = string.Empty;
+  public string Owner { get; set; } = string.Empty;
+  public string MediaMtxServerId { get; set; } = string.Empty;
+  public string PhysicalPath { get; set; } = string.Empty;
+  public long AssignmentRevision { get; set; }
+  public string ServerOrigin { get; set; } = string.Empty;
+  public string LocationPath { get; set; } = string.Empty;
+  public string State { get; set; } = "pending";
+  public string CloseDetail { get; set; } = string.Empty;
+  public DateTime ExpiresAt { get; set; }
+  public DateTime CreatedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
 }
 
 public sealed class DbDeployment
@@ -1363,6 +1427,19 @@ public sealed class DbIntegrationInstancePlacement
 {
   public string AppId { get; set; } = string.Empty;
   public string DeploymentNode { get; set; } = string.Empty;
+}
+
+/// <summary>One Node's observed adapter registration and heartbeat (not a declaration).</summary>
+public sealed class DbIntegrationObservation
+{
+  public string ServerId { get; set; } = string.Empty;
+  public string IntegrationId { get; set; } = string.Empty;
+  public string AppId { get; set; } = string.Empty;
+  public int ApiVersion { get; set; }
+  public string Version { get; set; } = string.Empty;
+  public string Manifest { get; set; } = "{}";
+  public DateTime RegisteredAt { get; set; }
+  public DateTime LastSeenAt { get; set; }
 }
 
 public sealed class DbCameraAssignmentInterval

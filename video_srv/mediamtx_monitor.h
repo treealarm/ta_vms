@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "camera_manager.h"
 #include "grpc_layer/utils_client.h"
@@ -29,6 +30,8 @@ private:
 
   // key: "camera_id/stream_name" → time of last observed reader activity
   std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_last_active;
+  // Always-on streams whose permanent-push cost was already logged once.
+  std::unordered_set<std::string> m_always_on_logged;
 
   std::thread       m_thread;
   std::atomic<bool> m_stop{false};

@@ -715,3 +715,229 @@ INSERT INTO levels (zoom_level, zoom_min, zoom_max) VALUES
   ('Street',    15, 16),
   ('Building',  17, 18),
   ('Room',      19, 22);
+
+-- ── Outbound journal reception (plan 47g §1) ───────────────────────────────────────────────────
+-- The Site's receiving owner keeps its own inbox; the transport never reads another service's
+-- tables. A batch is fixed durably in outbound_inbox and its contiguous checkpoint advances in
+-- the same transaction, so an acknowledgement means durable reception, not completed projection.
+
+-- Session barrier (membership_id, session, allowed): a newer session number replaces an older
+-- one, allowed=false is irreversible for its number and a stale session can never re-open a flow.
+CREATE TABLE outbound_barrier (
+  membership_id  text        NOT NULL PRIMARY KEY,
+  session_number bigint      NOT NULL DEFAULT 0 CHECK (session_number >= 0),
+  allowed        boolean     NOT NULL DEFAULT false,
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE outbound_stream_inbox (
+  membership_id        text        NOT NULL,
+  producer             text        NOT NULL,
+  receiver             text        NOT NULL,
+  partition            text        NOT NULL,
+  checkpoint_seq       bigint      NOT NULL DEFAULT 0 CHECK (checkpoint_seq >= 0),
+  schema_error         boolean     NOT NULL DEFAULT false,
+  schema_error_detail  text        NOT NULL DEFAULT '',
+  recovery_required    boolean     NOT NULL DEFAULT false,
+  recovery_detail      text        NOT NULL DEFAULT '',
+  updated_at           timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition)
+);
+
+-- One row per durably accepted transport position, kept for repeat comparison and history.
+CREATE TABLE outbound_inbox (
+  membership_id            text        NOT NULL,
+  producer                 text        NOT NULL,
+  receiver                 text        NOT NULL,
+  partition                text        NOT NULL,
+  seq                      bigint      NOT NULL CHECK (seq > 0),
+  change_uid               uuid        NOT NULL,
+  fact_kind                text        NOT NULL,
+  fact_uuid                uuid        NOT NULL,
+  fact_revision            bigint      NOT NULL,
+  part_index               integer     NOT NULL DEFAULT 0,
+  part_count               integer     NOT NULL DEFAULT 1,
+  payload                  bytea       NOT NULL,
+  part_sha256              text        NOT NULL CHECK (part_sha256 ~ '^[0-9a-f]{64}$'),
+  payload_sha256           text        NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
+  total_length             bigint      NOT NULL,
+  occurred_at              timestamptz NOT NULL,
+  source_session_number    bigint      NOT NULL DEFAULT 0,
+  delivery_session_number  bigint      NOT NULL DEFAULT 0,
+  assignment_revision      bigint      NOT NULL DEFAULT 0,
+  config_generation        bigint      NOT NULL DEFAULT 0,
+  target_parent            text        NOT NULL DEFAULT '',
+  epoch                    text        NOT NULL,
+  origin                   text        NOT NULL,
+  received_at              timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, producer, receiver, partition, seq),
+  UNIQUE (membership_id, producer, receiver, partition, change_uid)
+);
+CREATE INDEX idx_outbound_inbox_fact
+  ON outbound_inbox (origin, fact_kind, fact_uuid, fact_revision);
+
+-- Verified parts of a multi-part fact before the fact is complete. Parts stay after assembly so a
+-- repeat of any part is compared by hash instead of substituting accepted content.
+CREATE TABLE outbound_fact_part (
+  origin                   text        NOT NULL,
+  fact_kind                text        NOT NULL,
+  fact_uuid                uuid        NOT NULL,
+  fact_revision            bigint      NOT NULL,
+  part_index               integer     NOT NULL,
+  part_count               integer     NOT NULL,
+  payload                  bytea       NOT NULL,
+  part_sha256              text        NOT NULL,
+  payload_sha256           text        NOT NULL,
+  total_length             bigint      NOT NULL,
+  first_seq                bigint      NOT NULL,
+  occurred_at              timestamptz NOT NULL,
+  source_session_number    bigint      NOT NULL DEFAULT 0,
+  delivery_session_number  bigint      NOT NULL DEFAULT 0,
+  assignment_revision      bigint      NOT NULL DEFAULT 0,
+  config_generation        bigint      NOT NULL DEFAULT 0,
+  membership_id            text        NOT NULL,
+  producer                 text        NOT NULL,
+  receiver                 text        NOT NULL,
+  partition                text        NOT NULL,
+  received_at              timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (origin, fact_kind, fact_uuid, fact_revision, part_index)
+);
+
+-- A complete immutable fact, deduplicated by immutable origin + UUID + revision rather than by
+-- the transport position, so a re-import under a new membership still has one effect.
+CREATE TABLE accepted_fact (
+  origin                   text        NOT NULL,
+  fact_kind                text        NOT NULL,
+  fact_uuid                uuid        NOT NULL,
+  fact_revision            bigint      NOT NULL,
+  payload                  bytea       NOT NULL,
+  payload_sha256           text        NOT NULL,
+  first_seq                bigint      NOT NULL,
+  last_seq                 bigint      NOT NULL,
+  stream_membership_id     text        NOT NULL,
+  stream_producer          text        NOT NULL,
+  stream_receiver          text        NOT NULL,
+  stream_partition         text        NOT NULL,
+  occurred_at              timestamptz NOT NULL,
+  source_session_number    bigint      NOT NULL DEFAULT 0,
+  delivery_session_number  bigint      NOT NULL DEFAULT 0,
+  assignment_revision      bigint      NOT NULL DEFAULT 0,
+  config_generation        bigint      NOT NULL DEFAULT 0,
+  received_at              timestamptz NOT NULL DEFAULT now(),
+  processed_at             timestamptz NULL,
+  processing_result        text        NOT NULL DEFAULT '',
+  processing_error         text        NOT NULL DEFAULT '',
+  PRIMARY KEY (origin, fact_kind, fact_uuid, fact_revision)
+);
+CREATE INDEX idx_accepted_fact_pending
+  ON accepted_fact (received_at, first_seq, fact_uuid)
+  WHERE processed_at IS NULL;
+
+-- Final deletion marker: a late fact naming the tombstoned object is rejected with the explicit
+-- processing result instead of resurrecting it.
+CREATE TABLE journal_tombstone (
+  target_kind text        NOT NULL,
+  target_uuid uuid        NOT NULL,
+  result      text        NOT NULL,
+  origin      text        NOT NULL,
+  source_sequence bigint  NOT NULL DEFAULT 0,
+  recorded_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (target_kind, target_uuid)
+);
+
+-- Accepted retention revision per episode: one map record per event_uuid; a renewal advances the
+-- projected end only, an already elapsed end never opens a live alarm.
+CREATE TABLE retention_episode (
+  event_uuid            uuid        PRIMARY KEY,
+  event_id              text        NOT NULL,
+  camera_id             uuid        NOT NULL,
+  stream_name           text        NULL,
+  alarm_start_ts        timestamptz NOT NULL,
+  alarm_end_ts          timestamptz NOT NULL,
+  expected_end_ts       timestamptz NOT NULL,
+  object_id             text        NULL,
+  trigger               text        NULL,
+  raise_alarm           boolean     NOT NULL DEFAULT true,
+  revision              bigint      NOT NULL,
+  origin                text        NOT NULL,
+  payload_sha256        text        NOT NULL DEFAULT '',
+  source_occurred_at    timestamptz NOT NULL,
+  source_session_number bigint      NOT NULL DEFAULT 0,
+  assignment_revision   bigint      NOT NULL DEFAULT 0,
+  updated_at            timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_retention_episode_camera
+  ON retention_episode (camera_id, alarm_start_ts DESC);
+
+-- Accepted source outage revision per interval.
+CREATE TABLE source_outage (
+  outage_uid            uuid        PRIMARY KEY,
+  camera_id             uuid        NOT NULL,
+  stream_name           text        NOT NULL DEFAULT '',
+  started_ts            timestamptz NOT NULL,
+  ended_ts              timestamptz NULL,
+  cause                 text        NOT NULL,
+  state                 text        NOT NULL,
+  filled_ms             bigint      NOT NULL DEFAULT 0,
+  attempts              integer     NOT NULL DEFAULT 0,
+  message               text        NOT NULL DEFAULT '',
+  revision              bigint      NOT NULL,
+  origin                text        NOT NULL,
+  payload_sha256        text        NOT NULL DEFAULT '',
+  source_occurred_at    timestamptz NOT NULL,
+  source_session_number bigint      NOT NULL DEFAULT 0,
+  assignment_revision   bigint      NOT NULL DEFAULT 0,
+  updated_at            timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_source_outage_camera
+  ON source_outage (camera_id, stream_name, started_ts DESC);
+
+-- Diagnostics for a foreign content substitution at the same key.
+CREATE TABLE outbound_quarantine (
+  id            bigserial   PRIMARY KEY,
+  membership_id text        NOT NULL,
+  producer      text        NOT NULL,
+  receiver      text        NOT NULL,
+  partition     text        NOT NULL,
+  seq           bigint      NOT NULL,
+  change_uid    uuid        NULL,
+  fact_kind     text        NOT NULL DEFAULT '',
+  fact_uuid     uuid        NULL,
+  reason        text        NOT NULL,
+  detail        text        NOT NULL DEFAULT '',
+  detected_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- Sweep note for an alarm whose accepted revision is missing: an unknown tail is not a confirmed
+-- end and stays separate from one.
+CREATE TABLE retention_sweep_unknown (
+  event_uuid     uuid        PRIMARY KEY,
+  object_id      uuid        NOT NULL,
+  last_checked_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Incompleteness reported by an accepted journal.gap marker (plan 47g §2). The marker is acked
+-- like any dense position, but the fact that local changes were dropped stays visible until an
+-- operator confirms it after reconciling the current state. Lost changes are not recoverable.
+CREATE TABLE outbound_incomplete (
+  origin             text        NOT NULL,
+  gap_uuid           uuid        NOT NULL,
+  membership_id      text        NOT NULL,
+  producer           text        NOT NULL,
+  receiver           text        NOT NULL,
+  partition          text        NOT NULL,
+  gap_seq            bigint      NOT NULL CHECK (gap_seq > 0),
+  first_local_change bigint      NOT NULL CHECK (first_local_change > 0),
+  last_local_change  bigint      NOT NULL CHECK (last_local_change >= first_local_change),
+  loss_count         bigint      NOT NULL CHECK (loss_count > 0),
+  reason             text        NOT NULL,
+  first_at           timestamptz NOT NULL,
+  last_at            timestamptz NOT NULL,
+  accepted_at        timestamptz NOT NULL DEFAULT now(),
+  confirmed_at       timestamptz NULL,
+  confirmed_by       text        NOT NULL DEFAULT '',
+  PRIMARY KEY (origin, gap_uuid)
+);
+CREATE INDEX idx_outbound_incomplete_stream
+  ON outbound_incomplete (membership_id, producer, receiver, partition)
+  WHERE confirmed_at IS NULL;

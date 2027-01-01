@@ -180,6 +180,31 @@ public sealed class AnalyticsRouter(
     throw lastError ?? new RpcException(new Status(StatusCode.Unavailable, "no analytics instance answered"));
   }
 
+  /// <summary>The calibration probe must stay on the camera's own node: two JPEG frames are camera
+  /// data, and a node that cannot estimate motion must answer rather than have its frames sent to
+  /// an arbitrary neighbour.</summary>
+  public async Task<EstimateGlobalMotionResponse> EstimateGlobalMotionAsync(
+    EstimateGlobalMotionRequest request, string cameraId, CancellationToken ct)
+  {
+    if (string.IsNullOrWhiteSpace(cameraId))
+      throw new RpcException(new Status(StatusCode.InvalidArgument, "camera_id is required"));
+    var analyticsId = await AnalyticsIdForCameraAsync(cameraId, ct)
+      ?? throw new ServiceNotReadyException(
+        $"No analytics instance is assigned to camera '{cameraId}'");
+    try
+    {
+      return await directory.ClientFor(analyticsId).EstimateGlobalMotionAsync(
+        request, new CallOptions(cancellationToken: ct)).ResponseAsync;
+    }
+    catch (RpcException ex) when (RetryAnotherInstance(ex, ct))
+    {
+      logger.LogWarning(ex,
+        "Analytics instance '{AnalyticsId}' of camera '{CameraId}' did not answer EstimateGlobalMotion",
+        analyticsId, cameraId);
+      throw;
+    }
+  }
+
   /// <summary>
   /// The debug activity ring is in memory in each instance: ask every node and merge the latest
   /// entries. A node that does not answer is skipped rather than failing the whole feed.

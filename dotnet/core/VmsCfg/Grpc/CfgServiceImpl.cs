@@ -39,7 +39,8 @@ namespace VmsCfg
     DevicePurgeBarrierService? devicePurges = null,
     NodeDevicePurgeService? nodeDevicePurges = null,
     NodeBackupService? nodeBackup = null,
-    NodeLocalApplyCaller? localApplyCaller = null) : CfgService.CfgServiceBase
+    NodeLocalApplyCaller? localApplyCaller = null,
+    LiveSessionStorage? liveSessions = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -56,6 +57,7 @@ namespace VmsCfg
     private readonly NodeDevicePurgeService? _nodeDevicePurges = nodeDevicePurges;
     private readonly NodeBackupService? _nodeBackup = nodeBackup;
     private readonly NodeLocalApplyCaller? _localApplyCaller = localApplyCaller;
+    private readonly LiveSessionStorage? _liveSessions = liveSessions;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -897,6 +899,107 @@ namespace VmsCfg
         : new GetCameraMediaMtxServerResponse { Found = true, Server = server };
     }
 
+    public override async Task<LiveSessionRecord> BeginLiveSession(
+      BeginLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.BeginAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+      catch (ArgumentException ex)
+      {
+        throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
+      }
+    }
+
+    public override async Task<LiveSessionRecord> CompleteLiveSession(
+      CompleteLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.CompleteAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+    }
+
+    public override async Task<RenewLiveSessionResponse> RenewLiveSession(
+      RenewLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.RenewAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+    }
+
+    public override async Task<LiveSessionRecord> CloseLiveSession(
+      CloseLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      try
+      {
+        return await storage.CloseAsync(request, context.CancellationToken);
+      }
+      catch (InvalidOperationException ex)
+      {
+        throw new RpcException(new Status(MapLiveSessionStatus(ex.Message), ex.Message));
+      }
+    }
+
+    public override async Task<LiveSessionRecord> GetLiveSession(
+      GetLiveSessionRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      return await storage.GetAsync(
+        request.SessionId, request.OwnerServerId, context.CancellationToken);
+    }
+
+    public override async Task<ListLiveSessionsResponse> ListLiveSessions(
+      ListLiveSessionsRequest request,
+      ServerCallContext context)
+    {
+      var storage = RequireLiveSessions();
+      return await storage.ListAsync(request, context.CancellationToken);
+    }
+
+    private LiveSessionStorage RequireLiveSessions() =>
+      _liveSessions ?? throw new RpcException(new Status(
+        StatusCode.Unavailable, "live session storage is not configured in this VmsCfg"));
+
+    private static StatusCode MapLiveSessionStatus(string message)
+    {
+      if (message.Contains("camera not found", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("stream not found", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("camera is not owned", StringComparison.OrdinalIgnoreCase))
+        return StatusCode.NotFound;
+      if (message.Contains("must be", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("empty", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("Location path", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("close state", StringComparison.OrdinalIgnoreCase) ||
+          message.Contains("cannot complete", StringComparison.OrdinalIgnoreCase))
+        return StatusCode.InvalidArgument;
+      return StatusCode.FailedPrecondition;
+    }
+
     public override async Task<ListMonitorsResponse> ListMonitors(
       ListMonitorsRequest request,
       ServerCallContext context)
@@ -1519,6 +1622,20 @@ namespace VmsCfg
       integrations.HeartbeatAsync(
         request, IntegrationCaller.FromContext(context), context.CancellationToken);
 
+    public override Task<OperationStatus> ReportIntegrationObservation(
+      ReportIntegrationObservationRequest request, ServerCallContext context)
+    {
+      if (_profile is { NodeProfile: true })
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "integration observations are recorded on the Site"));
+      return integrations.ReportObservationAsync(
+        request.ServerId, request.Observations, context.CancellationToken);
+    }
+
+    public override Task<ListIntegrationObservationsResponse> ListIntegrationObservations(
+      ListIntegrationObservationsRequest request, ServerCallContext context) =>
+      integrations.ListObservationsAsync(request.ServerId, context.CancellationToken);
+
     public override Task<IntegrationRoute> ResolveIntegrationRoute(
       IntegrationRouteRequest request, ServerCallContext context) =>
       integrations.ResolveRouteAsync(
@@ -1648,6 +1765,56 @@ namespace VmsCfg
       return await _nodeDevicePurges.ReportAsync(
         request.ServerId, request.DeviceId, request.ExecutorId, request.Error,
         context.CancellationToken);
+    }
+
+    public override async Task<LinkMembershipState> GetLinkMembership(
+      GetLinkMembershipRequest request, ServerCallContext context)
+    {
+      var record = await RequireLinkMembership().GetAsync(
+        request.MemberId, context.CancellationToken);
+      if (record is null)
+        return new LinkMembershipState { Found = false };
+      return new LinkMembershipState
+      {
+        Found = true,
+        AuthorityId = record.AuthorityId,
+        MemberId = record.MemberId,
+        MembershipId = record.MembershipId,
+        LinkId = record.LinkId,
+        Active = record.Active,
+        AcceptedSessionNumber = record.AcceptedSessionNumber,
+        LiveSessionNumber = record.LiveSessionNumber,
+      };
+    }
+
+    public override async Task<OperationStatus> MarkLinkSessionLive(
+      MarkLinkSessionLiveRequest request, ServerCallContext context) =>
+      await RequireLinkMembership().MarkLiveAsync(
+        request.MemberId, request.MembershipId, request.SessionNumber, context.CancellationToken);
+
+    public override async Task<OperationStatus> ClearLinkSessionLive(
+      ClearLinkSessionLiveRequest request, ServerCallContext context) =>
+      await RequireLinkMembership().ClearLiveAsync(
+        request.MemberId, request.MembershipId, request.SessionNumber, context.CancellationToken);
+
+    public override async Task<ListLinkMembershipsResponse> ListLinkMemberships(
+      ListLinkMembershipsRequest request, ServerCallContext context)
+    {
+      var rows = await RequireLinkMembership().ListReservedAsync(context.CancellationToken);
+      var response = new ListLinkMembershipsResponse();
+      foreach (var row in rows)
+      {
+        response.Memberships.Add(new LinkMembershipListEntry
+        {
+          AuthorityId = row.AuthorityId,
+          MemberId = row.MemberId,
+          MembershipId = row.MembershipId,
+          LinkId = row.LinkId,
+          Active = row.Active,
+          LastReservedSessionNumber = row.LastReservedSessionNumber,
+        });
+      }
+      return response;
     }
 
     public override async Task<Vms.Cfg.LinkSessionReservation> ReserveLinkSession(

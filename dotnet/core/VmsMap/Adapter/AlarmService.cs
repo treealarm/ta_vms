@@ -29,6 +29,7 @@ namespace VmsMap.Adapter
     private readonly AlarmStore _alarms;
     private readonly EventsWriter _eventsWriter;
     private readonly IRetentionEventSource _retention;
+    private readonly IAcceptedRetentionJournal _acceptedJournal;
     private readonly ILogger<AlarmService> _logger;
 
     public AlarmService(
@@ -36,12 +37,14 @@ namespace VmsMap.Adapter
       AlarmStore alarms,
       EventsWriter eventsWriter,
       IRetentionEventSource retention,
-      ILogger<AlarmService> logger)
+      ILogger<AlarmService> logger,
+      IAcceptedRetentionJournal acceptedJournal = null)
     {
       _db = db ?? throw new ArgumentNullException(nameof(db));
       _alarms = alarms ?? throw new ArgumentNullException(nameof(alarms));
       _eventsWriter = eventsWriter ?? throw new ArgumentNullException(nameof(eventsWriter));
       _retention = retention ?? throw new ArgumentNullException(nameof(retention));
+      _acceptedJournal = acceptedJournal;
       _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -49,8 +52,21 @@ namespace VmsMap.Adapter
     /// Records one episode: an alarm if its projected end is still ahead, and the journal event in
     /// both cases. State, alarm row and event are one transaction.
     /// </summary>
-    public async Task RecordAsync(
-      string cameraId, RetentionEpisode episode, CancellationToken ct)
+    public Task RecordAsync(
+      string cameraId, RetentionEpisode episode, CancellationToken ct) =>
+      RecordCoreAsync(cameraId, episode, allowLiveAlarm: true, ct);
+
+    /// <summary>
+    /// The common verified entry for a fact read from the accepted journal. History from an old
+    /// owner or a session that is no longer live records the journal event without opening a live
+    /// alarm; the caller has already decided that through <paramref name="allowLiveAlarm"/>.
+    /// </summary>
+    public Task RecordVerifiedAsync(
+      string cameraId, RetentionEpisode episode, bool allowLiveAlarm, CancellationToken ct) =>
+      RecordCoreAsync(cameraId, episode, allowLiveAlarm, ct);
+
+    private async Task RecordCoreAsync(
+      string cameraId, RetentionEpisode episode, bool allowLiveAlarm, CancellationToken ct)
     {
       // Footage, not an alarm: the episode stays in VmsFs and in the clip list, and neither ALARM
       // nor a row nor the legacy `alarm` event is written for it.
@@ -59,7 +75,7 @@ namespace VmsMap.Adapter
 
       var objectId = CameraObjectId.For(cameraId);
       var dedupKey = $"retention:{EventId(cameraId, episode):D}";
-      var active = episode.AlarmEndTs is null || episode.AlarmEndTs > DateTime.UtcNow;
+      var active = allowLiveAlarm && (episode.AlarmEndTs is null || episode.AlarmEndTs > DateTime.UtcNow);
 
       var ownsTransaction = _db.Database.IsRelational()
         && _db.Database.CurrentTransaction is null;
@@ -115,16 +131,51 @@ namespace VmsMap.Adapter
           if (alarm.expected_end_ts is { } projected && projected > now)
             continue; // still running by its own projection; nothing to repair
 
-          var cameraId = await CameraIdAsync(alarm.object_id, ct);
-          if (cameraId is null)
-            continue;
+          RetentionEpisode? episode;
+          DateTime? confirmedEnd = null;
+          if (_acceptedJournal is not null)
+          {
+            if (alarm.source_event_id is not { } sourceEventId)
+              continue;
+            var accepted = await _acceptedJournal.FindAsync(sourceEventId.ToString("D"), ct);
+            if (accepted is null)
+            {
+              // An unknown tail is not a confirmed end: keep the alarm and note it separately.
+              await _acceptedJournal.MarkUnknownTailAsync(sourceEventId, alarm.object_id, ct);
+              _logger.LogWarning(
+                "Alarm sweep found no accepted retention revision for episode {EventId}", sourceEventId);
+              continue;
+            }
+            if (accepted.Tombstoned)
+            {
+              await _acceptedJournal.ClearUnknownTailAsync(sourceEventId, ct);
+              await _alarms.NormalAsync(alarm.object_id, alarm.dedup_key, ct);
+              await SetEndAsync(sourceEventId, now, ct);
+              continue;
+            }
+            episode = new RetentionEpisode(
+              accepted.AlarmStartTs,
+              accepted.ExpectedEndTs,
+              accepted.StreamName,
+              accepted.Trigger,
+              accepted.EventUuid,
+              accepted.RaiseAlarm);
+            confirmedEnd = accepted.ExpectedEndTs;
+          }
+          else
+          {
+            var cameraId = await CameraIdAsync(alarm.object_id, ct);
+            if (cameraId is null)
+              continue;
 
-          // The legacy event carries the episode's start; the alarm's dedup key is its id.
-          var episodeStart = await EpisodeStartAsync(alarm.source_event_id, ct);
-          if (episodeStart is null)
-            continue;
+            // The legacy event carries the episode's start; the alarm's dedup key is its id.
+            var episodeStart = await EpisodeStartAsync(alarm.source_event_id, ct);
+            if (episodeStart is null)
+              continue;
 
-          var episode = await _retention.FindAsync(cameraId, episodeStart.Value, ct);
+            episode = await _retention.FindAsync(cameraId, episodeStart.Value, ct);
+            confirmedEnd = episode?.AlarmEndTs;
+          }
 
           // Still running, or extended: keep (or restore) the alarm and record the new end.
           if (episode is not null && (episode.AlarmEndTs is null || episode.AlarmEndTs >= now))
@@ -144,7 +195,7 @@ namespace VmsMap.Adapter
 
           await _alarms.NormalAsync(alarm.object_id, alarm.dedup_key, ct);
           if (alarm.source_event_id is { } closedId)
-            await SetEndAsync(closedId, episode?.AlarmEndTs ?? now, ct);
+            await SetEndAsync(closedId, episode?.AlarmEndTs ?? confirmedEnd ?? now, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

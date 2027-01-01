@@ -57,7 +57,7 @@ public sealed class PtzCalibrationService(
       if (afterPan is null)
         return Fail("Could not capture a snapshot after the pan test");
 
-      var panMotion = await EstimateMotionAsync(beforePan, afterPan, ct);
+      var panMotion = await EstimateMotionAsync(cameraId, beforePan, afterPan, ct);
       if (panMotion is null)
         return Fail("Could not estimate background motion after pan");
 
@@ -71,7 +71,7 @@ public sealed class PtzCalibrationService(
       if (afterTilt is null)
         return Fail("Could not capture a snapshot after the tilt test");
 
-      var tiltMotion = await EstimateMotionAsync(beforeTilt, afterTilt, ct);
+      var tiltMotion = await EstimateMotionAsync(cameraId, beforeTilt, afterTilt, ct);
       if (tiltMotion is null)
         return Fail("Could not estimate background motion after tilt");
 
@@ -272,14 +272,14 @@ public sealed class PtzCalibrationService(
   }
 
   private async Task<EstimateGlobalMotionResponse?> EstimateMotionAsync(
-    byte[] before, byte[] after, CancellationToken ct)
+    string cameraId, byte[] before, byte[] after, CancellationToken ct)
   {
     var response = await analyticsRouter.EstimateGlobalMotionAsync(
       new EstimateGlobalMotionRequest
       {
         BeforeJpeg = Google.Protobuf.ByteString.CopyFrom(before),
         AfterJpeg = Google.Protobuf.ByteString.CopyFrom(after),
-      }, ct);
+      }, cameraId, ct);
     return response.Success ? response : null;
   }
 

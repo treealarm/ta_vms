@@ -10,7 +10,15 @@ using Vms.Onvif;
 
 namespace web_srv;
 
-public sealed record FsFanOutResult<T>(string FsId, FsService.FsServiceClient Client, T Value);
+public sealed record LoggerTarget(string LoggerId, bool IsLocal, string? ServerId = null)
+{
+  /// <summary>A stable diagnostic key that tells a Site logger from a Node logger carrying the
+  /// same app id.</summary>
+  public string SourceKey => IsLocal ? $"site:{LoggerId}" : $"node:{ServerId}:{LoggerId}";
+}
+
+public sealed record FsFanOutResult<T>(
+  string FsId, FsService.FsServiceClient Client, T Value, string? ServerId = null);
 
 /// <summary>
 /// Why a fan-out call to one FS instance did not produce a value. The kind is the outcome the
@@ -157,7 +165,7 @@ public class ServerPairRegistry(
     $"VmsCfg did not answer ListMediaServers within {RefreshBudget.TotalSeconds:0.##}s";
 
   public FsService.FsServiceClient GetFsClient(string? serverId) =>
-    new(Invoker(GetFsId(serverId)));
+    new(NodeInvoker(ServiceKinds.Fs, GetFsId(serverId), serverId));
 
   /// <summary>The FS app id paired with a server, or null when it is not in the active registry.</summary>
   public string? TryGetFsId(string? serverId)
@@ -198,10 +206,18 @@ public class ServerPairRegistry(
       .ToList();
   }
 
-  // The invoker factory owns the one cached CallInvoker per app id for the process lifetime, so a
-  // per-request client never builds a fresh GrpcChannel (and connection to daprd) — on the PTZ
+  // The invoker factory owns one cached CallInvoker per explicit target for the process lifetime,
+  // so a per-request client never builds a fresh GrpcChannel (and connection to daprd) — on the PTZ
   // path that used to be one per joystick message. The clients wrapping an invoker are cheap.
-  private CallInvoker Invoker(string appId) => invokers.Get(appId);
+  private CallInvoker Invoker(string appId) => invokers.Get(ServiceTarget.Local(appId));
+
+  private CallInvoker NodeInvoker(string serviceKind, string appId, string? serverId) =>
+    invokers.Get(ServiceTarget.Node(serviceKind, appId, serverId));
+
+  private static string? ServerIdForAppId(IReadOnlyDictionary<string, string>? map, string? appId) =>
+    map is null || string.IsNullOrWhiteSpace(appId)
+      ? null
+      : map.FirstOrDefault(kv => string.Equals(kv.Value, appId, StringComparison.OrdinalIgnoreCase)).Key;
 
   /// The media server's control service, on the shared per-app-id invoker. Built per call — which
   /// is what every caller used to do — it makes a fresh GrpcChannel, and therefore a fresh
@@ -212,48 +228,85 @@ public class ServerPairRegistry(
     if (string.IsNullOrWhiteSpace(serverId))
       throw new InvalidOperationException("serverId must not be empty for media server requests");
 
-    return new CameraControlService.CameraControlServiceClient(Invoker(serverId));
+    return new CameraControlService.CameraControlServiceClient(
+      NodeInvoker(ServiceKinds.Media, serverId, serverId));
+  }
+
+  /// <summary>True when the factory forwards this Node service through the link instead of
+  /// calling the same app id on the local Dapr contour.</summary>
+  public bool IsNodeForwarded(string serviceKind, string appId, string? serverId) =>
+    invokers.IsForwarded(ServiceTarget.Node(serviceKind, appId, serverId));
+
+  public bool IsMediaForwarded(string? serverId) =>
+    !string.IsNullOrWhiteSpace(serverId) &&
+    IsNodeForwarded(ServiceKinds.Media, serverId, serverId);
+
+  /// <summary>The fixed app id of a Node's VmsSingleton, which hosts the live-session executor.</summary>
+  public const string NodeLiveAppId = "vmssingleton";
+
+  /// <summary>True when WHEP sessions for cameras on this owner node are executed by the Node
+  /// through the authenticated link rather than by the local direct fallback.</summary>
+  public bool IsLiveForwarded(string? ownerServerId) =>
+    !string.IsNullOrWhiteSpace(ownerServerId) &&
+    IsNodeForwarded(ServiceKinds.Live, NodeLiveAppId, ownerServerId);
+
+  public Vms.Live.LiveSessionService.LiveSessionServiceClient GetLiveClient(string? ownerServerId)
+  {
+    if (string.IsNullOrWhiteSpace(ownerServerId))
+      throw new InvalidOperationException("serverId must not be empty for live session requests");
+    return new Vms.Live.LiveSessionService.LiveSessionServiceClient(
+      NodeInvoker(ServiceKinds.Live, NodeLiveAppId, ownerServerId));
   }
 
   // ONVIF only reaches a camera from its own node's subnet, so a PTZ or snapshot call has to go to
   // the VmsOnvif sitting next to that camera's media server. There is no instance that can serve
   // them all, and no fan-out either: a camera belongs to exactly one node.
   public OnvifService.OnvifServiceClient GetOnvifClient(string? serverId) =>
-    new(Invoker(ResolveOnvifId(serverId)));
+    new(NodeInvoker(ServiceKinds.Onvif, ResolveOnvifId(serverId), serverId));
 
   public PtzService.PtzServiceClient GetPtzClient(string? serverId) =>
-    new(Invoker(ResolveOnvifId(serverId)));
+    new(NodeInvoker(ServiceKinds.Onvif, ResolveOnvifId(serverId), serverId));
 
   public DeviceIoService.DeviceIoServiceClient GetDeviceIoClient(string? serverId) =>
-    new(Invoker(ResolveOnvifId(serverId)));
+    new(NodeInvoker(ServiceKinds.Onvif, ResolveOnvifId(serverId), serverId));
 
   /// For fan-out over AllOnvifIds, where the app id is already known.
-  public OnvifService.OnvifServiceClient OnvifClientFor(string onvifId) => new(Invoker(onvifId));
+  public OnvifService.OnvifServiceClient OnvifClientFor(string onvifId) =>
+    new(NodeInvoker(ServiceKinds.Onvif, onvifId, ServerIdForAppId(_serverToOnvif, onvifId)));
 
   /// The same, for the live device-state stream the monitor holds one connection for.
-  public DeviceIoService.DeviceIoServiceClient DeviceIoClientFor(string onvifId) => new(Invoker(onvifId));
+  public DeviceIoService.DeviceIoServiceClient DeviceIoClientFor(string onvifId) =>
+    new(NodeInvoker(ServiceKinds.Onvif, onvifId, ServerIdForAppId(_serverToOnvif, onvifId)));
 
   /// Every VmsLogger in the deployment: the one next to this gateway plus one per node. Logs are
   /// written to local disk, so an instance only ever sees the machine it runs on and a complete
-  /// answer means asking all of them. Deduplicated, since a single-host install names the same
-  /// instance for both.
+  /// answer means asking all of them. A Site logger and a Node logger can share the app id
+  /// <c>vmslogger</c> and a log path; the target keeps the contour and member identity, so they
+  /// are still two sources, not one deduplicated id.
   ///
   /// Deliberately does not throw when the pairing has not loaded yet, unlike the routing helpers
   /// above: this is the log viewer, and VmsCfg being unreachable is one of the things an operator
   /// opens it to investigate. Without the per-node map the answer covers this host only, which is
   /// still the machine holding the logs of whatever failed to answer.
-  public IReadOnlyCollection<string> AllLoggerIds(string centralLoggerId)
+  public IReadOnlyList<LoggerTarget> AllLoggerTargets(string centralLoggerId)
   {
-    var perNode = _serverToLogger ?? new Dictionary<string, string>();
-
-    return perNode.Values
-      .Append(centralLoggerId)
-      .Where(id => !string.IsNullOrWhiteSpace(id))
-      .Distinct(StringComparer.OrdinalIgnoreCase)
-      .ToList();
+    var targets = new List<LoggerTarget>();
+    if (!string.IsNullOrWhiteSpace(centralLoggerId))
+      targets.Add(new LoggerTarget(centralLoggerId, IsLocal: true));
+    if (_serverToLogger is { } perNode)
+    {
+      targets.AddRange(perNode
+        .Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
+        .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+        .Select(pair => new LoggerTarget(pair.Value, IsLocal: false, pair.Key)));
+    }
+    return targets;
   }
 
-  public LogService.LogServiceClient LogClientFor(string loggerId) => new(Invoker(loggerId));
+  public LogService.LogServiceClient LogClientFor(LoggerTarget target) =>
+    target.IsLocal
+      ? new(Invoker(target.LoggerId))
+      : new(NodeInvoker(ServiceKinds.Logger, target.LoggerId, target.ServerId));
 
   // For the few operations that are not about one camera: recent-event dumps have to be collected
   // from every node, since each instance only sees its own cameras' events.
@@ -298,7 +351,8 @@ public class ServerPairRegistry(
   {
     if (UnavailableReason is { } reason)
       throw new ServiceNotReadyException(reason);
-    return new(Invoker(analyticsId));
+    return new(NodeInvoker(
+      ServiceKinds.Analytics, analyticsId, ServerIdForAppId(_serverToAnalytics, analyticsId)));
   }
 
   private string ResolveOnvifId(string? serverId)
@@ -372,12 +426,14 @@ public class ServerPairRegistry(
     var options = new CallOptions(deadline: DateTime.UtcNow.Add(FanOutTimeout), cancellationToken: ct);
     var tasks = candidates.Select(async fsId =>
     {
-      var client = new FsService.FsServiceClient(Invoker(fsId));
+      var serverId = ServerIdsForFs(fsId).FirstOrDefault();
+      var client = new FsService.FsServiceClient(
+        NodeInvoker(ServiceKinds.Fs, fsId, serverId));
       try
       {
         var value = await call(client, options);
         _unreachableSince.TryRemove(fsId, out _);
-        return (Result: new FsFanOutResult<T>(fsId, client, value),
+        return (Result: new FsFanOutResult<T>(fsId, client, value, serverId),
           Failure: (FsFanOutFailure?)null);
       }
       catch (RpcException ex) when (ct.IsCancellationRequested)

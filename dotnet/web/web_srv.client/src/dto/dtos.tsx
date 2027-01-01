@@ -403,6 +403,12 @@ export type MediaMtxServerDto = {
   /** Re-encode HEVC cameras to H.264 before publishing here. False passes H.265 through, which
    *  MediaMTX carries over WebRTC to browsers that can decode it. */
   transcodeHevc: boolean
+  /** External server registered by the operator: no Control API / viewer counts. */
+  external: boolean
+  /** Explicitly shared with other Sites: paths are prefixed with sitePrefix. */
+  sharedAcrossSites: boolean
+  /** Read-only prefix assigned by VmsCfg: this Site's durable id when shared, else empty. */
+  sitePrefix: string
 }
 
 /** Built client-side from servers + cameras for Settings tree */
@@ -654,9 +660,18 @@ export type LogEntryDto = {
   message: string
 }
 
+export type LogSourceFailureDto = {
+  sourceKey: string
+  loggerId: string
+  serverId?: string | null
+  isLocal: boolean
+  error: string
+}
+
 export type LogResponseDto = {
   logs: LogEntryDto[]
   hasMore: boolean
+  unavailableSources?: LogSourceFailureDto[]
 }
 
 export type EntityStateDto = {

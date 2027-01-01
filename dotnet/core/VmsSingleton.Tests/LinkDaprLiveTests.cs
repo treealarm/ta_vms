@@ -523,7 +523,7 @@ public sealed class LinkDaprLiveTests
         LinkId = LiveLinkData.LinkId,
         ProtocolMin = SiteLinkControlService.ProtocolVersion,
         ProtocolMax = SiteLinkControlService.ProtocolVersion,
-        Capabilities = { LinkRoutes.ServiceKindFs },
+        Capabilities = { LinkRoutes.RequiredCapabilities },
         ConnectionNumber = 2,
       },
     });

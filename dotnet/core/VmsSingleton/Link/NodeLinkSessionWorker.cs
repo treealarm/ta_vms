@@ -37,7 +37,11 @@ public sealed class NodeLinkSessionWorker(
   ILogger<NodeLinkSessionWorker> logger,
   ILinkNodeConfigReportSource? reportSource = null,
   NodeConfigArtifactReceiver? artifactReceiver = null,
-  ILinkNodeConfigApplier? artifactApplier = null) : BackgroundService
+  ILinkNodeConfigApplier? artifactApplier = null,
+  NodeOutboundJournalLink? outboundJournal = null,
+  ILinkSessionLiveRecorder? liveRecorder = null,
+  NodeOutboundStateLink? outboundState = null,
+  NodeIntegrationObservationLink? integrationObservations = null) : BackgroundService
 {
   private uint _connectionNumber;
 
@@ -262,6 +266,25 @@ public sealed class NodeLinkSessionWorker(
     }
     onEstablished();
     state.RecordGeneration(session, appliedGeneration, welcome.AuthorityGeneration);
+    if (liveRecorder is not null)
+    {
+      try
+      {
+        using var liveTimeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        liveTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        await liveRecorder.MarkLiveAsync(
+          self.ServerId, self.MembershipId, session.SessionNumber, liveTimeout.Token);
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(ex,
+          "Could not record the live link session for '{ServerId}'", self.ServerId);
+      }
+    }
     if (appliedGeneration < welcome.AuthorityGeneration)
     {
       logger.LogWarning(
@@ -284,6 +307,9 @@ public sealed class NodeLinkSessionWorker(
     Task? readTask = null;
     Task? writeTask = null;
     Task? artifactTask = null;
+    Task? outboundTask = null;
+    Task? outboundStateTask = null;
+    Task? integrationObservationTask = null;
     Task<LinkCloseReason>? monitorTask = null;
     var closeReason = LinkCloseReason.None;
 
@@ -305,6 +331,23 @@ public sealed class NodeLinkSessionWorker(
 
     try
     {
+      if (outboundJournal is not null)
+      {
+        outboundTask = Task.Run(
+          () => outboundJournal.RunAsync(client, self, document.AuthorityId, session, linkedCts.Token));
+      }
+      if (outboundState is not null)
+      {
+        // State reconciliation and delivery start independently after the handshake and never
+        // occupy the journal's packet budget; control heartbeats stay on their own stream.
+        outboundStateTask = Task.Run(
+          () => outboundState.RunAsync(client, self, document.AuthorityId, session, linkedCts.Token));
+      }
+      if (integrationObservations is not null)
+      {
+        integrationObservationTask = Task.Run(
+          () => integrationObservations.RunAsync(client, self, session, linkedCts.Token));
+      }
       if (artifactReceiver is not null)
       {
         artifactTask = Task.Run(async () =>
@@ -553,7 +596,23 @@ public sealed class NodeLinkSessionWorker(
           }
         }
       }
-      await AwaitTasks(readTask, writeTask, monitorTask, artifactTask);
+      await AwaitTasks(
+        readTask, writeTask, monitorTask, artifactTask, outboundTask, outboundStateTask,
+        integrationObservationTask);
+      if (liveRecorder is not null)
+      {
+        try
+        {
+          using var clearTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+          await liveRecorder.ClearLiveAsync(
+            self.ServerId, self.MembershipId, session.SessionNumber, clearTimeout.Token);
+        }
+        catch (Exception ex)
+        {
+          logger.LogDebug(ex,
+            "Could not clear the live link session marker for '{ServerId}'", self.ServerId);
+        }
+      }
       state.Clear(session.SessionId, closeReason);
       session.Close(closeReason);
     }

@@ -312,7 +312,15 @@ public sealed record NodeConfigMediaMtxServer
   [JsonPropertyName("server_id")] public string? ServerId { get; init; }
   [JsonPropertyName("publish_user")] public string PublishUser { get; init; } = string.Empty;
   [JsonPropertyName("publish_pass")] public string PublishPass { get; init; } = string.Empty;
+  // Read credentials stay on the Node that executes WHEP: the Site web never reads them and the
+  // artifact is addressee-encrypted for exactly this Node. They are needed to open and close the
+  // owner-side session on the assigned MediaMTX (plan 47g §4).
+  [JsonPropertyName("read_user")] public string ReadUser { get; init; } = string.Empty;
+  [JsonPropertyName("read_pass")] public string ReadPass { get; init; } = string.Empty;
   [JsonPropertyName("transcode_hevc")] public bool TranscodeHevc { get; init; }
+  [JsonPropertyName("external")] public bool External { get; init; }
+  [JsonPropertyName("shared_across_sites")] public bool SharedAcrossSites { get; init; }
+  [JsonPropertyName("site_prefix")] public string SitePrefix { get; init; } = string.Empty;
 }
 
 public sealed record NodeConfigIntegrationManifest

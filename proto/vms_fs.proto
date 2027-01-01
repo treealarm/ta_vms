@@ -350,7 +350,11 @@ message StatArchiveTsResponse {
   bool exists = 1;
   uint64 size_bytes = 2;
   string message = 3;
+  // Filled only by the Node that owns the clip. The Site link gateway clears it before the
+  // response leaves the Node: the path is resolved and used on that machine, never by a caller.
   string file_path = 4;
+  // Media type derived from the clip file extension on the Node, so the Site never needs the path.
+  string content_type = 5;
 }
 
 message ReadArchiveTsRequest {

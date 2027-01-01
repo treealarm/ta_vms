@@ -994,7 +994,12 @@ public sealed class NodeConfigArtifactService(
         ServerId = s.ServerId,
         PublishUser = s.PublishUser,
         PublishPass = s.PublishPass,
+        ReadUser = s.ReadUser,
+        ReadPass = s.ReadPass,
         TranscodeHevc = s.TranscodeHevc,
+        External = s.External,
+        SharedAcrossSites = s.SharedAcrossSites,
+        SitePrefix = s.SitePrefix,
       }).ToList(),
       IntegrationManifests = manifests.Select(m => new NodeConfigIntegrationManifest
       {

@@ -17,11 +17,14 @@ namespace VmsMap.Clients
   {
     private readonly ICameraCatalog _catalog;
     private readonly IMediaServerRegistry _servers;
+    private readonly IServiceInvokerFactory _invokers;
 
-    public VmsFsRetentionEventSource(ICameraCatalog catalog, IMediaServerRegistry servers)
+    public VmsFsRetentionEventSource(
+      ICameraCatalog catalog, IMediaServerRegistry servers, IServiceInvokerFactory invokers)
     {
       _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
       _servers = servers ?? throw new ArgumentNullException(nameof(servers));
+      _invokers = invokers ?? throw new ArgumentNullException(nameof(invokers));
     }
 
     public async Task<RetentionEpisode?> FindAsync(
@@ -31,8 +34,8 @@ namespace VmsMap.Clients
         ?? throw new InvalidOperationException($"Camera '{cameraId}' is not in VmsCfg");
       var fsId = await _servers.FsForServerAsync(camera.ServerId, ct);
 
-      var client = new FsService.FsServiceClient(
-        DaprInvocation.CreateInvoker(fsId));
+      var client = new FsService.FsServiceClient(_invokers.Get(
+        ServiceTarget.Node(ServiceKinds.Fs, fsId, camera.ServerId)));
 
       var start = DateTime.SpecifyKind(alarmStartTs, DateTimeKind.Utc);
       var response = await client.ListRetentionEventsAsync(

@@ -64,7 +64,8 @@ std::unordered_map<std::string, utils_client::path_info> utils_client::get_media
 
     result.emplace(
       info.camera_id() + "/" + info.stream_name(),
-      path_info{ true, info.api_configured(), info.readers_count() });
+      path_info{ true, info.api_configured(), info.readers_count(),
+                 info.viewer_count_unavailable_reason() });
   }
 
   return result;

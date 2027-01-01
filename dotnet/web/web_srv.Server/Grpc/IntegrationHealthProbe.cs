@@ -12,22 +12,23 @@ namespace web_srv;
 // (the part with the status rules) is testable without a running adapter.
 public interface IAdapterHealthClient
 {
-  Task<HealthResponse> HealthAsync(string appId, CancellationToken ct);
+  Task<HealthResponse> HealthAsync(string appId, CancellationToken ct, string? serverId = null);
 }
 
-public sealed class DaprAdapterHealthClient : IAdapterHealthClient
+public sealed class DaprAdapterHealthClient(IServiceInvokerFactory invokers) : IAdapterHealthClient
 {
   private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(5);
 
-  // One client per app id, kept for the process lifetime: CreateInvocationInvoker builds a
-  // channel, and rebuilding it on every health request would exhaust the connection pool.
+  // One client per explicit target, kept for the process lifetime: the factory owns the invoker
+  // cache and the target carries the Node contour and service kind.
   private readonly ConcurrentDictionary<string, DeviceIntegration.DeviceIntegrationClient> _clients =
     new();
 
-  public Task<HealthResponse> HealthAsync(string appId, CancellationToken ct) =>
-    _clients.GetOrAdd(appId, static id =>
+  public Task<HealthResponse> HealthAsync(
+    string appId, CancellationToken ct, string? serverId = null) =>
+    _clients.GetOrAdd(appId + "\n" + serverId, _ =>
         new DeviceIntegration.DeviceIntegrationClient(
-          DaprInvocation.CreateInvoker(id)))
+          invokers.Get(ServiceTarget.Node(ServiceKinds.Integration, appId, serverId))))
       .HealthAsync(
         new HealthRequest(),
         new CallOptions(deadline: DateTime.UtcNow.Add(ProbeTimeout), cancellationToken: ct))
@@ -156,7 +157,8 @@ public sealed class IntegrationHealthProbe(
     await Slots.WaitAsync();
     try
     {
-      var response = await adapters.HealthAsync(instance.AppId, CancellationToken.None);
+      var response = await adapters.HealthAsync(
+        instance.AppId, CancellationToken.None, instance.PlacementNode);
       return response.Ok
         ? (true, null, response)
         : (false,

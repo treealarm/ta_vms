@@ -3,39 +3,44 @@ using System.Text;
 
 namespace web_srv;
 
-/// <param name="ServerId">
-/// MediaMTX server the session was opened on. Kept with the session rather than looked up by
-/// camera when it is closed: reassigning the camera afterwards must not send the teardown to a
-/// server that never had this session.
-/// </param>
-/// <param name="SessionPath">
-/// Path (with query, if any) of the session URL MediaMTX returned — never its host.
-/// </param>
-/// <param name="Owner">
-/// Keycloak preferred_username of whoever opened it, empty when authentication is disabled.
-/// </param>
-public sealed record WhepSession(string CameraId, string ServerId, string Owner, string SessionPath);
+/// <param name="CameraId">Camera the session belongs to.</param>
+/// <param name="StreamName">Stream the session was opened for.</param>
+/// <param name="OwnerServerId">Camera owner: the Node that executes the session in the linked
+/// profile, or the camera's node in the local fallback. A close is addressed to this stored owner
+/// and never re-resolved from the camera's current assignment.</param>
+/// <param name="MediaMtxServerId">MediaMTX catalog row the session is bound to.</param>
+/// <param name="AssignmentRevision">Camera assignment revision at open time.</param>
+/// <param name="Owner">Keycloak preferred_username of whoever opened it, empty when authentication
+/// is disabled.</param>
+/// <param name="SessionId">Opaque owner-side session id used for renew and close in the linked
+/// profile. The source URL is kept only on the Node.</param>
+/// <param name="LegacySessionPath">Verified Location path for the local direct fallback only (dev
+/// and legacy standalone contours with no linked Node). Empty in the linked profile; never
+/// carries the source Location through the Site's web path when a Node owns the session.</param>
+public sealed record WhepSession(
+  string CameraId,
+  string StreamName,
+  string OwnerServerId,
+  string MediaMtxServerId,
+  ulong AssignmentRevision,
+  string Owner,
+  string SessionId,
+  bool ManagedByNode,
+  string LegacySessionPath);
 
 /// <summary>
-/// Seals a WHEP session (its camera, the session path MediaMTX handed out, and the owner) into the
-/// opaque token the browser gets back, and opens it again when the browser asks to close it.
-///
-/// The token carries its own contents instead of being a key into a per-process table, so any
-/// replica can close a session opened by any other one — a table would make the gateway require
-/// session affinity, which is the one thing keeping it from scaling horizontally.
-///
-/// It deliberately does <b>not</b> carry a host: the MediaMTX address is always re-resolved from
-/// the camera's configuration when the session is closed (see <see cref="WhepProxyService"/>). A
-/// token therefore cannot name a destination, no matter what it contains, which keeps "the gateway
-/// only ever calls a MediaMTX it was configured to call" true by construction rather than by trust
-/// in the sealing key. AES-GCM on top of that authenticates the camera and owner and keeps the
-/// path opaque to the browser.
+/// Seals a WHEP session into the opaque token the browser gets back, and opens it again for renew
+/// and close. Any replica can open the token, so the gateway needs no session affinity. For the
+/// linked (owner Node) path the token carries only the session id and its binding: camera owner,
+/// MediaMTX id and assignment revision; the original Location stays on the Node and is never sent
+/// through web. AES-GCM authenticates the contents and keeps them opaque to the browser.
 /// </summary>
 public sealed class WhepSessionToken
 {
-  private const int NonceSize = 12;   // AES-GCM standard nonce
-  private const int TagSize   = 16;
-  private const int KeySize   = 32;   // AES-256
+  private const int NonceSize = 12;
+  private const int TagSize = 16;
+  private const int KeySize = 32;
+  private const string Version = "v2";
 
   private readonly byte[] _key;
 
@@ -67,11 +72,17 @@ public sealed class WhepSessionToken
   public string Seal(WhepSession session, DateTime expiresUtc)
   {
     var payload = Encoding.UTF8.GetBytes(string.Join('\n',
+      Version,
       new DateTimeOffset(expiresUtc, TimeSpan.Zero).ToUnixTimeSeconds().ToString(),
       session.Owner,
       session.CameraId,
-      session.ServerId,
-      session.SessionPath));
+      session.StreamName,
+      session.OwnerServerId,
+      session.MediaMtxServerId,
+      session.AssignmentRevision.ToString(),
+      session.SessionId,
+      session.ManagedByNode ? "node" : "local",
+      session.LegacySessionPath));
 
     var token = new byte[NonceSize + TagSize + payload.Length];
     var nonce = token.AsSpan(0, NonceSize);
@@ -111,23 +122,48 @@ public sealed class WhepSessionToken
       return false;
     }
 
-    var fields = Encoding.UTF8.GetString(payload).Split('\n', 5);
-    if (fields.Length != 5)
+    var fields = Encoding.UTF8.GetString(payload).Split('\n', 11);
+    if (fields.Length != 11 || fields[0] != Version)
       return false;
 
-    if (!long.TryParse(fields[0], out var expiresUnix)
-      || DateTimeOffset.FromUnixTimeSeconds(expiresUnix) < DateTimeOffset.UtcNow)
+    if (!long.TryParse(fields[1], out var expiresUnix)
+        || DateTimeOffset.FromUnixTimeSeconds(expiresUnix) < DateTimeOffset.UtcNow)
       return false;
 
-    // Owner may legitimately be empty (no Keycloak); the rest identify the session and may not be.
-    if (fields[2].Length == 0 || fields[3].Length == 0 || fields[4].Length == 0)
+    if (!ulong.TryParse(fields[7], out var revision))
       return false;
 
-    session = new WhepSession(fields[2], fields[3], fields[1], fields[4]);
+    var owner = fields[2];
+    var cameraId = fields[3];
+    var streamName = fields[4];
+    var ownerServerId = fields[5];
+    var mediaMtxServerId = fields[6];
+    var sessionId = fields[8];
+    var managedByNode = fields[9] switch
+    {
+      "node" => true,
+      "local" => false,
+      _ => (bool?)null,
+    };
+    var legacyPath = fields[10];
+
+    if (managedByNode is null ||
+        cameraId.Length == 0 ||
+        streamName.Length == 0 ||
+        mediaMtxServerId.Length == 0 ||
+        sessionId.Length == 0)
+      return false;
+    if (managedByNode == true && ownerServerId.Length == 0)
+      return false;
+    if (managedByNode == false && !legacyPath.StartsWith('/'))
+      return false;
+
+    session = new WhepSession(
+      cameraId, streamName, ownerServerId, mediaMtxServerId, revision, owner,
+      sessionId, managedByNode.Value, legacyPath);
     return true;
   }
 
-  // The token travels as a URL path segment, so '+' and '/' cannot be used and padding is noise.
   private static string ToBase64Url(byte[] bytes) =>
     Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 

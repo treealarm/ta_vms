@@ -78,7 +78,9 @@ public class PtzServiceImpl(
       var actor = CameraActorProxy(request.SourceId);
       var result = await actor.InvokeMethodAsync<PtzMoveActorRequest, PtzCommandActorResult>(
         "PtzContinuousMoveAsync",
-        new PtzMoveActorRequest(conn, request.ProfileToken, request.Pan, request.Tilt, request.Zoom),
+        new PtzMoveActorRequest(
+          conn, request.ProfileToken, request.Pan, request.Tilt, request.Zoom,
+          DeadlineOf(context)),
         context.CancellationToken);
       return From(result);
     }
@@ -99,7 +101,9 @@ public class PtzServiceImpl(
       var actor = CameraActorProxy(request.SourceId);
       var result = await actor.InvokeMethodAsync<PtzAbsoluteMoveActorRequest, PtzCommandActorResult>(
         "PtzAbsoluteMoveAsync",
-        new PtzAbsoluteMoveActorRequest(conn, request.ProfileToken, request.Pan, request.Tilt, request.Zoom, request.Speed),
+        new PtzAbsoluteMoveActorRequest(
+          conn, request.ProfileToken, request.Pan, request.Tilt, request.Zoom, request.Speed,
+          DeadlineOf(context)),
         context.CancellationToken);
       return From(result);
     }
@@ -120,7 +124,9 @@ public class PtzServiceImpl(
       var actor = CameraActorProxy(request.SourceId);
       var result = await actor.InvokeMethodAsync<PtzMoveActorRequest, PtzCommandActorResult>(
         "PtzRelativeMoveAsync",
-        new PtzMoveActorRequest(conn, request.ProfileToken, request.Pan, request.Tilt, request.Zoom),
+        new PtzMoveActorRequest(
+          conn, request.ProfileToken, request.Pan, request.Tilt, request.Zoom,
+          DeadlineOf(context)),
         context.CancellationToken);
       return From(result);
     }
@@ -141,7 +147,7 @@ public class PtzServiceImpl(
       var actor = CameraActorProxy(request.SourceId);
       var result = await actor.InvokeMethodAsync<PtzStopActorRequest, PtzCommandActorResult>(
         "PtzStopAsync",
-        new PtzStopActorRequest(conn, request.ProfileToken),
+        new PtzStopActorRequest(conn, request.ProfileToken, DeadlineOf(context)),
         context.CancellationToken);
       return From(result);
     }
@@ -209,6 +215,11 @@ public class PtzServiceImpl(
       return Fail(ex.Message);
     }
   }
+
+  private static DateTimeOffset? DeadlineOf(ServerCallContext context) =>
+    context.Deadline == DateTime.MaxValue
+      ? null
+      : new DateTimeOffset(DateTime.SpecifyKind(context.Deadline, DateTimeKind.Utc));
 
   private async Task<CameraConnInfo?> GetConn(string sourceId, CancellationToken ct) =>
     (await connCache.GetAsync(sourceId, ct))?.Conn;

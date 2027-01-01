@@ -160,9 +160,18 @@ std::optional<config_subscriber::mtx_publish_map> config_subscriber::build_media
   for (const auto& s : mtx_servers)
   {
     const auto base = "rtsp://" + s.host() + ":" + std::to_string(s.rtsp_port());
+    std::string audience_reason;
+    if (s.external())
+      audience_reason = "external MediaMTX server";
+    else if (s.shared_across_sites())
+      audience_reason = "shared MediaMTX server API does not isolate stores";
+    else if (s.api_port() <= 0)
+      audience_reason = "no MediaMTX Control API";
     result[s.id()] = webrtc_publish_config{
       .rtsp_push_url = webrtc_rtsp_detail::with_userinfo(base, s.publish_user(), s.publish_pass()),
       .transcode_hevc = s.transcode_hevc(),
+      .path_prefix = s.site_prefix(),
+      .audience_unavailable_reason = std::move(audience_reason),
     };
   }
   return result;

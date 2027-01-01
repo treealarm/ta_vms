@@ -9,19 +9,6 @@
 #include "logger/logger.h"
 #include "vms_control.pb.h"
 
-namespace {
-const char* to_string(recording_policy_mode mode)
-{
-  switch (mode)
-  {
-    case recording_policy_mode::off:        return "off";
-    case recording_policy_mode::continuous: return "continuous";
-    case recording_policy_mode::prealarm:   return "prealarm";
-  }
-  return "unknown";
-}
-}
-
 bool camera_manager::configure_camera(
   const std::string& camera_id,
   const std::string& user,
@@ -325,7 +312,7 @@ bool camera_manager::set_camera_state(
   if (ok)
     logger::instance().info(std::format(
       "Camera '{}' stream '{}' state updated: recording={}, web_rtc={}",
-      camera_id, stream_name, to_string(policy.mode),
+      camera_id, stream_name, recording_policy_mode_name(policy.mode),
       web_rtc.has_value() ? (*web_rtc ? "true" : "false") : "unchanged"));
 
   return ok;

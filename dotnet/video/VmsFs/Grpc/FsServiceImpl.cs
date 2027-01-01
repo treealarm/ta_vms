@@ -24,7 +24,8 @@ public sealed partial class FsServiceImpl(
   MetadataSampleStore metadataStore,
   IRetentionEventNotifier retentionNotifier,
   Vms.Cfg.CfgService.CfgServiceClient? cfgClient = null,
-  INodeWriteGate? writeGate = null) : FsService.FsServiceBase
+  INodeWriteGate? writeGate = null,
+  LocalDiskFailureSignal? failureSignal = null) : FsService.FsServiceBase
 {
   private readonly ClipStorage _storage = storage;
   private readonly StorageListCache _storageListCache = storageListCache;
@@ -111,6 +112,14 @@ public sealed partial class FsServiceImpl(
 
   public override async Task<OperationStatus> RetainEvent(RetainEventRequest request, ServerCallContext context)
   {
+    if (failureSignal?.IsActive == true)
+    {
+      return new OperationStatus
+      {
+        Status = OperationStatus.Types.Status.RetryableFailure,
+        Message = $"local_disk_failure: {failureSignal.Detail}",
+      };
+    }
     try
     {
       var (eventUuid, until, raiseAlarm, applied) =
@@ -122,14 +131,24 @@ public sealed partial class FsServiceImpl(
       if (applied)
       {
         _ = alarmRecording.TryActivateAsync(cameraId, streamName, until, CancellationToken.None);
-        _retentionNotifier.NotifyCreated(
-          cameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
+        // On a Node the journal is the durable path to the Site's map; the old addressing-only
+        // pub/sub signal is kept for the shared legacy contour, where no outbound journal runs.
+        if (!VmsLog.NodeConfigConsumerTracker.IsNodeProcess())
+        {
+          _retentionNotifier.NotifyCreated(
+            cameraId, streamName, request.AlarmStartTs.ToDateTime(), raiseAlarm);
+        }
       }
       return new OperationStatus { Status = OperationStatus.Types.Status.Success, Message = "ok", EventUuid = eventUuid.ToString() };
+    }
+    catch (StaleRetainEventException ex)
+    {
+      return new OperationStatus { Status = OperationStatus.Types.Status.PermanentFailure, Message = ex.Message };
     }
     catch (Exception ex)
     {
       Console.Error.WriteLine($"RetainEvent failed: {ex}");
+      failureSignal?.Report(ex, "retain_event");
       return new OperationStatus { Status = OperationStatus.Types.Status.RetryableFailure, Message = ex.Message };
     }
   }
@@ -373,13 +392,24 @@ public sealed partial class FsServiceImpl(
       var info = new FileInfo(abs);
       if (!info.Exists)
         return new StatArchiveTsResponse { Exists = false, Message = "not found" };
-      return new StatArchiveTsResponse { Exists = true, SizeBytes = (ulong)info.Length, FilePath = abs };
+      return new StatArchiveTsResponse
+      {
+        Exists = true,
+        SizeBytes = (ulong)info.Length,
+        FilePath = abs,
+        ContentType = MediaTypeForPath(abs),
+      };
     }
     catch (Exception ex)
     {
       return new StatArchiveTsResponse { Exists = false, Message = ex.Message };
     }
   }
+
+  private static string MediaTypeForPath(string path) =>
+    path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ? "video/x-matroska" :
+    path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ? "video/mp4" :
+    "video/mp2t";
 
   public override async Task ReadArchiveTs(
     ReadArchiveTsRequest request,

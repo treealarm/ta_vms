@@ -17,6 +17,7 @@ builder.Services.AddGrpc(options =>
 });
 builder.Services.AddSingleton<NodeProfileWriteGuard>();
 builder.Services.AddDaprClient();
+builder.Services.AddSingleton(TimeProvider.System);
 var postgresConnStr = BuildPostgresConnectionString();
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnStr));
 builder.Services.AddDbContextFactory<VmsCfgDbContext>(options =>
@@ -40,7 +41,20 @@ if (deploymentProfile.NodeProfile)
 builder.Services.AddSingleton<DbMigrator>();
 builder.Services.AddSingleton<ScheduleDb>();
 builder.Services.AddSingleton<ScheduleCache>();
-builder.Services.AddSingleton<StreamStatsCache>();
+builder.Services.AddSingleton<NodeStateStorage>();
+builder.Services.AddSingleton(sp => new StreamStatsCache(
+  sp.GetRequiredService<Dapr.Client.DaprClient>(),
+  sp.GetRequiredService<ILogger<StreamStatsCache>>(),
+  sp.GetRequiredService<NodeStateStorage>()));
+builder.Services.AddSingleton(sp => new MediaServerStatusReader(
+  sp.GetRequiredService<Dapr.Client.DaprClient>(),
+  VmsCfgBusSettings.FromEnvironment(),
+  sp.GetRequiredService<ILoggerFactory>().CreateLogger("MediaServerStatusReader"),
+  sp.GetRequiredService<NodeStateStorage>()));
+builder.Services.AddSingleton<OutboundStateSourceService>();
+builder.Services.AddSingleton<OutboundStateIngressService>();
+if (deploymentProfile.NodeProfile)
+  builder.Services.AddHostedService<NodeStateCollector>();
 builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
 builder.Services.AddSingleton<IMaintenanceStatePublisher, DaprMaintenanceStatePublisher>();
@@ -60,6 +74,8 @@ builder.Services.AddSingleton<NodeCameraAssignmentService>();
 builder.Services.AddSingleton<NodeDevicePurgeService>();
 builder.Services.AddSingleton<DevicePurgeBarrierService>();
 builder.Services.AddSingleton<CameraMoveService>();
+builder.Services.AddSingleton(sp => new LiveSessionStorage(
+  sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>()));
 // The VmsMap executable slice client is optional until plan 47e connects the real map assembly
 // and every installation supplies DAPR_MAP_APP_ID to VmsCfg; without it the artifact has no map
 // section. When present, VmsMap answers both the descriptor and the parts and the periodic
@@ -100,8 +116,6 @@ builder.Services.AddSingleton<AlarmDefinitionStorage>();
 builder.Services.AddSingleton<EventSubscriptionStorage>();
 var busSettings = VmsCfgBusSettings.FromEnvironment();
 builder.Services.AddSingleton(busSettings);
-builder.Services.AddSingleton(sp => new MediaServerStatusReader(
-  sp.GetRequiredService<Dapr.Client.DaprClient>(), busSettings, sp.GetRequiredService<ILoggerFactory>().CreateLogger("MediaServerStatusReader")));
 builder.Services.AddSingleton<DeviceSettingsNotifier>();
 builder.Services.AddSingleton<DeviceConfigNotifier>();
 builder.Services.AddSingleton<IDeviceConfigNotifier>(sp => sp.GetRequiredService<DeviceConfigNotifier>());
@@ -193,6 +207,8 @@ await SiteBackupService.RunStartupWritesAsync(startupBackup, async () =>
 }, startupLogger, CancellationToken.None);
 app.MapGrpcService<CfgServiceImpl>();
 app.MapGrpcService<StorageServiceImpl>();
+app.MapGrpcService<OutboundStateSourceService>();
+app.MapGrpcService<OutboundStateIngressService>();
 
 app.Run();
 

@@ -666,6 +666,61 @@ session. Code inside the Site's `VmsSingleton` uses `ISiteLinkFsClient` directly
 its own Dapr app id; other node RPCs (event-router retention, ONVIF relay, analytics purge) stay on
 their existing Dapr path until the 47g client transfer adds their typed routes.
 
+### Outbound journal exchange (plan 47g)
+
+Store facts leave a Node through a durable outbound journal owned by the producing service
+(`ta_fs` in VmsFs and its `OutboundJournalSource` API), not through RabbitMQ publication. A fact
+change and its journal row share one transaction; the stream identity is
+`(membership_id, producer, receiver, partition)` with a dense `seq` allocated under the counter row
+lock. Each row is an immutable canonical snapshot with a monotonic fact revision, a change UUID,
+the occurrence time, the live session number when the fact occurred (0 when no link was up), the
+assignment revision and the configuration generation; retention carries its expected end and the
+receiver computes expiration. Large facts split into verified parts sharing the fact UUID. The
+local accessor pages rows (`PullBatch`), records the sent high-water mark, accepts only the
+contiguous confirmed prefix as an acknowledgement (`AckOutboundChanges`) and reconciles the
+receiver's cursor before the first delivery of a session, turning unsent purge positions into
+content-free tombstones while leaving accepted bytes alone.
+
+`NodeLink` pulls through that owner API and delivers serialized batches over the Site's link entry
+(`LinkControl/DeliverOutboundBatch`); `SiteLink` checks the authenticated membership and producer,
+stamps the authenticated session as the delivery session and routes the stream to exactly one
+receiving owner (retention and outages to `VmsMap`, inventory to `VmsCfg`, detections to archival
+`VmsAnalytics`). The receivers keep their own `outbound_inbox`/`accepted_fact` tables behind the
+`OutboundJournalIngress` API: one transaction locks the membership session barrier
+`(membership_id, session_number, allowed)` and the stream, fixes the batch, advances the contiguous
+checkpoint and answers the ack; duplicates return the previous ack, a gap reports the expected
+position, a content substitution is quarantined with diagnostics and a schema error stops only
+that stream. On session open, replace and close `SiteLink` installs the monotonic barrier at every
+receiver independently (a lower number can never replace a higher one and `allowed=false` is
+irreversible for its number); a new membership epoch is activated through the gateway only after
+every configured receiver with an ingress confirmed its barrier for the first session, while
+receivers that answer `Unimplemented` are skipped. After a Site restart the durable link journal
+in `VmsCfg` (`ListLinkMemberships` with the last reserved session number) replays the close
+barrier for sessions that are no longer live. `NodeLink` installs the matching producer barrier
+and live session marker in the Node's local `VmsCfg` (`GetLinkMembership`,
+`MarkLinkSessionLive`, `ClearLinkSessionLive`). An idle poll interval is configurable with the
+optional `VMS_LINK_OUTBOUND_POLL_MS`.
+
+A membership epoch change is also a producer-journal barrier: opening addressing in a new epoch
+freezes every earlier epoch in `outbound_addressing_barrier`, so its unconfirmed tail stays
+local for explicit 47h reconciliation and can never be pulled or acknowledged into the new
+store. Facts written while no active membership addressing exists — and facts whose epoch was
+already frozen — are preserved in `outbound_unassigned` without a receiver assignment; a purge
+replaces their content with the same content-free delete marker. When a receiver cursor falls
+behind the acknowledged watermark or ahead of the allocated sequence the source sets
+`recovery_required` without resetting the counter and writes an explicit gap report
+(`outbound_recovery_report`, `GetRecoveryReport` / `GetSourceStatus`): the missing range, what
+the owner journal still holds, how many candidate positions the Node backup journal contains and
+whether the gap needs manual reconciliation.
+
+Projection runs after the durable ack, never inside it: accepted facts are applied in order per
+stream with the mark in the same transaction. `VmsMap` projects a retention episode through one
+verified `AlarmService` entry (`RecordVerifiedAsync`) — one map record per `event_uuid`, renewals
+move the projected end, an elapsed end or a non-live/old-owner fact writes history without opening
+a live alarm, tombstones cut late records off with an explicit result — and its sweep reads the
+accepted revision by episode UUID while recording an unknown tail separately from a confirmed end.
+The legacy `retention-event-created` pub/sub signal remains only for the shared legacy contour.
+
 `VmsSingleton.Tests/LinkDaprLiveTests` runs the full chain through real `daprd` sidecars with the
 SQLite resolver and `dapr-stream` metadata on both hops: Site client → Site daprd → Site
 `vmssingleton` → mTLS link → Node `vmssingleton` → Node daprd → VmsFs fixture. It covers scope
@@ -677,6 +732,53 @@ no `daprd` binary is installed and were run against 1.18.3 and the Compose image
 `VmsSingleton.Tests/LinkSessionLifecycleTests` covers the session-ordering, admission lifetime,
 clock-rollback, revocation/binding-change, call-admission, capabilities, reverse-probe, silent-peer
 and bounded-handshake regressions in-process.
+
+### Replaceable node state, budgets and quota loss (plan 47g §2)
+
+Replaceable runtime state is a separate channel from the durable journal (`proto/vms_state.proto`).
+Its wire identity is a structured `(source_id, kind, state_key)` — never a local Dapr key such as
+`ms-status-*` or `stream-stats-*`, which stay on the Node. The Node owner records a source-global
+durable `seq` under a counter row lock; the seq is also the key revision and survives restarts.
+Records carry source version, device epoch/seq, source time, assignment revision and the current
+pair (`server_id`/`fs_id`/`onvif_id`). Deltas merge at the Site projection by revision, so an older
+delta or an older snapshot copy never wins over a fresher one. Snapshot reconciliation runs right
+after the handshake and periodically (15 minutes by default, `VMS_LINK_STATE_RECONCILE_MS`): the
+source fixes a snapshot at a boundary with a page set, entry count and completeness digest; the
+Site stages pages and removes absent keys (marking them deleted at the boundary revision) only
+after the final marker, every page and the digest check out, leaving keys newer than the boundary
+untouched. Freshness is computed from the Site's receive time, not a camera or source clock.
+`NodeStateCollector` exports local heartbeat, stream statistics and recorder state with the
+current pair and camera assignment revision, and publishes the Node's observed integration
+services as `device.services`; `NodeStateReporter` publishes storage free space and outbound queue
+pressure. The recorder local key (`recorder-state-*`) stays on the Node and its payload carries no
+local segment path. The generic publish API also carries GPU and model kinds for the compute agent
+introduced in 47p.
+`StreamStatsCache` and `MediaServerStatusReader` read the Site projection when it has rows and keep
+the legacy shared state store only for the old contour. Diagnostics (`debug-entity-state`) remains
+best-effort pub/sub without history.
+
+The link's control stream and heartbeats have their own budget; outbound journal batches take a
+shared in-flight limit per session (`VMS_LINK_OUTBOUND_MAX_IN_FLIGHT`, default 4) and the state
+channel runs as an independent task after the handshake, so a slow export or large stream cannot
+starve control traffic. The outbound queue in `ta_fs` is limited by a separate storage budget
+outside the recording reserve (`VMS_OUTBOUND_STORAGE_BUDGET_BYTES`, optional with a bounded
+default; size it at installation as peak bytes/s × outage window plus index/WAL margin). Every
+queued row is charged its payload plus 2 KiB overhead by a trigger, and accepted rows are never
+evicted to make room. At 80% the owner raises a warning, stops optional statistics telemetry and
+pauses optional edge import (queued jobs stay in the database). When the budget is exhausted the
+owner still writes and retains the local fact/alarm, but instead of a new position updates the
+stream's pre-reserved loss row (first/last local change number, time, count and reason). Before
+ordinary numbering resumes, the next dense position is a content-free `journal.gap` marker with
+the loss range; the receiver acknowledges it normally but keeps the stream marked incomplete in
+`outbound_incomplete` until an operator confirms it through `ConfirmIncomplete` after reconciling
+the current state. Lost changes are never reconstructed from mutable retention/outage tables.
+
+A PostgreSQL disk-full failure (`SQLSTATE 53100` or an OS ENOSPC error) is treated as a local fault
+including WAL/reserve: unsafe writes are stopped through the local write gate, the journal source
+answers `Unavailable` so nothing is acknowledged or advanced, and an out-of-volume marker is
+written to `VMS_OUTBOUND_FAILURE_SIGNAL_PATH` (also always logged on stderr). After space is freed
+the reconciler verifies the archive index and journal tables are readable again and clears the
+marker; no clips are deleted for the queue outside rules 49 and `StorageSpaceCleaner`.
 
 ### Rendered-Compose link RPCs, cold start and measurements (plan 47c follow-up)
 
@@ -723,6 +825,93 @@ and bounded-handshake regressions in-process.
   PostgreSQL/RabbitMQ pair per installation and placement only on the Node slots. An
   equal-function legacy deployment for a strict metric comparison has not been built on this
   stand, so that comparison remains a recorded limitation.
+
+### Reverse path clients, observations and commands (plan 47g §3)
+
+Site services address a linked Node through an explicit `ServiceTarget` (contour, service kind,
+pinned member and app id); the cache key includes all four, so a local Site service and a Node
+service with the same app id (for example both `vmslogger`) never share an invoker, and a Node
+target on a link-enabled Site is always resolved through the gateway — a missing or inactive
+route is refused rather than falling back to a same-named Site service. `VMS_LINK_FORWARD_APP_ID`
+alone selects the gateway app id; the old static remote app-id list is gone. The Site's
+`web_srv` registry, ONVIF/PTZ/device-I/O and analytics routers, `VmsMap` clients, PTZ tracking
+and integration clients use this routing; code inside Site `VmsSingleton` calls the `SiteLink`
+module directly (`ISiteLinkFsClient`/`ISiteLinkMethodClient`) instead of its own Dapr sidecar.
+Calls stay gRPC streams (live device I/O, detections, events and archive/export transfers are
+not polled); archive and frame requests carry the clip UID and only the owning Node resolves a
+file path. The Site and Node gateways apply the member scope to request identities and to every
+response row (including streamed rows and nested repeated lists); a large transfer has a byte
+limit and explicit ranges.
+
+Site log fan-out keeps a target per contour/member even when a Site logger and a Node logger share
+`vmslogger`; per-logger failures are returned separately in `unavailableSources` instead of being
+silently merged away. Node-side integration adapters register and heartbeat against the Node's
+local VmsCfg; the local registry records an `integration_observation` (canonical manifest, version,
+registration and last-seen times) and the link task `NodeIntegrationObservationLink` delivers it to
+the Site over the authenticated session (`LinkControl/ReportIntegrationObservations`). Site VmsCfg
+accepts it through `ReportIntegrationObservation` (refused on a Node profile) only for an instance
+already defined and placed on that Node and only when the observed manifest matches the Site's
+declared manifest; it updates runtime version/last-seen and never creates declarations or device
+assignments. Integration commands/health route to the instance's placement node; the Node admits a
+dynamic integration app id only after verifying its local placement. `ResolveIntegrationRoute`
+reports the placement node alongside the app id.
+
+Device commands require a `request_id`; the Map journals operation, object, destination, placement,
+timeout and outcome. Idempotent commands may be retried with the same id after a timeout/error;
+a non-idempotent (physical change) command whose outcome is unknown is journalled as `unknown` with
+an instruction to reconcile state rather than blindly repeat, and a caller cancellation is
+journalled without undoing any action already performed. Interactive PTZ/relay commands are not
+queued while offline. A PTZ command carries its deadline and the actor re-checks the deadline and
+current camera assignment when it leaves the serialized `CameraActor` queue; continuous moves carry
+a bounded ONVIF timeout so the device stops on its own, with explicit Stop calls remaining safe.
+
+### Live through the assigned MediaMTX (plan 47g §4)
+
+MediaMTX catalog rows distinguish a dedicated, installation-managed server from an external server
+registered by the operator and from a server shared between Sites. A shared server must be external
+and must carry its own non-empty publish and read accounts; VmsCfg assigns the Site's durable
+`site_id` as its path prefix (`site_prefix`), and every physical path on it is
+`<site_id>/<camera_id>/<stream_name>`. The external MediaMTX must scope each Site's accounts to
+that prefix with path permissions (for example `authInternalUsers` entries whose `permissions`
+allow `publish` and `read`/`playback` only for `~^<site_id>/.*`), and grant those Site accounts no
+`api` permission: a prefix on our side is not an access control. A dedicated server keeps
+`<camera_id>/<stream_name>`.
+The single path rule lives in `VmsLog.MediaMtxPaths` and its C++ twin in
+`video_srv/interfaces/web_rtc_utils.h`; `video_srv` publishes, `VmsUtils` resolves `(camera_id,
+stream_name)` lookups to that physical path, and the WHEP owner builds the same path. A shared
+server's `/v3/paths/list` cannot be scoped to one Site, and an external server's admin credentials
+are not distributed, so neither ever calls the Control API: VmsUtils reports
+`viewer_count_unavailable_reason` (`external_server`, `shared_server_api_not_isolated`, `no_api`)
+and `mediamtx_monitor` keeps allowed WebRTC streams published permanently with the push cost
+logged explicitly. The monitor also reads the same no-API condition directly from the local VmsCfg
+MediaMTX row (`external`, `shared_across_sites`, or no API port), so a Node without a local
+VmsUtils selects the always-on path and logs the reason without calling VmsUtils and without ever
+reading a shared `/v3/paths/list`. A camera with no assignment still publishes nothing.
+
+WHEP signaling is bounded by the assigned server and the physical path built on the owner side.
+The browser address names only `(camera_id, stream_name)`; Site `WhepController` checks `view_live`
+by camera first, then `WhepProxyService` verifies the stream is WebRTC-enabled. In the linked Site
+profile the call goes over the authenticated 47c link (`LinkMethodCatalog` kind `live`, service
+`LiveSessionService`) to the camera owner Node's `VmsSingleton`. The Node's `LiveSessionExecutor`
+writes a pending lease through its local VmsCfg before POSTing the offer with the local read
+account, verifies that MediaMTX's `Location` is present, relative to the same origin and inside
+the camera's physical path, reads the complete answer, and only then records the open lease with
+the verified Location, origin, MediaMTX id, path and assignment revision. It returns SDP and an
+opaque session id; the read password and source URL never cross to the Site. A missing or
+unverified `Location` returns no SDP and sends no DELETE; a failure to persist the verified binding
+closes that exact session at once.
+
+`live_session` in the Node's local `ta_cfg` holds `pending`, `open`, `closing`, `closed` and
+`close_unconfirmed` rows. Renewal (`POST /api/live/whep/session/{token}/renew`, every 30 s from the
+player) rechecks rights freshly without the rights cache and the camera's current assignment on
+both sides, and extends the 55 s lease only while owner, revision, MediaMTX destination and stream
+match. A denied renewal, changed assignment, revocation or a lease that stops renewing closes the
+specific session with WHEP DELETE to its stored `Location` and origin; the Node's
+`NodeLiveSessionJanitor` closes expired leases and retries `close_unconfirmed` rows until the
+source confirms them, never listing or stopping a shared MediaMTX. A pending lease that expired
+without a verified Location cannot be addressed that way and is reported as `close_unconfirmed`
+rather than presented as stopped. The direct local proxy remains only for the dev/legacy contours
+without a linked owner Node; it applies the same path-prefix and Location verification rules.
 
 ## Node configuration ownership, storage and generations (plan 47d, in progress)
 
@@ -797,9 +986,12 @@ membership. The canonical JSON payload contains only that node's declarative sli
 assignments, active devices/parts and `device_config`, cameras with ONVIF/RTSP, MediaMTX explicit
 and effective destinations, streams, manual override, effective `armed`, ONVIF filters and
 subscription, schedules with timezone and windows, owned storages and assignments, watches, PTZ,
-recording profiles, placed integration adapters/manifests and needed MediaMTX publish credentials —
-never computed `schedule_active`, alarm override deadlines, integration heartbeats, another node's
-secrets or read-only MediaMTX credentials. Migration `0021` stores only the envelope:
+recording profiles, placed integration adapters/manifests and the needed MediaMTX publish and read
+credentials — never computed `schedule_active`, alarm override deadlines, integration heartbeats or
+another node's secrets. The read account is needed only on the owner Node, which executes WHEP
+signaling and closes sessions at their stored source Location (plan 47g §4); the artifact is
+encrypted for exactly that node and the Site web never uses the read account for a linked session.
+Migration `0021` stores only the envelope:
 `link_membership.recipient_public_key` wraps a random AES-256-GCM data key with RSA-OAEP-SHA256,
 and the encrypted payload is bound by associated data to authority, membership, server, generation,
 schema, length and plaintext SHA-256. One `(authority, membership, server, generation)` slot holds
@@ -859,8 +1051,8 @@ declarative columns of existing `ta_cfg` tables through `NodeConfigMaterializer`
 pointer and clears the Site generation trigger rows on the Node. Runtime/pending fields survive:
 `camera_stream.alarm_override_until` is cleared only when a newer manual `override_revision`
 arrives; `camera_storage_assignment_pending`, `alarm_override_expiry_pending`, adapter
-`version`/`last_seen_at`, `device.created_at`, MediaMTX read credentials, `media_server_node`
-`enrolled_at`/`configured` and membership rows are not overwritten. A camera absent from the full
+`version`/`last_seen_at`, `device.created_at`, `media_server_node` `enrolled_at`/`configured`
+and membership rows are not overwritten. A camera absent from the full
 slice loses its local declaration while archive tables and other databases are untouched. Startup
 `InspectAsync` reports `unprovisioned` for a fresh Node and `corrupt` when the active copy is
 missing or mismatched; old copies stay stored but are never selected automatically. A rejected

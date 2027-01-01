@@ -28,6 +28,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\web\web_srv.Types\web_srv.Types.csproj" />
     <ProjectReference Include="..\VmsDb\VmsDb.csproj" />
+    <ProjectReference Include="..\VmsJournal\VmsJournal.csproj" />
     <ProjectReference Include="..\VmsLog\VmsLog.csproj" />
     <ProjectReference Include="..\..\integrations\VmsIntegration.Manifest\VmsIntegration.Manifest.csproj" />
   </ItemGroup>

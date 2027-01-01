@@ -58,6 +58,9 @@ const PROGRESS_STALL_LIMIT = 5;
 // A stream brought up on demand takes a few seconds; after this long of "not published yet" the
 // operator is told the source is not sending video instead of watching "starting" forever.
 const STREAM_START_GRACE_MS = 8000;
+// The Node lease lives 55 s and is renewed every 30 s after a fresh Site rights check. A lease
+// that stops renewing is closed at its source no later than 60 s after the last check.
+const SESSION_RENEW_MS = 30000;
 
 class WhepHttpError extends Error {
   readonly status: number;
@@ -109,6 +112,7 @@ const CameraStream: React.FC<CameraStreamProps> = ({
     let sessionId = 0;
     let reconnecting = false;
     let startTimer: number | null = null;
+    let renewTimer: number | null = null;
     let streamStartTimedOut = false;
     const reportStatus = (next: LiveVideoStatus) => {
       if (!stopped) setStatus((prev) => (prev === next ? prev : next));
@@ -142,14 +146,22 @@ const CameraStream: React.FC<CameraStreamProps> = ({
     // old run's cleanup must only ever DELETE the session it opened itself, never the new one's.
     let sessionUrl: string | null = null;
 
+    const stopRenew = () => {
+      if (renewTimer !== null) {
+        window.clearInterval(renewTimer);
+        renewTimer = null;
+      }
+    };
+
     const closeSession = () => {
+      stopRenew();
       if (!sessionUrl) {
         return;
       }
       const url = sessionUrl;
       sessionUrl = null;
       fetch(url, { method: 'DELETE' }).catch(() => {
-        // best-effort: MediaMTX will time out the session on its own otherwise
+        // The request failed; the owner-side lease expiry still closes the session.
       });
     };
 
@@ -386,14 +398,20 @@ const CameraStream: React.FC<CameraStreamProps> = ({
 
         // Recorded BEFORE the staleness check below, and that order is the whole point: the check
         // tears the attempt down and calls closeSession(), so anything learned after it can no
-        // longer be closed. Reading it later left every negotiation that was in flight when the
-        // cell was torn down — switching a tile between live and archive does exactly that — as a
-        // session MediaMTX keeps feeding forever, with nothing on the page attached to it.
-        //
-        // Keep this relative (don't resolve to an absolute URL): installAuthFetch only attaches
-        // the Bearer token to requests whose URL starts with '/api/', and fetch() already
-        // resolves a relative Location against the current origin on its own.
-        sessionUrl = resp.headers.get('Location');
+        // longer be closed. Location must be a same-origin session URL; a cross-origin or missing
+        // Location means there is no verified binding, so no SDP is accepted and no DELETE is sent
+        // to an unverified address.
+        const rawLocation = resp.headers.get('Location');
+        if (rawLocation) {
+          try {
+            const resolved = new URL(rawLocation, window.location.origin);
+            if (resolved.origin === window.location.origin) {
+              sessionUrl = rawLocation;
+            }
+          } catch {
+            sessionUrl = null;
+          }
+        }
 
         if (isSessionExpired(currentSession, pc)) {
           return;
@@ -401,6 +419,9 @@ const CameraStream: React.FC<CameraStreamProps> = ({
 
         if (!resp.ok) {
           throw new WhepHttpError(resp.status);
+        }
+        if (!sessionUrl) {
+          throw new WhepHttpError(502);
         }
 
         clearStartTimer();
@@ -423,6 +444,24 @@ const CameraStream: React.FC<CameraStreamProps> = ({
         }
 
         reconnecting = false;
+        stopRenew();
+        renewTimer = window.setInterval(() => {
+          if (stopped || reconnecting || !sessionUrl) {
+            return;
+          }
+          const url = sessionUrl;
+          fetch(`${url}/renew`, { method: 'POST' })
+            .then((renewResp) => {
+              if (renewResp.status === 400 || renewResp.status === 403 || renewResp.status === 404 ||
+                  renewResp.status === 409 || renewResp.status === 410) {
+                reportStatus(renewResp.status === 403 ? 'forbidden' : 'noStream');
+                cleanupAndRetry(pc);
+              }
+            })
+            .catch(() => {
+              // Transient renewal failure: the owner lease expires in 60 s if checks keep failing.
+            });
+        }, SESSION_RENEW_MS);
       } catch (err) {
         console.error('WebRTC connection error:', err);
         if (err instanceof WhepHttpError) {
@@ -441,6 +480,7 @@ const CameraStream: React.FC<CameraStreamProps> = ({
     return () => {
       stopped = true;
       stopWatchdog();
+      stopRenew();
       clearStartTimer();
       if (markStreamingRef.current === markStreaming) markStreamingRef.current = null;
 

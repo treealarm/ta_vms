@@ -136,7 +136,7 @@ bool cam_stream::start_web_rtc(std::string& error)
       return false;
     }
     const std::string url = resolve_webrtc_rtsp_push_url(
-      m_camera_id, m_stream_name, m_webrtc.rtsp_push_url);
+      m_webrtc, m_camera_id, m_stream_name);
     if (url.empty())
     {
       error = "no MediaMTX server is assigned to this camera";

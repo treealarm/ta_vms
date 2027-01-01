@@ -244,6 +244,33 @@ public sealed class IntegrationRegistry(
         $"integration instance '{request.IntegrationId}/{request.AppId}' is not assigned " +
         "to this node"));
 
+    var observation = await db.IntegrationObservations
+      .FirstOrDefaultAsync(o => o.ServerId == localServerId && o.AppId == request.AppId, ct);
+    if (observation is null)
+    {
+      db.IntegrationObservations.Add(new DbIntegrationObservation
+      {
+        ServerId = localServerId,
+        IntegrationId = request.IntegrationId,
+        AppId = request.AppId,
+        ApiVersion = (int)request.ApiVersion,
+        Version = request.Version,
+        Manifest = canonical,
+        RegisteredAt = now,
+        LastSeenAt = now,
+      });
+    }
+    else
+    {
+      observation.IntegrationId = request.IntegrationId;
+      observation.ApiVersion = (int)request.ApiVersion;
+      observation.Version = request.Version;
+      observation.Manifest = canonical;
+      observation.RegisteredAt = now;
+      observation.LastSeenAt = now;
+    }
+    await db.SaveChangesAsync(ct);
+
     await transaction.CommitAsync(ct);
 
     logger.LogInformation(
@@ -255,6 +282,157 @@ public sealed class IntegrationRegistry(
       Success = true,
       Message = $"observed {request.IntegrationId}/{request.AppId}",
     };
+  }
+
+  /// <summary>
+  /// Verified Node observation ingress: records registration/manifest/heartbeat facts for instances
+  /// already defined and placed on the named Node. It never creates a manifest, instance or device
+  /// assignment and never changes the declared configuration.
+  /// </summary>
+  public async Task<OperationStatus> ReportObservationAsync(
+    string serverId, IEnumerable<IntegrationObservation> observations, CancellationToken ct)
+  {
+    var server = (serverId ?? string.Empty).Trim();
+    if (server.Length == 0)
+      throw InvalidArgument("server_id is required");
+
+    var list = observations.ToList();
+    if (list.Count == 0)
+      return new OperationStatus { Success = true, Message = "no observations" };
+
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var nodeActive = await db.MediaServerNodes.AsNoTracking()
+      .AnyAsync(n => n.ServerId == server && n.Active, ct);
+    if (!nodeActive)
+      throw FailedPrecondition($"node '{server}' is not an active deployment node");
+
+    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+    await AcquireRegistrationLockAsync(db, ct);
+
+    foreach (var observation in list)
+    {
+      ValidateObservation(observation);
+      var canonical = ManifestParser.ToCanonicalJson(
+        ParseManifestOrThrow(observation.ManifestJson, observation.IntegrationId));
+      var stored = await db.IntegrationManifests.AsNoTracking()
+        .FirstOrDefaultAsync(m => m.IntegrationId == observation.IntegrationId, ct);
+      if (stored is null)
+        throw FailedPrecondition(
+          $"integration '{observation.IntegrationId}' is not registered on the Site");
+      if (stored.ApiVersion != (int)observation.ApiVersion)
+        throw FailedPrecondition(
+          $"integration '{observation.IntegrationId}' is registered with api_version " +
+          $"{stored.ApiVersion}, not {observation.ApiVersion}");
+      var storedCanonical = CanonicalizeStored(
+        stored.Manifest, observation.IntegrationId, allowBuiltinPlaceholder: true);
+      if (!string.Equals(storedCanonical, canonical, StringComparison.Ordinal))
+        throw FailedPrecondition(
+          $"integration '{observation.IntegrationId}' manifest observation does not match " +
+          "the Site's declared manifest");
+
+      // Only an instance already placed on this node may be observed; device assignment stays
+      // entirely on the Site.
+      var placed = await db.IntegrationInstances
+        .FirstOrDefaultAsync(i =>
+          i.IntegrationId == observation.IntegrationId && i.AppId == observation.AppId, ct);
+      var isPlaced = placed is not null && await db.IntegrationInstancePlacements.AsNoTracking()
+        .AnyAsync(p => p.AppId == observation.AppId && p.DeploymentNode == server, ct);
+      if (!isPlaced)
+        throw new RpcException(new Status(
+          StatusCode.NotFound,
+          $"integration instance '{observation.IntegrationId}/{observation.AppId}' is not " +
+          $"assigned to node '{server}'"));
+
+      var lastSeen = observation.LastSeenAt?.ToDateTime() ?? DateTime.UtcNow;
+      var registered = observation.RegisteredAt?.ToDateTime() ?? lastSeen;
+      placed!.Version = observation.Version;
+      placed.LastSeenAt = lastSeen;
+
+      var row = await db.IntegrationObservations
+        .FirstOrDefaultAsync(o => o.ServerId == server && o.AppId == observation.AppId, ct);
+      var manifestJson = canonical;
+      if (row is null)
+      {
+        db.IntegrationObservations.Add(new DbIntegrationObservation
+        {
+          ServerId = server,
+          IntegrationId = observation.IntegrationId,
+          AppId = observation.AppId,
+          ApiVersion = (int)observation.ApiVersion,
+          Version = observation.Version,
+          Manifest = manifestJson,
+          RegisteredAt = registered,
+          LastSeenAt = lastSeen,
+        });
+      }
+      else
+      {
+        row.IntegrationId = observation.IntegrationId;
+        row.ApiVersion = (int)observation.ApiVersion;
+        row.Version = observation.Version;
+        row.Manifest = manifestJson;
+        row.RegisteredAt = registered;
+        row.LastSeenAt = lastSeen;
+      }
+    }
+
+    await db.SaveChangesAsync(ct);
+    await transaction.CommitAsync(ct);
+    return new OperationStatus { Success = true, Message = $"recorded {list.Count} observations" };
+  }
+
+  public async Task<ListIntegrationObservationsResponse> ListObservationsAsync(
+    string serverId, CancellationToken ct)
+  {
+    var server = (serverId ?? string.Empty).Trim();
+    await using var db = await dbContextFactory.CreateDbContextAsync(ct);
+    var rows = await db.IntegrationObservations.AsNoTracking()
+      .Where(o => server.Length == 0 || o.ServerId == server)
+      .OrderBy(o => o.ServerId)
+      .ThenBy(o => o.AppId)
+      .ToListAsync(ct);
+    var response = new ListIntegrationObservationsResponse();
+    foreach (var row in rows)
+    {
+      response.Observations.Add(new IntegrationObservation
+      {
+        IntegrationId = row.IntegrationId,
+        AppId = row.AppId,
+        ApiVersion = (uint)row.ApiVersion,
+        Version = row.Version,
+        ManifestJson = row.Manifest,
+        RegisteredAt = ToTimestamp(row.RegisteredAt),
+        LastSeenAt = ToTimestamp(row.LastSeenAt),
+      });
+    }
+    return response;
+  }
+
+  private static void ValidateObservation(IntegrationObservation observation)
+  {
+    if (string.IsNullOrEmpty(observation.IntegrationId) ||
+        !IntegrationIdPattern.IsMatch(observation.IntegrationId))
+      throw InvalidArgument("integration_id must match [a-z][a-z0-9_]*");
+    if (string.IsNullOrEmpty(observation.AppId) || !AppIdPattern.IsMatch(observation.AppId))
+      throw InvalidArgument("app_id must match [a-z][a-z0-9._-]*");
+    if (string.IsNullOrEmpty(observation.Version) ||
+        observation.Version.Length > ManifestLimits.MaxVersionLength)
+      throw InvalidArgument(
+        $"version must be non-empty and at most {ManifestLimits.MaxVersionLength} characters");
+    if (observation.ApiVersion != ManifestLimits.SupportedApiVersion)
+      throw InvalidArgument(
+        $"api_version {observation.ApiVersion} is not supported; this Core serves " +
+        $"{ManifestLimits.SupportedApiVersion}");
+  }
+
+  private static ManifestDocument ParseManifestOrThrow(string manifestJson, string integrationId)
+  {
+    if (!ManifestParser.TryParse(manifestJson, out var manifest, out var errors))
+      throw InvalidArgument($"manifest is invalid: {Describe(errors)}");
+    if (!string.Equals(manifest!.Integration.Id, integrationId, StringComparison.Ordinal))
+      throw InvalidArgument(
+        $"manifest integration.id '{manifest.Integration.Id}' does not match '{integrationId}'");
+    return manifest;
   }
 
   public async Task<OperationStatus> HeartbeatAsync(
@@ -281,6 +459,21 @@ public sealed class IntegrationRegistry(
       throw new RpcException(new Status(
         StatusCode.NotFound,
         $"integration instance '{request.IntegrationId}/{request.AppId}' is not registered"));
+    }
+
+    if (profile is { NodeProfile: true })
+    {
+      var localServerId = await db.MediaServerNodes.AsNoTracking()
+        .Where(n => n.Active)
+        .OrderBy(n => n.ServerId)
+        .Select(n => n.ServerId)
+        .FirstOrDefaultAsync(ct);
+      if (localServerId is not null)
+      {
+        await db.IntegrationObservations
+          .Where(o => o.ServerId == localServerId && o.AppId == request.AppId)
+          .ExecuteUpdateAsync(s => s.SetProperty(o => o.LastSeenAt, now), ct);
+      }
     }
 
     return new OperationStatus { Success = true };
@@ -673,6 +866,14 @@ public sealed class IntegrationRegistry(
         StatusCode.NotFound, $"no integration '{integrationId}' is registered"));
     }
 
+    var placementsByApp = await (
+        from placement in db.IntegrationInstancePlacements.AsNoTracking()
+        select placement).ToListAsync(ct);
+    string? PlacementOf(string? appId) =>
+      string.IsNullOrEmpty(appId)
+        ? null
+        : placementsByApp.FirstOrDefault(p => string.Equals(p.AppId, appId, StringComparison.Ordinal))?.DeploymentNode;
+
     if (!string.IsNullOrEmpty(deviceId))
     {
       if (!Guid.TryParse(deviceId, out _))
@@ -708,6 +909,7 @@ public sealed class IntegrationRegistry(
             IntegrationId = integrationId,
             AppId = device.InstanceAppId,
             Available = false,
+            PlacementNode = PlacementOf(device.InstanceAppId) ?? string.Empty,
           };
         }
 
@@ -717,6 +919,7 @@ public sealed class IntegrationRegistry(
           AppId = assigned.AppId,
           Available = !inactiveBuiltin.Contains(assigned.AppId)
             && IsFresh(assigned.LastSeenAt, DateTime.UtcNow),
+          PlacementNode = PlacementOf(assigned.AppId) ?? string.Empty,
         };
       }
 
@@ -742,6 +945,7 @@ public sealed class IntegrationRegistry(
         IntegrationId = integrationId,
         AppId = eligible[0].AppId,
         Available = IsFresh(eligible[0].LastSeenAt, DateTime.UtcNow),
+        PlacementNode = PlacementOf(eligible[0].AppId) ?? string.Empty,
       };
     }
 
@@ -770,6 +974,7 @@ public sealed class IntegrationRegistry(
       IntegrationId = integrationId,
       AppId = instance.AppId,
       Available = IsFresh(instance.LastSeenAt, DateTime.UtcNow),
+      PlacementNode = PlacementOf(instance.AppId) ?? string.Empty,
     };
   }
 

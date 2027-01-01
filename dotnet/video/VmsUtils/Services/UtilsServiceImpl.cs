@@ -1,5 +1,6 @@
 using Grpc.Core;
 using Vms.Utils;
+using VmsLog;
 
 namespace VmsUtils;
 
@@ -12,6 +13,9 @@ public class UtilsServiceImpl(
   /// <summary>Carries the vms_read Basic credentials MediaMTX's Control API requires.</summary>
   public const string MediaMtxHttpClientName = "mediamtx-api";
 
+  public const string ReasonNoApi = "no_api";
+  public const string ReasonExternalServer = "external_server";
+  public const string ReasonSharedApiNotIsolated = "shared_server_api_not_isolated";
 
   public override async Task<GetMediaMtxPathsInfoResponse> GetMediaMtxPathsInfo(
     GetMediaMtxPathsInfoRequest request,
@@ -20,8 +24,8 @@ public class UtilsServiceImpl(
     var ct = context.CancellationToken;
     var response = new GetMediaMtxPathsInfoResponse();
 
-    // Resolve every camera's server first, then take one snapshot per distinct server: the caller's
-    // paths usually all live on the same MediaMTX, so this is a single list request for the batch.
+    // Resolve every camera's assigned server first, then take one snapshot per distinct usable
+    // API endpoint: the caller's paths usually all live on the same MediaMTX.
     var servers = new Dictionary<string, MediaMtxServerRef?>(StringComparer.Ordinal);
     foreach (var pathRef in request.Paths)
     {
@@ -31,12 +35,9 @@ public class UtilsServiceImpl(
       try
       {
         var server = await serverCache.GetAsync(pathRef.CameraId, ct);
-        servers[pathRef.CameraId] = server is null
+        servers[pathRef.CameraId] = server is null || string.IsNullOrWhiteSpace(server.Host)
           ? null
-          : new MediaMtxServerRef(
-              server.ApiPort > 0 ? $"http://{server.Host}:{server.ApiPort}" : null,
-              server.ReadUser,
-              server.ReadPass);
+          : ToRef(server);
       }
       catch (Exception ex)
       {
@@ -46,12 +47,12 @@ public class UtilsServiceImpl(
     }
 
     var snapshots =
-      new Dictionary<MediaMtxServerRef, IReadOnlyDictionary<string, MediaMtxPathState>?>();
-    foreach (var server in servers.Values.OfType<MediaMtxServerRef>()
-               .Where(s => s.ApiUrl is not null).Distinct())
+      new Dictionary<MediaMtxApiTarget, IReadOnlyDictionary<string, MediaMtxPathState>?>();
+    foreach (var target in servers.Values.OfType<MediaMtxServerRef>()
+               .Select(s => s.Api).OfType<MediaMtxApiTarget>().Distinct())
     {
-      snapshots[server] = await snapshotCache.GetAsync(
-        server.ApiUrl!, server.ReadUser, server.ReadPass, ct);
+      snapshots[target] = await snapshotCache.GetAsync(
+        target.ApiUrl, target.ReadUser, target.ReadPass, ct);
     }
 
     foreach (var pathRef in request.Paths)
@@ -69,17 +70,32 @@ public class UtilsServiceImpl(
         continue;
       }
 
-      // No control API on this server: an answer about viewers is unobtainable, and saying "nobody
-      // is watching" would be a guess. Reported as a successful answer of a different kind, so the
-      // caller can tell it apart from the API being momentarily unreachable.
-      if (server.ApiUrl is null)
+      // No usable viewer-count API: no API port, an external server whose admin credentials this
+      // Site must not hold, or a server shared between Sites whose /v3/paths/list cannot isolate
+      // stores. Reported as a successful answer of a different kind so the caller publishes the
+      // allowed WebRTC stream continuously and logs the permanent-push reason.
+      if (server.Api is null)
       {
         info.Success = true;
+        info.ApiConfigured = false;
+        info.ViewerCountUnavailableReason = server.UnavailableReason;
         response.Paths.Add(info);
         continue;
       }
 
-      if (snapshots[server] is not { } paths)
+      if (snapshots[server.Api] is not { } paths)
+      {
+        // API unreachable is "no answer", not "no viewers".
+        response.Paths.Add(info);
+        continue;
+      }
+
+      string physicalPath;
+      try
+      {
+        physicalPath = MediaMtxPaths.PhysicalPath(server.SitePrefix, pathRef.CameraId, pathRef.StreamName);
+      }
+      catch (ArgumentException)
       {
         response.Paths.Add(info);
         continue;
@@ -89,7 +105,7 @@ public class UtilsServiceImpl(
       info.ApiConfigured = true;
       // A path exists only while something publishes to it or someone waits on it, so one missing
       // from the snapshot means both are true of nobody.
-      if (paths.TryGetValue($"{pathRef.CameraId}/{pathRef.StreamName}", out var state))
+      if (paths.TryGetValue(physicalPath, out var state))
       {
         info.ReadersCount = state.ReadersCount;
         info.HasSource = state.HasSource;
@@ -101,6 +117,29 @@ public class UtilsServiceImpl(
     return response;
   }
 
-  /// ApiUrl is null when the assigned server has no control API port.
-  private sealed record MediaMtxServerRef(string? ApiUrl, string ReadUser, string ReadPass);
+  private static MediaMtxServerRef ToRef(Vms.Cfg.MediaMtxServer server)
+  {
+    // Only a dedicated, installation-managed server has a usable Control API for this Site. An
+    // external server has no admin credentials here, and a shared server's path listing cannot be
+    // scoped to this Site (see plan 47g §4). In both cases no request reaches /v3/paths/list.
+    if (server.External)
+      return new MediaMtxServerRef(server.SitePrefix, ReasonExternalServer, null);
+    if (server.SharedAcrossSites)
+      return new MediaMtxServerRef(server.SitePrefix, ReasonSharedApiNotIsolated, null);
+    if (server.ApiPort <= 0)
+      return new MediaMtxServerRef(server.SitePrefix, ReasonNoApi, null);
+    return new MediaMtxServerRef(
+      server.SitePrefix,
+      string.Empty,
+      new MediaMtxApiTarget(
+        $"http://{server.Host}:{server.ApiPort}",
+        server.ReadUser.Trim(),
+        server.ReadPass));
+  }
+
+  /// <summary>An assigned server and, when usable, the API endpoint for viewer counts.</summary>
+  private sealed record MediaMtxServerRef(
+    string? SitePrefix, string UnavailableReason, MediaMtxApiTarget? Api);
+
+  private sealed record MediaMtxApiTarget(string ApiUrl, string ReadUser, string ReadPass);
 }

@@ -19,7 +19,7 @@ public class IntegrationHealthProbeTests
   private sealed class FakeHealthClient(Dictionary<string, HealthResponse?> answers)
     : IAdapterHealthClient
   {
-    public Task<HealthResponse> HealthAsync(string appId, CancellationToken ct)
+    public Task<HealthResponse> HealthAsync(string appId, CancellationToken ct, string? serverId = null)
     {
       if (!answers.TryGetValue(appId, out var response) || response is null)
         throw new RpcException(new Status(StatusCode.Unavailable, AdapterDown));

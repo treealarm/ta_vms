@@ -1,0 +1,246 @@
+syntax = "proto3";
+
+package vms.journal;
+
+import "google/protobuf/timestamp.proto";
+
+// Plan 47g: the durable outbound journal contract shared by the owner that writes facts and the
+// link transport that carries them. Each owner keeps its own tables behind these APIs; the
+// transport never reads another service's database.
+
+// Producer owner API (VmsFs today; local reactions and analytics stages use the same contract
+// later). NodeLink pages the journal through this API and returns its acknowledgements.
+service OutboundJournalSource {
+  rpc ListStreams(ListOutboundStreamsRequest) returns (ListOutboundStreamsResponse);
+  rpc PullBatch(PullOutboundBatchRequest) returns (OutboundJournalBatch);
+  rpc AckOutboundChanges(AckOutboundChangesRequest) returns (JournalOperationStatus);
+  rpc InstallBarrier(InstallJournalBarrierRequest) returns (JournalOperationStatus);
+  rpc GetSourceStatus(GetJournalSourceStatusRequest) returns (JournalSourceStatus);
+  rpc GetRecoveryReport(GetJournalRecoveryReportRequest) returns (JournalRecoveryReport);
+}
+
+// Receiver owner API (VmsMap today; VmsAnalytics and VmsCfg get their own tables behind the same
+// contract later). SiteLink routes a batch to exactly one receiving owner.
+service OutboundJournalIngress {
+  rpc DeliverBatch(OutboundJournalBatch) returns (OutboundJournalAck);
+  rpc InstallBarrier(InstallJournalBarrierRequest) returns (JournalOperationStatus);
+  rpc GetStreamState(GetJournalStreamStateRequest) returns (JournalStreamState);
+  rpc GetIngressStatus(GetJournalIngressStatusRequest) returns (JournalIngressStatus);
+  // Operator confirmation of an accepted stream gap marker. The marker itself is acknowledged by
+  // the dense checkpoint, but incompleteness stays visible until an operator confirms it after
+  // reconciling the current state.
+  rpc ConfirmIncomplete(ConfirmJournalIncompleteRequest) returns (JournalOperationStatus);
+}
+
+// Stream identity: (membership_id, producer, receiver, partition). The membership epoch is part of
+// the identity, so a new membership starts its own dense sequence and deduplication at the
+// receiver is by the immutable origin and UUID, not by the new transport position.
+message JournalStream {
+  string membership_id = 1;
+  string producer = 2;
+  string receiver = 3;
+  string partition = 4;
+  string target_parent = 5;
+}
+
+message OutboundJournalEntry {
+  uint64 seq = 1;
+  string change_uid = 2;
+  string fact_kind = 3;
+  string fact_uuid = 4;
+  uint64 fact_revision = 5;
+  // This part's bytes; the full canonical snapshot when part_count == 1.
+  bytes payload = 6;
+  string part_sha256 = 7;
+  // SHA-256 of the complete snapshot (all parts concatenated in part order).
+  string payload_sha256 = 8;
+  uint64 total_length = 9;
+  uint32 part_index = 10;
+  uint32 part_count = 11;
+  google.protobuf.Timestamp occurred_at = 12;
+  // Session that was live when the fact occurred, or 0 when there was no link. The delivery
+  // session is a separate field on the batch and is set by the transport, never by the source.
+  uint64 source_session_number = 13;
+  uint64 assignment_revision = 14;
+  uint64 config_generation = 15;
+  string target_parent = 16;
+  // Membership epoch.
+  string epoch = 17;
+  // Immutable source identity across memberships: producer + source server id.
+  string origin = 18;
+}
+
+message OutboundJournalBatch {
+  JournalStream stream = 1;
+  repeated OutboundJournalEntry entries = 2;
+  // Session that carried this batch; appended by the link transport.
+  uint64 delivery_session_number = 3;
+  // Set by a PullBatch response; ignored by the receiving owner.
+  uint64 from_seq = 4;
+  uint64 next_seq = 5;
+  bool has_more = 6;
+}
+
+message OutboundJournalAck {
+  JournalStream stream = 1;
+  // Highest contiguous durably accepted seq.
+  uint64 ack_seq = 2;
+  // Where the receiver expects the next entry (ack_seq + 1).
+  uint64 expected_seq = 3;
+  // True when the batch started after the expected position.
+  bool gap = 4;
+  bool quarantined = 5;
+  string detail = 6;
+  // A schema error stops this stream only; other streams and local recording continue.
+  bool schema_error = 7;
+  bool recovery_required = 8;
+  string recovery_detail = 9;
+}
+
+message ListOutboundStreamsRequest {
+  string membership_id = 1;
+}
+
+message ListOutboundStreamsResponse {
+  repeated JournalStream streams = 1;
+}
+
+message PullOutboundBatchRequest {
+  JournalStream stream = 1;
+  uint64 delivery_session_number = 2;
+  uint64 after_seq = 3;
+  uint32 max_facts = 4;
+  uint32 max_bytes = 5;
+}
+
+message AckOutboundChangesRequest {
+  JournalStream stream = 1;
+  uint64 delivery_session_number = 2;
+  uint64 ack_seq = 3;
+  // Reconcile with the receiver's current cursor after a reconnect or before a purge: the source
+  // may release already-acked rows and replace still-unsent purge markers, never bytes already
+  // accepted by the receiver.
+  bool reconcile = 4;
+}
+
+message InstallJournalBarrierRequest {
+  string membership_id = 1;
+  uint64 session_number = 2;
+  bool allowed = 3;
+  // Empty scopes the barrier to every stream of the membership for that receiver/producer.
+  string receiver = 4;
+  string producer = 5;
+}
+
+message JournalOperationStatus {
+  bool success = 1;
+  string detail = 2;
+  uint64 watermark = 3;
+  bool recovery_required = 4;
+}
+
+message GetJournalSourceStatusRequest {
+  string membership_id = 1;
+}
+
+// Explicit gap report produced when the receiver cursor moves behind the acknowledged watermark
+// or ahead of the allocated sequence. The counter is never reset; the report says what the owner
+// journal still holds and whether the Node backup journal has candidate positions for the gap.
+message JournalRecoveryReport {
+  JournalStream stream = 1;
+  bool found = 2;
+  uint64 receiver_cursor = 3;
+  uint64 acked_seq = 4;
+  uint64 next_seq = 5;
+  uint64 gap_from = 6;
+  uint64 gap_to = 7;
+  string reason = 8;
+  uint64 owner_rows = 9;
+  uint64 backup_rows = 10;
+  string hint = 11;
+  google.protobuf.Timestamp created_at = 12;
+}
+
+message GetJournalRecoveryReportRequest {
+  JournalStream stream = 1;
+}
+
+message JournalSourceStreamStatus {
+  JournalStream stream = 1;
+  uint64 next_seq = 2;
+  uint64 acked_seq = 3;
+  uint64 sent_through = 4;
+  uint64 pending_count = 5;
+  uint64 barrier_session = 6;
+  bool barrier_allowed = 7;
+  bool recovery_required = 8;
+  string recovery_detail = 9;
+  // Set once the producer's addressing moved to a newer membership epoch: the old stream is
+  // frozen and its tail stays local for explicit reconciliation (plan 47h).
+  bool addressing_frozen = 10;
+  string addressing_detail = 11;
+  JournalRecoveryReport recovery = 12;
+  // Budget loss state for this stream: facts dropped instead of taking a new position; the next
+  // available dense position carries a journal.gap marker and resumes numbering.
+  JournalStreamLoss loss = 13;
+}
+
+message JournalStreamLoss {
+  bool active = 1;
+  uint64 first_local_change = 2;
+  uint64 last_local_change = 3;
+  uint64 count = 4;
+  string reason = 5;
+  google.protobuf.Timestamp first_at = 6;
+  google.protobuf.Timestamp last_at = 7;
+  uint64 gap_seq = 8;
+}
+
+message JournalSourceStatus {
+  repeated JournalSourceStreamStatus streams = 1;
+  // Storage budget of the owner's outbound queue storage (outside the recording reserve).
+  uint64 storage_used_bytes = 2;
+  uint64 storage_limit_bytes = 3;
+  bool storage_warning = 4;
+  bool storage_exhausted = 5;
+}
+
+message GetJournalStreamStateRequest {
+  JournalStream stream = 1;
+}
+
+message JournalStreamState {
+  JournalStream stream = 1;
+  uint64 checkpoint_seq = 2;
+  uint64 barrier_session = 3;
+  bool barrier_allowed = 4;
+  bool recovery_required = 5;
+  string recovery_detail = 6;
+  // Accepted facts whose projection has not completed yet.
+  uint64 unprocessed_count = 7;
+  uint64 unprocessed_tail_seq = 8;
+  bool schema_error = 9;
+  string schema_error_detail = 10;
+  // A gap marker was accepted but not yet confirmed by an operator; incompleteness persists
+  // independently of the contiguous checkpoint and of the marker's acknowledgement.
+  bool incomplete = 11;
+  string incomplete_detail = 12;
+  uint64 incomplete_gap_seq = 13;
+  uint64 incomplete_first_local_change = 14;
+  uint64 incomplete_last_local_change = 15;
+  uint64 incomplete_count = 16;
+  string incomplete_reason = 17;
+}
+
+message ConfirmJournalIncompleteRequest {
+  JournalStream stream = 1;
+  string operator_id = 2;
+}
+
+message GetJournalIngressStatusRequest {
+  string membership_id = 1;
+}
+
+message JournalIngressStatus {
+  repeated JournalStreamState streams = 1;
+}
