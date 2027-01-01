@@ -1,6 +1,18 @@
 # 47g — Доставка, состояние и вызовы между Node и Site
 
-[Контракт 47](47-autonomous-nodes.md) · **Зависимости:** 47d. Реализовать механизм на событиях
+**Закрыт 2027-01-02.** Ветка `autonomous-nodes/47g-node-outbound-journal-and-site-exchange` влита
+в `master` (`ta_vms` merge `bf70602a`, `../ta_install` merge `6f045be`); все пункты §1–§4 и
+«Приёмка» отмечены после автоматических проверок и живых прогонов. Живой прогон Compose с
+реальными `video_srv`, `web-vms` + Keycloak, `VmsCfg`, `VmsFs`, `VmsOnvif`, `VmsSingleton` и
+MediaMTX v1.21.2 нашёл и исправил дефекты проводки (`NodeProfileWriteGuard` для канала
+состояния, DI `LocalDiskFailureSignal`/`LocalDiskFailureReconciler` в `VmsFs`, регистрация
+`NodeIntegrationObservationLink` в Node-ветке `VmsSingleton`, обязательный `DAPR_CFG_APP_ID` у
+`VmsOnvifActors`, локальный always-on режим `video_srv` для external/shared MediaMTX). План
+перенесён в архив отдельным коммитом после слияния; остаточные ограничения перечислены в конце
+журнала. Ветка и `master` запушены в origin.
+
+
+[Контракт 47](../47-autonomous-nodes.md) · **Зависимости:** 47d. Реализовать механизм на событиях
 `VmsFs`, затем им пользуются 47e и 47f. Не вводить вторую шину конфигурации. Первый гарантируемый
 момент — commit факта у источника, не появление сигнала в физическом мире.
 
@@ -60,7 +72,7 @@
   `recovery_required`, сверка с журналом владельца и резервной копией, явный отчёт о пробеле;
   не сбрасывать счётчик. Ошибка схемы останавливает свой поток, не запись и не другие потоки.
 - [x] Не перепубликовывать вслепую `retention-event-created`:
-  [RetentionEventSubscriber](../../dotnet/core/VmsMap/Adapter/RetentionEventSubscriber.cs)
+  [RetentionEventSubscriber](../../../dotnet/core/VmsMap/Adapter/RetentionEventSubscriber.cs)
   ищет эпизод по камере и времени, а к моменту доставки он мог исчезнуть. Вынести общий вход
   `AlarmService` для проверенного факта, читать из принятого журнала источника по UUID. Запись
   карты одна на `event_uuid`, продление обновляет окончание, уже прошедшее не включает живую
@@ -115,7 +127,7 @@
   `AnalyticsRouter`, клиентов `VmsMap`, `VmsSingleton.EventRouting.NodeActions`, PTZ tracking,
   `VmsUtils` и интеграций. Проверить все прямые invocation по `server_id/fs_id/onvif_id/...`,
   live subscriptions, чтение логов, экспорт и маршрутизацию прежнего архива по интервалам 47d.
-  В [DaprServiceInvokerFactory](../../dotnet/core/VmsLog/ServiceInvokerFactory.cs) сегодня ключ
+  В [DaprServiceInvokerFactory](../../../dotnet/core/VmsLog/ServiceInvokerFactory.cs) сегодня ключ
   кеша — только `appId`, список удалённых целей читается из env один раз. Сначала проверить два
   вызова с одинаковым `vmslogger`: локальный и через конкретного участника. Выбирать контур и
   вид службы **до** обращения к кешу; при отсутствии маршрута к Node не вызывать одноимённую
@@ -163,7 +175,7 @@
   не даёт прав на чужие потоки, управление сервером или его остановку.
 - [x] `VmsCfg` отдаёт проверенный префикс назначения. Применить одинаковое правило формирования
   пути в `video_srv/config_subscriber.cpp` и `interfaces/web_rtc_utils.h`, WHEP и
-  [UtilsServiceImpl](../../dotnet/video/VmsUtils/Services/UtilsServiceImpl.cs). На внешней
+  [UtilsServiceImpl](../../../dotnet/video/VmsUtils/Services/UtilsServiceImpl.cs). На внешней
   границе не принимать путь от клиента: `WhepProxyService` сегодня считает первую часть пути
   ID камеры. Сначала проверить права по камере и потоку, затем построить физический путь.
   В `GetMediaMtxPathsInfo` оставить ключ запроса и ответа `(camera_id, stream_name)`, не URL.
@@ -177,7 +189,7 @@
   Пароль чтения и исходный URL удаления остаются на Node, web работает с ID сеанса. До открытия
   сохранить pending, до ответа — проверенную `Location` и привязку к конкретному серверу, пути,
   сессии и ревизии. Не адресовать DELETE заново по текущей камере после переназначения.
-  В [WhepProxyService](../../dotnet/web/web_srv.Server/Services/WhepProxyService.cs) проверить
+  В [WhepProxyService](../../../dotnet/web/web_srv.Server/Services/WhepProxyService.cs) проверить
   обе ветки: сейчас возможен успешный ответ без `Location`, а `WhepSessionToken` содержит
   `PathAndQuery`. Для нового пути токен закрытия ссылается на ID, не переносит исходный путь
   через web. Проверить относительную `Location`, чужой origin и отсутствие заголовка:
