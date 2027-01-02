@@ -1332,4 +1332,14 @@ response, and completes the job with the outcome. Every write is idempotent by `
 database failure answers `Unavailable` so the source retries the same key, and events are
 processed in arrival order per camera so a clearing edge is never overtaken by a parallel start.
 `VmsMap` projects `reaction.fact` as history (`recorded_history`) and derives no second retention
-from the mirror.
+from the mirror. Device facts enter that journal before the bus: on a Node the integration SDK's
+publisher commits every `device-event` and every snapshot part through `AcceptFact` before
+publishing, and `VmsOnvif` assigns the epoch and per-part sequence before recording a transition,
+recording it before it marks the transition published or hands it to its bounded queue. The
+condition state keeps the key `(source, device, part_kind, token)`, its last contact and state,
+and retires an old epoch on change instead of ordering epoch UUIDs; snapshots carry a separate
+`snapshot_revision` and never duplicate a transition the event stream already recorded. BACnet
+panels publish only snapshots, so `PanelPoller` compares each accepted snapshot with the stable
+previous zone condition and emits the fire transition (`NORM`, `FIRE_ALARM`, `FIRE_PREALARM`,
+`FIRE_FAULT`) before the snapshot; an unknown state or a vanished zone keeps the previous
+condition and changes nothing.

@@ -77,7 +77,7 @@
 
 ## 3. Датчики, BACnet и правила
 
-- [ ] `DeviceStatePublisher` сейчас логирует ошибку публикации, а `EventRouterSubscriber` ждёт
+- [x] `DeviceStatePublisher` сейчас логирует ошибку публикации, а `EventRouterSubscriber` ждёт
   `map-event-created` и перечитывает карту. Простая смена брокера этого не исправляет. На Node
   реализовать `IEventPublisher` с подтверждаемой локальной записью в журнал входа **до** pub/sub.
   `DeviceStatePublisher` нумерует **по части**, не по всему устройству: сохранять ключ
@@ -269,3 +269,59 @@
   (`Distributed.NodeDatabaseBlock`, `Infrastructure.DatabaseNames`) не добавлен; Linux-план,
   сервисные env и золотые фикстуры обновлены; (3) пересчёт активных контактов при смене effective
   armed относится к локальному обработчику правил §3.
+
+**2027-01-02, §2.1 остатки и блоки реакций Node.**
+- Тест холодного старта Node без Site после истечения родительского `bypass_until`:
+  `NodeArmingPlanPostgresTests.ColdStartWithoutSiteAppliesAnExpiredAncestorBypassBoundary` —
+  срез несёт границу предка с `ReasonObjectIds=[floor]` и `SourceObjectId=building`; после
+  пересоздания локального `NodeArmingPlanService` с часами за границей (только `ta_cfg`, без
+  Site) первый же `ApplyDueAsync` применяет её, камера вооружена, водяной знак записан.
+- `../ta_install` (ветка `autonomous-nodes/47e-node-local-schedules-and-alarms`, коммит
+  `cd22a89`): `TaVmsHost` и `Install-TaVms.ps1` генерируют/дополняют `POSTGRES_REACTIONS_*` узла
+  на том же локальном PostgreSQL, что и `POSTGRES_FS_*` (общие host/port/user/password, база
+  `ta_reactions`); для узла, присоединённого до блока, он сводится из сохранённого FS-блока.
+  `Infrastructure.DatabaseNames` в Node-роли пропускает только `POSTGRES_FS_*` и
+  `POSTGRES_REACTIONS_*`; `scripts/distributed.sh` пишет и дописывает тот же блок в `node.env`.
+  В ta_vms `VmsCfg.NodePackage` больше не кладёт в `core.env` пакета узла ни `POSTGRES_FS_*`,
+  ни `POSTGRES_REACTIONS_*`. Проверено: `TaVmsHost.Tests` 233/233 (5 skip); `NodePackageTests`
+  28/28. Доставку потока `vmsreactions` в `NodeOutboundJournalLink` по-прежнему не подключал:
+  строки outbox пишутся атомарно, получатель-проекция истории на Site ещё не сделан.
+
+**2027-01-02, §3.1.**
+- `DeviceStatePublisher` нумерует `seq` по ключу `(источник, устройство, part_kind, token)`;
+  `IReliableEventPublisher` не даёт проглатывать ошибку публикации — на Node SDK регистрирует
+  `NodeIngressEventPublisher`, который до pub/sub пишет факт или части снимка в журнал входа
+  (`AcceptFact`, повтор с тем же ключом); ошибка журнала выбрасывается источнику, сбой pub/sub
+  после commit только логируется (факт уже в outbox 47g). Снимок передаётся фактами по частям с
+  `initialized=true`, `seq=0` и отдельной `snapshot_revision` (время наблюдения); `DeviceSnapshotGate`
+  на Site не менялся.
+- Журнал входа (`0001_ingress_epoch_and_snapshot.sql`): `condition_state` хранит `state`, список
+  `retired_epochs`, `epoch_changed_at` и `last_snapshot_revision`; смена эпохи выводит старую в
+  `retired_epochs` (UUID эпох не сортируются), запоздалый факт из вышедшей эпохи получает
+  `stale`. События заказываются по `seq` внутри эпохи, снимки — по своей ревизии, поэтому
+  повтор снимка с тем же состоянием даёт `none` и не дублирует уже записанный переход.
+- `VmsOnvif`: `DeviceEventSequencer` (эпоха процесса + счётчик по части) принадлежит
+  `DeviceIoStateService`; переход фиксируется в журнале (`DaprDeviceTransitionRecorder`) до
+  обновления отметки `_published` и до постановки в ограниченную очередь `DeviceEventPublisher`
+  (`DropWrite`), с передачей `initialized`, `previous`, `polarity_known`, `contact`, `active`.
+  При отказе записи переход остаётся pending и повторяется `RetryPendingAsync` с тем же
+  `delivery_key`; `DeviceEventPublisher` берёт epoch/seq из события. Legacy-контур использует
+  `NullDeviceTransitionRecorder`. В акторы ничего не переносилось.
+- `VmsBacnet`: `PanelZoneTransitions` до свёртки сравнивает каждый принятый снимок с устойчивым
+  предыдущим состоянием зон по словарю `NORM`/`FIRE_ALARM`/`FIRE_PREALARM`/`FIRE_FAULT`: переход
+  в пожарное состояние выпускает `device-event` до снимка; неизвестное состояние и исчезнувшая/не
+  присутствующая зона сохраняют предыдущее условие и ничего не сбрасывают; первый `NORM` — не
+  переход, `NORM` панели снимает условие; неудачная доставка перехода оставляет устойчивое
+  предыдущее для следующего цикла.
+- Проверено: `VmsIntegration.Contracts.Tests` 28/28 (включая порядок «журнал → шина»,
+  отказ журнала без вызова шины, отдельную ревизию и ключ повтора снимка), `VmsOnvif.Tests`
+  92/92 (включая запись до публикации, повтор с тем же ключом, `initialized`/`previous`/полярность),
+  `VmsBacnet.Tests` 58/58 (включая переходы и неизвестную/исчезнувшую зону), `VmsSingleton.Tests`:
+  `ReactionsStorePostgresTests` 7/7 на PostgreSQL (смена эпохи, `stale` из retired-эпохи,
+  ревизия снимка, код состояния).
+- §3.3 частично (маленькая часть, коммит `375f769b`): `MapGateway.ToFacts` несёт время события из
+  журнала в `EventFacts.OccurredAt`, `ActionExecutor` считает удержание от него (не от времени
+  маршрутизации), а `NodeActions` передаёт в `RetainEvent` стабильный `delivery_key` из
+  `(trigger, subscription, revision, position, target)`. Проверено: `EventRouterTests` 14/14.
+  Остальное по §3.3 (область исполнения в GUI, локальные подписки, cooldown/causation на Node,
+  replay без физических действий) и весь §3.2 не начаты.
