@@ -59,6 +59,8 @@ namespace VmsMap.Db
     public DbSet<DBObjectStateDescription> ObjectStateDescriptions { get; set; } = null!;
     public DbSet<DBAlarmState> AlarmStates { get; set; } = null!;
     public DbSet<DBAlarm> Alarms { get; set; } = null!;
+    public DbSet<DBReactionHistory> ReactionHistory { get; set; } = null!;
+    public DbSet<DBReactionCondition> ReactionConditions { get; set; } = null!;
 
     // What the demo world owns; see Demo/DemoSeeder.
     public DbSet<DBDemoConfig> DemoConfigs { get; set; } = null!;
@@ -793,6 +795,59 @@ namespace VmsMap.Db
         entity.Property(e => e.children_alarms).IsRequired();
       });
 
+      modelBuilder.Entity<DBReactionHistory>(entity =>
+      {
+        entity.ToTable("reaction_history");
+        entity.HasKey(x => new { x.membership_id, x.fact_uuid, x.fact_revision });
+        entity.Property(x => x.membership_id).HasColumnName("membership_id");
+        entity.Property(x => x.fact_uuid).HasColumnName("fact_uuid");
+        entity.Property(x => x.fact_revision).HasColumnName("fact_revision");
+        entity.Property(x => x.fact_key).HasColumnName("fact_key");
+        entity.Property(x => x.kind).HasColumnName("kind");
+        entity.Property(x => x.transition).HasColumnName("transition");
+        entity.Property(x => x.source_kind).HasColumnName("source_kind");
+        entity.Property(x => x.source_id).HasColumnName("source_id");
+        entity.Property(x => x.part_kind).HasColumnName("part_kind");
+        entity.Property(x => x.part_token).HasColumnName("part_token");
+        entity.Property(x => x.contact).HasColumnName("contact");
+        entity.Property(x => x.active).HasColumnName("active");
+        entity.Property(x => x.state).HasColumnName("state");
+        entity.Property(x => x.alarm_key).HasColumnName("alarm_key");
+        entity.Property(x => x.alarm_kind).HasColumnName("alarm_kind");
+        entity.Property(x => x.object_id).HasColumnName("object_id");
+        entity.Property(x => x.camera_id).HasColumnName("camera_id");
+        entity.Property(x => x.subscription_id).HasColumnName("subscription_id");
+        entity.Property(x => x.rule_version).HasColumnName("rule_version");
+        entity.Property(x => x.scope).HasColumnName("scope");
+        entity.Property(x => x.occurred_at).HasColumnName("occurred_at");
+        entity.Property(x => x.source_session_number).HasColumnName("source_session_number");
+        entity.Property(x => x.delivery_session_number).HasColumnName("delivery_session_number");
+        entity.Property(x => x.fresh).HasColumnName("fresh");
+        entity.Property(x => x.payload).HasColumnName("payload").HasColumnType("jsonb");
+        entity.Property(x => x.recorded_at).HasColumnName("recorded_at");
+      });
+
+      modelBuilder.Entity<DBReactionCondition>(entity =>
+      {
+        entity.ToTable("reaction_condition");
+        entity.HasKey(x => new { x.source_kind, x.source_id, x.part_kind, x.part_token });
+        entity.Property(x => x.source_kind).HasColumnName("source_kind");
+        entity.Property(x => x.source_id).HasColumnName("source_id");
+        entity.Property(x => x.part_kind).HasColumnName("part_kind");
+        entity.Property(x => x.part_token).HasColumnName("part_token");
+        entity.Property(x => x.object_id).HasColumnName("object_id");
+        entity.Property(x => x.camera_id).HasColumnName("camera_id");
+        entity.Property(x => x.contact).HasColumnName("contact");
+        entity.Property(x => x.active).HasColumnName("active");
+        entity.Property(x => x.state).HasColumnName("state");
+        entity.Property(x => x.alarm_active).HasColumnName("alarm_active");
+        entity.Property(x => x.alarm_kind).HasColumnName("alarm_kind");
+        entity.Property(x => x.source_sequence).HasColumnName("source_sequence");
+        entity.Property(x => x.source_session_number).HasColumnName("source_session_number");
+        entity.Property(x => x.observed_at).HasColumnName("observed_at");
+        entity.Property(x => x.updated_at).HasColumnName("updated_at");
+      });
+
       modelBuilder.Entity<DBAlarm>(entity =>
       {
         entity.ToTable("alarms");
@@ -838,4 +893,56 @@ namespace VmsMap.Db
       });
     }
   }
+}
+
+
+/// <summary>One accepted reaction observation from a Node's local history (plan 47e §3.2).</summary>
+public sealed class DBReactionHistory
+{
+  public string membership_id { get; set; } = string.Empty;
+  public Guid fact_uuid { get; set; }
+  public long fact_revision { get; set; }
+  public string fact_key { get; set; } = string.Empty;
+  public string kind { get; set; } = string.Empty;
+  public string transition { get; set; } = string.Empty;
+  public string source_kind { get; set; } = string.Empty;
+  public string source_id { get; set; } = string.Empty;
+  public string part_kind { get; set; } = string.Empty;
+  public string part_token { get; set; } = string.Empty;
+  public string? contact { get; set; }
+  public bool? active { get; set; }
+  public string? state { get; set; }
+  public string? alarm_key { get; set; }
+  public string? alarm_kind { get; set; }
+  public string object_id { get; set; } = string.Empty;
+  public string camera_id { get; set; } = string.Empty;
+  public string? subscription_id { get; set; }
+  public int rule_version { get; set; }
+  public string scope { get; set; } = string.Empty;
+  public DateTime? occurred_at { get; set; }
+  public long source_session_number { get; set; }
+  public long delivery_session_number { get; set; }
+  public bool fresh { get; set; }
+  public string payload { get; set; } = "{}";
+  public DateTime recorded_at { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>The Site's current condition state of one Node device part (plan 47e §3.2).</summary>
+public sealed class DBReactionCondition
+{
+  public string source_kind { get; set; } = string.Empty;
+  public string source_id { get; set; } = string.Empty;
+  public string part_kind { get; set; } = string.Empty;
+  public string part_token { get; set; } = string.Empty;
+  public string object_id { get; set; } = string.Empty;
+  public string camera_id { get; set; } = string.Empty;
+  public string? contact { get; set; }
+  public bool? active { get; set; }
+  public string? state { get; set; }
+  public bool alarm_active { get; set; }
+  public string alarm_kind { get; set; } = string.Empty;
+  public long source_sequence { get; set; }
+  public long source_session_number { get; set; }
+  public DateTime? observed_at { get; set; }
+  public DateTime updated_at { get; set; } = DateTime.UtcNow;
 }

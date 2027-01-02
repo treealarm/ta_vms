@@ -258,7 +258,9 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
       Active: newActive,
       Transition: transition,
       OccurredAt: now,
-      ParametersJson: parameters);
+      ParametersJson: parameters,
+      State: newState,
+      CameraId: string.Equals(sourceKind, "camera", StringComparison.Ordinal) ? sourceId : null);
     await ReactionsOutbox.WriteReactionAsync(
       conn, tx, context, snapshot, DeterministicFactUuid(key), 1, now, ct);
 

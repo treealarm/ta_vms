@@ -82,7 +82,7 @@ public sealed class OutboundJournalIngressPostgresTests
         TRUNCATE outbound_barrier, outbound_stream_inbox, outbound_inbox, outbound_fact_part,
                  outbound_incomplete, accepted_fact, journal_tombstone, retention_episode,
                  source_outage, outbound_quarantine, retention_sweep_unknown,
-                 events, alarms, objects CASCADE;
+                 reaction_history, reaction_condition, events, alarms, map_outbox, objects CASCADE;
         """);
     }
 
@@ -92,6 +92,19 @@ public sealed class OutboundJournalIngressPostgresTests
     services.AddSingleton<ICameraCatalog>(new KnownCameras());
     services.AddSingleton<IDeviceCatalog>(TestWiring.DevicesForCameras());
     services.AddScoped(sp => BuildAlarmService(sp.GetRequiredService<VmsMapDbContext>()));
+    services.AddScoped(sp =>
+    {
+      var db = sp.GetRequiredService<VmsMapDbContext>();
+      var map = new MapDb(db);
+      var stateService = new StateService(db);
+      var states = new StatesUpdateService(stateService, map, db);
+      return TestWiring.Alarms(db, map, states);
+    });
+    services.AddScoped(sp =>
+    {
+      var db = sp.GetRequiredService<VmsMapDbContext>();
+      return new EventsWriter(db, new EventsService(db, new MapDb(db)));
+    });
     services.AddScoped(sp => MapPostgres.Nodes(
       sp.GetRequiredService<VmsMapDbContext>(), sp.GetRequiredService<ICameraCatalog>()));
     var provider = services.BuildServiceProvider();
@@ -244,6 +257,275 @@ public sealed class OutboundJournalIngressPostgresTests
       new JournalTombstoneSnapshot(targetKind, targetUuid.ToString("D"), result));
     return Entry(w, seq, kind, targetUuid, 1, payload, Guid.NewGuid(), LiveSession,
       0, 1, payload, null, AssignmentRevision);
+  }
+
+  private static ProtoJournal.OutboundJournalEntry ReactionEntry(
+    World w, ulong seq, Guid factUuid, ReactionFactSnapshot snapshot, ulong? sourceSession = null)
+  {
+    var payload = JournalSnapshots.SerializeReaction(snapshot);
+    return Entry(w, seq, JournalFactKinds.ReactionFact, factUuid, 1, payload,
+      Guid.NewGuid(), sourceSession ?? LiveSession, 0, 1, payload, null, AssignmentRevision);
+  }
+
+  [Fact]
+  public async Task ReactionHistoryAndFreshConditionSurviveALateReplay()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    var cameraId = Guid.NewGuid().ToString("D");
+    var live = new ReactionFactSnapshot(
+      Kind: "device.fact",
+      DeliveryKey: "fact-live",
+      SourceKind: "camera",
+      SourceId: cameraId,
+      PartKind: "digital_input",
+      PartToken: "input1",
+      Contact: "closed",
+      Active: null,
+      Transition: "changed",
+      OccurredAt: DateTime.UtcNow,
+      ParametersJson: "{}",
+      Scope: "local",
+      State: "SENSOR_CLOSED",
+      CameraId: cameraId);
+    var liveFactUuid = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    var lateFactUuid = Guid.Parse("00000000-0000-0000-0000-000000000002");
+    var first = await w.Ingress.DeliverBatch(
+      Batch(w, LiveSession, ReactionEntry(w, 1, liveFactUuid, live)),
+      TestContext());
+    Assert.Equal(1UL, first.AckSeq);
+    var late = live with
+    {
+      DeliveryKey = "fact-late",
+      Contact = "open",
+      State = "SENSOR_OPEN",
+    };
+    await w.Ingress.DeliverBatch(
+      Batch(w, LiveSession, ReactionEntry(w, 2, lateFactUuid, late, sourceSession: 0)),
+      TestContext());
+    Assert.Equal(2, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+
+    Assert.Equal(2L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_history WHERE kind = 'device.fact';"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_history WHERE fresh = true;"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_history WHERE fresh = false;"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_condition WHERE source_id = $1 AND contact = 'closed' AND state = 'SENSOR_CLOSED';",
+      cameraId));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE processing_result = 'applied';"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM accepted_fact WHERE processing_result = 'recorded_history';"));
+  }
+
+  [Fact]
+  public async Task AFreshDeviceFactBecomesAJournalEventAndAReplayDoesNot()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    var cameraId = Guid.NewGuid().ToString("D");
+    var inputId = Guid.NewGuid();
+    var occurredAt = new DateTime(2026, 1, 2, 9, 0, 0, DateTimeKind.Utc);
+    await using (var cmd = w.DataSource.CreateCommand(
+      "INSERT INTO objects (id, parent_id, name) VALUES ($1, NULL, 'input');"))
+    {
+      cmd.Parameters.AddWithValue(inputId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    await using (var cmd = w.DataSource.CreateCommand("""
+      INSERT INTO device_node (object_id, source_kind, source_id, part_kind, part_token)
+      VALUES ($1, 'camera', $2::uuid, 'digital_input', 'input1');
+      """))
+    {
+      cmd.Parameters.AddWithValue(inputId);
+      cmd.Parameters.AddWithValue(cameraId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    ReactionFactSnapshot Device(string key, string contact, string state) => new(
+      Kind: "device.fact",
+      DeliveryKey: key,
+      SourceKind: "camera",
+      SourceId: cameraId,
+      PartKind: "digital_input",
+      PartToken: "input1",
+      Contact: contact,
+      Active: null,
+      Transition: "changed",
+      OccurredAt: occurredAt,
+      ParametersJson: "{}",
+      Scope: "local",
+      State: state,
+      CameraId: cameraId);
+
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 1, Guid.NewGuid(), Device("fact-live", "closed", "SENSOR_CLOSED"))),
+      TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE event_name = 'sensor' AND param0 = 'closed' AND object_id = $1 AND \"timestamp\" = $2;",
+      inputId, occurredAt));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM event_props p JOIN events e ON e.id = p.owner_id WHERE e.object_id = $1 AND p.prop_name = 'contact' AND p.str_val = 'closed';",
+      inputId));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM map_outbox WHERE topic = 'map-event-created';"));
+
+    // A historical replay of the opposite contact is history only: no journal event, no outbox.
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 2, Guid.NewGuid(), Device("fact-replay", "open", "SENSOR_OPEN"),
+        sourceSession: 0)), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE event_name = 'sensor';"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM map_outbox WHERE topic = 'map-event-created';"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_history WHERE fresh = false;"));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_condition WHERE source_id = $1 AND contact = 'closed';",
+      cameraId));
+  }
+
+  [Fact]
+  public async Task AFreshPanelZoneFactBecomesADeviceStateEvent()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    var panelId = Guid.NewGuid().ToString("D");
+    var zoneId = Guid.NewGuid();
+    var occurredAt = new DateTime(2026, 1, 2, 10, 0, 0, DateTimeKind.Utc);
+    await using (var cmd = w.DataSource.CreateCommand(
+      "INSERT INTO objects (id, parent_id, name) VALUES ($1, NULL, 'zone');"))
+    {
+      cmd.Parameters.AddWithValue(zoneId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    await using (var cmd = w.DataSource.CreateCommand("""
+      INSERT INTO device_node (object_id, source_kind, source_id, part_kind, part_token)
+      VALUES ($1, 'fire_panel', $2::uuid, 'zone', 'zone1');
+      """))
+    {
+      cmd.Parameters.AddWithValue(zoneId);
+      cmd.Parameters.AddWithValue(panelId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    var fact = new ReactionFactSnapshot(
+      Kind: "device.fact",
+      DeliveryKey: "panel-fact",
+      SourceKind: "fire_panel",
+      SourceId: panelId,
+      PartKind: "zone",
+      PartToken: "zone1",
+      Contact: null,
+      Active: null,
+      Transition: "changed",
+      OccurredAt: occurredAt,
+      ParametersJson: "{}",
+      Scope: "local",
+      State: "FIRE_ALARM",
+      CameraId: null);
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 1, Guid.NewGuid(), fact)), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM events WHERE event_name = 'device_state' AND param0 = 'FIRE_ALARM' AND object_id = $1 AND \"timestamp\" = $2;",
+      zoneId, occurredAt));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM event_props p JOIN events e ON e.id = p.owner_id WHERE e.object_id = $1 AND p.prop_name = 'state' AND p.str_val = 'FIRE_ALARM';",
+      zoneId));
+  }
+
+  [Fact]
+  public async Task AReplayedAlarmEndDoesNotOverwriteTheOperatorsAcknowledgement()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    var objectId = Guid.NewGuid();
+    var cameraId = Guid.NewGuid().ToString("D");
+    await using (var cmd = w.DataSource.CreateCommand(
+      "INSERT INTO objects (id, parent_id, name) VALUES ($1, NULL, 'sensor');"))
+    {
+      cmd.Parameters.AddWithValue(objectId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    ReactionFactSnapshot Alarm(string key, string state) => new(
+      Kind: "alarm.fact",
+      DeliveryKey: key,
+      SourceKind: "camera",
+      SourceId: cameraId,
+      PartKind: "digital_input",
+      PartToken: "input1",
+      Contact: "closed",
+      Active: state == "started",
+      Transition: state,
+      OccurredAt: DateTime.UtcNow,
+      ParametersJson: "{}",
+      Scope: "local",
+      AlarmKey: $"sensor:camera:{cameraId}/digital_input/input1",
+      AlarmKind: "sensor",
+      State: state,
+      ObjectId: objectId.ToString("D"),
+      CameraId: cameraId);
+
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 1, Guid.NewGuid(), Alarm("alarm-start", "started"))), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND source = 'sensor' AND condition_active = true;",
+      objectId));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_condition WHERE source_id = $1 AND alarm_active = true;", cameraId));
+
+    await using (var ack = w.DataSource.CreateCommand(
+      "UPDATE alarms SET status = 'acknowledged', acknowledged_at = now(), acknowledged_by = 'operator-1' WHERE object_id = $1;"))
+    {
+      ack.Parameters.AddWithValue(objectId);
+      await ack.ExecuteNonQueryAsync();
+    }
+
+    // A historical replay of the condition clearing changes history only.
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 2, Guid.NewGuid(), Alarm("alarm-end-replay", "ended"), sourceSession: 0)),
+      TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND status = 'acknowledged' AND acknowledged_by = 'operator-1' AND condition_active = true;",
+      objectId));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_history WHERE fresh = false AND kind = 'alarm.fact';"));
+
+    // A fresh repeat of the live condition leaves the acknowledgement in place.
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 3, Guid.NewGuid(), Alarm("alarm-start-repeat", "started"))), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND status = 'acknowledged' AND acknowledged_by = 'operator-1';",
+      objectId));
+
+    // A fresh end is the normal clear: the acknowledged row closes under the operator's name.
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 4, Guid.NewGuid(), Alarm("alarm-end-live", "ended"))), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND status = 'closed' AND acknowledged_by = 'operator-1' AND closed_by = 'operator-1';",
+      objectId));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM reaction_condition WHERE source_id = $1 AND alarm_active = false;", cameraId));
   }
 
   private static async Task<long> ScalarAsync(NpgsqlDataSource source, string sql, params object[] args)
