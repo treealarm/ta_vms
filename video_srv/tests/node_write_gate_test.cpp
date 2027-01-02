@@ -472,7 +472,8 @@ std::vector<camera_manager::camera_info> camera_manager::list_cameras() const
 bool camera_manager::set_camera_state(
   const std::string& camera_id,
   const std::string&,
-  const recording_policy_spec& policy,
+  const std::optional<recording_policy_spec>& policy,
+  const std::optional<recording_decision_version>&,
   std::optional<bool>,
   std::uint64_t,
   std::string& error)
@@ -484,7 +485,8 @@ bool camera_manager::set_camera_state(
     error = "camera not found: " + camera_id;
     return false;
   }
-  it->second.recording_policy = policy.mode;
+  if (policy.has_value())
+    it->second.recording_policy = policy->mode;
   return true;
 }
 

@@ -58,6 +58,8 @@ internal sealed class NodeConfigInvalidationTracker
   private readonly HashSet<string> _changedMediaMtxIds = new(StringComparer.Ordinal);
   private bool _schedulesChanged;
   private bool _nodeChanged;
+  private bool _armingPlanChanged;
+  private long _armingPlanRevision;
 
   private NodeConfigInvalidationTracker(
     Dictionary<string, (string Kind, string Integration)> oldDevices,
@@ -141,6 +143,13 @@ internal sealed class NodeConfigInvalidationTracker
       oldDevices, newDevices, oldInstanceIntegrations, newInstanceIntegrations,
       oldProfileCameras, newProfileCameras, oldScheduleCameras, newScheduleCameras,
       oldEffective, newEffective, newEffective.Keys.ToHashSet(StringComparer.Ordinal));
+  }
+
+  /// <summary>A newer map slice revision replaced the Node's executable arming plan.</summary>
+  public void RecordArmingPlanChanged(long revision)
+  {
+    _armingPlanChanged = true;
+    _armingPlanRevision = revision;
   }
 
   /// <summary>
@@ -363,6 +372,15 @@ internal sealed class NodeConfigInvalidationTracker
       signals.Add(new NodeConfigInvalidationSignal(
         NodeConfigInvalidationKinds.PubSub, CameraStateChangedTopic,
         JsonSerializer.Serialize(cameraId)));
+    }
+    if (_armingPlanChanged)
+    {
+      signals.Add(new NodeConfigInvalidationSignal(
+        NodeConfigInvalidationKinds.PubSub, NodeArmingPlanStore.PlanChangedTopic,
+        JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+          ["revision"] = _armingPlanRevision,
+        })));
     }
 
     return new NodeConfigInvalidationPlan(serverId, signals);

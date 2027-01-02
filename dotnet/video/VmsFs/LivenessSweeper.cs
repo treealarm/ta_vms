@@ -121,7 +121,7 @@ public sealed class LivenessSweeper(
           continue;
         var key = SourceLivenessTracker.Key(device.Setup.CameraId, stream.StreamName);
         expected.Add(key);
-        if (RecordingExpected(device.Setup, stream))
+        if (RecordingExpected(stream))
           recording.Add(key);
       }
     }
@@ -169,16 +169,11 @@ public sealed class LivenessSweeper(
 
   /// <summary>
   /// Whether the configuration says this stream should be recording. Used for silence, where no
-  /// heartbeat is available to say so. The precedence itself lives in <see cref="RecordingRules"/>,
-  /// so this cannot drift from what video_srv actually does.
+  /// heartbeat is available to say so. The effective decision is computed by VmsCfg, so this
+  /// cannot drift from what video_srv actually applies.
   /// </summary>
-  private static bool RecordingExpected(CfgCameraSetup camera, CameraStream stream)
-    => RecordingRules.Effective(
-         camera.ScheduleActive,
-         !stream.HasRecordable || stream.Recordable,
-         stream.OverrideProfile is null ? null : RecordingModeProto.FromProto(stream.OverrideProfile.Mode),
-         stream.RecordingProfile is null ? null : RecordingModeProto.FromProto(stream.RecordingProfile.Mode))
-       != RecordingModeKind.Off;
+  private static bool RecordingExpected(CameraStream stream)
+    => stream.EffectiveRecordingMode != RecordingMode.RecordingOff;
 
   private async Task MaybeCleanupAsync(CancellationToken ct)
   {

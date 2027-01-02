@@ -1,7 +1,7 @@
 using Dapr.Messaging.PublishSubscribe;
 using VmsLog;
 
-namespace VmsSingleton;
+namespace VmsSingleton.Scheduling;
 
 /// Wakes the schedule ticker when VmsCfg reports a schedule edit.
 ///

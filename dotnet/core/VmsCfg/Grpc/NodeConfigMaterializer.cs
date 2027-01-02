@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using VmsJournal;
 
 namespace VmsCfg;
 
@@ -13,7 +14,8 @@ namespace VmsCfg;
 internal static class NodeConfigMaterializer
 {
   public static async Task<NodeConfigInvalidationPlan> MaterializeAsync(
-    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId, CancellationToken ct)
+    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId,
+    DateTime? now, CancellationToken ct)
   {
     var tracker = await NodeConfigInvalidationTracker.CreateAsync(db, content, serverId, ct);
     // Purge tombstones are written first: the device disappears from this slice in the same
@@ -23,7 +25,18 @@ internal static class NodeConfigMaterializer
     await SyncSharedAsync(db, content, serverId, tracker, ct);
     await SyncDevicesAsync(db, content, tracker, ct);
     await SyncBackupSettingsAsync(db, content, tracker, ct);
+    await SyncLocalReactionsAsync(db, content, tracker, ct);
     await SyncCamerasAsync(db, content, serverId, tracker, ct);
+    if (content.MapSlice is { } mapSlice)
+    {
+      // The map-owned plan replaces the previous one whole: the effective arming of its subjects
+      // is the slice's, and boundaries already due are applied in the same transaction so no
+      // event consumer sees the pre-boundary flag after the commit (plan 47e §2).
+      var planChanged = await NodeArmingPlanStore.SyncAsync(
+        db, mapSlice, serverId, now ?? DateTime.UtcNow, tracker, ct);
+      if (planChanged)
+        tracker.RecordArmingPlanChanged(mapSlice.Revision);
+    }
     await CleanupAsync(db, content, tracker, ct);
     await ClearLocalGenerationRowsAsync(db, ct);
     return tracker.Build(serverId);
@@ -63,6 +76,24 @@ internal static class NodeConfigMaterializer
       row.TargetDetail = string.Empty;
       row.TargetCheckedAt = null;
     }
+    await SaveAndTrackAsync(db, tracker, ct);
+  }
+
+  private static async Task SyncLocalReactionsAsync(
+    VmsCfgDbContext db, NodeConfigArtifactContent content,
+    NodeConfigInvalidationTracker tracker, CancellationToken ct)
+  {
+    var json = LocalReactionsCodec.Serialize(content.LocalReactions ?? []);
+    var row = await db.NodeLocalReactionStates.SingleOrDefaultAsync(s => s.Id == 1, ct);
+    if (row is null)
+    {
+      row = new DbNodeLocalReactionState { Id = 1 };
+      db.NodeLocalReactionStates.Add(row);
+    }
+    if (string.Equals(row.Reactions, json, StringComparison.Ordinal))
+      return;
+    row.Reactions = json;
+    row.UpdatedAt = DateTime.UtcNow;
     await SaveAndTrackAsync(db, tracker, ct);
   }
 

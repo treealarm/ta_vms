@@ -71,7 +71,23 @@
     "params": "parámetros",
     "saved": "Guardada",
     "confirmDelete": "¿Eliminar la suscripción «{{name}}»?",
-    "confirmDeleteMessage": "Los eventos que enruta ya no se procesan. No se puede deshacer."
+    "confirmDeleteMessage": "Los eventos que enruta ya no se procesan. No se puede deshacer.",
+    "scopeLabel": "Ámbito de ejecución",
+    "scopeLocalNode": "Local · nodo {{node}}",
+    "scopeLocalAnyNode": "Local · cualquier nodo",
+    "scopeSiteOnly": "Solo en Site",
+    "scopeReasonNoActions": "La suscripción no tiene acciones",
+    "scopeReasonNonLocalAction": "Una acción solo puede ejecutarse en el Site",
+    "scopeReasonEventNotLocal": "Este evento solo lo procesa el Site",
+    "scopeReasonInvalidSelector": "El filtro de origen no se puede interpretar",
+    "scopeReasonInvalidParameters": "Los parámetros de una acción no se pueden interpretar",
+    "scopeReasonRequiresAnalytics": "El filtro requiere un umbral de confianza analítica",
+    "scopeReasonRequiresMap": "La condición requiere datos del mapa",
+    "scopeReasonNotLocallyMatchable": "El filtro usa campos que los hechos locales no contienen",
+    "scopeReasonCameraUnassigned": "Una cámara destino no está asignada a un nodo",
+    "scopeReasonCrossNode": "El origen y los destinos pertenecen a nodos distintos",
+    "scopeReasonPanelHasNoCamera": "Un evento de panel no tiene cámara propia para source_camera",
+    "scopeReasonLegacyDeployment": "En esta configuración solo el Site ejecuta reglas"
   },
   "nav": {
     "monitors": "Monitores",
@@ -1912,7 +1928,11 @@
       "targetPathHelper": "Ruta absoluta en el nodo; debe estar verificada por el nodo antes de activar la programación.",
       "bundlePath": "Último paquete: {{path}}",
       "observedAt": "Informado el"
-    }
+    },
+    "configAppliedAt": "Configuración aplicada",
+    "runtimeActivation": "Activación en ejecución",
+    "runtimeActivationNone": "aún no se ha observado ninguna decisión de ejecución",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "Integraciones",

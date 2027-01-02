@@ -16,15 +16,24 @@ namespace VmsOnvif;
 /// often enough to keep the archive's window ahead of the alarm (half its timeout), reusing the same
 /// event id so VmsFs extends the episode it already has instead of starting another.
 ///
-/// In-memory and per node, like everything else in this service: an episode that is lost on restart
-/// simply becomes a new one, and the worst case is one extra retention call.
+/// Plan 47e §2.3: every send decision carries the episode UUID, the LastSentAt it advanced to and a
+/// stable delivery key (one per start and one per renewal). The caller persists those together with
+/// the accepted operation before sending and retries the same request with the same key on a lost
+/// response, rather than opening a new alarm.
 /// </remarks>
 public sealed class AlarmEpisodeTracker
 {
   /// <summary>What to do about one matched event. <c>Send</c> false means it changed nothing.</summary>
-  public readonly record struct Decision(bool Send, string EventId, bool IsNewEpisode);
+  public readonly record struct Decision(
+    bool Send,
+    string EventId,
+    string EpisodeUuid,
+    bool IsNewEpisode,
+    DateTime LastSentAt,
+    string DeliveryKey);
 
-  private sealed record Episode(string EventId, DateTime LastSentAt, DateTime ExpiresAt);
+  private sealed record Episode(
+    string EventId, string EpisodeUuid, DateTime LastSentAt, DateTime ExpiresAt);
 
   private readonly ConcurrentDictionary<string, Episode> _episodes = new();
 
@@ -58,11 +67,16 @@ public sealed class AlarmEpisodeTracker
         if (!_episodes.TryUpdate(key, updated, current))
           continue; // another event for the same key raced us; re-read and decide again
 
-        return new Decision(due, current.EventId, IsNewEpisode: false);
+        return due
+          ? new Decision(true, current.EventId, current.EpisodeUuid, false, now,
+              DeliveryKey(current.EpisodeUuid, "renew"))
+          : new Decision(false, current.EventId, current.EpisodeUuid, false, current.LastSentAt,
+              string.Empty);
       }
 
       // No live episode: this event is the start of one.
-      var episode = new Episode($"onvif-{Guid.NewGuid()}", now, now + timeout);
+      var uuid = Guid.NewGuid().ToString();
+      var episode = new Episode($"onvif-{uuid}", uuid, now, now + timeout);
       if (current is null)
       {
         if (!_episodes.TryAdd(key, episode))
@@ -73,7 +87,7 @@ public sealed class AlarmEpisodeTracker
         continue;
       }
 
-      return new Decision(true, episode.EventId, IsNewEpisode: true);
+      return new Decision(true, episode.EventId, uuid, true, now, DeliveryKey(uuid, "start"));
     }
   }
 
@@ -82,6 +96,9 @@ public sealed class AlarmEpisodeTracker
   /// episode rather than a continuation of one the camera has already closed.
   /// </summary>
   public void Clear(string key) => _episodes.TryRemove(key, out _);
+
+  private static string DeliveryKey(string episodeUuid, string kind) =>
+    $"onvif-retain:{episodeUuid}:{kind}:{Guid.NewGuid():N}";
 
   private void Sweep(DateTime now)
   {

@@ -32,14 +32,17 @@ public static class NodeMapInputVersions
       join p in db.IntegrationInstancePlacements.AsNoTracking() on i.AppId equals p.AppId
       where p.DeploymentNode == serverId
       select i.AppId).Distinct().ToListAsync(ct);
-    List<(string Id, long ConfigRevision)> placedDevices = placedAppIds.Count == 0
+    var placedDeviceRows = placedAppIds.Count == 0
       ? []
       : await db.Devices.AsNoTracking()
           .Where(d => d.Status == ActiveStatus && d.Kind != CameraKind &&
                       d.InstanceAppId != null && placedAppIds.Contains(d.InstanceAppId))
           .OrderBy(d => d.Id)
-          .Select(d => ValueTuple.Create(d.Id, d.ConfigRevision))
+          .Select(d => new { d.Id, d.ConfigRevision })
           .ToListAsync(ct);
+    var placedDevices = placedDeviceRows
+      .Select(d => (d.Id, d.ConfigRevision))
+      .ToList();
 
     var armed = cameraIds.Count == 0
       ? new Dictionary<string, bool>(StringComparer.Ordinal)

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using VmsMap.Db;
+using VmsJournal;
 using VmsMap.Domain;
 
 namespace VmsMap.Adapter
@@ -24,10 +25,10 @@ namespace VmsMap.Adapter
     public const string Kind = DeviceObjectId.FirePanelSource;
     public const string Integration = "bacnet";
 
-    public const string Norm = "NORM";
-    public const string FireAlarm = "FIRE_ALARM";
-    public const string FirePrealarm = "FIRE_PREALARM";
-    public const string FireFault = "FIRE_FAULT";
+    public const string Norm = FirePanelStates.Norm;
+    public const string FireAlarm = FirePanelStates.FireAlarm;
+    public const string FirePrealarm = FirePanelStates.FirePrealarm;
+    public const string FireFault = FirePanelStates.FireFault;
 
     /// <summary>
     /// Whether a message belongs to this translator. The pair is the key: the same kind served by
@@ -39,8 +40,7 @@ namespace VmsMap.Adapter
       && (string.IsNullOrEmpty(integration)
           || string.Equals(integration, Integration, StringComparison.Ordinal));
 
-    public static bool IsKnown(string? state) =>
-      state is Norm or FireAlarm or FirePrealarm or FireFault;
+    public static bool IsKnown(string? state) => FirePanelStates.IsKnown(state);
 
     /// <summary>
     /// The descriptor the unchecked test path uses: the same state vocabulary the manifest

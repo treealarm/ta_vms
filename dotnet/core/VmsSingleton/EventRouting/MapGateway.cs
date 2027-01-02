@@ -80,13 +80,16 @@ public sealed class MapGateway(MapService.MapServiceClient map) : IMapGateway
       deadline: DateTime.UtcNow.Add(CallTimeout),
       cancellationToken: ct);
 
-  private static EventFacts ToFacts(Event evt)
+  internal static EventFacts ToFacts(Event evt)
   {
     var props = new Dictionary<string, string>(StringComparer.Ordinal);
     foreach (var prop in evt.ExtraProps)
       props[prop.PropName] = prop.StrVal;
 
+    // The journal's own timestamp is the original fact's time (plan 47e §3.3): a hold window is
+    // measured from what happened, never from when the router happened to see it after a reconnect.
     return new EventFacts(
-      evt.Id, evt.ObjectId, evt.EventName, evt.Param0, evt.Param1, props);
+      evt.Id, evt.ObjectId, evt.EventName, evt.Param0, evt.Param1, props,
+      evt.Timestamp?.ToDateTime() ?? DateTime.UtcNow);
   }
 }

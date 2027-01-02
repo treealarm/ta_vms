@@ -10,6 +10,7 @@
     <PackageReference Include="Dapr.AspNetCore" Version="1.18.7" />
     <PackageReference Include="Dapr.Client" Version="1.18.7" />
     <PackageReference Include="Dapr.Messaging" Version="1.18.7" />
+    <PackageReference Include="Npgsql" Version="10.0.3" />
     <PackageReference Include="Google.Protobuf" Version="3.35.1" />
     <PackageReference Include="Grpc.AspNetCore" Version="2.83.0" />
     <PackageReference Include="Grpc.Net.Client" Version="2.83.0" />
@@ -21,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\VmsJournal\VmsJournal.csproj" />
+    <ProjectReference Include="..\VmsDb\VmsDb.csproj" />
     <ProjectReference Include="..\VmsLog\VmsLog.csproj" />
   </ItemGroup>
 
@@ -30,6 +32,8 @@
 
   <ItemGroup>
     <Protobuf Include="..\..\..\proto\vms_singleton.proto" GrpcServices="Both" />
+    <!-- The Node's local reactions ingress journal and accepted operations (plan 47e §2). -->
+    <Protobuf Include="..\..\..\proto\vms_reactions.proto" GrpcServices="Both" />
     <Protobuf Include="..\..\..\proto\vms_link.proto" GrpcServices="Both" />
     <Protobuf Include="..\..\..\proto\vms_live.proto" GrpcServices="Both" />
     <!-- Both sides so the link tests can host a fake VmsCfg gRPC endpoint for session numbers. -->
@@ -47,6 +51,10 @@
     <Protobuf Include="..\..\..\proto\vms_analytics.proto" GrpcServices="Client" />
     <Protobuf Include="..\..\..\proto\logger.proto" GrpcServices="Client" />
     <Protobuf Include="..\..\..\proto\device_integration.proto" GrpcServices="Client" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Grpc\migrations\*.sql" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

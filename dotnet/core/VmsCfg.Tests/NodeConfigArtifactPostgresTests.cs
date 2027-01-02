@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Vms.Cfg;
+using VmsJournal;
 using VmsDb;
 
 namespace VmsCfg.Tests;
@@ -452,6 +453,174 @@ public sealed class NodeConfigArtifactPostgresTests
     var conflict = await Assert.ThrowsAsync<InvalidOperationException>(() =>
       service.PrepareAsync(node, CancellationToken.None));
     Assert.Contains("already exists with different content", conflict.Message);
+  }
+
+  [PostgresFact]
+  public async Task Artifact_compiles_only_local_reactions_for_the_nodes_own_cameras()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var nodeA = "node-a";
+    var nodeB = "node-b";
+    var (publicA, privateA) = NewRsaKey();
+    var (publicB, _) = NewRsaKey();
+    await db.AddNodeAsync(nodeA);
+    await db.AddNodeAsync(nodeB);
+    await db.AddMembershipAsync(nodeA, "membership-a", publicA);
+    await db.AddMembershipAsync(nodeB, "membership-b", publicB);
+    var camA = Guid.NewGuid().ToString();
+    var camB = Guid.NewGuid().ToString();
+    await db.AddCameraAsync(camA, nodeA, "camera-a", "u", "p", null, null, null, null);
+    await db.AddCameraAsync(camB, nodeB, "camera-b", "u", "p", null, null, null, null);
+
+    var inputObject = Guid.NewGuid().ToString();
+    var zoneObject = Guid.NewGuid().ToString();
+    var panelId = Guid.NewGuid().ToString();
+    var mapDocument = new MapSliceDocument
+    {
+      ServerId = nodeA,
+      Parts =
+      [
+        new MapSliceDevicePart
+        {
+          ObjectId = inputObject,
+          SourceKind = "camera",
+          SourceId = camA,
+          PartKind = "digital_input",
+          PartToken = "input1",
+        },
+        new MapSliceDevicePart
+        {
+          ObjectId = zoneObject,
+          SourceKind = "fire_panel",
+          SourceId = panelId,
+          PartKind = "zone",
+          PartToken = "zone-1",
+        },
+      ],
+      Arming = new MapSliceArmingPlan
+      {
+        Subjects =
+        [
+          new MapSliceArmingSubject
+          {
+            ObjectId = inputObject,
+            SourceKind = "camera",
+            SourceId = camA,
+            PartKind = "digital_input",
+            PartToken = "input1",
+            Armed = true,
+            AlarmEnabled = true,
+            TriggerOn = "closed",
+          },
+        ],
+      },
+    };
+    MapSliceCodec.Validate(mapDocument);
+    var payload = MapSliceCodec.Serialize(mapDocument);
+    var source = new FakeMapSource
+    {
+      Payload = payload,
+      OnGet = (serverId, inputs, ct) =>
+        Task.FromResult(Descriptor(serverId, 1, inputs, payload)),
+    };
+    var service = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget());
+
+    var retain = JsonSerializer.Serialize(new { cameras = new[] { camA }, timeout_seconds = 30 });
+    var retainB = JsonSerializer.Serialize(new { cameras = new[] { camB }, timeout_seconds = 30 });
+    var selectorA = JsonSerializer.Serialize(new { camera_ids = new[] { camA } });
+    var selectorB = JsonSerializer.Serialize(new { camera_ids = new[] { camB } });
+    var localSensor = await db.AddSubscriptionAsync(
+      "local-sensor", true, "sensor", selectorA, "armed", 0,
+      [(0, "retain_recording", retain)]);
+    var localPanel = await db.AddSubscriptionAsync(
+      "local-panel", true, "device_state",
+      JsonSerializer.Serialize(new
+      {
+        object_ids = new[] { zoneObject },
+        props = new { state = "FIRE_ALARM" },
+      }), "any", 0,
+      [(0, "retain_recording", retain)]);
+    await db.AddSubscriptionAsync(
+      "foreign-camera", true, "sensor", selectorB, "any", 0,
+      [(0, "retain_recording", retainB)]);
+    await db.AddSubscriptionAsync(
+      "mixed-action", true, "sensor", selectorA, "any", 0,
+      [(0, "retain_recording", retain),
+       (1, "set_relay", JsonSerializer.Serialize(new { camera_id = camA, token = "relay1", active = true }))]);
+    await db.AddSubscriptionAsync(
+      "foreign-target", true, "sensor", selectorA, "any", 0,
+      [(0, "retain_recording", retainB)]);
+    await db.AddSubscriptionAsync(
+      "panel-source-camera", true, "device_state",
+      JsonSerializer.Serialize(new { props = new { source_kind = "fire_panel" } }), "any", 0,
+      [(0, "retain_recording",
+        JsonSerializer.Serialize(new { cameras = new[] { "source_camera" }, timeout_seconds = 30 }))]);
+
+    var descriptor = await service.PrepareAsync(nodeA, CancellationToken.None);
+    var json = await DecryptAndParseJsonAsync(service, descriptor, privateA);
+    var compiled = json.GetProperty("local_reactions").EnumerateArray()
+      .Select(r => r.GetProperty("subscription_id").GetString())
+      .ToList();
+    Assert.Equal(
+      new[] { localSensor.ToString("D"), localPanel.ToString("D") }.OrderBy(x => x),
+      compiled.OrderBy(x => x));
+
+    // What the admin GUI shows as local for this node is exactly what the artifact carries: an
+    // unsupported local subscription is marked site_only with a reason, never left silently
+    // "local" while the compiler skips it.
+    var storage = new EventSubscriptionStorage(
+      db.Factory, DeploymentProfile.FromRole("site", null));
+    var markedLocal = (await storage.ListAsync(CancellationToken.None))
+      .Where(s => string.Equals(s.ExecutionScope, EventSubscriptionAvailability.Local,
+                    StringComparison.Ordinal) &&
+                  (string.Equals(s.ExecutionDetail, "any_node", StringComparison.Ordinal) ||
+                   string.Equals(s.ExecutionDetail, $"node:{nodeA}", StringComparison.Ordinal)))
+      .Select(s => s.Id)
+      .OrderBy(x => x)
+      .ToList();
+    Assert.Equal(markedLocal, compiled.OrderBy(x => x).Select(x => x!).ToList());
+  }
+
+  [PostgresFact]
+  public async Task MapSliceInputsIncludeDevicesOfIntegrationInstancesPlacedOnTheNode()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var node = "node-placed-device";
+    var (publicKey, privateKey) = NewRsaKey();
+    await db.AddNodeAsync(node);
+    await db.AddMembershipAsync(node, "membership-placed-device", publicKey);
+    await db.AddAdapterStackAsync("bacnet", node, """{"poll_interval_seconds":5}""",
+      "vmsbacnet-1", "Fire panel");
+    var deviceId = (string)(await db.ScalarAsync(
+      "SELECT id::text FROM device WHERE instance_app_id = 'vmsbacnet-1';"))!;
+    var payload = MapSliceCodec.Serialize(new MapSliceDocument { ServerId = node });
+    var seenInputs = new List<IReadOnlyList<MapInputVersion>>();
+    var source = new FakeMapSource
+    {
+      Payload = payload,
+      OnGet = (serverId, inputs, ct) =>
+      {
+        seenInputs.Add(inputs);
+        return Task.FromResult(Descriptor(serverId, 1, inputs, payload));
+      },
+    };
+    var service = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget());
+
+    var descriptor = await service.PrepareAsync(node, CancellationToken.None);
+    var json = await DecryptAndParseJsonAsync(service, descriptor, privateKey);
+
+    var deviceInput = Assert.Single(seenInputs, inputs =>
+      inputs.Any(v => v.Name == $"device:{deviceId}"));
+    Assert.Equal("1", deviceInput.Single(v => v.Name == $"device:{deviceId}").Version);
+    var device = Assert.Single(json.GetProperty("devices").EnumerateArray(),
+      d => d.GetProperty("id").GetString() == deviceId);
+    Assert.Equal("vmsbacnet-1", device.GetProperty("instance_app_id").GetString());
   }
 
   [PostgresFact]
@@ -978,6 +1147,25 @@ public sealed class NodeConfigArtifactPostgresTests
       foreach (var value in values)
         command.Parameters.AddWithValue(value);
       return await command.ExecuteScalarAsync();
+    }
+
+    public async Task<Guid> AddSubscriptionAsync(
+      string name, bool enabled, string eventName, string sourceFilter, string armedCondition,
+      int cooldownMs, IReadOnlyList<(int Position, string Kind, string Params)> actions)
+    {
+      var id = Guid.NewGuid();
+      await ExecAsync("""
+        INSERT INTO event_subscriptions (id, name, enabled, event_name, source_filter, armed_condition, cooldown_ms)
+        VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6, $7);
+        """, id.ToString(), name, enabled, eventName, sourceFilter, armedCondition, cooldownMs);
+      foreach (var action in actions)
+      {
+        await ExecAsync("""
+          INSERT INTO subscription_actions (subscription_id, position, kind, params)
+          VALUES ($1::uuid, $2, $3, $4::jsonb);
+          """, id.ToString(), action.Position, action.Kind, action.Params);
+      }
+      return id;
     }
 
     public async Task AddNodeAsync(string serverId)

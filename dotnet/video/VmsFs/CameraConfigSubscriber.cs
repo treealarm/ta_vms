@@ -1,3 +1,4 @@
+using Dapr.Client;
 using Dapr.Messaging.PublishSubscribe;
 using System.Text.Json;
 using VmsLog;
@@ -7,12 +8,17 @@ namespace VmsFs;
 public sealed class CameraConfigSubscriber(
   DaprPublishSubscribeClient pubSubClient,
   VmsFsNodeConfigReconcile reconciler,
-  ILogger<CameraConfigSubscriber> logger) : IHostedService, IDisposable
+  ILogger<CameraConfigSubscriber> logger,
+  DaprClient? daprClient = null,
+  string? stateStoreName = null) : IHostedService, IDisposable
 {
   private const string DeviceConfigChangedTopic = "device-config-changed";
   // Runtime changes — a schedule boundary, a manual/alarm override — travel separately so they do
   // not re-read declarative configuration. Declarative configuration is on device-config-changed.
   private const string CameraRuntimeChangedTopic = "camera-runtime-changed";
+  // Separate runtime recovery key (plan 47e §1); never device-config-version.
+  private const string RuntimeVersionKey = "camera-runtime-version";
+  private static readonly TimeSpan RuntimeVersionProbeInterval = TimeSpan.FromSeconds(5);
 
   private static readonly string PubSubName =
     Environment.GetEnvironmentVariable("PUBSUB_NAME")
@@ -34,6 +40,8 @@ public sealed class CameraConfigSubscriber(
       ], logger, _cts.Token);
     _ = BootstrapAsync(_cts.Token);
     _ = FallbackInvalidateLoopAsync(_cts.Token);
+    if (daprClient is not null && !string.IsNullOrWhiteSpace(stateStoreName))
+      _ = RuntimeVersionProbeLoopAsync(daprClient, stateStoreName, _cts.Token);
     return Task.CompletedTask;
   }
 
@@ -113,6 +121,43 @@ public sealed class CameraConfigSubscriber(
     {
       return TopicResponseAction.Retry;
     }
+  }
+
+  // Recovers a missed camera-runtime-changed event: the runtime version key moves on every
+  // runtime change, and a moved key drops the caches and asks the reconciler to re-read.
+  private async Task RuntimeVersionProbeLoopAsync(
+    DaprClient daprClient, string stateStoreName, CancellationToken ct)
+  {
+    string? lastSeen = null;
+    var hasBaseline = false;
+    try
+    {
+      while (!ct.IsCancellationRequested)
+      {
+        try
+        {
+          var version = await daprClient.GetStateAsync<string>(
+            stateStoreName, RuntimeVersionKey, cancellationToken: ct);
+          if (hasBaseline && !string.Equals(version, lastSeen, StringComparison.Ordinal))
+          {
+            await reconciler.ReconcileAsync(ct);
+            logger.LogDebug("Runtime version moved; configuration caches reconciled");
+          }
+          lastSeen = version;
+          hasBaseline = true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+          return;
+        }
+        catch (Exception ex)
+        {
+          logger.LogDebug(ex, "Reading {Key} failed; retrying", RuntimeVersionKey);
+        }
+        await Task.Delay(RuntimeVersionProbeInterval, ct);
+      }
+    }
+    catch (OperationCanceledException) { }
   }
 
   private async Task FallbackInvalidateLoopAsync(CancellationToken ct)

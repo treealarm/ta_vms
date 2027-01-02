@@ -22,6 +22,7 @@ public:
     std::string profile_token;
     std::string rtsp_url;
     recording_policy_spec policy;
+    recording_decision_version decision_version;
     bool web_rtc = false;
     webrtc_publish_config webrtc;
   };
@@ -88,12 +89,15 @@ public:
 
   // Apply recording policy and (optionally) WebRTC on/off for an existing stream.
   // Config (rtsp_url, credentials, push URL) comes through configure_camera only.
+  // policy == nullopt leaves the recording decision untouched (live-only control); when present
+  // it is accepted only with a decision version at least as new as the applied one.
   // web_rtc == nullopt leaves the runtime push state untouched — recording-only state
   // pushes must not stop a push started on demand (live view, analytics).
   bool set_camera_state(
     const std::string& camera_id,
     const std::string& stream_name,
-    const recording_policy_spec& policy,
+    const std::optional<recording_policy_spec>& policy,
+    const std::optional<recording_decision_version>& decision_version,
     std::optional<bool> web_rtc,
     std::uint64_t assignment_revision,
     std::string& error);
@@ -124,7 +128,23 @@ public:
   void stop_all();
 
 private:
+  struct stream_decision
+  {
+    recording_decision_version version;
+    recording_policy_spec policy;
+  };
+
+  // Accepts an announced decision only when it is newer than the applied one (or identical);
+  // returns the decision that must remain in force. Older and same-version conflicting results
+  // never overwrite the newer decision, including after a process restart once config loaded.
+  stream_decision accept_decision(
+    const std::string& camera_id,
+    const std::string& stream_name,
+    const recording_decision_version& version,
+    const recording_policy_spec& policy);
+
   mutable std::mutex m_mutex;
   std::map<std::string, std::shared_ptr<cam_device>> m_cameras;
   std::unordered_map<std::string, std::uint64_t> m_assignment_revisions;
+  std::unordered_map<std::string, stream_decision> m_decisions;
 };

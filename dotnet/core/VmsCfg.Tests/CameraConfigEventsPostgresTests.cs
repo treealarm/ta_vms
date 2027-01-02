@@ -96,6 +96,8 @@ public class CameraConfigEventsPostgresTests
   {
     public List<CameraRuntimeChanged> Published { get; } = [];
     public int Attempts { get; private set; }
+    public int VersionWrites { get; private set; }
+    public bool FailVersion { get; set; }
     public bool FailPublish { get; set; }
 
     public RecordingRuntimeConfigNotifier(ScheduleDb scheduleDb, VmsCfgBusSettings settings)
@@ -107,6 +109,15 @@ public class CameraConfigEventsPostgresTests
     {
       Published.Clear();
       Attempts = 0;
+      VersionWrites = 0;
+    }
+
+    protected override Task WriteVersionAsync(CancellationToken ct)
+    {
+      if (FailVersion)
+        throw new InvalidOperationException("state store down");
+      VersionWrites++;
+      return Task.CompletedTask;
     }
 
     protected override Task PublishEventAsync(CameraRuntimeChanged payload, CancellationToken ct)
@@ -163,10 +174,19 @@ public class CameraConfigEventsPostgresTests
 
     var settings = new VmsCfgBusSettings(PubSubName, StateStoreName);
     var siteProfile = DeploymentProfile.FromRole("site", null);
-    var storage = new CameraStorage(
-      source, factory, null!, null!, NullLogger<CameraStorage>.Instance, siteProfile);
-    var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PUBSUB_NAME")))
+      Environment.SetEnvironmentVariable("PUBSUB_NAME", PubSubName);
+    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")))
+      Environment.SetEnvironmentVariable("DAPR_STATE_STORE_NAME", StateStoreName);
     var scheduleDb = new ScheduleDb(factory);
+    var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
+    var streamStats = new StreamStatsCache(dapr, NullLogger<StreamStatsCache>.Instance);
+    var generations = new NodeConfigGenerationStorage(factory, siteProfile);
+    var storage = new CameraStorage(
+      source, factory, scheduleCache, streamStats, NullLogger<CameraStorage>.Instance, siteProfile,
+      generations);
+    var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
     var storageDb = new StorageDb(factory);
     var integrations = new IntegrationRegistry(source, factory, NullLogger<IntegrationRegistry>.Instance);
     await integrations.EnsureBuiltinAsync(default);
@@ -189,12 +209,8 @@ public class CameraConfigEventsPostgresTests
       new NoPurgeNotifier(),
       NullLogger<DeviceLifecycleService>.Instance,
       siteProfile);
-    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
-    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PUBSUB_NAME")))
-      Environment.SetEnvironmentVariable("PUBSUB_NAME", PubSubName);
     var storageService = new StorageServiceImpl(
       storageDb, cameraConfig, dapr, NullLogger<StorageServiceImpl>.Instance);
-    var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
 
     var cfg = new CfgServiceImpl(
       storage,
@@ -248,6 +264,14 @@ public class CameraConfigEventsPostgresTests
     var cameraId = NewCameraId();
     await CameraFixtures.InsertCameraAsync(fixture.Source, cameraId, serverId);
     return cameraId;
+  }
+
+  private static async Task<CameraSetup> GetCameraSetupAsync(Fixture fixture, string cameraId)
+  {
+    var response = await fixture.Cfg.GetDevice(
+      new GetDeviceRequest { Id = cameraId }, TestServerCallContext.Default);
+    Assert.True(response.Found);
+    return response.Device.Camera;
   }
 
   private static async Task AddStreamAsync(
@@ -316,6 +340,22 @@ public class CameraConfigEventsPostgresTests
     return Convert.ToInt64(await command.ExecuteScalarAsync());
   }
 
+  private static async Task<long> ScalarLongForCameraAsync(Fixture fixture, string sql, string cameraId)
+  {
+    await using var command = fixture.Source.CreateCommand(sql);
+    command.Parameters.AddWithValue(cameraId);
+    return Convert.ToInt64(await command.ExecuteScalarAsync());
+  }
+
+  private static async Task<long> ScalarLongAsync(
+    Fixture fixture, string sql, string cameraId, string stream)
+  {
+    await using var command = fixture.Source.CreateCommand(sql);
+    command.Parameters.AddWithValue(cameraId);
+    command.Parameters.AddWithValue(stream);
+    return Convert.ToInt64(await command.ExecuteScalarAsync());
+  }
+
   private static async Task ClearAlarmOverrideExpiryAsync(Fixture fixture)
   {
     await using var command = fixture.Source.CreateCommand("""
@@ -325,6 +365,17 @@ public class CameraConfigEventsPostgresTests
       WHERE override_profile_id IS NOT NULL OR alarm_override_until IS NOT NULL;
       """);
     await command.ExecuteNonQueryAsync();
+  }
+
+  private static async Task ForceExpiredOverrideAsync(Fixture fixture, string cameraId)
+  {
+    await using var expire = fixture.Source.CreateCommand("""
+      UPDATE camera_stream
+      SET alarm_override_until = now() - interval '1 minute'
+      WHERE camera_id = $1::uuid;
+      """);
+    expire.Parameters.AddWithValue(cameraId);
+    await expire.ExecuteNonQueryAsync();
   }
 
   private static RecordingSchedule WeeklySchedule(string id, string name, bool includeWindow = true)
@@ -658,6 +709,407 @@ public class CameraConfigEventsPostgresTests
   }
 
   [Fact]
+  public async Task GetDevicePinsScheduleAndAlarmOverridePrecedence()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var presetId = Guid.NewGuid();
+    var createdPreset = await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: presetId.ToString(), name: "prealarm-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingPrealarm, segmentSeconds: 15, isOverridePreset: true),
+      TestServerCallContext.Default);
+    Assert.True(createdPreset.Success);
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+
+    var scheduleId = Guid.NewGuid().ToString();
+    var schedule = new RecordingSchedule
+    {
+      Id = scheduleId,
+      Name = "active-" + Guid.NewGuid().ToString("N")[..8],
+      Timezone = ScheduleTimezone,
+    };
+    schedule.Windows.Add(new ScheduleWindow
+    {
+      Kind = ScheduleWindowKind.ScheduleWindowDate,
+      Date = DateOnly.FromDateTime(DateTime.UtcNow).ToString("yyyy-MM-dd"),
+      StartSecond = 0,
+      EndSecond = 86400,
+    });
+    Assert.True((await fixture.Cfg.UpsertRecordingSchedule(schedule, TestServerCallContext.Default)).Success);
+    Assert.True((await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
+    {
+      CameraId = cameraId,
+      ScheduleIds = { scheduleId },
+    }, TestServerCallContext.Default)).Success);
+
+    // An open window wins over every profile and override; the unused base stream reports neither.
+    var device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.True(device.ScheduleActive);
+    var stream = Assert.Single(device.Streams);
+    Assert.Null(stream.RecordingProfile);
+    Assert.Null(stream.OverrideProfile);
+    Assert.True(stream.Recordable);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.EffectiveRecordingMode);
+    Assert.Equal(60u, stream.EffectiveSegmentSeconds);
+    Assert.Equal(device.AssignmentRevision, stream.RecordingDecisionVersion.AssignmentRevision);
+    Assert.True(stream.RecordingDecisionVersion.Generation > 0);
+    var scheduleActiveVersion = stream.RecordingDecisionVersion.Clone();
+
+    // A manual override is still reported beside an open window.
+    Assert.True((await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+      ProfileId = presetId.ToString(),
+    }, TestServerCallContext.Default)).Success);
+    device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.True(device.ScheduleActive);
+    stream = Assert.Single(device.Streams);
+    Assert.Equal(RecordingMode.RecordingPrealarm, stream.OverrideProfile?.Mode);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.EffectiveRecordingMode);
+    Assert.True(stream.RecordingDecisionVersion.RuntimeCounter
+      > scheduleActiveVersion.RuntimeCounter);
+    var afterManualOverride = stream.RecordingDecisionVersion.Clone();
+
+    // The alarm lease never displaces a manual override.
+    var until = DateTime.UtcNow.AddMinutes(5);
+    var blocked = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = cameraId, Until = Timestamp.FromDateTime(until) },
+      TestServerCallContext.Default);
+    Assert.False(blocked.Activated);
+    Assert.DoesNotContain(
+      (await fixture.Cfg.GetActiveAlarmOverrides(new Empty(), TestServerCallContext.Default)).Overrides,
+      o => o.CameraId == cameraId);
+
+    // With the manual override cleared (base off) the alarm lease starts and is reported as the
+    // built-in continuous override for legacy consumers.
+    Assert.True((await fixture.Cfg.ClearStreamOverride(new ClearStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+    }, TestServerCallContext.Default)).Success);
+    var started = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = cameraId, Until = Timestamp.FromDateTime(until) },
+      TestServerCallContext.Default);
+    Assert.True(started.Activated);
+    device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.True(device.ScheduleActive);
+    stream = Assert.Single(device.Streams);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.OverrideProfile?.Mode);
+    Assert.True(stream.RecordingDecisionVersion.RuntimeCounter
+      > afterManualOverride.RuntimeCounter);
+    var afterAlarmLease = stream.RecordingDecisionVersion.Clone();
+    var active = await fixture.Cfg.GetActiveAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    var lease = Assert.Single(active.Overrides, o => o.CameraId == cameraId);
+    Assert.Equal(cameraId, lease.CameraId);
+    Assert.Equal(StreamName, lease.StreamName);
+    Assert.True((lease.Until.ToDateTime() - until).Duration() < TimeSpan.FromMilliseconds(1));
+
+    // Closing the window leaves the alarm lease in force. Removing the assignment announces a
+    // runtime change, which advances the decision version before consumers re-read it.
+    Assert.True((await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
+    {
+      CameraId = cameraId,
+    }, TestServerCallContext.Default)).Success);
+    device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.False(device.ScheduleActive);
+    stream = Assert.Single(device.Streams);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.OverrideProfile?.Mode);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.EffectiveRecordingMode);
+    Assert.Equal(60u, stream.EffectiveSegmentSeconds);
+    Assert.True(stream.RecordingDecisionVersion.RuntimeCounter
+      > afterAlarmLease.RuntimeCounter);
+
+    // recordable=false is excluded ahead of the alarm lease.
+    var unrecordableCamera = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, unrecordableCamera, recordable: false);
+    var ignored = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = unrecordableCamera, Until = Timestamp.FromDateTime(until) },
+      TestServerCallContext.Default);
+    Assert.False(ignored.Activated);
+    device = await GetCameraSetupAsync(fixture, unrecordableCamera);
+    stream = Assert.Single(device.Streams);
+    Assert.False(stream.Recordable);
+    Assert.Null(stream.OverrideProfile);
+    Assert.Equal(RecordingMode.RecordingOff, stream.EffectiveRecordingMode);
+    Assert.Equal(0u, stream.EffectiveSegmentSeconds);
+  }
+
+  [Fact]
+  public async Task OneCameraCombinesOffManualPrealarmAndContinuousStreamsUnderAnAlarm()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var offProfile = Guid.NewGuid();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: offProfile.ToString(), name: "off-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingOff, segmentSeconds: 1),
+      TestServerCallContext.Default)).Success);
+    var manualProfile = Guid.NewGuid();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: manualProfile.ToString(), name: "manual-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingPrealarm, segmentSeconds: 15, isOverridePreset: true),
+      TestServerCallContext.Default)).Success);
+    var prealarmProfile = Guid.NewGuid();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: prealarmProfile.ToString(), name: "prealarm-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingPrealarm, segmentSeconds: 20),
+      TestServerCallContext.Default)).Success);
+    var continuousProfile = Guid.NewGuid();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: continuousProfile.ToString(), name: "continuous-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingContinuous, segmentSeconds: 60),
+      TestServerCallContext.Default)).Success);
+
+    var cameraId = await CreateCameraAsync(fixture);
+    const string offStream = "off";
+    const string manualStream = "manual";
+    const string prealarmStream = "prealarm";
+    const string continuousStream = "continuous";
+    await AddStreamAsync(fixture, cameraId, offStream, offProfile);
+    await AddStreamAsync(fixture, cameraId, manualStream, offProfile);
+    await AddStreamAsync(fixture, cameraId, prealarmStream, prealarmProfile);
+    await AddStreamAsync(fixture, cameraId, continuousStream, continuousProfile);
+    Assert.True((await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = manualStream,
+      ProfileId = manualProfile.ToString(),
+    }, TestServerCallContext.Default)).Success);
+
+    static Dictionary<string, CameraStream> ByName(CameraSetup setup) =>
+      setup.Streams.ToDictionary(stream => stream.StreamName, StringComparer.Ordinal);
+
+    // Before the alarm: off is off, the manual override and the prealarm base keep their
+    // prealarm modes with their own segment lengths, and continuous stays continuous.
+    var before = ByName(await GetCameraSetupAsync(fixture, cameraId));
+    Assert.Equal(RecordingMode.RecordingOff, before[offStream].EffectiveRecordingMode);
+    Assert.Equal(0u, before[offStream].EffectiveSegmentSeconds);
+    Assert.Equal(RecordingMode.RecordingPrealarm, before[manualStream].EffectiveRecordingMode);
+    Assert.Equal((uint)15, before[manualStream].EffectiveSegmentSeconds);
+    Assert.Equal(RecordingMode.RecordingPrealarm, before[prealarmStream].EffectiveRecordingMode);
+    Assert.Equal((uint)20, before[prealarmStream].EffectiveSegmentSeconds);
+    Assert.Equal(RecordingMode.RecordingContinuous, before[continuousStream].EffectiveRecordingMode);
+    Assert.Equal((uint)60, before[continuousStream].EffectiveSegmentSeconds);
+
+    var until = DateTime.UtcNow.AddMinutes(5);
+    var started = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = cameraId, Until = Timestamp.FromDateTime(until) },
+      TestServerCallContext.Default);
+    Assert.True(started.Activated);
+
+    // Only the off stream is eligible for the alarm lease; the manual override, the prealarm base
+    // and the continuous base are left alone.
+    var active = await fixture.Cfg.GetActiveAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    var lease = Assert.Single(active.Overrides, entry => entry.CameraId == cameraId);
+    Assert.Equal(offStream, lease.StreamName);
+    Assert.Equal(1L, await ScalarLongForCameraAsync(fixture, """
+      SELECT count(*) FROM camera_stream
+      WHERE camera_id = $1::uuid AND alarm_override_until IS NOT NULL;
+      """, cameraId));
+
+    var during = ByName(await GetCameraSetupAsync(fixture, cameraId));
+    Assert.Equal(RecordingMode.RecordingContinuous, during[offStream].EffectiveRecordingMode);
+    Assert.Equal((uint)60, during[offStream].EffectiveSegmentSeconds);
+    Assert.Equal("00000000-0000-0000-0000-000000000001", during[offStream].OverrideProfile?.Id);
+    Assert.Equal(RecordingMode.RecordingPrealarm, during[manualStream].EffectiveRecordingMode);
+    Assert.Equal((uint)15, during[manualStream].EffectiveSegmentSeconds);
+    Assert.Equal(manualProfile.ToString(), during[manualStream].OverrideProfile?.Id);
+    Assert.Equal(RecordingMode.RecordingPrealarm, during[prealarmStream].EffectiveRecordingMode);
+    Assert.Equal((uint)20, during[prealarmStream].EffectiveSegmentSeconds);
+    Assert.Null(during[prealarmStream].OverrideProfile);
+    Assert.Equal(RecordingMode.RecordingContinuous, during[continuousStream].EffectiveRecordingMode);
+    Assert.Equal((uint)60, during[continuousStream].EffectiveSegmentSeconds);
+    Assert.Null(during[continuousStream].OverrideProfile);
+
+    // Expiry returns only the off stream to off.
+    await using (var due = fixture.Source.CreateCommand("""
+      UPDATE camera_stream SET alarm_override_until = now() - interval '1 second'
+      WHERE camera_id = $1::uuid AND stream_name = $2;
+      """))
+    {
+      due.Parameters.AddWithValue(cameraId);
+      due.Parameters.AddWithValue(offStream);
+      await due.ExecuteNonQueryAsync();
+    }
+    var expired = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    Assert.Contains(expired.Expired, entry => entry.CameraId == cameraId && entry.StreamName == offStream);
+    var after = ByName(await GetCameraSetupAsync(fixture, cameraId));
+    Assert.Equal(RecordingMode.RecordingOff, after[offStream].EffectiveRecordingMode);
+    Assert.Equal(0u, after[offStream].EffectiveSegmentSeconds);
+    Assert.Null(after[offStream].OverrideProfile);
+    Assert.Equal(RecordingMode.RecordingPrealarm, after[manualStream].EffectiveRecordingMode);
+    Assert.Equal((uint)15, after[manualStream].EffectiveSegmentSeconds);
+    Assert.Equal(RecordingMode.RecordingPrealarm, after[prealarmStream].EffectiveRecordingMode);
+    Assert.Equal((uint)20, after[prealarmStream].EffectiveSegmentSeconds);
+    Assert.Equal(RecordingMode.RecordingContinuous, after[continuousStream].EffectiveRecordingMode);
+    Assert.Equal((uint)60, after[continuousStream].EffectiveSegmentSeconds);
+  }
+
+  [Fact]
+  public async Task ConcurrentExtensionAndExpiryNeverLeaveTheRenewedLeaseCleared()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    const int races = 10;
+    var future = DateTime.UtcNow.AddMinutes(5);
+
+    for (var attempt = 0; attempt < races; attempt++)
+    {
+      // Start each race with a lease whose deadline has just elapsed.
+      await using (var clearPending = fixture.Source.CreateCommand(
+        "DELETE FROM alarm_override_expiry_pending WHERE camera_id = $1::uuid;"))
+      {
+        clearPending.Parameters.AddWithValue(cameraId);
+        await clearPending.ExecuteNonQueryAsync();
+      }
+      await using (var due = fixture.Source.CreateCommand("""
+        UPDATE camera_stream
+        SET override_profile_id = NULL,
+            alarm_override_until = now() - interval '1 second'
+        WHERE camera_id = $1::uuid AND stream_name = $2;
+        """))
+      {
+        due.Parameters.AddWithValue(cameraId);
+        due.Parameters.AddWithValue(StreamName);
+        await due.ExecuteNonQueryAsync();
+      }
+
+      // The alarm extension and the expiry sweep race on the same row. Either the sweep's
+      // compare-and-swap sees the renewed deadline and skips the row, or the sweep clears first
+      // and the activation installs a fresh future lease; in neither order is the renewed lease
+      // left cleared.
+      var extension = fixture.Cfg.ActivateAlarmOverride(
+        new ActivateAlarmOverrideRequest
+        {
+          CameraId = cameraId,
+          StreamName = StreamName,
+          Until = Timestamp.FromDateTime(future),
+        },
+        TestServerCallContext.Default);
+      var expiry = fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
+      await Task.WhenAll(extension, expiry);
+
+      var device = await GetCameraSetupAsync(fixture, cameraId);
+      var stream = Assert.Single(device.Streams);
+      Assert.Equal(RecordingMode.RecordingContinuous, stream.EffectiveRecordingMode);
+      Assert.Equal(1L, await ScalarLongForCameraAsync(fixture, """
+        SELECT count(*) FROM camera_stream
+        WHERE camera_id = $1::uuid AND stream_name = 'main' AND alarm_override_until > now();
+        """, cameraId));
+    }
+
+    await using (var cleanupPending = fixture.Source.CreateCommand(
+      "DELETE FROM alarm_override_expiry_pending WHERE camera_id = $1::uuid;"))
+    {
+      cleanupPending.Parameters.AddWithValue(cameraId);
+      await cleanupPending.ExecuteNonQueryAsync();
+    }
+    await using (var cleanupLease = fixture.Source.CreateCommand(
+      "UPDATE camera_stream SET alarm_override_until = NULL WHERE camera_id = $1::uuid;"))
+    {
+      cleanupLease.Parameters.AddWithValue(cameraId);
+      await cleanupLease.ExecuteNonQueryAsync();
+    }
+  }
+
+  [Fact]
+  public async Task AlarmActivationRejectsStaleFactRevisionsAndExpiredDeadlines()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    var future = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(5));
+
+    // An already expired fact never installs a lease.
+    var expired = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+      },
+      TestServerCallContext.Default);
+    Assert.False(expired.Activated);
+
+    // A fact captured under another assignment revision is refused.
+    var wrongAssignment = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = future,
+        ExpectedAssignmentRevision = 999,
+      },
+      TestServerCallContext.Default);
+    Assert.False(wrongAssignment.Activated);
+
+    // Manual override changes advance override_revision; an old fact carrying the previous one
+    // must not set a lease after a manual clear.
+    const string stream = "main";
+    var overrideRevisionsBefore = await ScalarLongAsync(fixture,
+      "SELECT override_revision FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+      cameraId, stream);
+    var presetId = Guid.NewGuid();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: presetId.ToString(), name: "preset-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingPrealarm, isOverridePreset: true),
+      TestServerCallContext.Default)).Success);
+    Assert.True((await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = stream,
+      ProfileId = presetId.ToString(),
+    }, TestServerCallContext.Default)).Success);
+    Assert.True((await fixture.Cfg.ClearStreamOverride(new ClearStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = stream,
+    }, TestServerCallContext.Default)).Success);
+    var overrideRevisionAfter = await ScalarLongAsync(fixture,
+      "SELECT override_revision FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+      cameraId, stream);
+    Assert.True(overrideRevisionAfter > overrideRevisionsBefore);
+
+    var staleFact = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        StreamName = stream,
+        Until = future,
+        ExpectedOverrideRevisions = { [stream] = (ulong)overrideRevisionsBefore },
+      },
+      TestServerCallContext.Default);
+    Assert.False(staleFact.Activated);
+
+    var currentFact = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        StreamName = stream,
+        Until = future,
+        ExpectedOverrideRevisions = { [stream] = (ulong)overrideRevisionAfter },
+      },
+      TestServerCallContext.Default);
+    Assert.True(currentFact.Activated);
+  }
+
+  [Fact]
   public async Task RuntimeRpcPublishesGroupedRuntimeEventsAndReportsFailure()
   {
     var f = await OpenAsync();
@@ -675,6 +1127,7 @@ public class CameraConfigEventsPostgresTests
     Assert.True(ok.Success);
     Assert.Empty(fixture.DeviceNotifier.Published);
     Assert.Equal(2, fixture.RuntimeNotifier.Published.Count);
+    Assert.Equal(1, fixture.RuntimeNotifier.VersionWrites);
     Assert.Contains(fixture.RuntimeNotifier.Published, p => p.ServerId == ServerA && p.CameraIds.SequenceEqual([cameraA]));
     Assert.Contains(fixture.RuntimeNotifier.Published, p => p.ServerId == ServerB && p.CameraIds.SequenceEqual([cameraB]));
 
@@ -1098,10 +1551,13 @@ public class CameraConfigEventsPostgresTests
       new ActivateAlarmOverrideRequest
       {
         CameraId = cameraId,
-        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(1)),
       },
       TestServerCallContext.Default);
     Assert.True(started.Activated);
+    // Move the lease into the past without going through a past-dated activation, which the
+    // runtime now refuses so an expired fact cannot install a lease.
+    await ForceExpiredOverrideAsync(fixture, cameraId);
     fixture.ClearEvents();
 
     var firstSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
@@ -1129,10 +1585,11 @@ public class CameraConfigEventsPostgresTests
       new ActivateAlarmOverrideRequest
       {
         CameraId = cameraId,
-        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(1)),
       },
       TestServerCallContext.Default);
     Assert.True(restarted.Activated);
+    await ForceExpiredOverrideAsync(fixture, cameraId);
     var thirdSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     var newerPending = Assert.Single(thirdSweep.Pending, row => row.CameraId == cameraId);
     Assert.True(newerPending.Generation > firstPending.Generation);
@@ -1187,10 +1644,11 @@ public class CameraConfigEventsPostgresTests
       new ActivateAlarmOverrideRequest
       {
         CameraId = cameraId,
-        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(1)),
       },
       TestServerCallContext.Default);
     Assert.True(thirdActivation.Activated);
+    await ForceExpiredOverrideAsync(fixture, cameraId);
     var fourthSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     var thirdPending = Assert.Single(fourthSweep.Pending, row => row.CameraId == cameraId);
     Assert.True(thirdPending.Generation > newerPending.Generation);

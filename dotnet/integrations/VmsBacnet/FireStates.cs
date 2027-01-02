@@ -1,4 +1,5 @@
 using System.Globalization;
+using VmsJournal;
 
 namespace VmsBacnet;
 
@@ -10,10 +11,10 @@ namespace VmsBacnet;
 /// </summary>
 public static class FireStates
 {
-  public const string Norm = "NORM";
-  public const string FireAlarm = "FIRE_ALARM";
-  public const string FirePrealarm = "FIRE_PREALARM";
-  public const string FireFault = "FIRE_FAULT";
+  public const string Norm = FirePanelStates.Norm;
+  public const string FireAlarm = FirePanelStates.FireAlarm;
+  public const string FirePrealarm = FirePanelStates.FirePrealarm;
+  public const string FireFault = FirePanelStates.FireFault;
 
   public static string? Of(object? presentValue)
   {
@@ -40,6 +41,5 @@ public static class FireStates
     };
   }
 
-  public static bool IsKnown(string? state) =>
-    state is Norm or FireAlarm or FirePrealarm or FireFault;
+  public static bool IsKnown(string? state) => FirePanelStates.IsKnown(state);
 }

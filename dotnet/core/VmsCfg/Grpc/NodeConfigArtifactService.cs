@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using VmsJournal;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
@@ -98,7 +99,7 @@ public sealed class NodeConfigArtifactService(
         await afterSnapshot(ct);
 
       (membership, var node) = await RequireActiveScopeAsync(db, serverId, ct);
-      content = await BuildContentAsync(db, serverId, membership, node, generation, ct);
+      content = await BuildContentAsync(db, serverId, membership, node, generation, null, ct);
       await tx.CommitAsync(ct);
     }
     return await EncryptAndSaveAsync(serverId, content, membership, ct);
@@ -175,7 +176,7 @@ public sealed class NodeConfigArtifactService(
 
         var generation = await db.NodeConfigGenerations.AsNoTracking()
           .LongCountAsync(g => g.ServerId == serverId, ct);
-        content = await BuildContentAsync(db, serverId, membership, node, generation, ct);
+        content = await BuildContentAsync(db, serverId, membership, node, generation, payload, ct);
         content = content with
         {
           MapSlice = new NodeConfigMapSlice
@@ -480,8 +481,24 @@ public sealed class NodeConfigArtifactService(
     DbLinkMembership membership,
     DbMediaServerNode node,
     long generation,
+    byte[]? mapPayload,
     CancellationToken ct)
   {
+    MapSliceDocument? mapSliceDocument = null;
+    if (mapPayload is not null)
+    {
+      try
+      {
+        mapSliceDocument = MapSliceCodec.Deserialize(mapPayload);
+        MapSliceCodec.Validate(mapSliceDocument);
+      }
+      catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException)
+      {
+        // The Node rejects an invalid map slice when it applies the artifact; assembling the
+        // local rules from a slice that does not decode would only add another failure here.
+        mapSliceDocument = null;
+      }
+    }
     var cameraRows = await (
       from c in db.CameraSetups.AsNoTracking()
       join d in db.Devices.AsNoTracking() on c.CameraId equals d.Id
@@ -489,6 +506,10 @@ public sealed class NodeConfigArtifactService(
       orderby c.CameraId
       select new { Setup = c, Device = d }).ToListAsync(ct);
 
+    var localReactions = mapSliceDocument is null
+      ? []
+      : await LocalReactionCompiler.CompileAsync(
+          db, cameraRows.Select(c => c.Setup.CameraId).ToList(), mapSliceDocument, ct);
     var placedInstances = await (
       from i in db.IntegrationInstances.AsNoTracking()
       join p in db.IntegrationInstancePlacements.AsNoTracking() on i.AppId equals p.AppId
@@ -907,6 +928,7 @@ public sealed class NodeConfigArtifactService(
       MembershipId = membership.MembershipId,
       ServerId = serverId,
       Generation = generation,
+      LocalReactions = localReactions,
       Node = new NodeConfigNode
       {
         ServerId = node.ServerId,

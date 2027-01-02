@@ -1,22 +1,30 @@
 using VmsLog;
-using Dapr.Client;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Vms.Cfg;
 using Vms.Control;
+using web_srv.Types.Recording;
 using RecordingMode = Vms.Cfg.RecordingMode;
 
 namespace VmsFs;
 
-// Activates alarm recording overrides. Expiry is not handled here: it is global periodic work over
-// VmsCfg's own table and lives in VmsCfg.AlarmOverrideExpiryService, so it runs once for the whole
-// system instead of once per VmsFs instance.
+// Applies durable alarm-recording jobs (plan 47e §1). Retention writes the job in the same
+// transaction as the episode and outbox fact; this service asks the local VmsCfg to raise the
+// alarm lease with the fact-time revision checks, re-reads the current per-stream recording
+// decision and brings it to the media server. A job is completed only after every target stream
+// acknowledged the decision, so a retry after a lost response re-applies the *current* decision
+// instead of trusting an unchanged deadline.
 public sealed class AlarmRecordingService(
   CfgService.CfgServiceClient cfgClient,
   CameraSetupCache setupCache,
   ILogger<AlarmRecordingService> logger,
-  NodeConfigConsumerTracker? consumerTracker = null)
+  NodeConfigConsumerTracker? consumerTracker = null,
+  AlarmRecordingJobStore? jobs = null,
+  Func<string, CameraControlService.CameraControlServiceClient>? mediaClientFactory = null)
 {
+  private readonly Func<string, CameraControlService.CameraControlServiceClient> _mediaClientFactory =
+    mediaClientFactory ?? GetMediaClient;
+
   private static readonly TimeSpan CfgCallTimeout = TimeSpan.FromSeconds(5);
   private static readonly TimeSpan MediaCallTimeout = TimeSpan.FromSeconds(5);
 
@@ -29,67 +37,243 @@ public sealed class AlarmRecordingService(
   private static CameraControlService.CameraControlServiceClient GetMediaClient(string serverId) =>
     new(DaprInvocation.CreateInvoker(serverId));
 
-  public async Task TryActivateAsync(string cameraId, string? streamName, DateTime until, CancellationToken ct)
+  /// <summary>
+  /// Processes every pending job of one retention episode. Called immediately after RetainEvent
+  /// commits (also for a duplicate delivery key, which may be the retry after a crash between the
+  /// commit and the executor call) and by the retry loop.
+  /// </summary>
+  public async Task ProcessEventAsync(Guid eventUuid, CancellationToken ct)
   {
-    try
-    {
-      var req = new ActivateAlarmOverrideRequest
-      {
-        CameraId = cameraId,
-        Until    = Timestamp.FromDateTime(until),
-      };
-      if (streamName is not null)
-        req.StreamName = streamName;
-
-      var resp = await cfgClient.ActivateAlarmOverrideAsync(req, CfgOptions(ct));
-      if (resp.Activated)
-      {
-        logger.LogInformation("Alarm recording activated for camera '{CameraId}' stream='{StreamName}' until={Until}", cameraId, streamName, until);
-        await PushCameraStateAsync(cameraId, streamName, ct);
-      }
-    }
-    catch (Exception ex)
-    {
-      logger.LogError(ex, "AlarmRecordingService.TryActivateAsync '{CameraId}'", cameraId);
-    }
+    if (jobs is null)
+      return;
+    var pending = await jobs.ListPendingForEventAsync(eventUuid, ct);
+    foreach (var job in pending)
+      await ProcessJobAsync(job, ct);
   }
 
-  // Pushes the override straight to the owning video_srv rather than going through a config
-  // change event: an alarm has to start recording now, and the server is on this same node.
-  // streamName: null = all streams on the camera; non-null = only that stream.
-  private async Task PushCameraStateAsync(string cameraId, string? streamName, CancellationToken ct)
+  public async Task ProcessJobAsync(AlarmRecordingJob job, CancellationToken ct)
   {
-    var setup = await setupCache.GetAsync(cameraId, ct);
-    if (setup is null)
-    {
-      logger.LogWarning("AlarmRecordingService: no setup cached for '{CameraId}'", cameraId);
+    if (jobs is null)
       return;
-    }
-
-    foreach (var stream in setup.Streams)
+    try
     {
-      if (streamName is not null && stream.StreamName != streamName)
-        continue;
-
-      // WebRtc deliberately left unset: alarm overrides only change the recording policy, and
-      // setting it would stop a MediaMTX push started on demand (live view, analytics).
-      var state = new CameraState
+      if (job.Until <= DateTime.UtcNow)
       {
-        CameraId      = cameraId,
-        StreamName    = stream.StreamName,
-        RecordingMode = RecordingMode.RecordingContinuous,
-        AssignmentRevision = setup.AssignmentRevision,
-        RequiredGeneration = consumerTracker?.ConfirmedGeneration ?? 0,
-      };
+        logger.LogInformation(
+          "Alarm recording job for camera '{CameraId}' stream='{StreamName}' already expired; not applying",
+          job.CameraId, job.StreamName);
+        await jobs.CompleteAsync(job.EventUuid, job.Revision, "expired", ct);
+        return;
+      }
 
+      var streamName = string.IsNullOrWhiteSpace(job.StreamName) ? null : job.StreamName;
+      var request = new ActivateAlarmOverrideRequest
+      {
+        CameraId = job.CameraId,
+        Until = Timestamp.FromDateTime(DateTime.SpecifyKind(job.Until, DateTimeKind.Utc)),
+        ExpectedAssignmentRevision = job.AssignmentRevision,
+      };
+      if (streamName is not null)
+        request.StreamName = streamName;
+      foreach (var (name, revision) in job.OverrideRevisions)
+      {
+        if (!string.IsNullOrWhiteSpace(name) && revision >= 0)
+          request.ExpectedOverrideRevisions[name] = (ulong)revision;
+      }
+
+      ActivateAlarmOverrideResponse activation;
       try
       {
-        await GetMediaClient(setup.ServerId).SetCameraStateAsync(state, MediaOptions(ct));
+        activation = await cfgClient.ActivateAlarmOverrideAsync(request, CfgOptions(ct));
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
       }
       catch (Exception ex)
       {
-        logger.LogError(ex, "AlarmRecordingService: SetCameraState failed for '{CameraId}/{StreamName}' on server '{ServerId}'", cameraId, stream.StreamName, setup.ServerId);
+        await FailAsync(job, $"alarm override activation failed: {ex.Message}", ct);
+        return;
+      }
+
+      if (activation.Activated)
+        logger.LogInformation(
+          "Alarm recording activated for camera '{CameraId}' stream='{StreamName}' until={Until}",
+          job.CameraId, streamName, job.Until);
+
+      // The activation answer only says whether the lease transitioned; it cannot prove the
+      // executor received the recording mode (a retry sees an unchanged deadline). Always
+      // re-read the current decision and deliver it to the owning media server.
+      CameraDevice? device;
+      try
+      {
+        device = await CameraDevices.GetAsync(cfgClient, job.CameraId, ct);
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        await FailAsync(job, $"reading camera decision failed: {ex.Message}", ct);
+        return;
+      }
+
+      if (device is null || string.IsNullOrWhiteSpace(device.Setup.ServerId))
+      {
+        logger.LogWarning(
+          "Alarm recording job: camera '{CameraId}' is gone; not enabling recording", job.CameraId);
+        await jobs.CompleteAsync(job.EventUuid, job.Revision, "camera_missing", ct);
+        return;
+      }
+
+      var setup = device.Setup;
+      var targets = streamName is not null
+        ? setup.Streams.Where(s => string.Equals(s.StreamName, streamName, StringComparison.Ordinal)).ToList()
+        : setup.Streams.ToList();
+      if (targets.Count == 0)
+      {
+        logger.LogWarning(
+          "Alarm recording job: stream '{StreamName}' does not exist on camera '{CameraId}'",
+          streamName, job.CameraId);
+        await jobs.CompleteAsync(job.EventUuid, job.Revision, "stream_missing", ct);
+        return;
+      }
+
+      var requiredGeneration = consumerTracker?.ConfirmedGeneration ?? 0;
+      foreach (var stream in targets)
+      {
+        var state = BuildState(setup, stream, requiredGeneration);
+        try
+        {
+          var response = await _mediaClientFactory(setup.ServerId).SetCameraStateAsync(
+            state, MediaOptions(ct));
+          if (!response.Success)
+          {
+            await FailAsync(
+              job,
+              $"SetCameraState failed for '{job.CameraId}/{stream.StreamName}' on server " +
+              $"'{setup.ServerId}': {response.Message}",
+              ct);
+            return;
+          }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+          throw;
+        }
+        catch (Exception ex)
+        {
+          await FailAsync(
+            job,
+            $"SetCameraState failed for '{job.CameraId}/{stream.StreamName}' on server " +
+            $"'{setup.ServerId}': {ex.Message}",
+            ct);
+          return;
+        }
+      }
+
+      await jobs.CompleteAsync(job.EventUuid, job.Revision, "applied", ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      logger.LogError(ex, "AlarmRecordingService job processing '{CameraId}'", job.CameraId);
+      await FailAsync(job, ex.Message, CancellationToken.None);
+    }
+  }
+
+  /// <summary>
+  /// Builds the executor command from the effective recording decision and its version computed
+  /// by the local VmsCfg. The executor applies it only when the version is newer than the one it
+  /// already holds, so a delayed old decision never overwrites a newer one.
+  /// </summary>
+  internal static CameraState BuildState(
+    Vms.Cfg.CameraSetup setup, Vms.Cfg.CameraStream stream, ulong requiredGeneration)
+  {
+    // WebRtc deliberately left unset: alarm overrides only change the recording policy, and
+    // setting it would stop a MediaMTX push started on demand (live view, analytics).
+    var state = new CameraState
+    {
+      CameraId = setup.CameraId,
+      StreamName = stream.StreamName,
+      RecordingMode = stream.EffectiveRecordingMode,
+      AssignmentRevision = setup.AssignmentRevision,
+      RequiredGeneration = requiredGeneration,
+      DecisionVersion = new RecordingDecisionVersion
+      {
+        AssignmentRevision = stream.RecordingDecisionVersion?.AssignmentRevision ?? setup.AssignmentRevision,
+        Generation = stream.RecordingDecisionVersion?.Generation ?? 0,
+        RuntimeCounter = stream.RecordingDecisionVersion?.RuntimeCounter ?? 0,
+      },
+    };
+    if (stream.EffectiveRecordingMode == RecordingMode.RecordingPrealarm)
+      state.SegmentSeconds = stream.EffectiveSegmentSeconds > 0 ? stream.EffectiveSegmentSeconds : 5;
+    return state;
+  }
+
+  private async Task FailAsync(AlarmRecordingJob job, string error, CancellationToken ct)
+  {
+    logger.LogWarning(
+      "Alarm recording job '{EventUuid}' r{Revision} for '{CameraId}' failed; will retry: {Error}",
+      job.EventUuid, job.Revision, job.CameraId, error);
+    try
+    {
+      await jobs!.FailAsync(job.EventUuid, job.Revision, error, ct);
+    }
+    catch (Exception ex)
+    {
+      logger.LogDebug(ex, "Recording alarm job failure failed");
+    }
+  }
+}
+
+/// <summary>
+/// Retries pending alarm-recording jobs from ta_fs. Runs one pass at startup before waiting for
+/// its interval, so a restart after a crash between commit and executor call catches up at once.
+/// </summary>
+public sealed class AlarmRecordingRetryService(
+  AlarmRecordingJobStore jobs,
+  AlarmRecordingService handler,
+  ILogger<AlarmRecordingRetryService> logger) : BackgroundService
+{
+  private static readonly TimeSpan Interval = TimeSpan.FromSeconds(2);
+  private const int BatchSize = 100;
+
+  protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+  {
+    while (!stoppingToken.IsCancellationRequested)
+    {
+      try
+      {
+        await PassAsync(stoppingToken);
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        return;
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(ex, "Alarm recording retry pass failed; retrying");
+      }
+      try
+      {
+        await Task.Delay(Interval, stoppingToken);
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+        return;
       }
     }
+  }
+
+  internal async Task PassAsync(CancellationToken ct)
+  {
+    var pending = await jobs.ListPendingAsync(BatchSize, ct);
+    foreach (var job in pending)
+      await handler.ProcessJobAsync(job, ct);
   }
 }

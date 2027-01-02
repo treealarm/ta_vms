@@ -128,9 +128,23 @@ public sealed partial class FsServiceImpl(
       var cameraId = Guid.TryParse(request.CameraId, out var parsedCameraId)
         ? parsedCameraId.ToString("D")
         : request.CameraId;
+      // Apply the committed job immediately for both a fresh fact and a duplicate delivery key:
+      // the duplicate may be the retry after a crash between the commit and the executor call.
+      // The job itself is durable in ta_fs, so a failure here is recovered by the retry loop.
+      if (eventUuid != Guid.Empty)
+      {
+        try
+        {
+          await alarmRecording.ProcessEventAsync(eventUuid, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+          Console.Error.WriteLine(
+            $"Alarm recording job processing failed for episode '{eventUuid}': {ex}");
+        }
+      }
       if (applied)
       {
-        _ = alarmRecording.TryActivateAsync(cameraId, streamName, until, CancellationToken.None);
         // On a Node the journal is the durable path to the Site's map; the old addressing-only
         // pub/sub signal is kept for the shared legacy contour, where no outbound journal runs.
         if (!VmsLog.NodeConfigConsumerTracker.IsNodeProcess())

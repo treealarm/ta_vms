@@ -28,7 +28,17 @@ builder.Services.AddSingleton<ClipCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ClipCleaner>());
 builder.Services.AddSingleton<StorageSpaceCleaner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<StorageSpaceCleaner>());
-builder.Services.AddSingleton<AlarmRecordingService>();
+builder.Services.AddSingleton<AlarmRecordingJobStore>();
+builder.Services.AddSingleton(sp => new AlarmRecordingService(
+  sp.GetRequiredService<CfgService.CfgServiceClient>(),
+  sp.GetRequiredService<CameraSetupCache>(),
+  sp.GetRequiredService<ILogger<AlarmRecordingService>>(),
+  sp.GetRequiredService<NodeConfigConsumerTracker>(),
+  sp.GetRequiredService<AlarmRecordingJobStore>()));
+builder.Services.AddHostedService(sp => new AlarmRecordingRetryService(
+  sp.GetRequiredService<AlarmRecordingJobStore>(),
+  sp.GetRequiredService<AlarmRecordingService>(),
+  sp.GetRequiredService<ILogger<AlarmRecordingRetryService>>()));
 builder.Services.AddSingleton<IRetentionEventNotifier, DaprRetentionEventNotifier>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<LocalDiskFailureSignal>();
@@ -184,7 +194,9 @@ builder.Services.AddSingleton(sp => new VmsFsNodeConfigReconcile(
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<DaprPublishSubscribeClient>(),
   sp.GetRequiredService<VmsFsNodeConfigReconcile>(),
-  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>()));
+  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>(),
+  sp.GetRequiredService<DaprClient>(),
+  Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")));
 builder.Services.AddHostedService(sp => new CameraStorageSubscriber(
   sp.GetRequiredService<DaprPublishSubscribeClient>(),
   sp.GetRequiredService<VmsFsNodeConfigReconcile>(),

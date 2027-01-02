@@ -2,6 +2,8 @@ using Dapr.Client;
 using Dapr.Messaging.PublishSubscribe;
 using Dapr.Messaging.PublishSubscribe.Extensions;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Npgsql;
+using VmsDb;
 using Vms.Analytics;
 using Vms.Cfg;
 using Vms.Map;
@@ -10,6 +12,8 @@ using VmsSingleton;
 using VmsSingleton.EventRouting;
 using VmsSingleton.Link;
 using VmsSingleton.Live;
+using VmsSingleton.Reactions;
+using VmsSingleton.Scheduling;
 using VmsSingleton.Services;
 using VmsJournal;
 using LinkOptions = VmsSingleton.Link.LinkOptions;
@@ -42,11 +46,54 @@ if (isNode)
   // purge. It owns its local service set, its own local backup schedule (driven against its local
   // VmsCfg, never waiting for Site) and, when configured, NodeLink.
   builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
+  // The Node evaluates its own recording schedules and lets alarm-override leases expire
+  // against its local VmsCfg; this single instance is the timer for this contour (plan 47e §1).
+  builder.Services.AddDaprPubSubClient();
+  builder.Services.AddRecordingScheduleRuntime();
+  // The local executable arming plan: the map computed the boundaries, the Node applies them on
+  // its own clock and before accepting any device fact (plan 47e §2).
+  builder.Services.AddSingleton(sp => new NodeArmingRuntime(
+    sp.GetRequiredService<CfgService.CfgServiceClient>(),
+    sp.GetRequiredService<ILogger<NodeArmingRuntime>>()));
+  builder.Services.AddHostedService(sp => sp.GetRequiredService<NodeArmingRuntime>());
+  builder.Services.AddHostedService(sp => new NodeArmingPlanSignal(
+    sp.GetRequiredService<DaprPublishSubscribeClient>(),
+    sp.GetRequiredService<NodeArmingRuntime>(),
+    sp.GetRequiredService<ILogger<NodeArmingPlanSignal>>()));
   // The Node's own local VmsCfg is the durable owner of its membership record, accepted
   // session-number maximum, applied slice, backup settings/status and write admission.
   var nodeCfgAppId = Require("DAPR_CFG_APP_ID");
   builder.Services.AddSingleton(_ =>
     new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(nodeCfgAppId)));
+  // The local rule handler's durable ingress journal and accepted operations live in the Node's
+  // own reactions database (plan 47e §2), never in the map database.
+  var reactionsDatabase = ReactionsDatabaseConnection.Resolve(Environment.GetEnvironmentVariable);
+  Console.Error.WriteLine($"VmsSingleton: reactions using {reactionsDatabase.Describe()}");
+  builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(reactionsDatabase.ConnectionString));
+  builder.Services.AddSingleton(sp => new VmsDbMigrator(
+    sp.GetRequiredService<NpgsqlDataSource>(),
+    "VmsSingleton",
+    builder.Environment.ContentRootPath,
+    "hashtext('ta_vms_reactions_migrations')"));
+  builder.Services.AddSingleton(sp => new ReactionsStore(
+    sp.GetRequiredService<NpgsqlDataSource>(),
+    sp.GetRequiredService<TimeProvider>()));
+  builder.Services.AddSingleton(sp => new LocalRuleStore(
+    sp.GetRequiredService<NpgsqlDataSource>(),
+    sp.GetRequiredService<TimeProvider>()));
+  builder.Services.AddSingleton<IOutboundJournalSource>(sp =>
+    new ReactionsOutboundJournalSource(sp.GetRequiredService<NpgsqlDataSource>()));
+  builder.Services.AddSingleton<IReactionsSourceContextProvider>(sp =>
+    new CfgReactionsSourceContextProvider(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+  builder.Services.AddSingleton<ILocalRuleContextProvider>(sp =>
+    new CfgLocalRuleContextProvider(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+  builder.Services.AddSingleton<ILocalRetainExecutor>(sp =>
+    new LocalFsRetainExecutor(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+  builder.Services.AddSingleton<INodeArmingStateSource>(sp =>
+    sp.GetRequiredService<NodeArmingRuntime>());
+  builder.Services.AddSingleton<LocalRuleHandler>();
+  builder.Services.AddHostedService(sp => sp.GetRequiredService<LocalRuleHandler>());
+  builder.Services.AddSingleton<ReactionsGrpcService>();
   builder.Services.AddSingleton<INodeBackupTaskRunner, ProcessBackupTaskRunner>();
   builder.Services.AddHostedService<NodeBackupScheduler>();
   if (linkOptions is not null && linkMaterial is not null)
@@ -168,15 +215,21 @@ else
   builder.Services.AddHostedService(sp => sp.GetRequiredService<SubscriptionCache>());
 
   builder.Services.AddSingleton<ActionExecutor>();
-  builder.Services.AddSingleton<EventRouter>();
+  builder.Services.AddSingleton(sp => new EventRouter(
+    sp.GetRequiredService<ISubscriptionSource>(),
+    sp.GetRequiredService<IMapGateway>(),
+    sp.GetRequiredService<ActionExecutor>(),
+    sp.GetRequiredService<IRunStore>(),
+    sp.GetRequiredService<IRoutingDiagnostics>(),
+    sp.GetRequiredService<ILogger<EventRouter>>(),
+    skipLocalSubscriptions: role == LinkOptions.RoleSite));
   builder.Services.AddHostedService<EventRouterSubscriber>();
 
   // The schedule ticker: one window boundary must produce one announcement, which is exactly the
   // guarantee this service exists to give. Evaluation stays in VmsCfg — see RecordingScheduleService.
-  builder.Services.AddSingleton<ScheduleChangeSignal>();
-  builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleChangeSignal>());
-  builder.Services.AddHostedService<RecordingScheduleService>();
-  builder.Services.AddHostedService<AlarmOverrideExpiryService>();
+  // A manifest Site owns the declaration only; each Node runs its own copy of this runtime.
+  if (ScheduleRuntimeModule.EnabledForRole(role))
+    builder.Services.AddRecordingScheduleRuntime();
 
   // Scheduled Site backup: VmsSingleton owns the durable period claim and status through VmsCfg;
   // the actual export is a local installer task with backup rights (no DSNs reach this service).
@@ -258,6 +311,8 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+if (isNode)
+  await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 if (linkOptions is not null)
 {
   LinkWebHost.ValidateStartup(app.Services, linkOptions);
@@ -269,6 +324,8 @@ else
 }
 
 app.MapGrpcService<SingletonServiceImpl>();
+if (isNode)
+  app.MapGrpcService<ReactionsGrpcService>();
 if (linkOptions is not null)
 {
   if (isNode)

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dapr.Client;
 using Google.Protobuf.WellKnownTypes;
@@ -40,7 +42,10 @@ namespace VmsCfg
     NodeDevicePurgeService? nodeDevicePurges = null,
     NodeBackupService? nodeBackup = null,
     NodeLocalApplyCaller? localApplyCaller = null,
-    LiveSessionStorage? liveSessions = null) : CfgService.CfgServiceBase
+    LiveSessionStorage? liveSessions = null,
+    NodeStateStorage? nodeState = null,
+    NodeArmingPlanService? armingPlan = null,
+    NodeRuleContextService? ruleContext = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -58,6 +63,9 @@ namespace VmsCfg
     private readonly NodeBackupService? _nodeBackup = nodeBackup;
     private readonly NodeLocalApplyCaller? _localApplyCaller = localApplyCaller;
     private readonly LiveSessionStorage? _liveSessions = liveSessions;
+    private readonly NodeStateStorage? _nodeState = nodeState;
+    private readonly NodeArmingPlanService? _armingPlan = armingPlan;
+    private readonly NodeRuleContextService? _ruleContext = ruleContext;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -182,6 +190,9 @@ namespace VmsCfg
 
       try
       {
+        // The decision version read after this event must be newer than the one applied before
+        // it; schedule boundaries do not touch camera_stream rows, so bump the counter here.
+        await storage.BumpRuntimeCountersAsync(cameraIds, ct);
         return await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
       }
       catch (Exception ex)
@@ -329,12 +340,47 @@ namespace VmsCfg
           node.ConfigStatus = report.Status;
           node.ConfigDetail = report.Detail;
           node.ConfigAppliedGeneration = report.AppliedGeneration;
+          if (report.AppliedAt is { } appliedAt)
+            node.ConfigAppliedAt = Timestamp.FromDateTime(
+              DateTime.SpecifyKind(appliedAt, DateTimeKind.Utc));
           foreach (var consumer in report.Consumers)
             node.ConfigConsumers.Add(ToProto(consumer));
         }
+        var runtime = _nodeState is null
+          ? null
+          : await _nodeState.ReadLatestProjectionByKindAsync(
+            VmsJournal.StateKinds.RuntimeDecision, record.ServerId, context.CancellationToken);
+        if (runtime is not null && runtime.Payload.Length > 0)
+          FillRuntimeObservation(node, runtime.Payload);
         response.Nodes.Add(node);
       }
       return response;
+    }
+
+    private static void FillRuntimeObservation(DeploymentNode node, byte[] payload)
+    {
+      try
+      {
+        using var document = JsonDocument.Parse(payload);
+        var root = document.RootElement;
+        if (root.TryGetProperty("activation_reason", out var reason)
+            && reason.ValueKind == JsonValueKind.String)
+          node.RuntimeActivationReason = reason.GetString() ?? string.Empty;
+        if (root.TryGetProperty("effective_mode", out var mode)
+            && mode.ValueKind == JsonValueKind.String)
+          node.RuntimeEffectiveMode = mode.GetString() ?? string.Empty;
+        if (root.TryGetProperty("activated_at", out var activated)
+            && activated.ValueKind == JsonValueKind.String
+            && DateTimeOffset.TryParse(
+              activated.GetString(), CultureInfo.InvariantCulture,
+              DateTimeStyles.RoundtripKind, out var at))
+        {
+          node.RuntimeActivatedAt = Timestamp.FromDateTime(at.UtcDateTime);
+        }
+      }
+      catch (JsonException)
+      {
+      }
     }
 
     public override async Task<EnrollNodeResponse> EnrollNode(EnrollNodeRequest request, ServerCallContext context)
@@ -806,7 +852,13 @@ namespace VmsCfg
         ? request.StreamName : null;
       var until = request.Until.ToDateTime().ToUniversalTime();
 
-      var outcome = await storage.ActivateAlarmOverrideAsync(request.CameraId, streamName, until, context.CancellationToken);
+      var expectedOverrides = request.ExpectedOverrideRevisions.Count == 0
+        ? null
+        : request.ExpectedOverrideRevisions.ToDictionary(
+          kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+      var outcome = await storage.ActivateAlarmOverrideAsync(
+        request.CameraId, streamName, until, context.CancellationToken,
+        request.ExpectedAssignmentRevision, expectedOverrides);
 
       if (outcome.Started)
       {
@@ -827,6 +879,27 @@ namespace VmsCfg
       // Reported as activated only on the transition — the caller (VmsFs) pushes camera state on
       // the strength of this, and re-pushing an unchanged state is exactly the storm above.
       return new ActivateAlarmOverrideResponse { Activated = outcome.Started };
+    }
+
+    public override async Task<ActiveAlarmOverridesResponse> GetActiveAlarmOverrides(
+      Empty request,
+      ServerCallContext context)
+    {
+      var response = new ActiveAlarmOverridesResponse();
+      var utcNow = DateTime.UtcNow;
+      foreach (var (cameraId, streamName, until) in
+               await storage.ListActiveAlarmOverrideStreamsAsync(utcNow, context.CancellationToken))
+      {
+        var entry = new ActiveAlarmOverride
+        {
+          CameraId = cameraId,
+          Until = Timestamp.FromDateTime(until),
+        };
+        if (!string.IsNullOrWhiteSpace(streamName))
+          entry.StreamName = streamName;
+        response.Overrides.Add(entry);
+      }
+      return response;
     }
 
     public override async Task<ListMediaMtxServersResponse> ListMediaMtxServers(
@@ -1312,6 +1385,74 @@ namespace VmsCfg
         Armed = kv.Value,
       }));
       return response;
+    }
+
+    public override async Task<NodeArmingPlanResponse> GetNodeArmingPlan(
+      GetNodeArmingPlanRequest request, ServerCallContext context)
+    {
+      if (_armingPlan is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the arming plan is not available in this process"));
+      return await _armingPlan.GetPlanAsync(request.ServerId, context.CancellationToken);
+    }
+
+    public override async Task<GetNodeLocalReactionsResponse> GetNodeLocalReactions(
+      GetNodeLocalReactionsRequest request, ServerCallContext context)
+    {
+      if (_ruleContext is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the rule context is not available in this process"));
+      var json = await _ruleContext.GetLocalReactionsJsonAsync(context.CancellationToken);
+      return new GetNodeLocalReactionsResponse { ReactionsJson = json };
+    }
+
+    public override async Task<GetNodeMapPartsResponse> GetNodeMapParts(
+      GetNodeMapPartsRequest request, ServerCallContext context)
+    {
+      if (_ruleContext is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the rule context is not available in this process"));
+      var parts = await _ruleContext.GetMapPartsAsync(context.CancellationToken);
+      var response = new GetNodeMapPartsResponse();
+      response.Parts.AddRange(parts.Select(p => new NodeMapPart
+      {
+        ObjectId = p.ObjectId,
+        SourceKind = p.SourceKind,
+        SourceId = p.SourceId,
+        PartKind = p.PartKind,
+        PartToken = p.PartToken,
+      }));
+      return response;
+    }
+
+    public override async Task<ApplyDueNodeArmingBoundariesResponse> ApplyDueNodeArmingBoundaries(
+      ApplyDueNodeArmingBoundariesRequest request, ServerCallContext context)
+    {
+      if (_armingPlan is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the arming plan is not available in this process"));
+      if (request.PlanRevision == 0 || request.PlanRevision > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "plan_revision is out of range"));
+      var ct = context.CancellationToken;
+      var result = await _armingPlan.ApplyDueAsync(request.PlanRevision, ct);
+      if (result.Applied && result.Boundaries.Count > 0)
+      {
+        var changedCameras = result.Boundaries
+          .Where(b => string.Equals(b.SourceKind, "camera", StringComparison.Ordinal) &&
+                      string.Equals(b.PartKind, "device", StringComparison.Ordinal))
+          .Select(b => b.SourceId)
+          .Distinct(StringComparer.Ordinal)
+          .ToList();
+        if (changedCameras.Count > 0)
+        {
+          // The caches, watches and recording policy read the camera's effective flag from here;
+          // the runtime announcement is the same path a schedule boundary takes.
+          await NotifyCameraRuntimeChangedAsync(changedCameras, ct);
+          foreach (var cameraId in changedCameras)
+            NotifyCameraStateChanged(cameraId);
+        }
+      }
+      return result;
     }
 
     // The map's derived write. It answers whether anything changed, and only a change is announced:
@@ -1924,7 +2065,7 @@ namespace VmsCfg
         .ToList();
       var response = await _nodeReports.ReportAsync(
         request.ServerId, request.Status, request.Detail, request.AppliedGeneration, consumers,
-        context.CancellationToken);
+        context.CancellationToken, request.AppliedAt?.ToDateTime());
       if (response.Success && _cameraMoves is not null && request.AssignmentStops.Count > 0)
       {
         var stops = request.AssignmentStops.Select(s => new CameraAssignmentStopReport(

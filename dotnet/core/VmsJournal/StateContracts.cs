@@ -17,11 +17,15 @@ public static class StateKinds
   public const string DeviceGpu = "device.gpu";
   public const string DeviceModels = "device.models";
   public const string DeviceServices = "device.services";
+  public const string RuntimeDecision = "runtime.decision";
+  /// <summary>The last arming bypass boundary a Node executed locally (plan 47e §2): an
+  /// observation sent up, never a command applied back.</summary>
+  public const string ArmingExecution = "arming.execution";
 
   public static readonly IReadOnlyList<string> All =
   [
     MediaServerHeartbeat, StreamStats, RecorderState, StorageSpace, QueueState,
-    DeviceGpu, DeviceModels, DeviceServices,
+    DeviceGpu, DeviceModels, DeviceServices, RuntimeDecision, ArmingExecution,
   ];
 
   public static bool IsKnown(string? kind) =>
@@ -52,6 +56,12 @@ public static class StateKeys
 
   public static string Device(string kind, string deviceId) =>
     $"{RequireSegment(kind, nameof(kind))}:{RequireSegment(deviceId, nameof(deviceId))}";
+
+  public static string RuntimeDecision(string cameraId, string streamName) =>
+    $"runtime:{RequireSegment(cameraId, nameof(cameraId))}/{RequireSegment(streamName, nameof(streamName))}";
+
+  public static string ArmingExecution(string objectId) =>
+    $"arming:{RequireSegment(objectId, nameof(objectId))}";
 
   private static string RequireSegment(string value, string name)
   {

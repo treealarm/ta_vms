@@ -16,10 +16,12 @@ public class CameraStorage(
   ScheduleCache scheduleCache,
   StreamStatsCache streamStats,
   ILogger<CameraStorage> logger,
-  DeploymentProfile? profile = null)
+  DeploymentProfile? profile = null,
+  NodeConfigGenerationStorage? generations = null)
 {
   private readonly NpgsqlDataSource _dataSource = dataSource;
   private readonly DeploymentProfile _profile = profile ?? DeploymentProfile.FromEnvironment();
+  private readonly NodeConfigGenerationStorage? _generations = generations;
   private static readonly Guid BuiltinContinuousProfileId = new("00000000-0000-0000-0000-000000000001");
   private static readonly Guid BuiltinPrealarmProfileId   = new("00000000-0000-0000-0000-000000000002");
   private static readonly Guid BuiltinOffProfileId        = new("00000000-0000-0000-0000-000000000003");
@@ -407,6 +409,8 @@ public class CameraStorage(
     {
       await scheduleCache.EnsureFreshAsync(ct);
       ApplySchedules([setup]);
+      var generation = _generations is null ? 0 : await _generations.GetGenerationAsync(setup.ServerId, ct);
+      ApplyRecordingDecisions([setup], generation);
       await streamStats.ApplyAsync([setup], ct);
     }
     return (true, setup);
@@ -424,6 +428,67 @@ public class CameraStorage(
       camera.ScheduleIds.AddRange(scheduleCache.GetCameraScheduleIds(camera.CameraId));
       camera.ScheduleActive = scheduleCache.IsCameraActive(camera.CameraId, now);
     }
+  }
+
+  /// <summary>
+  /// The effective recording decision of each stream and its monotonic version (plan 47e §1),
+  /// computed here so video_srv and VmsFs apply one answer instead of repeating the precedence.
+  /// </summary>
+  private static void ApplyRecordingDecisions(IReadOnlyList<CameraSetup> cameras, ulong generation)
+  {
+    foreach (var camera in cameras)
+    {
+      foreach (var stream in camera.Streams)
+      {
+        var recordable = !stream.HasRecordable || stream.Recordable;
+        var mode = !recordable
+          ? RecordingMode.RecordingOff
+          : camera.ScheduleActive
+            ? RecordingMode.RecordingContinuous
+            : stream.OverrideProfile is not null
+              ? stream.OverrideProfile.Mode
+              : stream.RecordingProfile is not null
+                ? stream.RecordingProfile.Mode
+                : RecordingMode.RecordingOff;
+
+        var profile = stream.OverrideProfile is not null ? stream.OverrideProfile : stream.RecordingProfile;
+        stream.EffectiveRecordingMode = mode;
+        stream.EffectiveSegmentSeconds = mode switch
+        {
+          RecordingMode.RecordingContinuous => 60u,
+          RecordingMode.RecordingPrealarm => profile is { SegmentSeconds: > 0 } ? profile.SegmentSeconds : 5u,
+          _ => 0u,
+        };
+
+        var version = stream.RecordingDecisionVersion ?? new RecordingDecisionVersion();
+        version.AssignmentRevision = camera.AssignmentRevision;
+        version.Generation = generation;
+        stream.RecordingDecisionVersion = version;
+      }
+    }
+  }
+
+  /// <summary>
+  /// Advances the runtime counter of every stream of the listed cameras. Called before a
+  /// camera-runtime-changed announcement so the decision read after the event is newer than the
+  /// one the executor applied before it (plan 47e §1).
+  /// </summary>
+  public async Task BumpRuntimeCountersAsync(IReadOnlyList<string> cameraIds, CancellationToken ct)
+  {
+    var ids = ParseCameraIds(cameraIds);
+    if (ids.Length == 0)
+      return;
+    await using var command = _dataSource.CreateCommand("""
+      UPDATE camera_stream
+      SET runtime_counter = runtime_counter + 1, runtime_changed_at = now()
+      WHERE camera_id = ANY($1::uuid[]);
+      """);
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = ids,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+    });
+    await command.ExecuteNonQueryAsync(ct);
   }
 
   public async Task<bool> RemoveCameraAsync(string cameraId, CancellationToken ct)
@@ -701,8 +766,16 @@ public class CameraStorage(
   /// (so its deadline is pushed out), or has no manual override and a base profile that is off or
   /// absent. A stream someone is deliberately recording is left alone.
   /// </remarks>
-  public async Task<AlarmOverrideOutcome> ActivateAlarmOverrideAsync(string cameraId, string? streamName, DateTime until, CancellationToken ct)
+  public async Task<AlarmOverrideOutcome> ActivateAlarmOverrideAsync(
+    string cameraId,
+    string? streamName,
+    DateTime until,
+    CancellationToken ct,
+    ulong expectedAssignmentRevision = 0,
+    IReadOnlyDictionary<string, ulong>? expectedOverrideRevisions = null)
   {
+    var expectedStreams = expectedOverrideRevisions?.Keys.ToArray() ?? [];
+    var expectedRevisions = expectedOverrideRevisions?.Values.Select(v => (long)v).ToArray() ?? [];
     await using var command = _dataSource.CreateCommand("""
       WITH target AS (
         SELECT cs.stream_name, cs.alarm_override_until AS was_until
@@ -710,6 +783,21 @@ public class CameraStorage(
         LEFT JOIN recording_profile rp ON rp.id = cs.recording_profile_id
         WHERE cs.camera_id = $1::uuid
           AND ($2::text IS NULL OR cs.stream_name = $2)
+          -- An expired fact must not install a lease even when a retry arrives late.
+          AND $3 > now()
+          -- A fact captured under another assignment revision belongs to an older ownership.
+          AND ($4::bigint = 0 OR EXISTS (
+            SELECT 1 FROM camera_setup cf
+            WHERE cf.camera_id = cs.camera_id AND cf.assignment_revision = $4))
+          -- A newer manual command on this stream advances override_revision; the old fact must
+          -- not resurrect the lease that command cleared.
+          AND (
+            COALESCE(cardinality($5::text[]), 0) = 0
+            OR NOT (cs.stream_name = ANY($5::text[]))
+            OR cs.override_revision = (
+              SELECT er.rev FROM unnest($5::text[], $6::bigint[]) AS er(name, rev)
+              WHERE er.name = cs.stream_name
+              LIMIT 1))
           -- A stream that is not available for recording is never a candidate: an alarm must not
           -- be a way around the flag.
           AND cs.recordable
@@ -734,6 +822,17 @@ public class CameraStorage(
     command.Parameters.AddWithValue(cameraId);
     command.Parameters.AddWithValue((object?)streamName ?? DBNull.Value);
     command.Parameters.AddWithValue(until);
+    command.Parameters.AddWithValue((long)expectedAssignmentRevision);
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = expectedStreams,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+    });
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = expectedRevisions,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint,
+    });
 
     await using var reader = await command.ExecuteReaderAsync(ct);
     if (!await reader.ReadAsync(ct))
@@ -839,6 +938,24 @@ public class CameraStorage(
     return rows.Select(x => (x.CameraId, x.StreamName)).ToList();
   }
 
+  /// <summary>
+  /// Alarm leases still in force at <paramref name="utcNow"/>. A restarting Node's schedule
+  /// runtime re-announces these so the media server and VmsFs reapply the override before the
+  /// periodic loop starts.
+  /// </summary>
+  public async Task<List<(string CameraId, string StreamName, DateTime Until)>> ListActiveAlarmOverrideStreamsAsync(
+    DateTime utcNow, CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var rows = await db.CameraStreams
+      .Where(cs => cs.AlarmOverrideUntil != null && cs.AlarmOverrideUntil > utcNow)
+      .Select(cs => new { cs.CameraId, cs.StreamName, cs.AlarmOverrideUntil })
+      .ToListAsync(ct);
+    return rows
+      .Select(x => (x.CameraId, x.StreamName, DateTime.SpecifyKind(x.AlarmOverrideUntil!.Value, DateTimeKind.Utc)))
+      .ToList();
+  }
+
   public async Task<(bool Removed, IReadOnlyList<string> AffectedCameraIds)> RemoveRecordingProfileAsync(
     string id, CancellationToken ct)
   {
@@ -891,7 +1008,8 @@ public class CameraStorage(
       SELECT cs.camera_id::text, cs.stream_name, cs.profile_token, cs.path, cs.web_rtc,
              rp.id,  rp.name,  rp.mode,  rp.pre_record_seconds,  rp.post_record_seconds,  rp.segment_seconds,  rp.is_override_preset,  rp.is_builtin,
              ov.id,  ov.name,  ov.mode,  ov.pre_record_seconds,  ov.post_record_seconds,  ov.segment_seconds,  ov.is_override_preset,  ov.is_builtin,
-             cs.disabled, cs.recordable, cs.declared_width, cs.declared_height, cs.override_revision
+             cs.disabled, cs.recordable, cs.declared_width, cs.declared_height, cs.override_revision,
+             cs.runtime_counter
       FROM camera_stream cs
       LEFT JOIN recording_profile rp ON rp.id = cs.recording_profile_id
       -- A legacy alarm deadline without a manual override is still reported as the built-in
@@ -932,6 +1050,10 @@ public class CameraStorage(
       stream.DeclaredWidth = reader.GetInt32(23);
       stream.DeclaredHeight = reader.GetInt32(24);
       stream.OverrideRevision = (ulong)Math.Max(0, reader.GetInt64(25));
+      stream.RecordingDecisionVersion = new RecordingDecisionVersion
+      {
+        RuntimeCounter = (ulong)Math.Max(0, reader.GetInt64(26)),
+      };
 
       camera.Streams.Add(stream);
     }

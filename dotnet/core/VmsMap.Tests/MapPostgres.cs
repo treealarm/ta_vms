@@ -139,7 +139,7 @@ internal static class MapPostgres
       CancellationToken ct) => Task.CompletedTask;
   }
 
-  private static (MapDb Map, MapUpdateService Updates, GeoService Geo) Wire(VmsMapDbContext db)
+  internal static (MapDb Map, MapUpdateService Updates, GeoService Geo) Wire(VmsMapDbContext db)
   {
     var map = new MapDb(db);
     var stateService = new StateService(db);

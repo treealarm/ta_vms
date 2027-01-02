@@ -70,7 +70,23 @@
     "params": "Parameter",
     "saved": "Gespeichert",
     "confirmDelete": "Abonnement „{{name}}“ löschen?",
-    "confirmDeleteMessage": "Die von ihm weitergeleiteten Ereignisse werden nicht mehr bearbeitet. Dies kann nicht rückgängig gemacht werden."
+    "confirmDeleteMessage": "Die von ihm weitergeleiteten Ereignisse werden nicht mehr bearbeitet. Dies kann nicht rückgängig gemacht werden.",
+    "scopeLabel": "Ausführungsbereich",
+    "scopeLocalNode": "Lokal · Knoten {{node}}",
+    "scopeLocalAnyNode": "Lokal · beliebiger Knoten",
+    "scopeSiteOnly": "Nur Site",
+    "scopeReasonNoActions": "Die Subscription hat keine Aktionen",
+    "scopeReasonNonLocalAction": "Eine Aktion kann nur auf der Site laufen",
+    "scopeReasonEventNotLocal": "Dieses Ereignis verarbeitet nur die Site",
+    "scopeReasonInvalidSelector": "Der Quellfilter lässt sich nicht auswerten",
+    "scopeReasonInvalidParameters": "Die Aktionsparameter lassen sich nicht auswerten",
+    "scopeReasonRequiresAnalytics": "Der Filter braucht eine Analytik-Konfidenzschwelle",
+    "scopeReasonRequiresMap": "Die Bedingung braucht Kartendaten",
+    "scopeReasonNotLocallyMatchable": "Der Filter nutzt Felder, die lokale Fakten nicht tragen",
+    "scopeReasonCameraUnassigned": "Eine Zielkamera ist keinem Knoten zugeordnet",
+    "scopeReasonCrossNode": "Quelle und Ziele gehören zu verschiedenen Knoten",
+    "scopeReasonPanelHasNoCamera": "Ein Panel-Ereignis hat keine eigene Kamera für source_camera",
+    "scopeReasonLegacyDeployment": "In dieser Konfiguration führt nur die Site Regeln aus"
   },
   "nav": {
     "monitors": "Monitore",
@@ -1896,7 +1912,11 @@
       "targetPathHelper": "Absoluter Pfad auf dem Knoten; das Ziel muss vom Knoten geprüft sein, bevor der Zeitplan aktiviert werden kann.",
       "bundlePath": "Letztes Paket: {{path}}",
       "observedAt": "Gemeldet am"
-    }
+    },
+    "configAppliedAt": "Konfiguration angewandt",
+    "runtimeActivation": "Laufzeitaktivierung",
+    "runtimeActivationNone": "noch keine Laufzeitentscheidung beobachtet",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "Integrationen",

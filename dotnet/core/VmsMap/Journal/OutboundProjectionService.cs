@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using VmsMap.Adapter;
 using VmsMap.Clients;
 using VmsMap.Db;
+using VmsMap.Domain;
 using VmsJournal;
 
 namespace VmsMap.Journal;
@@ -54,6 +56,7 @@ public sealed class OutboundProjectionService(
   private const string RetentionTombstoneKind = "retention.tombstone";
   private const string SourceOutageKind = "source.outage";
   private const string SourceOutageTombstoneKind = "source.outage.tombstone";
+  private const string ReactionFactKind = JournalFactKinds.ReactionFact;
 
   public async Task<int> ProcessPendingAsync(CancellationToken ct)
   {
@@ -104,6 +107,10 @@ public sealed class OutboundProjectionService(
     var cameraNodes = scope.ServiceProvider.GetRequiredService<CameraNodeService>();
     var catalog = scope.ServiceProvider.GetRequiredService<ICameraCatalog>();
     var devices = scope.ServiceProvider.GetRequiredService<IDeviceCatalog>();
+    var alarmStore = fact.FactKind == ReactionFactKind
+      ? scope.ServiceProvider.GetRequiredService<AlarmStore>() : null;
+    var eventsWriter = fact.FactKind == ReactionFactKind
+      ? scope.ServiceProvider.GetRequiredService<EventsWriter>() : null;
 
     var preview = await db.AcceptedFacts.AsNoTracking().FirstOrDefaultAsync(
       f => f.origin == fact.Origin && f.fact_kind == fact.FactKind &&
@@ -126,6 +133,9 @@ public sealed class OutboundProjectionService(
         if (currentRevision > (ulong)Math.Max(0, preview.assignment_revision))
           assignmentCurrent = false;
       }
+    }
+    if (fact.FactKind is RetentionEpisodeKind or ReactionFactKind)
+    {
       sessionLive = preview.source_session_number > 0 &&
                     preview.source_session_number == preview.delivery_session_number &&
                     await store.IsSessionLiveAsync(
@@ -160,7 +170,7 @@ public sealed class OutboundProjectionService(
     }
 
     var result = await ProjectAsync(
-      db, alarms, cameraNodes, fact, row, retention, camera,
+      db, alarms, alarmStore, eventsWriter, cameraNodes, fact, row, retention, camera,
       assignmentCurrent, sessionLive, relational, ct);
 
     row.processed_at = DateTime.UtcNow;
@@ -175,6 +185,8 @@ public sealed class OutboundProjectionService(
   private async Task<string> ProjectAsync(
     VmsMapDbContext db,
     AlarmService alarms,
+    AlarmStore? alarmStore,
+    EventsWriter? eventsWriter,
     CameraNodeService cameraNodes,
     PendingFact fact,
     DBAcceptedFact row,
@@ -364,8 +376,331 @@ public sealed class OutboundProjectionService(
         await db.SaveChangesAsync(ct);
         return "tombstoned";
       }
+      case JournalFactKinds.ReactionFact:
+        return await ProjectReactionAsync(
+          db, alarmStore, eventsWriter, fact, row, sessionLive, ct);
       default:
         throw new OutboundProjectionSchemaException($"unknown fact kind '{fact.FactKind}'");
+    }
+  }
+
+  /// <summary>
+  /// Projects one Node reaction observation (plan 47e §3.2): history is always kept, while the
+  /// current condition state and the alarm rows change only for a fresh live-session fact whose
+  /// stream sequence is not older than what the condition already holds. A historical replay or a
+  /// late transition therefore never overwrites a live contact or an operator acknowledgement.
+  /// </summary>
+  private static async Task<string> ProjectReactionAsync(
+    VmsMapDbContext db,
+    AlarmStore? alarmStore,
+    EventsWriter? eventsWriter,
+    PendingFact fact,
+    DBAcceptedFact row,
+    bool sessionLive,
+    CancellationToken ct)
+  {
+    var snapshot = JournalSnapshots.DeserializeReaction(row.payload);
+    if (string.IsNullOrWhiteSpace(snapshot.DeliveryKey))
+      throw new OutboundProjectionSchemaException("reaction fact snapshot has no delivery_key");
+
+    var occurredAt = snapshot.OccurredAt == default
+      ? (DateTime?)null : JournalSnapshots.NormalizeUtc(snapshot.OccurredAt);
+    var historyExists = await db.ReactionHistory.AsNoTracking().AnyAsync(
+      h => h.membership_id == fact.MembershipId && h.fact_uuid == fact.FactUuid &&
+           h.fact_revision == fact.FactRevision, ct);
+    if (!historyExists)
+    {
+      db.ReactionHistory.Add(new DBReactionHistory
+      {
+        membership_id = fact.MembershipId,
+        fact_uuid = fact.FactUuid,
+        fact_revision = fact.FactRevision,
+        fact_key = snapshot.DeliveryKey,
+        kind = snapshot.Kind,
+        transition = snapshot.Transition,
+        source_kind = snapshot.SourceKind,
+        source_id = snapshot.SourceId,
+        part_kind = snapshot.PartKind,
+        part_token = snapshot.PartToken ?? string.Empty,
+        contact = snapshot.Contact,
+        active = snapshot.Active,
+        state = snapshot.State,
+        alarm_key = snapshot.AlarmKey,
+        alarm_kind = snapshot.AlarmKind,
+        object_id = snapshot.ObjectId ?? string.Empty,
+        camera_id = snapshot.CameraId ?? string.Empty,
+        subscription_id = snapshot.SubscriptionId,
+        rule_version = snapshot.RuleVersion,
+        scope = snapshot.Scope ?? string.Empty,
+        occurred_at = occurredAt,
+        source_session_number = (long)row.source_session_number,
+        delivery_session_number = (long)row.delivery_session_number,
+        fresh = sessionLive,
+        payload = string.IsNullOrWhiteSpace(snapshot.ParametersJson) ? "{}" : snapshot.ParametersJson,
+        recorded_at = DateTime.UtcNow,
+      });
+    }
+
+    var isDevice = snapshot.Kind == "device.fact";
+    var isAlarm = snapshot.Kind == "alarm.fact";
+    if (!sessionLive || (!isDevice && !isAlarm))
+    {
+      await db.SaveChangesAsync(ct);
+      return "recorded_history";
+    }
+
+    var condition = await db.ReactionConditions.FirstOrDefaultAsync(
+      c => c.source_kind == snapshot.SourceKind && c.source_id == snapshot.SourceId &&
+           c.part_kind == snapshot.PartKind && c.part_token == snapshot.PartToken, ct);
+    if (condition is not null && condition.source_sequence > row.last_seq)
+    {
+      // A late transition from the same live session must not overwrite a newer live contact.
+      await db.SaveChangesAsync(ct);
+      return "recorded_history";
+    }
+    var isNewCondition = condition is null;
+    var oldContact = condition?.contact;
+    var oldActive = condition?.active;
+    var oldState = condition?.state;
+    Guid? nodeObjectId = null;
+    if (isDevice)
+    {
+      nodeObjectId = await ResolveDeviceObjectIdAsync(db, snapshot, ct);
+      if (isNewCondition)
+      {
+        condition = new DBReactionCondition
+        {
+          source_kind = snapshot.SourceKind,
+          source_id = snapshot.SourceId,
+          part_kind = snapshot.PartKind,
+          part_token = snapshot.PartToken ?? string.Empty,
+        };
+        db.ReactionConditions.Add(condition);
+      }
+    }
+    else if (isNewCondition)
+    {
+      condition = new DBReactionCondition
+      {
+        source_kind = snapshot.SourceKind,
+        source_id = snapshot.SourceId,
+        part_kind = snapshot.PartKind,
+        part_token = snapshot.PartToken ?? string.Empty,
+      };
+      db.ReactionConditions.Add(condition);
+    }
+    if (!string.IsNullOrWhiteSpace(snapshot.ObjectId))
+      condition!.object_id = snapshot.ObjectId!;
+    else if (nodeObjectId is not null)
+      condition!.object_id = nodeObjectId.Value.ToString("D");
+    if (!string.IsNullOrWhiteSpace(snapshot.CameraId))
+      condition!.camera_id = snapshot.CameraId!;
+    condition!.source_sequence = row.last_seq;
+    condition.source_session_number = (long)row.source_session_number;
+    condition.observed_at = occurredAt;
+    condition.updated_at = DateTime.UtcNow;
+
+    if (isDevice)
+    {
+      condition.contact = snapshot.Contact;
+      condition.active = snapshot.Active;
+      if (snapshot.State is not null)
+        condition.state = snapshot.State;
+      if (eventsWriter is not null && nodeObjectId is not null)
+      {
+        await WriteDeviceJournalAsync(
+          eventsWriter, snapshot, nodeObjectId.Value, occurredAt,
+          isNewCondition, oldContact, oldActive, oldState, ct);
+      }
+    }
+    else
+    {
+      var started = string.Equals(snapshot.State, "started", StringComparison.Ordinal) ||
+                    string.Equals(snapshot.Transition, "started", StringComparison.Ordinal);
+      condition.alarm_active = started;
+      condition.alarm_kind = snapshot.AlarmKind ?? string.Empty;
+      if (alarmStore is null)
+        throw new OutboundProjectionSchemaException("alarm store is not available for a reaction alarm");
+      await ApplyReactionAlarmAsync(alarmStore, snapshot, started, ct);
+    }
+
+    await db.SaveChangesAsync(ct);
+    return "applied";
+  }
+
+  private static async Task<Guid?> ResolveDeviceObjectIdAsync(
+    VmsMapDbContext db, ReactionFactSnapshot snapshot, CancellationToken ct)
+  {
+    var token = snapshot.PartToken ?? string.Empty;
+    var row = await db.DeviceNodes.AsNoTracking()
+      .Where(n => n.source_kind == snapshot.SourceKind
+                  && n.source_id == snapshot.SourceId
+                  && n.part_kind == snapshot.PartKind
+                  && n.part_token == token)
+      .Select(n => new { n.object_id })
+      .FirstOrDefaultAsync(ct);
+    return row?.object_id;
+  }
+
+  /// <summary>
+  /// Projects one fresh live device fact into the map journal (plan 47e §3.3): the Site keeps
+  /// operational subscriptions for new facts while connected. A historical replay never reaches
+  /// this method, and the event carries the original fact time — not the projection time — so a
+  /// retention window is measured from what happened.
+  /// </summary>
+  private static async Task WriteDeviceJournalAsync(
+    EventsWriter events,
+    ReactionFactSnapshot snapshot,
+    Guid objectId,
+    DateTime? occurredAt,
+    bool isNewCondition,
+    string? oldContact,
+    bool? oldActive,
+    string? oldState,
+    CancellationToken ct)
+  {
+    var token = snapshot.PartToken ?? string.Empty;
+    var timestamp = occurredAt ?? DateTime.UtcNow;
+    var cameraId = !string.IsNullOrWhiteSpace(snapshot.CameraId)
+      ? snapshot.CameraId!
+      : string.Equals(snapshot.SourceKind, "camera", StringComparison.Ordinal)
+        ? snapshot.SourceId
+        : string.Empty;
+
+    EventDTO? evt = null;
+    var partKind = snapshot.PartKind;
+    if (string.Equals(partKind, "digital_input", StringComparison.Ordinal) &&
+        snapshot.Contact is SensorContacts.Open or SensorContacts.Closed &&
+        (isNewCondition || !string.Equals(oldContact, snapshot.Contact, StringComparison.Ordinal)))
+    {
+      evt = new EventDTO
+      {
+        id = EventIds.ForReaction(snapshot.DeliveryKey, "sensor"),
+        object_id = objectId.ToString("D"),
+        event_name = "sensor",
+        event_priority = 0,
+        timestamp = timestamp,
+        param0 = snapshot.Contact,
+        extra_props =
+        [
+          Text("source_kind", snapshot.SourceKind),
+          Text("source_id", snapshot.SourceId),
+          Text("camera_id", cameraId.Length > 0 ? cameraId : snapshot.SourceId),
+          Text("part_kind", partKind),
+          Text("token", token),
+          Text("polarity_known", "true"),
+          Text("contact", snapshot.Contact),
+          Text("observed_at", timestamp.ToString("O", CultureInfo.InvariantCulture)),
+        ],
+      };
+    }
+    else if (string.Equals(partKind, "relay", StringComparison.Ordinal) &&
+             snapshot.Active is { } active &&
+             (isNewCondition || oldActive != active))
+    {
+      evt = new EventDTO
+      {
+        id = EventIds.ForReaction(snapshot.DeliveryKey, "relay"),
+        object_id = objectId.ToString("D"),
+        event_name = "relay",
+        event_priority = 0,
+        timestamp = timestamp,
+        param0 = active ? "active" : "inactive",
+        extra_props =
+        [
+          Text("source_kind", snapshot.SourceKind),
+          Text("source_id", snapshot.SourceId),
+          Text("camera_id", cameraId.Length > 0 ? cameraId : snapshot.SourceId),
+          Text("part_kind", partKind),
+          Text("token", token),
+          Text("polarity_known", "true"),
+          Text("active", active ? "true" : "false"),
+          Text("observed_at", timestamp.ToString("O", CultureInfo.InvariantCulture)),
+        ],
+      };
+    }
+    else if (!string.IsNullOrWhiteSpace(snapshot.State) &&
+             (isNewCondition || !string.Equals(oldState, snapshot.State, StringComparison.Ordinal)))
+    {
+      evt = new EventDTO
+      {
+        id = EventIds.ForReaction(snapshot.DeliveryKey, "device_state"),
+        object_id = objectId.ToString("D"),
+        event_name = "device_state",
+        event_priority = 0,
+        timestamp = timestamp,
+        param0 = snapshot.State,
+        extra_props =
+        [
+          Text("source_kind", snapshot.SourceKind),
+          Text("source_id", snapshot.SourceId),
+          Text("part_kind", partKind),
+          Text("token", token),
+          Text("state", snapshot.State),
+        ],
+      };
+    }
+
+    if (evt is not null)
+      await events.WriteAsync([evt], ct);
+  }
+
+  private static ObjExtraPropertyDTO Text(string name, string value) => new()
+  {
+    prop_name = name,
+    str_val = value,
+  };
+
+  private static async Task ApplyReactionAlarmAsync(
+    AlarmStore alarms, ReactionFactSnapshot snapshot, bool started, CancellationToken ct)
+  {
+    if (!Guid.TryParse(snapshot.ObjectId, out var objectId) || objectId == Guid.Empty)
+      return;
+    var alarmKind = snapshot.AlarmKind ?? string.Empty;
+    if (string.Equals(alarmKind, "sensor", StringComparison.Ordinal))
+    {
+      var dedupKey = SensorAlarmService.DedupKey(
+        snapshot.SourceKind, snapshot.SourceId, snapshot.PartKind, snapshot.PartToken);
+      if (started)
+      {
+        await alarms.RaiseAsync(new RaiseAlarmSpec(
+          ObjectId: objectId,
+          Source: AlarmSource.Sensor,
+          DedupKey: dedupKey,
+          Trigger: snapshot.Contact ?? SensorConditionRule.ArmedWithActiveCondition), ct);
+      }
+      else
+      {
+        await alarms.NormalAsync(objectId, dedupKey, ct);
+      }
+      return;
+    }
+
+    var category = alarmKind switch
+    {
+      FirePanelRule.AlarmKind => FirePanelStates.FireAlarm,
+      FirePanelRule.PrealarmKind => FirePanelStates.FirePrealarm,
+      FirePanelRule.FaultKind => FirePanelStates.FireFault,
+      _ => null,
+    };
+    if (category is null)
+      return;
+    var condition = FirePanelRule.ForState(category);
+    if (condition is null)
+      return;
+    var fireDedup = FirePanelRule.DedupKey(condition, objectId);
+    if (started)
+    {
+      await alarms.RaiseAsync(new RaiseAlarmSpec(
+        ObjectId: objectId,
+        Source: AlarmSource.Fire,
+        DedupKey: fireDedup,
+        Severity: condition.Critical ? AlarmSeverity.Critical : AlarmSeverity.Warning,
+        Trigger: condition.Trigger), ct);
+    }
+    else
+    {
+      await alarms.NormalFireAsync(objectId, fireDedup, ct);
     }
   }
 

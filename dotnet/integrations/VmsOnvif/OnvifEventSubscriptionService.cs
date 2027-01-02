@@ -25,15 +25,27 @@ public sealed class OnvifEventSubscriptionService(
   IOnvifLogger onvifLogger,
   ILogger<OnvifEventSubscriptionService> logger,
   NodeCameraAssignmentStopReporter? assignmentStops = null,
-  NodeDevicePurgeStopReporter? devicePurgeStops = null) : BackgroundService
+  NodeDevicePurgeStopReporter? devicePurgeStops = null,
+  IOnvifOperationJournal? operationJournal = null) : BackgroundService
 {
   private const int RingBufferSize = 250;
+  private const int DeliveryAttempts = 3;
   private static readonly TimeSpan PeriodicRefreshInterval = TimeSpan.FromSeconds(30);
   private static readonly TimeSpan CfgTimeout = TimeSpan.FromSeconds(5);
   private static readonly TimeSpan FsTimeout = TimeSpan.FromSeconds(10);
+  private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(250);
 
   private readonly ConcurrentDictionary<string, (Queue<OnvifEventEntry> Queue, object Lock)>
     _eventBuffers = new();
+
+  // One ordered queue per camera: start/renew/clear for the same condition must be decided in the
+  // order the camera reported them, never reordered by parallel Task.Run workers (plan 47e §2.3).
+  private readonly ConcurrentDictionary<string, Channel<PendingOnvifEvent>> _eventQueues = new();
+  private readonly CancellationTokenSource _queueCts = new();
+  private readonly IOnvifOperationJournal _journal =
+    operationJournal ?? new NullOnvifOperationJournal();
+
+  private sealed record PendingOnvifEvent(string Topic, string Payload);
 
   private readonly ConcurrentDictionary<string, CancellationTokenSource>
     _cameraCts = new();
@@ -330,7 +342,31 @@ public sealed class OnvifEventSubscriptionService(
         continue;
       }
 
-      _ = Task.Run(() => HandleEventAsync(cameraId, topic, payload));
+      EnqueueEvent(cameraId, topic, payload);
+    }
+  }
+
+  private void EnqueueEvent(string cameraId, string topic, string payload)
+  {
+    var queue = _eventQueues.GetOrAdd(cameraId, id =>
+    {
+      var channel = Channel.CreateUnbounded<PendingOnvifEvent>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+      _ = ProcessEventsAsync(id, channel);
+      return channel;
+    });
+    queue.Writer.TryWrite(new PendingOnvifEvent(topic, payload));
+  }
+
+  private async Task ProcessEventsAsync(string cameraId, Channel<PendingOnvifEvent> queue)
+  {
+    try
+    {
+      await foreach (var pending in queue.Reader.ReadAllAsync(_queueCts.Token))
+        await HandleEventAsync(cameraId, pending.Topic, pending.Payload);
+    }
+    catch (OperationCanceledException) when (_queueCts.IsCancellationRequested)
+    {
     }
   }
 
@@ -423,24 +459,64 @@ public sealed class OnvifEventSubscriptionService(
           "Camera {CameraId}: extending alarm episode {EventId}", cameraId, decision.EventId);
       }
 
+      var timeoutSeconds = (uint)Math.Max(1, matched.TimeoutSeconds);
+      var alarmStart = decision.LastSentAt.ToUniversalTime();
+      var operation = new OnvifRetentionOperation(
+        DeliveryKey: decision.DeliveryKey,
+        CameraId: cameraId,
+        EventId: decision.EventId,
+        AlarmStartTs: alarmStart,
+        TimeoutSeconds: timeoutSeconds,
+        FilterText: matched.FilterText,
+        Topic: topic,
+        SourceKey: parsed.SourceKey,
+        EpisodeUuid: decision.EpisodeUuid,
+        LastSentAt: decision.LastSentAt.ToUniversalTime(),
+        Decision: decision.IsNewEpisode ? "start" : "renew",
+        ParametersJson:
+          $"{{\"filter_text\":{System.Text.Json.JsonSerializer.Serialize(matched.FilterText)}," +
+          $"\"topic\":{System.Text.Json.JsonSerializer.Serialize(topic)}," +
+          $"\"source_key\":{System.Text.Json.JsonSerializer.Serialize(parsed.SourceKey)}," +
+          $"\"timeout_seconds\":{timeoutSeconds}}}");
+
+      // Plan 47e §2.3: persist the accepted operation before sending it. A journal failure returns
+      // to the source for a retry with the same key; an operation is never sent unrecorded.
+      var accepted = await AcceptOperationWithRetryAsync(operation);
+      if (!accepted)
+      {
+        logger.LogError(
+          "Camera {CameraId}: ONVIF retention operation '{DeliveryKey}' was not accepted by the " +
+          "ingress journal; RetainEvent is not sent", cameraId, decision.DeliveryKey);
+        return;
+      }
+
       var req = new RetainEventRequest
       {
         // Stable for the life of the episode, so VmsFs extends the retention window it already has
         // instead of opening a new one for every announcement of the same motion.
         EventId        = decision.EventId,
         CameraId       = cameraId,
-        AlarmStartTs   = Timestamp.FromDateTime(DateTime.UtcNow),
-        TimeoutSeconds = (uint)Math.Max(1, matched.TimeoutSeconds),
+        AlarmStartTs   = Timestamp.FromDateTime(alarmStart),
+        TimeoutSeconds = timeoutSeconds,
         // The camera's own words for what happened. An episode that records only "something on this
         // camera" cannot be told from a tamper alarm once several filters are armed at once.
         Trigger        = topic,
+        // One key per start and per renewal: a lost response retries this same request instead
+        // of opening another alarm, and the renewal keeps its own identity.
+        DeliveryKey    = decision.DeliveryKey,
       };
 
       // No lookup of the camera's server: this instance only ever subscribes to its own node's
       // cameras, so the archive that must retain the footage is its own node's VmsFs.
-      var fsClient = registry.GetFsClient();
-      var fsOpts = new CallOptions(deadline: DateTime.UtcNow.Add(FsTimeout));
-      var status = await fsClient.RetainEventAsync(req, fsOpts);
+      var status = await RetainEventWithRetryAsync(req);
+      if (status is null || status.Status == Vms.Fs.OperationStatus.Types.Status.PermanentFailure)
+      {
+        await _journal.CompleteAsync(
+          decision.DeliveryKey, "failed", status?.Message ?? "retain failed", CancellationToken.None);
+        return;
+      }
+      await _journal.CompleteAsync(
+        decision.DeliveryKey, "done", status.Message, CancellationToken.None);
       logger.LogInformation(
         "Camera {CameraId}: RetainEvent returned {Status}", cameraId, status.Status);
     }
@@ -449,6 +525,19 @@ public sealed class OnvifEventSubscriptionService(
       logger.LogError(ex, "HandleEventAsync failed for {CameraId}", cameraId);
     }
   }
+
+  private Task<bool> AcceptOperationWithRetryAsync(OnvifRetentionOperation operation) =>
+    OnvifDelivery.AcceptWithRetryAsync(_journal, operation, logger);
+
+  private Task<Vms.Fs.OperationStatus?> RetainEventWithRetryAsync(RetainEventRequest request) =>
+    OnvifDelivery.RetainEventWithRetryAsync(
+      async () =>
+      {
+        var fsClient = registry.GetFsClient();
+        var fsOpts = new CallOptions(deadline: DateTime.UtcNow.Add(FsTimeout));
+        return await fsClient.RetainEventAsync(request, fsOpts);
+      },
+      request.CameraId, logger);
 
   /// What makes two events "the same condition": the camera, the filter that matched, the topic,
   /// and the event's own Source items — the last of these is what tells two channels of a
@@ -470,6 +559,10 @@ public sealed class OnvifEventSubscriptionService(
       cts.Dispose();
     }
     _cameraCts.Clear();
+    _queueCts.Cancel();
+    foreach (var queue in _eventQueues.Values)
+      queue.Writer.TryComplete();
+    _eventQueues.Clear();
     await base.StopAsync(cancellationToken);
   }
 }

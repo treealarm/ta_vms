@@ -1101,6 +1101,32 @@ transport-shaped Dapr statuses (`Unavailable`, `DeadlineExceeded`, `Unknown`, `I
 `Aborted`) and the Node's `NOT_FOUND` as retryable and returns cleanly when the host stops, so
 an unavailable Site does not terminate an adapter.
 
+Local runtime decisions on a Node (plan 47e §1): the Node's own VmsSingleton hosts the
+single schedule ticker, alarm-override expiry sweep and `ClockSyncMonitor` against its local
+VmsCfg (a manifest Site runs none; the legacy shared contour keeps one copy for the store).
+At startup the sweep restores active `alarm_override_until` leases through
+`GetActiveAlarmOverrides` and expires overdue rows with the existing compare-and-swap and
+durable pending generations. `VmsCfg` computes each stream's effective recording decision
+(`recordable=false` → off, open schedule window → continuous, then the override profile
+including the local alarm lease, then the base profile; a manual override is never displaced)
+and a monotonic `recording_decision_version` of `(assignment_revision, generation,
+runtime_counter)` stored on `camera_stream`; `video_srv` applies the announced decision and
+accepts both `SetCameraState` and config reconcile only when the version is newer (or the same
+policy), so a delayed old result cannot overwrite a newer one even after a restart. Live and
+recording control are separate: `CameraState.recording_mode` is optional and the web server
+sends only `web_rtc`. `RetainEvent` writes a durable local `alarm_recording_jobs` row in the
+same transaction as the episode and its outbox fact, capturing the fact-time assignment and
+manual-override revisions; the handler raises the lease with those revision checks, re-reads
+the current per-stream decision and completes the job only after the media server acknowledged
+every target stream, with a background retry from `ta_fs`. `camera-runtime-changed` has its own
+recovery key `camera-runtime-version` separate from `device-config-version`; `VmsFs`, `VmsOnvif`
+(invalidating `CameraArmedCache` and the other ONVIF caches) and `video_srv` poll it, and
+`video_srv`'s resync compares the per-camera `DeviceSummary.runtime_version` separately from
+`config_revision`. Local decisions travel upward only as replaceable-state observations of kind
+`runtime.decision` (effective mode, activation reason, change time, assignment revision,
+generation, runtime counter), shown on the Node card together with the applied configuration
+time, never applied back as commands.
+
 Each contour reads its own VmsCfg: the manifest materializer binds every service's
 `DAPR_CFG_APP_ID` to the `vmscfg` service planned inside that instance, never to a shared legacy
 value, so a Node's services resolve the Node's local VmsCfg through its contour's Dapr resolver.
@@ -1279,3 +1305,59 @@ and gates late events; `VmsAnalytics` writes `device_history_tombstone` before d
 delayed detections until a new watch starts. Archive segments, the FS index and retention remain
 with the current recording policy (plans 37/49) — the purge deletes map and analytics history only.
 The trash UI lists the waiting owners and offers the carrier disposition for retired nodes.
+
+Local arming plan and reactions ingress (plan 47e §2). The map slice a Node receives contains only
+the computed arming plan — the initial effective `armed` of each armable part and the ordered
+boundaries at which an own or ancestor `bypass_until` changes it under its `restore_mode` — never
+the map tree. The local `VmsCfg` materializes it into `node_arming_plan_state`,
+`node_arming_subject`, `node_arming_transition` and `node_arming_execution` (migration
+`0003_node_arming_plan.sql`): due boundaries are applied in the apply transaction and later
+through `ApplyDueNodeArmingBoundaries`, and the per-subject execution watermark lives in `ta_cfg`,
+so a restart or a clock rollback never restores an expired exclusion. `VmsSingleton` on the Node
+(`NodeArmingRuntime`) drives the boundaries on a timer and before the local reactions handler
+accepts a fact; every applied boundary updates `camera_states.armed` and announces the ordinary
+`camera-state-changed` / `camera-runtime-changed` signals so caches and watches reload. The last
+executed boundary per subject is published upward as the replaceable `arming.execution` state
+observation; Site never writes the mode back from it.
+
+A Node's local rule handler (`VmsSingleton` in Node mode) owns its own database,
+`POSTGRES_REACTIONS_DB` (migration `0000_init.sql` under `VmsSingleton/Grpc/migrations`), in the
+same PostgreSQL as the Node's other databases; it never opens the map database. `AcceptFact`
+atomically records the ingress fact, the condition state, its transition, an evaluation job and a
+47g outbox row (`reaction.fact`, routed to the Site's map owner, where history and current state
+are projected). `AcceptRetention`
+does the same for an operation an adapter is about to send: `VmsOnvif` records the proposed
+`RetainEvent` with a stable `delivery_key` (one per start and one per renewal), the episode UUID,
+`LastSentAt` and the decision before sending, retries the same request on a lost/retryable
+response, and completes the job with the outcome. Every write is idempotent by `delivery_key`; a
+database failure answers `Unavailable` so the source retries the same key, and events are
+processed in arrival order per camera so a clearing edge is never overtaken by a parallel start.
+`VmsMap` projects `reaction.fact` into `reaction_history` always, and updates the current
+condition (`reaction_condition`), alarm rows and journal events only for a fresh live-session fact
+(`source_session_number == delivery_session_number` and the 47g session still live). A late
+transition by sequence never overwrites a live contact, and a repeat leaves an operator's
+acknowledgement in place; historical replay and an undefined freshness write history only and run
+no physical reaction. A fresh device fact becomes a journal event (`sensor`, `relay` or
+`device_state`) carrying its original event time and a deterministic id from the delivery key; a
+fresh `alarm.fact` raises or clears the alarm through `AlarmStore`, and the projection derives no
+second retention from the mirror. The `vmsreactions` outbox reaches the Site over 47g: the Node's
+`VmsSingleton` serves it in-process to `NodeOutboundJournalLink` from the reactions database
+(`ReactionsOutboundJournalSource`, same barrier/pull/ack semantics as the FS source) and the Site
+gateway accepts the `vmsreactions` producer. VmsCfg marks each subscription's execution scope:
+`local` only when the event, conditions and every action are computable on a Node and its targets
+stay on that same node (`node:<server_id>` or `any_node`), otherwise `site_only` with an explicit
+reason (relay/map action, cross-node, map-bound selector, unassigned camera, analytics
+confidence, or the legacy layout); the mark is recomputed from current camera assignments. In the
+manifest Site profile `EventRouter` skips `local` subscriptions because the Node's rule handler
+already executed and recorded their actions; the admin GUI shows the scope and reason. Device
+facts enter that journal before the bus: on a Node the integration SDK's
+publisher commits every `device-event` and every snapshot part through `AcceptFact` before
+publishing, and `VmsOnvif` assigns the epoch and per-part sequence before recording a transition,
+recording it before it marks the transition published or hands it to its bounded queue. The
+condition state keeps the key `(source, device, part_kind, token)`, its last contact and state,
+and retires an old epoch on change instead of ordering epoch UUIDs; snapshots carry a separate
+`snapshot_revision` and never duplicate a transition the event stream already recorded. BACnet
+panels publish only snapshots, so `PanelPoller` compares each accepted snapshot with the stable
+previous zone condition and emits the fire transition (`NORM`, `FIRE_ALARM`, `FIRE_PREALARM`,
+`FIRE_FAULT`) before the snapshot; an unknown state or a vanished zone keeps the previous
+condition and changes nothing.

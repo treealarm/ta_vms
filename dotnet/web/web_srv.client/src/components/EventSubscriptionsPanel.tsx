@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, Box, Button, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemText,
+  Alert, Box, Button, Chip, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemText,
   MenuItem, Stack, Switch, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteIcon from '@mui/icons-material/Delete'
 import RefreshIcon from '@mui/icons-material/Refresh'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { EventSubscriptionDto, SubscriptionActionDto } from '../dto/dtos'
 import { enc, errorText, jsonRequest, requestJson } from '../api/requestJson'
@@ -24,12 +25,44 @@ import type { ApplyIfDirtyHandle } from './settings/useDirtyGuard'
 
 /** The map journal's dictionary: what VmsCfg accepts as an event name. */
 const EVENT_NAMES = [
-  'sensor', 'relay', 'analytics',
+  'sensor', 'relay', 'analytics', 'device_state',
   'alarm_raised', 'alarm_acknowledged', 'alarm_returned', 'alarm_closed', 'alarm',
 ]
 
 /** The action kinds VmsCfg validates parameters for. */
 const ACTION_KINDS = ['retain_recording', 'set_relay', 'emit_event', 'raise_alarm']
+
+/** Why a subscription remains Site-only, as the server's availability reason codes spell it. */
+const SCOPE_REASONS: Record<string, string> = {
+  no_actions: 'eventRouting.scopeReasonNoActions',
+  non_local_action: 'eventRouting.scopeReasonNonLocalAction',
+  event_not_local: 'eventRouting.scopeReasonEventNotLocal',
+  invalid_selector: 'eventRouting.scopeReasonInvalidSelector',
+  invalid_parameters: 'eventRouting.scopeReasonInvalidParameters',
+  requires_analytics: 'eventRouting.scopeReasonRequiresAnalytics',
+  requires_map: 'eventRouting.scopeReasonRequiresMap',
+  not_locally_matchable: 'eventRouting.scopeReasonNotLocallyMatchable',
+  camera_unassigned: 'eventRouting.scopeReasonCameraUnassigned',
+  cross_node: 'eventRouting.scopeReasonCrossNode',
+  panel_has_no_camera: 'eventRouting.scopeReasonPanelHasNoCamera',
+  legacy_deployment: 'eventRouting.scopeReasonLegacyDeployment',
+}
+
+function scopeLabel(subscription: EventSubscriptionDto, t: TFunction): string {
+  if (subscription.executionScope === 'local') {
+    const detail = subscription.executionDetail ?? ''
+    return detail.startsWith('node:')
+      ? t('eventRouting.scopeLocalNode', { node: detail.slice('node:'.length) })
+      : t('eventRouting.scopeLocalAnyNode')
+  }
+  return t('eventRouting.scopeSiteOnly')
+}
+
+function scopeReason(subscription: EventSubscriptionDto, t: TFunction): string {
+  const detail = subscription.executionDetail ?? ''
+  const key = SCOPE_REASONS[detail]
+  return key ? t(key) : detail
+}
 
 type EditAction = { kind: string; params: string }
 
@@ -270,6 +303,7 @@ export default function EventSubscriptionsPanel(
                 secondary={[
                   subscription.eventName,
                   `${subscription.actions?.length ?? 0}`,
+                  scopeLabel(subscription, t),
                 ].filter(Boolean).join(' · ')}
                 primaryTypographyProps={{ noWrap: true }}
                 secondaryTypographyProps={{ noWrap: true, variant: 'caption' }}
@@ -314,6 +348,30 @@ export default function EventSubscriptionsPanel(
             <Stack spacing={2}>
               {error && <Alert severity="error" onClose={() => setError(null)}>{error}</Alert>}
               {notice && <Alert severity="success" onClose={() => setNotice(null)}>{notice}</Alert>}
+
+              {(() => {
+                const saved = subscriptions.find((s) => s.id === form.id)
+                if (!saved || !saved.executionScope) return null
+                const local = saved.executionScope === 'local'
+                return (
+                  <Stack direction="row" alignItems="center" spacing={1}>
+                    <Typography variant="caption" color="text.secondary">
+                      {t('eventRouting.scopeLabel')}
+                    </Typography>
+                    <Tooltip title={scopeReason(saved, t)}>
+                      <Chip
+                        size="small"
+                        color={local ? 'success' : 'default'}
+                        variant={local ? 'filled' : 'outlined'}
+                        label={scopeLabel(saved, t)}
+                      />
+                    </Tooltip>
+                    <Typography variant="caption" color="text.secondary">
+                      {scopeReason(saved, t)}
+                    </Typography>
+                  </Stack>
+                )
+              })()}
 
               <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap>
                 <TextField

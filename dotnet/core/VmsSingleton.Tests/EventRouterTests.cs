@@ -26,12 +26,59 @@ public class EventRouterTests
     Assert.Equal(RouteResult.Ack, await router.HandleAsync(Guid.Parse(RoutingTestData.TriggerId), default));
     Assert.Equal(RouteResult.Ack, await router.HandleAsync(Guid.Parse(RoutingTestData.TriggerId), default));
 
-    Assert.Single(nodes.Retained);
+    var retained = Assert.Single(nodes.Retained);
+    // The hold starts at the journal event's own time, and the delivery key names this run's
+    // action and target so a retry of the same action is the same delivery (plan 47e §3.3).
+    Assert.Equal(map.Event!.OccurredAt, retained.Command.AlarmStartTs);
+    Assert.Equal(
+      $"{RoutingTestData.SubscriptionId}:{RoutingTestData.TriggerId}:1:0:{RoutingTestData.CameraA}",
+      retained.Command.DeliveryKey);
 
     var run = await runs.GetAsync(
       RoutingTestData.SubscriptionId, RoutingTestData.TriggerId, default);
     Assert.Equal(EventRun.Completed, run!.Status);
     Assert.Equal(1, run.NextPosition);
+  }
+
+  [Fact]
+  public async Task TheSiteDoesNotRepeatASubscriptionExecutedLocally()
+  {
+    var localId = "00000000-0000-0000-0000-0000000000c4";
+    var local = RoutingTestData.Subscription(id: localId, scope: VmsJournal.LocalReactionScopes.Local);
+    var siteOnly = RoutingTestData.Subscription(
+      id: "00000000-0000-0000-0000-0000000000c5", scope: VmsJournal.LocalReactionScopes.SiteOnly);
+    var map = new FakeMapGateway();
+    var nodes = new FakeNodeActions();
+    var runs = new FakeRunStore();
+    var router = new EventRouter(
+      new FakeSubscriptions(local, siteOnly), map, new ActionExecutor(map, nodes), runs,
+      new FakeDiagnostics(), NullLogger<EventRouter>.Instance, skipLocalSubscriptions: true);
+
+    var eventId = Guid.Parse(RoutingTestData.TriggerId);
+    Assert.Equal(RouteResult.Ack, await router.HandleAsync(eventId, default));
+
+    // Only the Site-only subscription ran; the local one belongs to the Node's rule handler.
+    Assert.Single(nodes.Retained);
+    Assert.Null(await runs.GetAsync(localId, RoutingTestData.TriggerId, default));
+    Assert.Equal(EventRun.Completed,
+      (await runs.GetAsync(siteOnly.Id, RoutingTestData.TriggerId, default))!.Status);
+  }
+
+  [Fact]
+  public void TheJournalEventsOwnTimestampBecomesTheFactTime()
+  {
+    var occurredAt = new DateTime(2026, 1, 2, 8, 30, 45, DateTimeKind.Utc);
+    var evt = new Vms.Map.Event
+    {
+      Id = RoutingTestData.TriggerId,
+      ObjectId = "00000000-0000-0000-0000-0000000000e5",
+      EventName = "sensor",
+      Timestamp = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(occurredAt),
+    };
+
+    var facts = MapGateway.ToFacts(evt);
+
+    Assert.Equal(occurredAt, facts.OccurredAt);
   }
 
   [Fact]

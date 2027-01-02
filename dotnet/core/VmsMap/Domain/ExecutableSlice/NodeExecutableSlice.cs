@@ -169,11 +169,25 @@ public sealed class NodeExecutableSliceService(
   {
     if (string.IsNullOrWhiteSpace(serverId))
       throw new InvalidOperationException("server_id must not be empty");
-    var assembly = await assembler.AssembleAsync(serverId, inputVersions, ct);
-    if (assembly.Revision == 0 || assembly.Payload.Length == 0)
-      throw new InvalidOperationException("assembled map slice is incomplete");
-    return await store.PublishAsync(
-      serverId, assembly.Revision, assembly.InputVersions, assembly.Payload, ct);
+    const int maxAttempts = 4;
+    for (var attempt = 0; ; attempt++)
+    {
+      var assembly = await assembler.AssembleAsync(serverId, inputVersions, ct);
+      if (assembly.Revision == 0 || assembly.Payload.Length == 0)
+        throw new InvalidOperationException("assembled map slice is incomplete");
+      try
+      {
+        return await store.PublishAsync(
+          serverId, assembly.Revision, assembly.InputVersions, assembly.Payload, ct);
+      }
+      catch (InvalidOperationException ex) when (attempt + 1 < maxAttempts &&
+          (ex.Message.Contains("older than current", StringComparison.Ordinal) ||
+           ex.Message.Contains("already exists with different content", StringComparison.Ordinal)))
+      {
+        // A concurrent replica assembled a different byte set for the same slot; re-read the
+        // store's latest revision and assemble again against it.
+      }
+    }
   }
 
   public Task<StoredNodeExecutableSlice?> FindAsync(

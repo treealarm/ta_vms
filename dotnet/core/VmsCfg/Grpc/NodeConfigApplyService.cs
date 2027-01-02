@@ -49,7 +49,8 @@ public sealed class NodeConfigApplyService(
   INodeStorageAccessProbe? storageProbe = null,
   ScheduleCache? scheduleCache = null,
   NodeConfigInvalidationDispatcher? invalidationDispatcher = null,
-  NodeConfigProcessExporter? processExporter = null)
+  NodeConfigProcessExporter? processExporter = null,
+  TimeProvider? clock = null)
 {
   public const int SchemaVersion = 1;
   public const string PrivateKeyFileEnv = "VMS_NODE_CONFIG_PRIVATE_KEY_FILE";
@@ -74,6 +75,7 @@ public sealed class NodeConfigApplyService(
   private readonly ScheduleCache? _scheduleCache = scheduleCache;
   private readonly NodeConfigInvalidationDispatcher? _invalidationDispatcher = invalidationDispatcher;
   private readonly NodeConfigProcessExporter? _processExporter = processExporter;
+  private readonly TimeProvider _clock = clock ?? TimeProvider.System;
   private readonly Lock _verifiedCopyGate = new();
   private (long Generation, string Sha256)? _verifiedCopy;
 
@@ -364,7 +366,7 @@ public sealed class NodeConfigApplyService(
     try
     {
       invalidation = await NodeConfigMaterializer.MaterializeAsync(
-        db, content, descriptor.ServerId, ct);
+        db, content, descriptor.ServerId, _clock.GetUtcNow().UtcDateTime, ct);
     }
     catch (DbUpdateException ex)
     {
@@ -399,7 +401,7 @@ public sealed class NodeConfigApplyService(
       .SetProperty(s => s.ActiveServerId, descriptor.ServerId)
       .SetProperty(s => s.ActiveGeneration, descriptor.Generation)
       .SetProperty(s => s.ActiveSha256, descriptor.Sha256)
-      .SetProperty(s => s.AppliedAt, DateTime.UtcNow), ct);
+      .SetProperty(s => s.AppliedAt, _clock.GetUtcNow().UtcDateTime), ct);
     await tx.CommitAsync(ct);
     RememberVerifiedCopy(descriptor);
     _logger.LogInformation(

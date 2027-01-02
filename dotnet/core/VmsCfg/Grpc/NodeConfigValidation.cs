@@ -591,6 +591,7 @@ internal static partial class NodeConfigValidator
 
     if (content.MapSlice is { } slice)
       ValidateMapSlice(slice, serverId);
+    ValidateLocalReactions(content.LocalReactions ?? [], cameraIds);
 
     foreach (var storage in content.Storages ?? [])
       await storageProbe.ValidateAsync(storage.RootPath, storage.Disabled, ct);
@@ -626,6 +627,86 @@ internal static partial class NodeConfigValidator
         throw new NodeConfigApplyRejectedException(
           $"map slice for '{serverId}' has a duplicate or empty input version name");
       RejectNul(input.Version, "map slice input version");
+    }
+    try
+    {
+      var document = VmsJournal.MapSliceCodec.Deserialize(payload);
+      VmsJournal.MapSliceCodec.Validate(document);
+      if (!string.Equals(document.ServerId, serverId, StringComparison.Ordinal))
+        throw new InvalidDataException(
+          $"map slice addresses node '{document.ServerId}', not '{serverId}'");
+    }
+    catch (InvalidDataException ex)
+    {
+      throw new NodeConfigApplyRejectedException(
+        $"map slice payload is invalid: {ex.Message}", ex);
+    }
+  }
+
+  private static void ValidateLocalReactions(
+    IReadOnlyList<VmsJournal.LocalReaction> reactions, HashSet<string> cameraIds)
+  {
+    var subscriptionIds = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var reaction in reactions)
+    {
+      if (!Guid.TryParse(reaction.SubscriptionId, out _) ||
+          !subscriptionIds.Add(reaction.SubscriptionId))
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' has an invalid or duplicate subscription id");
+      if (reaction.Version <= 0)
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' has an invalid version");
+      if (!string.Equals(reaction.Scope, VmsJournal.LocalReactionScopes.Local, StringComparison.Ordinal))
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' has unsupported scope '{reaction.Scope}'");
+      if (reaction.EventName is not (VmsJournal.LocalReactionEvents.Sensor or
+          VmsJournal.LocalReactionEvents.DeviceState))
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' has unsupported event '{reaction.EventName}'");
+      if (reaction.CooldownMs < 0)
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' has a negative cooldown");
+      if (reaction.Selector is null)
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' has no selector");
+      if (reaction.Selector.MinConfidence is not null)
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' cannot select min_confidence locally");
+      if (reaction.Actions is null || reaction.Actions.Count == 0)
+        throw new NodeConfigApplyRejectedException(
+          $"local reaction '{reaction.SubscriptionId}' has no actions");
+
+      for (var i = 0; i < reaction.Actions.Count; i++)
+      {
+        var action = reaction.Actions[i];
+        if (action.Position != i || action.Kind != "retain_recording")
+          throw new NodeConfigApplyRejectedException(
+            $"local reaction '{reaction.SubscriptionId}' has an unsupported action at {i}");
+        if (action.Parameters.ValueKind != System.Text.Json.JsonValueKind.Object ||
+            !action.Parameters.TryGetProperty("cameras", out var cameras) ||
+            cameras.ValueKind != System.Text.Json.JsonValueKind.Array)
+          throw new NodeConfigApplyRejectedException(
+            $"local reaction '{reaction.SubscriptionId}' action {i} has no cameras");
+        foreach (var item in cameras.EnumerateArray())
+        {
+          var camera = item.ValueKind == System.Text.Json.JsonValueKind.String
+            ? item.GetString()
+            : null;
+          if (string.IsNullOrEmpty(camera))
+            throw new NodeConfigApplyRejectedException(
+              $"local reaction '{reaction.SubscriptionId}' action {i} has an empty camera");
+          if (camera == "source_camera")
+          {
+            if (reaction.EventName != VmsJournal.LocalReactionEvents.Sensor)
+              throw new NodeConfigApplyRejectedException(
+                $"local reaction '{reaction.SubscriptionId}' cannot use source_camera for '{reaction.EventName}'");
+            continue;
+          }
+          if (!cameraIds.Contains(camera))
+            throw new NodeConfigApplyRejectedException(
+              $"local reaction '{reaction.SubscriptionId}' targets camera '{camera}' outside this node");
+        }
+      }
     }
   }
 

@@ -902,6 +902,28 @@ public sealed class NodeStateStorage(
     return rows.Count == 0 ? null : rows[0];
   }
 
+  /// <summary>Most recently received live projection row of one kind, optionally for one source.</summary>
+  public async Task<ProjectedNodeState?> ReadLatestProjectionByKindAsync(
+    string kind, string? sourceId, CancellationToken ct)
+  {
+    await using var conn = await dataSource.OpenConnectionAsync(ct);
+    await using var cmd = new NpgsqlCommand("""
+      SELECT source_id, kind, state_key, revision, deleted, payload, payload_sha256,
+             source_version, device_epoch, device_seq, source_time, received_at,
+             membership_id, producer, source_session_number, delivery_session_number,
+             assignment_revision, pair_server_id, pair_fs_id, pair_onvif_id
+      FROM node_state_projection
+      WHERE kind = $1 AND NOT deleted
+        AND ($2 = '' OR source_id = $2)
+      ORDER BY received_at DESC, revision DESC
+      LIMIT 1;
+      """, conn);
+    cmd.Parameters.AddWithValue(kind);
+    cmd.Parameters.AddWithValue(sourceId ?? string.Empty);
+    await using var reader = await cmd.ExecuteReaderAsync(ct);
+    return await reader.ReadAsync(ct) ? ReadProjected(reader) : null;
+  }
+
   private static ProtoState.StateRecord ReadRecord(NpgsqlDataReader reader)
   {
     var deleted = reader.GetBoolean(6);

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using VmsJournal;
 using VmsMap.Db;
 
 namespace VmsMap.Adapter
@@ -22,11 +23,11 @@ namespace VmsMap.Adapter
   /// </remarks>
   internal sealed class FireAlarmService
   {
-    public const string AlarmTrigger = "fire_alarm";
-    public const string PrealarmTrigger = "fire_prealarm";
-    public const string FaultTrigger = "fire_fault";
+    public const string AlarmTrigger = FirePanelRule.AlarmTrigger;
+    public const string PrealarmTrigger = FirePanelRule.PrealarmTrigger;
+    public const string FaultTrigger = FirePanelRule.FaultTrigger;
 
-    public static string DedupKey(string kind, Guid objectId) => $"fire:{kind}:{objectId}";
+    public static string DedupKey(string kind, Guid objectId) => FirePanelRule.DedupKey(kind, objectId);
 
     private readonly VmsMapDbContext _db;
     private readonly AlarmStore _alarms;
@@ -56,10 +57,7 @@ namespace VmsMap.Adapter
       foreach (var (objectId, state) in zones)
       {
         // An unknown profile value is not NORM: leave the rows alone rather than invent a change.
-        if (state is not (FirePanelTranslator.Norm
-            or FirePanelTranslator.FireAlarm
-            or FirePanelTranslator.FirePrealarm
-            or FirePanelTranslator.FireFault))
+        if (!FirePanelRule.Observes(state))
           continue;
 
         var desired = Desired(state);
@@ -88,12 +86,14 @@ namespace VmsMap.Adapter
       }
     }
 
-    private static (string Kind, string Severity, string Trigger)? Desired(string state) => state switch
+    private static (string Kind, string Severity, string Trigger)? Desired(string state)
     {
-      FirePanelTranslator.FireAlarm => ("alarm", AlarmSeverity.Critical, AlarmTrigger),
-      FirePanelTranslator.FirePrealarm => ("prealarm", AlarmSeverity.Warning, PrealarmTrigger),
-      FirePanelTranslator.FireFault => ("fault", AlarmSeverity.Warning, FaultTrigger),
-      _ => null,
-    };
+      var condition = FirePanelRule.ForState(state);
+      return condition is null
+        ? null
+        : (condition.Kind,
+            condition.Critical ? AlarmSeverity.Critical : AlarmSeverity.Warning,
+            condition.Trigger);
+    }
   }
 }

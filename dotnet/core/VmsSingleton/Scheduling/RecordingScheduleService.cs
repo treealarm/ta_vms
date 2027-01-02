@@ -2,7 +2,7 @@ using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Vms.Cfg;
 
-namespace VmsSingleton;
+namespace VmsSingleton.Scheduling;
 
 /// Watches recording-schedule window boundaries and notifies downstream services when a camera's
 /// effective recording state flips.
@@ -19,7 +19,8 @@ namespace VmsSingleton;
 public sealed class RecordingScheduleService(
   CfgService.CfgServiceClient cfgClient,
   ScheduleChangeSignal changeSignal,
-  ILogger<RecordingScheduleService> logger) : BackgroundService
+  ILogger<RecordingScheduleService> logger,
+  TimeProvider? time = null) : BackgroundService
 {
   /// Upper bound on a single sleep. A wrong boundary computation then costs at most this much
   /// lateness instead of stalling the schedule until the next edit or restart.
@@ -33,6 +34,10 @@ public sealed class RecordingScheduleService(
   // Last known active/inactive state per camera. Empty on startup, so the first pass notifies every
   // scheduled camera — idempotent, and it re-syncs anything that changed while we were down.
   private readonly Dictionary<string, bool> _lastActive = [];
+  private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+  private DateTime? _lastWallUtc;
+  private long? _lastMonotonicTimestamp;
 
   // Set when a boundary could not be announced, so the next wake-up comes soon rather than at the
   // next scheduled boundary.
@@ -63,6 +68,23 @@ public sealed class RecordingScheduleService(
 
   internal async Task TickAsync(CancellationToken ct)
   {
+    // Every wake-up re-evaluates from the wall clock, including after a time step: the state is
+    // never cached across ticks, only the last announced transition is. A jump is logged so an
+    // uncertain clock is visible, but nothing waits for NTP or Site time to evaluate windows.
+    var nowUtc = _time.GetUtcNow().UtcDateTime;
+    var nowMonotonic = _time.GetTimestamp();
+    if (_lastWallUtc is { } lastWall && _lastMonotonicTimestamp is { } lastMonotonic)
+    {
+      var wallDelta = nowUtc - lastWall;
+      var monotonicDelta = _time.GetElapsedTime(lastMonotonic, nowMonotonic);
+      if ((wallDelta - monotonicDelta).Duration() > TimeSpan.FromSeconds(2))
+        logger.LogWarning(
+          "Clock jump of {Delta:F1}s detected; re-evaluating recording schedule windows",
+          (wallDelta - monotonicDelta).TotalSeconds);
+    }
+    _lastWallUtc = nowUtc;
+    _lastMonotonicTimestamp = nowMonotonic;
+
     var opts = new CallOptions(deadline: DateTime.UtcNow.Add(CfgTimeout), cancellationToken: ct);
     var state = await cfgClient.GetRecordingScheduleStateAsync(new Empty(), opts);
 

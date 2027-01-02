@@ -120,7 +120,9 @@ public class DeploymentController(
       status.GetValueOrDefault(n.ServerId, "unknown"), n.Active, n.MediaMtxServerId,
       n.ConfigStatus, n.ConfigDetail, n.ConfigAuthorityGeneration, n.ConfigAppliedGeneration,
       n.ConfigConsumers.Select(c => new DeploymentNodeConsumerDto(
-        c.ConsumerId, c.Generation, c.Error, c.UpdatedAt?.ToDateTime())).ToList())));
+        c.ConsumerId, c.Generation, c.Error, c.UpdatedAt?.ToDateTime())).ToList(),
+      n.ConfigAppliedAt?.ToDateTime(), n.RuntimeActivatedAt?.ToDateTime(),
+      n.RuntimeActivationReason, n.RuntimeEffectiveMode)));
   }
 
   [HttpGet("nodes/{serverId}/backup")]
@@ -358,7 +360,9 @@ public record DeploymentNodeDto(
   string ServerId, string Name, string Address, bool MediaMtx, bool Configured, DateTime EnrolledAt, string Status,
   bool Active, string MediaMtxServerId,
   string ConfigStatus, string ConfigDetail, ulong ConfigAuthorityGeneration,
-  ulong ConfigAppliedGeneration, IReadOnlyList<DeploymentNodeConsumerDto> ConfigConsumers);
+  ulong ConfigAppliedGeneration, IReadOnlyList<DeploymentNodeConsumerDto> ConfigConsumers,
+  DateTime? ConfigAppliedAt, DateTime? RuntimeActivatedAt, string RuntimeActivationReason,
+  string RuntimeEffectiveMode);
 public record DeploymentNodeConsumerDto(
   string ConsumerId, ulong Generation, string Error, DateTime? UpdatedAt);
 public record NodeMediaMtxDto(string? MediaMtxServerId);

@@ -18,6 +18,7 @@
 
 #include "camera_manager.h"
 #include "grpc_layer/cfg_client.h"
+#include "grpc_layer/state_store_client.h"
 #include "dapr/proto/runtime/v1/appcallback.grpc.pb.h"
 
 // Implements Dapr AppCallback to receive pub/sub events.
@@ -32,7 +33,9 @@
 class config_subscriber final : public dapr::proto::runtime::v1::AppCallback::Service
 {
 public:
-  config_subscriber(camera_manager& cameras, cfg_client& cfg, std::string pubsub_name);
+  config_subscriber(
+    camera_manager& cameras, cfg_client& cfg, std::string pubsub_name,
+    state_store_client* status_store = nullptr);
   ~config_subscriber() override;
 
   grpc::Status ListTopicSubscriptions(
@@ -111,12 +114,16 @@ private:
   camera_manager& m_cameras;
   cfg_client&     m_cfg;
   std::string     m_pubsub_name;
+  state_store_client* m_status_store = nullptr;
 
   // Serialises full reloads, partial updates and the resync so a stale read cannot overwrite a
   // newer event's result.
   std::mutex m_reconcile_mutex;
   // Last config_revision applied per camera; compared by resync_cameras.
   std::unordered_map<std::string, std::uint64_t> m_revisions;
+  // Last runtime decision version applied per camera; compared separately so a missed
+  // camera-runtime-changed event is caught without re-reading unchanged cameras.
+  std::unordered_map<std::string, std::uint64_t> m_runtime_versions;
   // Last generation this process reconciled and confirmed (guarded by m_reconcile_mutex).
   std::uint64_t m_confirmed_generation = 0;
   // Generation observed at the start of the reconcile currently holding m_reconcile_mutex.
@@ -145,6 +152,10 @@ private:
   static constexpr const char* k_camera_storage_topic = "camera-storage-changed";
 
   static constexpr std::chrono::minutes k_resync_interval{5};
+  // Separate runtime recovery key poll (plan 47e §1): a moved key triggers a resync that only
+  // re-reads cameras whose runtime_version changed.
+  static constexpr const char* k_runtime_version_key = "camera-runtime-version";
+  static constexpr std::chrono::seconds k_runtime_version_poll_interval{5};
   static constexpr std::chrono::seconds k_stop_barrier_timeout{30};
   // On by default: a missed event leaves video_srv with the old camera set until the next full
   // resync, and the revision walk costs one ListDevices pass per node every five minutes.

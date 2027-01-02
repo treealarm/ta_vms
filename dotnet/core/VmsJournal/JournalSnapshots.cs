@@ -62,6 +62,29 @@ public sealed record JournalGapSnapshot(
   DateTime FirstAtUtc,
   DateTime LastAtUtc);
 
+/// <summary>History observation sent up from a Node's local reactions handler (47e §2). Site
+/// records it as history only; it never triggers a physical action back.</summary>
+public sealed record ReactionFactSnapshot(
+  string Kind,
+  string DeliveryKey,
+  string SourceKind,
+  string SourceId,
+  string PartKind,
+  string PartToken,
+  string? Contact,
+  bool? Active,
+  string Transition,
+  DateTime OccurredAt,
+  string ParametersJson,
+  string Scope = "local",
+  string? SubscriptionId = null,
+  int RuleVersion = 0,
+  string? AlarmKey = null,
+  string? AlarmKind = null,
+  string? State = null,
+  string? ObjectId = null,
+  string? CameraId = null);
+
 public static class JournalSnapshots
 {
   public static readonly JsonSerializerOptions CanonicalJson = new()
@@ -82,6 +105,9 @@ public static class JournalSnapshots
     Serialize(snapshot);
 
   public static byte[] SerializeGap(JournalGapSnapshot snapshot) =>
+    Serialize(snapshot);
+
+  public static byte[] SerializeReaction(ReactionFactSnapshot snapshot) =>
     Serialize(snapshot);
 
   private static byte[] Serialize<T>(T snapshot)
@@ -105,6 +131,10 @@ public static class JournalSnapshots
   public static JournalGapSnapshot DeserializeGap(byte[] payload) =>
     JsonSerializer.Deserialize<JournalGapSnapshot>(payload, CanonicalJson)
     ?? throw new InvalidDataException("empty gap snapshot");
+
+  public static ReactionFactSnapshot DeserializeReaction(byte[] payload) =>
+    JsonSerializer.Deserialize<ReactionFactSnapshot>(payload, CanonicalJson)
+    ?? throw new InvalidDataException("empty reaction fact snapshot");
 
   public static string NormalizeGuid(string value)
   {
@@ -178,6 +208,15 @@ public static class JournalSnapshots
             string.IsNullOrWhiteSpace(snapshot.Producer) ||
             string.IsNullOrWhiteSpace(snapshot.Partition))
           throw new InvalidDataException("gap snapshot stream identity is incomplete");
+        break;
+      }
+      case JournalFactKinds.ReactionFact:
+      {
+        var snapshot = DeserializeReaction(payload);
+        if (string.IsNullOrWhiteSpace(snapshot.Kind) ||
+            string.IsNullOrWhiteSpace(snapshot.DeliveryKey) ||
+            string.IsNullOrWhiteSpace(snapshot.SourceId))
+          throw new InvalidDataException("reaction fact snapshot is missing its identity");
         break;
       }
       default:

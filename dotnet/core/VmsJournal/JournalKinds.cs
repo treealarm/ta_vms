@@ -11,6 +11,9 @@ public static class JournalFactKinds
   // ordinary numbering resumes. The receiver keeps the reported gap as incompleteness until an
   // operator confirms it; the missing changes themselves are not recoverable.
   public const string JournalGap = "journal.gap";
+  // Plan 47e §2: history/observations sent up from a Node's local reactions and arming handler.
+  // Site records it as history only and never replays a physical action (no second retention).
+  public const string ReactionFact = "reaction.fact";
 }
 
 /// <summary>Receiving owner kinds: SiteLink routes every fact kind to exactly one owner.</summary>
@@ -24,7 +27,8 @@ public static class JournalReceivers
     factKind switch
     {
       JournalFactKinds.RetentionEpisode or JournalFactKinds.RetentionTombstone or
-        JournalFactKinds.SourceOutage or JournalFactKinds.SourceOutageTombstone => Map,
+        JournalFactKinds.SourceOutage or JournalFactKinds.SourceOutageTombstone or
+        JournalFactKinds.ReactionFact => Map,
       _ => throw new ArgumentOutOfRangeException(nameof(factKind), factKind, "unknown journal fact kind"),
     };
 
@@ -42,7 +46,7 @@ public static class JournalReceivers
   public static bool IsKnownFactKind(string factKind) =>
     factKind is JournalFactKinds.RetentionEpisode or JournalFactKinds.RetentionTombstone or
       JournalFactKinds.SourceOutage or JournalFactKinds.SourceOutageTombstone or
-      JournalFactKinds.JournalGap;
+      JournalFactKinds.JournalGap or JournalFactKinds.ReactionFact;
 }
 
 public static class JournalLimits

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,10 @@ public:
   /// instead of the local Dapr key. The payload never contains a local segment path; the open
   /// segment is reported as a boolean. Same TTL semantics as stream statistics.
   void save_recorder_states(const std::vector<camera_manager::stream_state>& streams, int ttl_seconds);
+
+  /// Reads one state-store key; nullopt when the store is unreachable or the key is absent. Used
+  /// as the missed-event recovery probe for camera-runtime-version (plan 47e §1).
+  std::optional<std::string> get_state(const std::string& key);
 
 private:
   std::string m_server_id;

@@ -147,7 +147,8 @@ public sealed record NodeConfigSiteReport(
   string Detail,
   ulong AppliedGeneration,
   DateTime ObservedAt,
-  IReadOnlyList<NodeConfigConsumerConfirmation> Consumers);
+  IReadOnlyList<NodeConfigConsumerConfirmation> Consumers,
+  DateTime? AppliedAt = null);
 
 /// <summary>
 /// Site-side storage of the Node's latest apply state and consumer confirmations, reported from
@@ -169,7 +170,8 @@ public sealed class NodeConfigReportStorage(IDbContextFactory<VmsCfgDbContext> d
     string detail,
     ulong appliedGeneration,
     IReadOnlyList<(string ConsumerId, ulong Generation, string Error)> consumers,
-    CancellationToken ct)
+    CancellationToken ct,
+    DateTime? appliedAt = null)
   {
     var server = (serverId ?? string.Empty).Trim();
     if (server.Length == 0)
@@ -202,13 +204,15 @@ public sealed class NodeConfigReportStorage(IDbContextFactory<VmsCfgDbContext> d
     var detailText = Truncate(detail ?? string.Empty);
     await using var tx = await db.Database.BeginTransactionAsync(ct);
     await db.Database.ExecuteSqlInterpolatedAsync($"""
-      INSERT INTO node_config_report (server_id, status, detail, applied_generation, observed_at)
-      VALUES ({server}, {normalizedStatus}, {detailText}, {(long)appliedGeneration}, now())
+      INSERT INTO node_config_report
+        (server_id, status, detail, applied_generation, observed_at, applied_at)
+      VALUES ({server}, {normalizedStatus}, {detailText}, {(long)appliedGeneration}, now(), {appliedAt})
       ON CONFLICT (server_id) DO UPDATE SET
         status = EXCLUDED.status,
         detail = EXCLUDED.detail,
         applied_generation = EXCLUDED.applied_generation,
-        observed_at = now();
+        observed_at = now(),
+        applied_at = EXCLUDED.applied_at;
       """, ct);
     await db.Database.ExecuteSqlInterpolatedAsync(
       $"DELETE FROM node_config_report_consumer WHERE server_id = {server};", ct);
@@ -256,7 +260,8 @@ public sealed class NodeConfigReportStorage(IDbContextFactory<VmsCfgDbContext> d
         r.Detail,
         r.AppliedGeneration > 0 ? (ulong)r.AppliedGeneration : 0,
         r.ObservedAt,
-        byServer.GetValueOrDefault(r.ServerId, [])),
+        byServer.GetValueOrDefault(r.ServerId, []),
+        r.AppliedAt),
       StringComparer.Ordinal);
   }
 

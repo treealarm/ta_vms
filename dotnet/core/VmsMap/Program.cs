@@ -273,6 +273,12 @@ builder.Services.AddHostedService<CameraGeoFollower>();
 // Observations older than the retention window leave the table once an hour, in batches.
 builder.Services.AddHostedService<TrackRetentionService>();
 
+// Plan 47e §2: the map-owned executable slice for a Node — the computed arming plan, built from
+// the resolver's rules rather than a copy of the map tree.
+builder.Services.AddScoped<NodeExecutableSliceStore>();
+builder.Services.AddScoped<INodeExecutableSliceAssembler, VmsMapExecutableSliceAssembler>();
+builder.Services.AddScoped<NodeExecutableSliceService>();
+
 builder.Services.AddScoped<MapServiceImpl>();
 // Plan 47g §1: the Site's receiving inbox for the outbound journal, served to SiteLink through
 // the owner's local API.

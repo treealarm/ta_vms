@@ -72,7 +72,23 @@
     "params": "параметры",
     "saved": "Сохранено",
     "confirmDelete": "Удалить подписку \"{{name}}\"?",
-    "confirmDeleteMessage": "События, которые она маршрутизирует, больше не обрабатываются. Это нельзя отменить."
+    "confirmDeleteMessage": "События, которые она маршрутизирует, больше не обрабатываются. Это нельзя отменить.",
+    "scopeLabel": "Область исполнения",
+    "scopeLocalNode": "Локально · узел {{node}}",
+    "scopeLocalAnyNode": "Локально · любой узел",
+    "scopeSiteOnly": "Только Site",
+    "scopeReasonNoActions": "У подписки нет действий",
+    "scopeReasonNonLocalAction": "Есть действие, которое вычислимо только на Site",
+    "scopeReasonEventNotLocal": "Это событие обрабатывает только Site",
+    "scopeReasonInvalidSelector": "Не удалось разобрать фильтр источников",
+    "scopeReasonInvalidParameters": "Не удалось разобрать параметры действия",
+    "scopeReasonRequiresAnalytics": "Фильтр требует порог аналитики (min_confidence)",
+    "scopeReasonRequiresMap": "Условие требует данных карты",
+    "scopeReasonNotLocallyMatchable": "Фильтр использует поля, которых нет в локальных фактах",
+    "scopeReasonCameraUnassigned": "Целевая камера не назначена узлу",
+    "scopeReasonCrossNode": "Источник и цели находятся на разных узлах",
+    "scopeReasonPanelHasNoCamera": "У события панели нет собственной камеры для source_camera",
+    "scopeReasonLegacyDeployment": "В этой конфигурации правила выполняет только Site"
   },
   "nav": {
     "monitors": "Мониторы",
@@ -1928,7 +1944,11 @@
       "targetPathHelper": "Абсолютный путь на узле; цель должна быть проверена узлом до включения расписания.",
       "bundlePath": "Последний комплект: {{path}}",
       "observedAt": "Отчёт получен"
-    }
+    },
+    "configAppliedAt": "Конфигурация применена",
+    "runtimeActivation": "Активация исполнения",
+    "runtimeActivationNone": "решение исполнения ещё не наблюдалось",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "Интеграции",

@@ -388,7 +388,9 @@ public sealed class CameraConfigCacheTests
       return Task.FromResult(Snapshots.TryGetValue(cameraId, out var snapshot) ? snapshot : null);
     }
 
-    public Task SaveAsync(string cameraId, IReadOnlyList<CameraStreamPolicy> streams, CancellationToken ct)
+    public Task SaveAsync(
+      string cameraId, IReadOnlyList<CameraStreamPolicy> streams, CancellationToken ct,
+      ulong assignmentRevision = 0)
     {
       SaveCalls++;
       if (FailSave)

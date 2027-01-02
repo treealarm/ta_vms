@@ -11,6 +11,16 @@ public sealed record CameraConfig(
   int PreRecordSeconds,
   int PostRecordSeconds);
 
+/// <summary>
+/// The resolved policy of one camera read together with the assignment and per-stream manual
+/// override revisions it was observed at (plan 47e §1). Retention captures these in its local
+/// alarm job so a stale fact cannot override a newer manual command.
+/// </summary>
+public sealed record CameraRetentionConfig(
+  CameraConfig Config,
+  ulong AssignmentRevision,
+  IReadOnlyDictionary<string, ulong> OverrideRevisionsByStream);
+
 public sealed class CameraConfigCache
 {
   // One short negative cache for NotFound and Unavailable together (including "neither config nor
@@ -68,18 +78,39 @@ public sealed class CameraConfigCache
 
   public async Task<CameraConfig?> GetAsync(string cameraId, CancellationToken ct, string? streamName = null)
   {
+    var snapshot = await GetSnapshotAsync(cameraId, ct);
+    return snapshot is null ? null : Resolve(CacheKey(cameraId), snapshot, streamName);
+  }
+
+  public async Task<CameraRetentionConfig?> GetForRetentionAsync(
+    string cameraId, CancellationToken ct, string? streamName = null)
+  {
+    var snapshot = await GetSnapshotAsync(cameraId, ct);
+    if (snapshot is null)
+      return null;
+    var config = Resolve(CacheKey(cameraId), snapshot, streamName);
+    if (config is null)
+      return null;
+    var revisions = snapshot.Streams
+      .GroupBy(s => s.StreamName, StringComparer.Ordinal)
+      .ToDictionary(g => g.Key, g => g.First().OverrideRevision, StringComparer.Ordinal);
+    return new CameraRetentionConfig(config, snapshot.AssignmentRevision, revisions);
+  }
+
+  private async Task<CameraPolicySnapshot?> GetSnapshotAsync(string cameraId, CancellationToken ct)
+  {
     var key = CacheKey(cameraId);
 
     if (_cache.TryGetValue(key, out var live))
     {
       _negative.TryRemove(key, out _);
-      return Resolve(key, live, streamName);
+      return live;
     }
 
     if (_negative.TryGetValue(key, out var negative))
     {
       if (_time.GetUtcNow() < negative.RetryAfter)
-        return negative.Snapshot is null ? null : Resolve(key, negative.Snapshot, streamName);
+        return negative.Snapshot;
       _negative.TryRemove(new KeyValuePair<string, NegativeEntry>(key, negative));
     }
 
@@ -104,15 +135,15 @@ public sealed class CameraConfigCache
     catch (Exception ex)
     {
       _logger.LogDebug(ex, "CameraConfigCache: VmsCfg unavailable while reading camera {CameraId}", cameraId);
-      return await UseSnapshotAsync(key, slot, version, allVersion, markRemoved: false, streamName, ct);
+      return await UseSnapshotAsync(key, slot, version, allVersion, markRemoved: false, ct);
     }
 
     if (device is null)
-      return await UseSnapshotAsync(key, slot, version, allVersion, markRemoved: true, streamName, ct);
+      return await UseSnapshotAsync(key, slot, version, allVersion, markRemoved: true, ct);
 
     var snapshot = BuildSnapshot(device.Setup);
     await PublishLiveAsync(key, slot, version, allVersion, snapshot, ct);
-    return Resolve(key, snapshot, streamName);
+    return snapshot;
   }
 
   private async Task PublishLiveAsync(
@@ -136,7 +167,7 @@ public sealed class CameraConfigCache
       // stays untouched and the failure is logged.
       try
       {
-        await _snapshotStore.SaveAsync(key, snapshot.Streams, ct);
+        await _snapshotStore.SaveAsync(key, snapshot.Streams, ct, snapshot.AssignmentRevision);
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
       {
@@ -153,13 +184,12 @@ public sealed class CameraConfigCache
     }
   }
 
-  private async Task<CameraConfig?> UseSnapshotAsync(
+  private async Task<CameraPolicySnapshot?> UseSnapshotAsync(
     string key,
     CameraSlot slot,
     long version,
     long allVersion,
     bool markRemoved,
-    string? streamName,
     CancellationToken ct)
   {
     await slot.Gate.WaitAsync(ct);
@@ -198,7 +228,7 @@ public sealed class CameraConfigCache
 
       if (!stale)
         _negative[key] = new NegativeEntry(_time.GetUtcNow().Add(NegativeCacheTtl), snapshot);
-      return snapshot is null ? null : Resolve(key, snapshot, streamName);
+      return snapshot;
     }
     finally
     {
@@ -213,32 +243,30 @@ public sealed class CameraConfigCache
   {
     if (setup.Streams.Count == 0)
     {
-      var mode = RecordingModeProto.ToProto(RecordingRules.Effective(
-        setup.ScheduleActive,
-        recordable: true,
-        overrideMode: null,
-        baseMode: null));
+      var mode = setup.ScheduleActive
+        ? RecordingMode.RecordingContinuous
+        : RecordingMode.RecordingOff;
       return new CameraPolicySnapshot(
         [new CameraStreamPolicy("", 0, 0, mode)],
-        CameraPolicyState.Active);
+        CameraPolicyState.Active,
+        setup.AssignmentRevision);
     }
 
     var streams = setup.Streams.Select(stream =>
     {
       var profile = stream.OverrideProfile ?? stream.RecordingProfile;
-      var mode = RecordingModeProto.ToProto(RecordingRules.Effective(
-        setup.ScheduleActive,
-        !stream.HasRecordable || stream.Recordable,
-        stream.OverrideProfile is null ? null : RecordingModeProto.FromProto(stream.OverrideProfile.Mode),
-        stream.RecordingProfile is null ? null : RecordingModeProto.FromProto(stream.RecordingProfile.Mode)));
+      // The effective decision is computed by VmsCfg (recordable -> schedule -> override -> base);
+      // VmsFs only snapshots that answer for offline retention/cleanup.
+      var mode = stream.EffectiveRecordingMode;
       return new CameraStreamPolicy(
         stream.StreamName,
         profile != null ? (int)profile.PreRecordSeconds : 0,
         profile != null ? (int)profile.PostRecordSeconds : 0,
-        mode);
+        mode,
+        stream.OverrideRevision);
     }).ToList();
 
-    return new CameraPolicySnapshot(streams, CameraPolicyState.Active);
+    return new CameraPolicySnapshot(streams, CameraPolicyState.Active, setup.AssignmentRevision);
   }
 
   private CameraConfig? Resolve(string cameraId, CameraPolicySnapshot snapshot, string? streamName)

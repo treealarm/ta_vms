@@ -64,7 +64,9 @@ public sealed record DeviceEvent(
   object? Previous,
   bool PolarityKnown,
   bool Initialized,
-  DateTimeOffset ObservedAt);
+  DateTimeOffset ObservedAt,
+  string Epoch = "",
+  long Seq = 0);
 
 /// <summary>What a part looks like right now, for a device snapshot.</summary>
 public readonly record struct DeviceIoSnapshot(
@@ -181,13 +183,17 @@ public sealed class DeviceIoStateService : IAsyncDisposable, IDeviceIoPresence
     IDeviceIoWatcherFactory factory,
     IRelayCommander commander,
     TimeProvider time,
-    ILogger<DeviceIoStateService> logger)
+    ILogger<DeviceIoStateService> logger,
+    DeviceEventSequencer? sequencer = null,
+    IDeviceTransitionRecorder? transitions = null)
   {
     _connections = connections;
     _factory = factory;
     _commander = commander;
     _time = time;
     _logger = logger;
+    _sequencer = sequencer ?? new DeviceEventSequencer();
+    _transitions = transitions ?? new NullDeviceTransitionRecorder();
   }
 
   private readonly ICameraConnectionSource _connections;
@@ -195,6 +201,11 @@ public sealed class DeviceIoStateService : IAsyncDisposable, IDeviceIoPresence
   private readonly IRelayCommander _commander;
   private readonly TimeProvider _time;
   private readonly ILogger<DeviceIoStateService> _logger;
+  private readonly DeviceEventSequencer _sequencer;
+  private readonly IDeviceTransitionRecorder _transitions;
+
+  /// <summary>The epoch every event of this process carries.</summary>
+  public string Epoch => _sequencer.Epoch;
 
   private DateTimeOffset Now => _time.GetUtcNow();
 
@@ -285,6 +296,8 @@ public sealed class DeviceIoStateService : IAsyncDisposable, IDeviceIoPresence
       catch { continue; }
       if (watch is null)
         continue;
+
+      watch.RetryPendingRecords();
 
       foreach (var (key, desired) in watch.DesiredEntries())
       {
@@ -838,9 +851,8 @@ public sealed class DeviceIoStateService : IAsyncDisposable, IDeviceIoPresence
         }
 
         var previousValue = previous ?? published?.Value;
-        _published[key] = new Published(logical, value, pending);
-
-        _owner.DeviceEventRaised?.Invoke(new DeviceEvent(
+        var (epoch, seq) = _owner._sequencer.Next(_cameraId, kind, token);
+        var evt = new DeviceEvent(
           _cameraId,
           kind,
           token,
@@ -849,7 +861,41 @@ public sealed class DeviceIoStateService : IAsyncDisposable, IDeviceIoPresence
           previousValue,
           PolarityKnown: kind == DeviceIoKind.Relay || idleState is not null,
           initialized,
-          _owner.Now));
+          _owner.Now,
+          epoch,
+          seq);
+        var next = new Published(logical, value, pending);
+
+        // The transition is made durable before it is marked as published and before the
+        // publisher's bounded queue can drop it (plan 47e §3.1). A failed record leaves both
+        // unchanged: the retry sweep repeats the same fact key.
+        if (!_owner._transitions.TryRecord(evt))
+        {
+          _pendingRecord[key] = new PendingRecord(evt, next);
+          return;
+        }
+
+        _pendingRecord.TryRemove(key, out _);
+        _published[key] = next;
+        _owner.DeviceEventRaised?.Invoke(evt);
+      }
+    }
+
+    /// <summary>Retries transitions the journal did not confirm, keeping their original key.</summary>
+    public void RetryPendingRecords()
+    {
+      foreach (var (key, pending) in _pendingRecord)
+      {
+        lock (_gate)
+        {
+          if (!_pendingRecord.TryGetValue(key, out var current) || !ReferenceEquals(current, pending))
+            continue;
+          if (!_owner._transitions.TryRecord(pending.Event))
+            continue;
+          _pendingRecord.TryRemove(key, out _);
+          _published[key] = pending.Published;
+          _owner.DeviceEventRaised?.Invoke(pending.Event);
+        }
       }
     }
 
@@ -866,6 +912,11 @@ public sealed class DeviceIoStateService : IAsyncDisposable, IDeviceIoPresence
     }
 
     private sealed record Published(bool Logical, object? Value, bool Pending);
+
+    private sealed record PendingRecord(DeviceEvent Event, Published Published);
+
+    private readonly ConcurrentDictionary<(DeviceIoKind Kind, string Token), PendingRecord>
+      _pendingRecord = new();
 
     /// <summary>A relay command that has not been confirmed yet.</summary>
     public sealed record Desired(

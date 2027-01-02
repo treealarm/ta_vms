@@ -50,6 +50,15 @@ public interface IEventPublisher
   Task PublishAsync(string pubSubName, string topic, JsonElement data, CancellationToken ct);
 }
 
+/// <summary>
+/// A publisher whose failure means the fact was not recorded (plan 47e §3.1): the SDK must let
+/// the exception reach the caller instead of logging a lost transition away. The Node's ingress
+/// publisher implements this: it commits the fact to the local journal before the bus call.
+/// </summary>
+public interface IReliableEventPublisher : IEventPublisher
+{
+}
+
 /// <summary>The production <see cref="IEventPublisher"/>: Dapr's own client, unmodified.</summary>
 public sealed class DaprEventPublisher(DaprClient dapr) : IEventPublisher
 {
@@ -74,7 +83,8 @@ public sealed class DeviceStatePublisher : IDeviceStatePublisher
   private readonly IEventPublisher _events;
   private readonly string _pubSubName;
   private readonly ILogger<DeviceStatePublisher> _logger;
-  private readonly ConcurrentDictionary<(string Device, string Part), Sequence> _sequences = new();
+  private readonly ConcurrentDictionary<(string SourceKind, string Device, string PartKind, string Token),
+    Sequence> _sequences = new();
   private readonly string _epoch = Guid.NewGuid().ToString();
 
   public DeviceStatePublisher(
@@ -128,8 +138,11 @@ public sealed class DeviceStatePublisher : IDeviceStatePublisher
     if (string.IsNullOrEmpty(_pubSubName))
       return;
 
+    // Numbered per part, not per device: the key is the whole fact key the ingress journal stores
+    // (source kind, device, part kind and token), so two parts of one device never share a cursor
+    // and two sources using one device id cannot collide either.
     var sequence = _sequences
-      .GetOrAdd((evt.DeviceId, $"{evt.PartKind}/{evt.Token}"), _ => new Sequence())
+      .GetOrAdd((evt.Kind, evt.DeviceId, evt.PartKind, evt.Token), _ => new Sequence())
       .Next();
     var observedAt = evt.ObservedAt ?? DateTimeOffset.UtcNow;
 
@@ -166,10 +179,11 @@ public sealed class DeviceStatePublisher : IDeviceStatePublisher
     {
       throw;
     }
-    catch (Exception ex)
+    catch (Exception ex) when (_events is not IReliableEventPublisher)
     {
       // The map reconciles from the next snapshot; a transition lost here is not worth failing a
-      // command over.
+      // command over. A reliable publisher (the Node's journal-backed one) never takes this path:
+      // an unrecorded fact must reach its caller.
       _logger.LogWarning(ex, "Publishing {Topic} failed", topic);
     }
   }

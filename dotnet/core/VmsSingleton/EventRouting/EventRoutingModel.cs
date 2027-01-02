@@ -58,10 +58,7 @@ public static class Routing
   public const string SourceCamera = "source_camera";
 
   /// <summary>The episode key a retention action uses when its own template is absent.</summary>
-  public const string DefaultRetentionEventId = "subscription:{subscription_id}:{source_object_id}";
-
-  private static readonly System.Text.RegularExpressions.Regex Placeholder =
-    new(@"\{([a-z_]+)\}", System.Text.RegularExpressions.RegexOptions.Compiled);
+  public const string DefaultRetentionEventId = VmsJournal.SubscriptionTemplates.DefaultRetentionEventId;
 
   /// <summary>
   /// Fills an action's template with the run's identifiers. VmsCfg rejects unknown placeholders
@@ -70,15 +67,7 @@ public static class Routing
   /// </summary>
   public static string ExpandTemplate(
     string? template, string subscriptionId, string sourceObjectId, string? cameraId) =>
-    template is null
-      ? string.Empty
-      : Placeholder.Replace(template, match => match.Groups[1].Value switch
-      {
-        "subscription_id" => subscriptionId,
-        "source_object_id" => sourceObjectId,
-        "camera_id" => cameraId ?? string.Empty,
-        _ => match.Value,
-      });
+    VmsJournal.SubscriptionTemplates.Expand(template, subscriptionId, sourceObjectId, cameraId);
 }
 
 /// <summary>
@@ -91,7 +80,8 @@ public sealed record EventFacts(
   string EventName,
   string Param0,
   string Param1,
-  IReadOnlyDictionary<string, string> Props)
+  IReadOnlyDictionary<string, string> Props,
+  DateTime OccurredAt)
 {
   public string? Prop(string name) => Props.TryGetValue(name, out var value) ? value : null;
 }
@@ -124,14 +114,16 @@ public sealed record SubscriptionSnapshot(
   string ArmedCondition,
   int CooldownMs,
   int Version,
-  IReadOnlyList<ActionSpec> Actions);
+  IReadOnlyList<ActionSpec> Actions,
+  string Scope = "");
 
 /// <summary>What a journal event asks the node's own services to do.</summary>
 public sealed record RetainRecordingCommand(
   string EventId,
   int TimeoutSeconds,
   bool RaiseAlarm,
-  DateTime AlarmStartTs);
+  DateTime AlarmStartTs,
+  string DeliveryKey);
 
 public sealed record EmitEventCommand(
   Guid Id,

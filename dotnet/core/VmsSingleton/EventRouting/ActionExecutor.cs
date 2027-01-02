@@ -51,31 +51,9 @@ public sealed class ActionExecutor(IMapGateway map, INodeActions nodes)
   private async Task RetainAsync(
     SubscriptionSnapshot subscription, EventFacts trigger, ActionSpec action, CancellationToken ct)
   {
-    var parameters = action.Params;
-    var timeout = parameters.GetProperty("timeout_seconds").GetInt32();
-    var raiseAlarm = parameters.TryGetProperty("raise_alarm", out var raise) && raise.GetBoolean();
-    var template = parameters.TryGetProperty("event_id", out var idTemplate)
-      ? idTemplate.GetString()
-      : null;
-
-    var cameras = parameters.GetProperty("cameras").EnumerateArray()
-      .Select(x => x.GetString()!)
-      .ToList();
-
-    // Every camera of one action shares the episode key except for the {camera_id} part of the
-    // template: VmsFs opens one episode per (event_id, camera_id), so a rule that retains two
-    // cameras leaves two episodes — which is what the operator asked for, and what makes a repeat
-    // extend both rather than open two more.
-    foreach (var camera in cameras)
+    foreach (var target in RetainActionRule.Plan(subscription, trigger, action))
     {
-      var cameraId = camera == Routing.SourceCamera ? RequireSourceCamera(trigger) : camera;
-      var eventId = Routing.ExpandTemplate(
-        template ?? Routing.DefaultRetentionEventId, subscription.Id, trigger.ObjectId, cameraId);
-
-      await nodes.RetainRecordingAsync(
-        cameraId,
-        new RetainRecordingCommand(eventId, timeout, raiseAlarm, DateTime.UtcNow),
-        ct);
+      await nodes.RetainRecordingAsync(target.CameraId, target.Command, ct);
     }
   }
 
@@ -148,11 +126,6 @@ public sealed class ActionExecutor(IMapGateway map, INodeActions nodes)
     var target = parameters.GetProperty("object_id").GetString()!;
     return target == Routing.SourceObject ? trigger.ObjectId : target;
   }
-
-  private static string RequireSourceCamera(EventFacts trigger) =>
-    trigger.Prop("camera_id")
-    ?? throw new InvalidOperationException(
-      $"the event '{trigger.EventName}' carries no camera_id for '{Routing.SourceCamera}'");
 
   // A UUID derived from what the action is, not from the clock: a repeat computes the same id, and
   // VmsMap's insert is ON CONFLICT DO NOTHING. MD5 is a name-mangler here, not a digest.

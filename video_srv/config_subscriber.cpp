@@ -60,10 +60,12 @@ bool parse_event(const dapr::proto::runtime::v1::TopicEventRequest* request,
 }  // namespace
 
 config_subscriber::config_subscriber(
-  camera_manager& cameras, cfg_client& cfg, std::string pubsub_name)
+  camera_manager& cameras, cfg_client& cfg, std::string pubsub_name,
+  state_store_client* status_store)
   : m_cameras(cameras)
   , m_cfg(cfg)
   , m_pubsub_name(std::move(pubsub_name))
+  , m_status_store(status_store)
 {}
 
 config_subscriber::~config_subscriber()
@@ -225,7 +227,12 @@ bool config_subscriber::configure_entry(
       .stream_name          = s.stream_name(),
       .profile_token        = s.profile_token(),
       .rtsp_url             = proto_mapper::resolve_stream_path(s, c),
-      .policy               = proto_mapper::recording_policy_for_stream(s, c.schedule_active()),
+      .policy               = proto_mapper::recording_policy_for_stream(s),
+      .decision_version     = recording_decision_version{
+        .assignment_revision = s.recording_decision_version().assignment_revision(),
+        .generation          = s.recording_decision_version().generation(),
+        .runtime_counter     = s.recording_decision_version().runtime_counter(),
+      },
       .web_rtc              = s.web_rtc(),
       .webrtc              = publish,
     });
@@ -246,6 +253,7 @@ void config_subscriber::remove_camera_locked(
       "config_subscriber: removing camera '{}' ({})", camera_id, why));
   }
   m_revisions.erase(camera_id);
+  m_runtime_versions.erase(camera_id);
 }
 
 void config_subscriber::initialize_generation()
@@ -656,6 +664,7 @@ config_subscriber::reconcile_result config_subscriber::reload_cameras_core(std::
   // failed stay expected, so a transient VmsCfg error cannot remove them from this node.
   std::unordered_set<std::string> expected_ids(loaded.rpc_failed_ids.begin(), loaded.rpc_failed_ids.end());
   std::unordered_map<std::string, std::uint64_t> revisions;
+  std::unordered_map<std::string, std::uint64_t> runtime_versions;
   std::string error;
   int configured = 0;
   int failed = 0;
@@ -675,6 +684,7 @@ config_subscriber::reconcile_result config_subscriber::reload_cameras_core(std::
     {
       ++configured;
       revisions[c.camera_id()] = entry.config_revision;
+      runtime_versions[c.camera_id()] = entry.runtime_version;
     }
     else
     {
@@ -692,6 +702,7 @@ config_subscriber::reconcile_result config_subscriber::reload_cameras_core(std::
       remove_camera_locked(camera_info.camera_id, "not on this server", removed);
   }
   m_revisions = std::move(revisions);
+  m_runtime_versions = std::move(runtime_versions);
 
   logger::instance().info(std::format(
     "config_subscriber: full reload ({}): {} camera(s) configured, {} removed, {} failed",
@@ -742,6 +753,7 @@ config_subscriber::reconcile_result config_subscriber::update_cameras_core(
         read_error += "; ";
       read_error += error;
       m_revisions.erase(camera_id);
+      m_runtime_versions.erase(camera_id);
       logger::instance().warning(std::format(
         "config_subscriber: {}: {}", reason, error));
       continue;
@@ -759,6 +771,7 @@ config_subscriber::reconcile_result config_subscriber::update_cameras_core(
     if (!mtx_publish_by_id)
     {
       m_revisions.erase(camera_id);
+      m_runtime_versions.erase(camera_id);
       continue;
     }
 
@@ -766,11 +779,13 @@ config_subscriber::reconcile_result config_subscriber::update_cameras_core(
     {
       ++configured;
       m_revisions[camera_id] = entry.config_revision;
+      m_runtime_versions[camera_id] = entry.runtime_version;
     }
     else
     {
       ++failed;
       m_revisions.erase(camera_id);
+      m_runtime_versions.erase(camera_id);
       logger::instance().warning(std::format(
         "config_subscriber: failed to configure camera '{}': {}", camera_id, error));
     }
@@ -797,7 +812,10 @@ config_subscriber::reconcile_result config_subscriber::resync_cameras_core(std::
   // A new applied generation is a reason to re-read every camera even when the Site kept its
   // config_revision: not every declarative change is reflected in a camera revision.
   if (m_reconcile_generation != m_confirmed_generation)
+  {
     m_revisions.clear();
+    m_runtime_versions.clear();
+  }
 
   std::vector<camera_summary> summaries;
   if (!m_cfg.list_camera_summaries(summaries))
@@ -836,16 +854,22 @@ config_subscriber::reconcile_result config_subscriber::resync_cameras_core(std::
       if (running_ids.count(summary.id))
         remove_camera_locked(summary.id, "disabled or on another server", removed);
       else
+      {
         m_revisions.erase(summary.id);
+        m_runtime_versions.erase(summary.id);
+      }
       continue;
     }
 
     expected_ids.insert(summary.id);
 
     const auto revision = m_revisions.find(summary.id);
+    const auto runtime_version = m_runtime_versions.find(summary.id);
     if (running_ids.count(summary.id)
         && revision != m_revisions.end()
-        && revision->second == summary.config_revision)
+        && revision->second == summary.config_revision
+        && runtime_version != m_runtime_versions.end()
+        && runtime_version->second == summary.runtime_version)
       continue;
 
     camera_entry entry;
@@ -866,7 +890,10 @@ config_subscriber::reconcile_result config_subscriber::resync_cameras_core(std::
       if (running_ids.count(summary.id))
         remove_camera_locked(summary.id, "no longer on this server", removed);
       else
+      {
         m_revisions.erase(summary.id);
+        m_runtime_versions.erase(summary.id);
+      }
       continue;
     }
 
@@ -877,11 +904,13 @@ config_subscriber::reconcile_result config_subscriber::resync_cameras_core(std::
     {
       ++configured;
       m_revisions[summary.id] = entry.config_revision;
+      m_runtime_versions[summary.id] = entry.runtime_version;
     }
     else
     {
       ++failed;
       m_revisions.erase(summary.id);
+      m_runtime_versions.erase(summary.id);
       logger::instance().warning(std::format(
         "config_subscriber: failed to configure camera '{}': {}", summary.id, error));
     }
@@ -896,6 +925,13 @@ config_subscriber::reconcile_result config_subscriber::resync_cameras_core(std::
   {
     if (!expected_ids.count(it->first))
       it = m_revisions.erase(it);
+    else
+      ++it;
+  }
+  for (auto it = m_runtime_versions.begin(); it != m_runtime_versions.end();)
+  {
+    if (!expected_ids.count(it->first))
+      it = m_runtime_versions.erase(it);
     else
       ++it;
   }
@@ -937,15 +973,33 @@ void config_subscriber::start_periodic_resync()
     m_resync_stop = false;
   }
   m_resync_thread = std::thread([this]() {
+    auto next_periodic = std::chrono::steady_clock::now() + k_resync_interval;
+    std::optional<std::string> last_runtime_version;
+    bool has_runtime_baseline = false;
     while (true)
     {
       {
         std::unique_lock lock(m_resync_wait_mutex);
         if (m_resync_wait.wait_for(
-              lock, k_resync_interval, [this]() { return m_resync_stop; }))
+              lock, k_runtime_version_poll_interval, [this]() { return m_resync_stop; }))
           return;
       }
-      resync_cameras("periodic");
+      if (m_status_store != nullptr)
+      {
+        const auto version = m_status_store->get_state(k_runtime_version_key);
+        if (version.has_value())
+        {
+          if (has_runtime_baseline && *version != *last_runtime_version)
+            resync_cameras("runtime-version");
+          last_runtime_version = *version;
+          has_runtime_baseline = true;
+        }
+      }
+      if (std::chrono::steady_clock::now() >= next_periodic)
+      {
+        resync_cameras("periodic");
+        next_periodic = std::chrono::steady_clock::now() + k_resync_interval;
+      }
     }
   });
 }

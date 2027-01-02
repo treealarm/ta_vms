@@ -34,5 +34,13 @@ namespace VmsMap.Domain
     /// </summary>
     public static string ForAnalytics(Guid detectionUid) =>
       ObjectIdGenerator.GenerateObjectId($"analytics|{detectionUid:D}", "analytics_event");
+
+    /// <summary>
+    /// One journal event projected from a Node's fresh reaction fact (plan 47e §3.3): the Node's
+    /// delivery key names the fact, so a duplicate delivery never adds a second journal row.
+    /// </summary>
+    public static string ForReaction(string deliveryKey, string eventName) =>
+      ObjectIdGenerator.GenerateObjectId(
+        $"reaction|{eventName}|{deliveryKey}", "reaction_event");
   }
 }

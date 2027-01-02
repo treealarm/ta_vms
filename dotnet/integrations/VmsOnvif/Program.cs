@@ -89,7 +89,17 @@ builder.Services.AddSingleton<INetworkProbe, TcpNetworkProbe>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<CameraReachabilityProbe>();
 builder.Services.AddSingleton<IDeviceIoWatcherFactory, OnvifDeviceIoWatcherFactory>();
-builder.Services.AddSingleton<DeviceIoStateService>();
+// One epoch and per-part sequence per process, owned by the state service before a transition is
+// recorded or published (plan 47e §3.1).
+builder.Services.AddSingleton<DeviceEventSequencer>();
+builder.Services.AddSingleton(sp => new DeviceIoStateService(
+  sp.GetRequiredService<ICameraConnectionSource>(),
+  sp.GetRequiredService<IDeviceIoWatcherFactory>(),
+  sp.GetRequiredService<IRelayCommander>(),
+  sp.GetRequiredService<TimeProvider>(),
+  sp.GetRequiredService<ILogger<DeviceIoStateService>>(),
+  sp.GetRequiredService<DeviceEventSequencer>(),
+  sp.GetRequiredService<IDeviceTransitionRecorder>()));
 builder.Services.AddSingleton<IDeviceIoPresence>(sp => sp.GetRequiredService<DeviceIoStateService>());
 // Reads the camera's I/O list on a miss and serves it from the presence afterwards; the sweep and
 // this class are the only two things that put a manifest in the cache.
@@ -124,6 +134,33 @@ builder.Services.AddHostedService(sp => new DeviceIoDiscoveryService(
   sp.GetRequiredService<DeviceIdentityCache>()));
 builder.Services.AddSingleton<AlarmEpisodeTracker>();
 builder.Services.AddSingleton<OnvifFilterCache>();
+// Plan 47e §2.3: on a Node every accepted ONVIF retention operation is persisted in the Node's
+// ingress journal before RetainEvent is sent. The legacy single-contour run keeps the direct path.
+var nodeRole = string.Equals(
+  Environment.GetEnvironmentVariable("TAVMS_ROLE"), "node", StringComparison.OrdinalIgnoreCase);
+if (nodeRole)
+{
+  var singletonAppId = Environment.GetEnvironmentVariable("DAPR_SINGLETON_APP_ID");
+  if (string.IsNullOrWhiteSpace(singletonAppId))
+    throw new InvalidOperationException(
+      "Required environment variable 'DAPR_SINGLETON_APP_ID' is not set: a Node's ONVIF adapter " +
+      "records accepted operations in its local VmsSingleton reactions journal");
+  builder.Services.AddSingleton<IOnvifOperationJournal>(sp =>
+    new DaprOnvifOperationJournal(
+      new Vms.Reactions.ReactionsService.ReactionsServiceClient(
+        DaprInvocation.CreateInvoker(singletonAppId!.Trim())),
+      sp.GetRequiredService<ILogger<DaprOnvifOperationJournal>>()));
+  builder.Services.AddSingleton<IDeviceTransitionRecorder>(sp =>
+    new DaprDeviceTransitionRecorder(
+      new Vms.Reactions.ReactionsService.ReactionsServiceClient(
+        DaprInvocation.CreateInvoker(singletonAppId!.Trim())),
+      sp.GetRequiredService<ILogger<DaprDeviceTransitionRecorder>>()));
+}
+else
+{
+  builder.Services.AddSingleton<IOnvifOperationJournal, NullOnvifOperationJournal>();
+  builder.Services.AddSingleton<IDeviceTransitionRecorder, NullDeviceTransitionRecorder>();
+}
 builder.Services.AddSingleton<CameraArmedCache>();
 builder.Services.AddSingleton<OnvifMetadataGateCache>();
 builder.Services.AddSingleton<ObservedTopicsStore>();
@@ -221,7 +258,8 @@ builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<IOnvifLogger>(),
   sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>(),
   sp.GetRequiredService<NodeCameraAssignmentStopReporter>(),
-  sp.GetRequiredService<NodeDevicePurgeStopReporter>()));
+  sp.GetRequiredService<NodeDevicePurgeStopReporter>(),
+  sp.GetRequiredService<IOnvifOperationJournal>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OnvifEventSubscriptionService>());
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<Dapr.Messaging.PublishSubscribe.DaprPublishSubscribeClient>(),
@@ -232,7 +270,9 @@ builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<OnvifEventSubscriptionService>(),
   sp.GetRequiredService<DeviceIoStateService>(),
   ownServerId,
-  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>()));
+  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>(),
+  sp.GetRequiredService<DaprClient>(),
+  Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")));
 
 var grpcPort = RequirePort("ONVIF_SRV_PORT");
 
