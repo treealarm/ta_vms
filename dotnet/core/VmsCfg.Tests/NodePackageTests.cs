@@ -22,6 +22,7 @@ public sealed class NodePackageTests
   {
     ["POSTGRES_HOST"] = "127.0.0.1", ["POSTGRES_PORT"] = "5434", ["POSTGRES_USER"] = "postgres",
     ["POSTGRES_PASSWORD"] = "p#ss word", ["POSTGRES_STATE_DB"] = "ta_state", ["POSTGRES_FS_DB"] = "ta_fs",
+    ["POSTGRES_REACTIONS_DB"] = "ta_reactions",
     ["POSTGRES_CFG_DB"] = "ta_cfg",
     ["RABBITMQ_HOST"] = "127.0.0.1", ["RABBITMQ_PORT"] = "5673", ["RABBITMQ_DEFAULT_USER"] = "vms",
     ["RABBITMQ_DEFAULT_PASS"] = "secret",
@@ -181,6 +182,18 @@ public sealed class NodePackageTests
 
     Assert.DoesNotContain("POSTGRES_FS_DB", coreEnv);
     Assert.DoesNotContain("POSTGRES_FS_", coreEnv);
+    Assert.Contains("POSTGRES_STATE_DB=ta_state\n", coreEnv);
+  }
+
+  // The node owns ta_reactions on its own PostgreSQL too: the core's reactions database name must
+  // not reach it in the package.
+  [Fact]
+  public void It_does_not_carry_the_cores_reactions_database()
+  {
+    var coreEnv = Build().Files["core.env"].Text;
+
+    Assert.DoesNotContain("POSTGRES_REACTIONS_DB", coreEnv);
+    Assert.DoesNotContain("POSTGRES_REACTIONS_", coreEnv);
     Assert.Contains("POSTGRES_STATE_DB=ta_state\n", coreEnv);
   }
 

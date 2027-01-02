@@ -61,9 +61,9 @@ public static partial class NodePackage
 
   // What a node takes from its core, the same list distributed.sh's CORE_KEYS names: everything else
   // is the same in every release, or belongs to the machine, and a Windows core's would be Windows
-  // paths, of no use to a node on Linux. POSTGRES_FS_DB is the exception among the databases: a
-  // node owns ta_fs on its own PostgreSQL and its block (POSTGRES_FS_*) comes from its site.env or
-  // node.env, never from the core.
+  // paths, of no use to a node on Linux. The node's own local databases are the exception among the
+  // databases: a node owns ta_fs and ta_reactions on its own PostgreSQL and their blocks
+  // (POSTGRES_FS_*, POSTGRES_REACTIONS_*) come from its site.env or node.env, never from the core.
   [GeneratedRegex(@"^(POSTGRES_(PORT|USER|PASSWORD)|POSTGRES_[A-Z0-9_]+_DB|RABBITMQ_(PORT|DEFAULT_USER|DEFAULT_PASS)|VMS_MEDIAMTX_(PUBLISH|READ)_(USER|PASS)|KEYCLOAK_(PORT|ADMIN_USER|ADMIN_PASSWORD|REALM_NAME|CLIENT_ID)|VMS_WHEP_SESSION_KEY)$")]
   private static partial Regex CoreKeys();
 
@@ -172,9 +172,11 @@ public static partial class NodePackage
     if (missing.Count > 0)
       throw new InvalidOperationException($"this core's environment lacks {string.Join(", ", missing)}");
 
-    // POSTGRES_FS_DB is excluded: the node's filesystem database lives on its own PostgreSQL and
-    // the block comes with the node, not with the core's package.
-    var values = env.Where(kv => kv.Key != "POSTGRES_FS_DB" && CoreKeys().IsMatch(kv.Key))
+    // The node's local database blocks are excluded: ta_fs and ta_reactions live on the node's own
+    // PostgreSQL and their blocks come with the node, not with the core's package.
+    var values = env.Where(kv => !kv.Key.StartsWith("POSTGRES_FS_", StringComparison.Ordinal)
+        && !kv.Key.StartsWith("POSTGRES_REACTIONS_", StringComparison.Ordinal)
+        && CoreKeys().IsMatch(kv.Key))
       .ToDictionary(kv => kv.Key, kv => kv.Value);
     values["POSTGRES_HOST"] = Reachable(env.GetValueOrDefault("POSTGRES_HOST"), coreAddress);
     values["RABBITMQ_HOST"] = Reachable(env.GetValueOrDefault("RABBITMQ_HOST"), coreAddress);
