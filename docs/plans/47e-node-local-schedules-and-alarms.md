@@ -118,7 +118,7 @@
   На одной камере совместить выключенный, ручной, prealarm и непрерывный потоки. Сравнить
   режим каждого и реальные клипы. Проверить `PanelPollerTests`, `FireAlarmTests`, импульс ONVIF,
   `norm → alarm → norm` между подключениями, недоступную панель и повтор снимка после рестарта.
-- [ ] Без Site проверить ONVIF и вход/панель → локальная тревога → читаемый клип на назначенной
+- [x] Без Site проверить ONVIF и вход/панель → локальная тревога → читаемый клип на назначенной
   камере, возврат к штатной записи и соблюдение интервала между срабатываниями. После reconnect один эпизод и один
   эффект действия; живые, истёкшие и подтверждённые тревоги различимы. Неподдерживаемая
   локальная подписка не сохраняется молча как работающая офлайн.
@@ -416,3 +416,49 @@
   `video_srv` → режим потока, cooldown и возврат тревоги в `LocalRuleHandlerPostgresTests`),
   но реальная запись и чтение клипа требуют стенда. Первая половина приёмки §1 (ночь/DST и т.д.)
   в этот шаг не входила.
+
+**2027-01-02, живая проверка приёмки §3 на стенде (Node-профиль без Site).**
+- Стенд `../plan47e-live` (ta-install, один Site + один Node, отдельные PostgreSQL/RabbitMQ,
+  OnvifSim с миром Maryland, BACnetSim, `VmsBacnet` отдельным экземпляром на Node): артефакт
+  Node собран реальным Site `VmsCfg`/`VmsMap` из PostgreSQL, содержал локальные реакции входа и
+  панели и срез карты; после применения артефакта Site остановлен и все дальнейшие срабатывания
+  шли без него (link-сессия поднята только на шаге reconnect).
+- Вход: замыкание реле `loop` камеры OnvifSim → `Device/Trigger/DigitalInput` → факт в журнале
+  входа Node → локальная тревога `sensor` и действие `retain_recording` (timeout 8 с) →
+  `AlarmRecordingService` поставил lease в локальном `VmsCfg` → `video_srv` переключил поток в
+  `continuous` и записал читаемый H.264 640×360 клип 8.1 с; `ReadArchiveTs` через `VmsFs` отдал
+  те же 157352 байта, `ffprobe`/`ffmpeg` декодируют без ошибок. По истечении срока lease снят,
+  сегмент закрыт, поток вернулся в `off` (штатный профиль). Повторное замыкание в окне cooldown
+  15 с подняло локальную тревогу, но второго действия не создало (`reaction_action` осталось 2);
+  после окна cooldown следующее срабатывание создало третье действие.
+- ONVIF: реальное событие движения OnvifSim (`CellMotionDetector/Motion`) прошло
+  `OnvifEventSubscriptionService` → `AcceptRetentionOperation` → `RetainEvent Success` и дало
+  отдельный читаемый клип 11.2 с; после timeout поток вернулся в `off`.
+- Панель: `BACnetSim` Smoke-101 → `FIRE_ALARM` → `VmsBacnet` `PanelZoneTransitions` →
+  журнал входа Node → локальная пожарная тревога (`reaction_alarm`, key `fire:.../zone/1`) и
+  действие подписки `device_state` → клип 9.1 с, прочитан через `VmsFs` и декодирован; сброс
+  панели вернул зону в `NORM`, только он снял пожарную тревогу (latch), повторные снимки
+  `NORM` новых переходов не дали.
+- Reconnect: после остановки и возврата Site поднялась link-сессия 1; outbox `vmsreactions`
+  доставил 86 накопленных изменений (`next_seq=acked_seq=86`, `outbound_change` пуст), проекция
+  Site записала 86 строк `reaction_history` без дублей (`fact_key` уникальны). Свежие факты
+  при живой сессии обновили `reaction_condition` камеры и зон панели; проекция подняла живую
+  `sensor`-тревогу и `retention`, после размыкания входа `sensor` стала `returned`, retention
+  закрылась автоматически; всего 130 строк истории при 130 уникальных `fact_key` и 4 локальных
+  `reaction_action`. Подтверждение оператором и его отличимость от активной/истёкшей проверены
+  на PostgreSQL (`AFreshLiveAlarmIsActiveThenReturnedAndAcknowledgedDistinctly`); через веб-API
+  на стенде подтверждение не нажималось (web_vms/Keycloak в стенд не входили).
+- Живая проверка нашла и исправила два дефекта:
+  1. `LinkWebHost.IsAllowedLocalPath` на Node пускал только `vms.singleton.SingletonService`,
+     поэтому локальные вызовы `vms.reactions.ReactionsService` от `VmsOnvif`/интеграций
+     получали 404: переходы устройств не попадали в журнал, а `RetainEvent` не отправлялся.
+     Разрешён префикс `/<vms.reactions.ReactionsService>/` для Node; добавлен
+     `LinkWebHostRouteTests` (2/2).
+  2. `NodeMapInputVersions.CollectAsync` проецировал размещённые устройства как
+     `ValueTuple.Create(Id, ConfigRevision)`, и Npgsql не мог прочитать PostgreSQL `record`
+     при сборке артефакта для Node с размещённым интеграционным устройством (панель). Проекция
+     заменена на обычный тип; добавлен
+     `MapSliceInputsIncludeDevicesOfIntegrationInstancesPlacedOnTheNode` (1/1).
+- Остаётся по приёмке §3: подтверждение через веб-API и проверки неподдерживаемой подписки
+  через GUI на живом стенде не выполнялись (покрыты Postgres-тестами); первая половина приёмки
+  §1 (ночь/DST/перезапуски и совмещение режимов на одной камере) по-прежнему открыта.
