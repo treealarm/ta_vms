@@ -43,7 +43,7 @@ public static class EventSubscriptionRules
   // what VmsMap writes as `event_name`, and therefore what a subscription may select.
   private static readonly HashSet<string> EventNames = new(StringComparer.Ordinal)
   {
-    "sensor", "relay", "analytics",
+    "sensor", "relay", "analytics", "device_state",
     "alarm_raised", "alarm_acknowledged", "alarm_returned", "alarm_closed",
     // The retention episode's legacy name: it is still what VmsFs-driven alarms write.
     "alarm",

@@ -14,13 +14,17 @@ namespace VmsCfg;
 /// </summary>
 public static class LocalReactionCompiler
 {
-  private static readonly HashSet<string> SensorEventProps = new(StringComparer.Ordinal)
+  internal const string DigitalInputPartKind = "digital_input";
+  internal const string ZonePartKind = "zone";
+  internal const string FirePanelSourceKind = "fire_panel";
+
+  internal static readonly HashSet<string> SensorEventProps = new(StringComparer.Ordinal)
   {
     "source_kind", "source_id", "camera_id", "part_kind", "token", "polarity_known",
     "contact", "observed_at",
   };
 
-  private static readonly HashSet<string> DeviceStateEventProps = new(StringComparer.Ordinal)
+  internal static readonly HashSet<string> DeviceStateEventProps = new(StringComparer.Ordinal)
   {
     "source_kind", "source_id", "part_kind", "token", "state",
   };
@@ -73,12 +77,12 @@ public static class LocalReactionCompiler
     var parts = mapSlice.Parts.ToDictionary(p => p.ObjectId, StringComparer.Ordinal);
     if (row.EventName == LocalReactionEvents.Sensor)
     {
-      if (selector.Kinds.Any(kind => !string.Equals(kind, "digital_input", StringComparison.Ordinal)))
+      if (selector.Kinds.Any(kind => !string.Equals(kind, DigitalInputPartKind, StringComparison.Ordinal)))
         return null;
       foreach (var objectId in selector.ObjectIds)
       {
         if (!parts.TryGetValue(objectId, out var part) ||
-            part.PartKind != "digital_input" ||
+            part.PartKind != DigitalInputPartKind ||
             part.SourceKind != "camera")
           return null;
       }
@@ -89,7 +93,7 @@ public static class LocalReactionCompiler
       if (row.ArmedCondition != EventSubscriptionRules.Any)
       {
         var subjects = mapSlice.Arming.Subjects
-          .Where(s => s.PartKind == "digital_input")
+          .Where(s => s.PartKind == DigitalInputPartKind)
           .Select(s => s.ObjectId)
           .ToHashSet(StringComparer.Ordinal);
         if (subjects.Count == 0 || selector.ObjectIds.Any(id => !subjects.Contains(id)))
@@ -107,13 +111,13 @@ public static class LocalReactionCompiler
       foreach (var objectId in selector.ObjectIds)
       {
         if (!parts.TryGetValue(objectId, out var part) ||
-            part.PartKind != "zone" ||
-            part.SourceKind != "fire_panel")
+            part.PartKind != ZonePartKind ||
+            part.SourceKind != FirePanelSourceKind)
           return null;
       }
       var scopedToPanel = selector.ObjectIds.Count > 0 ||
         (selector.Props.TryGetValue("source_kind", out var sourceKind) &&
-         string.Equals(sourceKind, "fire_panel", StringComparison.Ordinal));
+         string.Equals(sourceKind, FirePanelSourceKind, StringComparison.Ordinal));
       if (!scopedToPanel)
         return null;
       if (selector.Props.Keys.Any(key => !DeviceStateEventProps.Contains(key)))

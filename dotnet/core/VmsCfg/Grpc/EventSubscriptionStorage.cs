@@ -9,8 +9,14 @@ namespace VmsCfg;
 /// is checked: the selector and the action parameters are validated here, cameras are looked up,
 /// and the version the run will carry is assigned.
 /// </summary>
-public class EventSubscriptionStorage(IDbContextFactory<VmsCfgDbContext> dbFactory)
+public class EventSubscriptionStorage(
+  IDbContextFactory<VmsCfgDbContext> dbFactory,
+  DeploymentProfile? profile = null)
 {
+  private readonly DeploymentProfile _profile = profile ?? DeploymentProfile.FromEnvironment();
+
+  private bool LocalExecutionAllowed => _profile.NewSiteProfile || _profile.NodeProfile;
+
   public async Task<List<EventSubscription>> ListAsync(CancellationToken ct)
   {
     await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -20,8 +26,9 @@ public class EventSubscriptionStorage(IDbContextFactory<VmsCfgDbContext> dbFacto
       .OrderBy(x => x.Name)
       .ThenBy(x => x.Id)
       .ToListAsync(ct);
+    var cameraServers = await CameraServersAsync(db, ct);
 
-    return rows.Select(ToProto).ToList();
+    return rows.Select(row => ToProto(row, cameraServers, LocalExecutionAllowed)).ToList();
   }
 
   public async Task<EventSubscription?> GetAsync(string id, CancellationToken ct)
@@ -34,8 +41,10 @@ public class EventSubscriptionStorage(IDbContextFactory<VmsCfgDbContext> dbFacto
       .AsNoTracking()
       .Include(x => x.Actions)
       .FirstOrDefaultAsync(x => x.Id == guid, ct);
-
-    return row is null ? null : ToProto(row);
+    if (row is null)
+      return null;
+    var cameraServers = await CameraServersAsync(db, ct);
+    return ToProto(row, cameraServers, LocalExecutionAllowed);
   }
 
   /// <summary>
@@ -135,7 +144,16 @@ public class EventSubscriptionStorage(IDbContextFactory<VmsCfgDbContext> dbFacto
   private static string Normalize(string? json) =>
     string.IsNullOrWhiteSpace(json) ? "{}" : json;
 
-  private static EventSubscription ToProto(DbEventSubscription row)
+  private static async Task<IReadOnlyDictionary<string, string>> CameraServersAsync(
+    VmsCfgDbContext db, CancellationToken ct) =>
+    (await db.CameraSetups.AsNoTracking()
+      .Select(c => new { c.CameraId, c.ServerId })
+      .ToListAsync(ct))
+    .ToDictionary(c => c.CameraId, c => c.ServerId, StringComparer.Ordinal);
+
+  private static EventSubscription ToProto(
+    DbEventSubscription row, IReadOnlyDictionary<string, string> cameraServers,
+    bool localExecutionAllowed)
   {
     var subscription = new EventSubscription
     {
@@ -157,6 +175,10 @@ public class EventSubscriptionStorage(IDbContextFactory<VmsCfgDbContext> dbFacto
         Kind = x.Kind,
         Params = x.Params,
       }));
+    var availability = EventSubscriptionAvailability.Evaluate(
+      subscription, cameraServers, localExecutionAllowed);
+    subscription.ExecutionScope = availability.Scope;
+    subscription.ExecutionDetail = availability.Detail;
 
     return subscription;
   }

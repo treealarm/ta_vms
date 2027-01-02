@@ -1762,6 +1762,11 @@ message EventSubscription {
   // Grows on every save; a run keeps the snapshot it started from.
   int32 version = 8;
   repeated SubscriptionAction actions = 9;
+  // Plan 47e §3.3: where the subscription can run — "local" on the Node(s) or "site_only", with
+  // an explicit detail/reason shown by the admin GUI (non_local_action, cross_node,
+  // requires_map, camera_unassigned, requires_analytics, ...).
+  string execution_scope = 10;
+  string execution_detail = 11;
 }
 
 message SubscriptionAction {
