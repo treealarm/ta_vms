@@ -806,7 +806,13 @@ namespace VmsCfg
         ? request.StreamName : null;
       var until = request.Until.ToDateTime().ToUniversalTime();
 
-      var outcome = await storage.ActivateAlarmOverrideAsync(request.CameraId, streamName, until, context.CancellationToken);
+      var expectedOverrides = request.ExpectedOverrideRevisions.Count == 0
+        ? null
+        : request.ExpectedOverrideRevisions.ToDictionary(
+          kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+      var outcome = await storage.ActivateAlarmOverrideAsync(
+        request.CameraId, streamName, until, context.CancellationToken,
+        request.ExpectedAssignmentRevision, expectedOverrides);
 
       if (outcome.Started)
       {

@@ -1212,6 +1212,11 @@ message ActivateAlarmOverrideRequest {
   string camera_id                    = 1;
   optional string stream_name         = 2;
   google.protobuf.Timestamp until     = 3;
+  // Revisions captured when the retention fact was committed. Zero/empty means the caller had no
+  // confirmed configuration at fact time and the check is skipped; otherwise a stream whose manual
+  // override revision or the camera assignment revision moved since is not given a lease.
+  uint64 expected_assignment_revision = 4;
+  map<string, uint64> expected_override_revisions = 5;
 }
 
 message ActivateAlarmOverrideResponse {

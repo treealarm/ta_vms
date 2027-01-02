@@ -178,9 +178,14 @@ public sealed class ClipStorage(
     // A caller that never heard of the field keeps today's behaviour: every episode is an alarm.
     var raiseAlarm = !req.HasRaiseAlarm || req.RaiseAlarm;
 
-    var config = await configCache.GetAsync(cameraId, ct, streamName);
+    var retentionConfig = await configCache.GetForRetentionAsync(cameraId, ct, streamName);
+    var config = retentionConfig?.Config;
     var policyPre  = config?.PreRecordSeconds  ?? 30;
     var policyPost = config?.PostRecordSeconds ?? 30;
+    var assignmentRevision = retentionConfig?.AssignmentRevision ?? 0;
+    var overrideRevisions = retentionConfig?.OverrideRevisionsByStream.ToDictionary(
+      pair => pair.Key, pair => (long)pair.Value, StringComparer.Ordinal)
+      ?? new Dictionary<string, long>(StringComparer.Ordinal);
     var outboundContext = _outbound is null
       ? null
       : await _outbound.TryResolveContextAsync(cameraId, ct);
@@ -258,6 +263,7 @@ public sealed class ClipStorage(
     var openRaiseAlarm = true;
     var openPreSeconds = 0;
     var openPostSeconds = 0;
+    var openEndOld = DateTime.MinValue;
     await using (var findCmd = new NpgsqlCommand("""
       SELECT event_uuid, alarm_end_ts, alarm_start_ts, raise_alarm, pre_record_seconds, post_record_seconds
       FROM retention_events
@@ -281,6 +287,7 @@ public sealed class ClipStorage(
           openRaiseAlarm = reader.GetBoolean(3);
           openPreSeconds = reader.GetInt32(4);
           openPostSeconds = reader.GetInt32(5);
+          openEndOld = openEnd;
         }
       }
     }
@@ -288,6 +295,10 @@ public sealed class ClipStorage(
     Guid eventUuid;
     int preSeconds;
     int postSeconds;
+    long revision;
+    // A renewal after a clock rollback may report an earlier end; the episode and its lease
+    // never move backwards, only a later fact extends them.
+    var effectiveAlarmEnd = alarmEnd;
     if (openUuid is Guid existing)
     {
       eventUuid = existing;
@@ -295,6 +306,8 @@ public sealed class ClipStorage(
       // The episode keeps the window it was created with; a renewal only moves its end.
       preSeconds = openPreSeconds;
       postSeconds = openPostSeconds;
+      if (openEndOld > effectiveAlarmEnd)
+        effectiveAlarmEnd = openEndOld;
       await using var ext = new NpgsqlCommand("""
         UPDATE retention_events
         SET alarm_end_ts = GREATEST(alarm_end_ts, $2),
@@ -303,19 +316,21 @@ public sealed class ClipStorage(
             -- erase it, and the first trigger is the one that describes why the episode exists.
             trigger = COALESCE(trigger, $4),
             revision = revision + 1
-        WHERE event_uuid = $1;
+        WHERE event_uuid = $1
+        RETURNING revision;
         """, conn, tx);
       ext.Parameters.AddWithValue(eventUuid);
       ext.Parameters.AddWithValue(alarmEnd);
       ext.Parameters.AddWithValue((object?)objectId ?? DBNull.Value);
       ext.Parameters.AddWithValue((object?)trigger ?? DBNull.Value);
-      await ext.ExecuteNonQueryAsync(ct);
+      revision = (long)(await ext.ExecuteScalarAsync(ct))!;
     }
     else
     {
       eventUuid = Guid.NewGuid();
       preSeconds = policyPre;
       postSeconds = policyPost;
+      revision = 1;
       await using var ins = new NpgsqlCommand("""
         INSERT INTO retention_events(event_uuid, event_id, camera_id, stream_name, alarm_start_ts, alarm_end_ts, object_id, trigger, raise_alarm, pre_record_seconds, post_record_seconds)
         VALUES($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11);
@@ -334,6 +349,8 @@ public sealed class ClipStorage(
       await ins.ExecuteNonQueryAsync(ct);
     }
 
+    var overrideUntil = effectiveAlarmEnd.AddSeconds(postSeconds);
+
     // When stream_name is specified retain only that stream's clips, otherwise all streams
     var streamFilter = streamName is null ? "" : "AND stream_name = $6";
     await using (var retainClips = new NpgsqlCommand($"""
@@ -346,7 +363,7 @@ public sealed class ClipStorage(
       """, conn, tx))
     {
       retainClips.Parameters.AddWithValue(cameraId);
-      retainClips.Parameters.AddWithValue(alarmEnd);
+      retainClips.Parameters.AddWithValue(effectiveAlarmEnd);
       retainClips.Parameters.AddWithValue(alarmStart);
       retainClips.Parameters.AddWithValue(preSeconds);
       retainClips.Parameters.AddWithValue(postSeconds);
@@ -364,10 +381,15 @@ public sealed class ClipStorage(
         """, conn, tx);
       recordDelivery.Parameters.AddWithValue(deliveryKey);
       recordDelivery.Parameters.AddWithValue(eventUuid);
-      recordDelivery.Parameters.AddWithValue(alarmEnd.AddSeconds(postSeconds));
+      recordDelivery.Parameters.AddWithValue(overrideUntil);
       recordDelivery.Parameters.AddWithValue(raiseAlarm);
       await recordDelivery.ExecuteNonQueryAsync(ct);
     }
+
+    // The durable local job is part of the same commit as the episode and its 47g outbox row.
+    await AlarmRecordingJobStore.WriteInTransactionAsync(
+      conn, tx, eventUuid, revision, cameraId, streamName, overrideUntil,
+      assignmentRevision, overrideRevisions, ct);
 
     if (_outbound is not null)
     {
@@ -376,7 +398,7 @@ public sealed class ClipStorage(
     }
 
     await tx.CommitAsync(ct);
-    return (eventUuid, alarmEnd.AddSeconds(postSeconds), raiseAlarm, Applied: true);
+    return (eventUuid, overrideUntil, raiseAlarm, Applied: true);
   }
 
   private static async Task<RetentionEpisodeSnapshot> ReadRetentionSnapshotAsync(

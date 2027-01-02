@@ -701,8 +701,16 @@ public class CameraStorage(
   /// (so its deadline is pushed out), or has no manual override and a base profile that is off or
   /// absent. A stream someone is deliberately recording is left alone.
   /// </remarks>
-  public async Task<AlarmOverrideOutcome> ActivateAlarmOverrideAsync(string cameraId, string? streamName, DateTime until, CancellationToken ct)
+  public async Task<AlarmOverrideOutcome> ActivateAlarmOverrideAsync(
+    string cameraId,
+    string? streamName,
+    DateTime until,
+    CancellationToken ct,
+    ulong expectedAssignmentRevision = 0,
+    IReadOnlyDictionary<string, ulong>? expectedOverrideRevisions = null)
   {
+    var expectedStreams = expectedOverrideRevisions?.Keys.ToArray() ?? [];
+    var expectedRevisions = expectedOverrideRevisions?.Values.Select(v => (long)v).ToArray() ?? [];
     await using var command = _dataSource.CreateCommand("""
       WITH target AS (
         SELECT cs.stream_name, cs.alarm_override_until AS was_until
@@ -710,6 +718,21 @@ public class CameraStorage(
         LEFT JOIN recording_profile rp ON rp.id = cs.recording_profile_id
         WHERE cs.camera_id = $1::uuid
           AND ($2::text IS NULL OR cs.stream_name = $2)
+          -- An expired fact must not install a lease even when a retry arrives late.
+          AND $3 > now()
+          -- A fact captured under another assignment revision belongs to an older ownership.
+          AND ($4::bigint = 0 OR EXISTS (
+            SELECT 1 FROM camera_setup cf
+            WHERE cf.camera_id = cs.camera_id AND cf.assignment_revision = $4))
+          -- A newer manual command on this stream advances override_revision; the old fact must
+          -- not resurrect the lease that command cleared.
+          AND (
+            COALESCE(cardinality($5::text[]), 0) = 0
+            OR NOT (cs.stream_name = ANY($5::text[]))
+            OR cs.override_revision = (
+              SELECT er.rev FROM unnest($5::text[], $6::bigint[]) AS er(name, rev)
+              WHERE er.name = cs.stream_name
+              LIMIT 1))
           -- A stream that is not available for recording is never a candidate: an alarm must not
           -- be a way around the flag.
           AND cs.recordable
@@ -734,6 +757,17 @@ public class CameraStorage(
     command.Parameters.AddWithValue(cameraId);
     command.Parameters.AddWithValue((object?)streamName ?? DBNull.Value);
     command.Parameters.AddWithValue(until);
+    command.Parameters.AddWithValue((long)expectedAssignmentRevision);
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = expectedStreams,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
+    });
+    command.Parameters.Add(new NpgsqlParameter
+    {
+      Value = expectedRevisions,
+      NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint,
+    });
 
     await using var reader = await command.ExecuteReaderAsync(ct);
     if (!await reader.ReadAsync(ct))

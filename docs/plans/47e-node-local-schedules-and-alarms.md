@@ -149,3 +149,28 @@
   проверены `RetainEventIdempotencyPostgresTests.ANewFactAfterAClockRollbackNeverShortensTheEpisodeDeadline`
   (новый факт не сокращает срок; продлевает только более поздний); коллизии имён сегментов уже
   разводятся суффиксом в `segment_writer::open_new_segment`, порядок журнала — по 47g.
+
+**2027-01-02, §1 пункт 3.**
+- В `ClipStorage.RetainEventAsync` в той же транзакции, что эпизод и outbox 47g, пишется
+  локальное задание `alarm_recording_jobs` (`event_uuid`, `revision`, `camera_id`, `stream_name`,
+  `until`, фактические `assignment_revision` и `override_revisions` из подтверждённого снимка);
+  миграции `0001_alarm_recording_jobs.sql` и `0002_camera_policy_revisions.sql`. Продление
+  эпизода перезаписывает более старую незавершённую ревизию и не сокращает срок при откате
+  часов (эффективный конец — максимум старого и нового; возвращаемый `override_until` и
+  сохранённый исход доставки также используют его).
+- `ActivateAlarmOverride` принимает ожидаемые ревизию назначения и карту ревизий ручных
+  override и в одном SQL отклоняет истёкший срок, чужую ревизию назначения и устаревшую ревизию
+  ручной команды (снятие не возрождается). `AlarmRecordingService` обрабатывает задание: ставит
+  максимум срока в локальном `VmsCfg`, заново читает `GetDevice` и отправляет на медиасервер
+  решение каждого целевого потока (`RecordingRules.Effective`, при явном `stream_name` — только
+  его); задание закрывается только после успешного `SetCameraState` всех целей, иначе остаётся
+  pending. `AlarmRecordingRetryService` повторяет незавершённые задания из БД, `RetainEvent`
+  запускает обработчик и для дубля с `Applied=false`.
+- Проверено на PostgreSQL (`ta_fs_test_47e`): `VmsFs.Tests` — 29/29 в наборе
+  `AlarmRecordingJobPostgresTests` (обрыв ответа после `ActivateAlarmOverride` до
+  `SetCameraState`, повтор по дублю `delivery_key` доводит неизменный срок до исполнителя, ручное
+  снятие между попытками не включает continuous, потоковый факт не рассылает continuous на
+  соседние потоки, истёкший факт и пропавшая камера не включают запись, новая ревизия заменяет
+  ожидающую), `RetainEventIdempotencyPostgresTests` 4/4, `CameraConfigCacheTests`,
+  `CameraPolicyPostgresTests`; `VmsCfg.Tests` — `CameraConfigEventsPostgresTests` 18/18, включая
+  `AlarmActivationRejectsStaleFactRevisionsAndExpiredDeadlines`.

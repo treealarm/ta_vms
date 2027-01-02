@@ -327,6 +327,15 @@ public class CameraConfigEventsPostgresTests
     return Convert.ToInt64(await command.ExecuteScalarAsync());
   }
 
+  private static async Task<long> ScalarLongAsync(
+    Fixture fixture, string sql, string cameraId, string stream)
+  {
+    await using var command = fixture.Source.CreateCommand(sql);
+    command.Parameters.AddWithValue(cameraId);
+    command.Parameters.AddWithValue(stream);
+    return Convert.ToInt64(await command.ExecuteScalarAsync());
+  }
+
   private static async Task ClearAlarmOverrideExpiryAsync(Fixture fixture)
   {
     await using var command = fixture.Source.CreateCommand("""
@@ -336,6 +345,17 @@ public class CameraConfigEventsPostgresTests
       WHERE override_profile_id IS NOT NULL OR alarm_override_until IS NOT NULL;
       """);
     await command.ExecuteNonQueryAsync();
+  }
+
+  private static async Task ForceExpiredOverrideAsync(Fixture fixture, string cameraId)
+  {
+    await using var expire = fixture.Source.CreateCommand("""
+      UPDATE camera_stream
+      SET alarm_override_until = now() - interval '1 minute'
+      WHERE camera_id = $1::uuid;
+      """);
+    expire.Parameters.AddWithValue(cameraId);
+    await expire.ExecuteNonQueryAsync();
   }
 
   private static RecordingSchedule WeeklySchedule(string id, string name, bool includeWindow = true)
@@ -775,6 +795,89 @@ public class CameraConfigEventsPostgresTests
     device = await GetCameraSetupAsync(fixture, unrecordableCamera);
     Assert.False(Assert.Single(device.Streams).Recordable);
     Assert.Null(Assert.Single(device.Streams).OverrideProfile);
+  }
+
+  [Fact]
+  public async Task AlarmActivationRejectsStaleFactRevisionsAndExpiredDeadlines()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+    var future = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(5));
+
+    // An already expired fact never installs a lease.
+    var expired = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+      },
+      TestServerCallContext.Default);
+    Assert.False(expired.Activated);
+
+    // A fact captured under another assignment revision is refused.
+    var wrongAssignment = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        Until = future,
+        ExpectedAssignmentRevision = 999,
+      },
+      TestServerCallContext.Default);
+    Assert.False(wrongAssignment.Activated);
+
+    // Manual override changes advance override_revision; an old fact carrying the previous one
+    // must not set a lease after a manual clear.
+    const string stream = "main";
+    var overrideRevisionsBefore = await ScalarLongAsync(fixture,
+      "SELECT override_revision FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+      cameraId, stream);
+    var presetId = Guid.NewGuid();
+    Assert.True((await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: presetId.ToString(), name: "preset-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingPrealarm, isOverridePreset: true),
+      TestServerCallContext.Default)).Success);
+    Assert.True((await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = stream,
+      ProfileId = presetId.ToString(),
+    }, TestServerCallContext.Default)).Success);
+    Assert.True((await fixture.Cfg.ClearStreamOverride(new ClearStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = stream,
+    }, TestServerCallContext.Default)).Success);
+    var overrideRevisionAfter = await ScalarLongAsync(fixture,
+      "SELECT override_revision FROM camera_stream WHERE camera_id = $1::uuid AND stream_name = $2;",
+      cameraId, stream);
+    Assert.True(overrideRevisionAfter > overrideRevisionsBefore);
+
+    var staleFact = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        StreamName = stream,
+        Until = future,
+        ExpectedOverrideRevisions = { [stream] = (ulong)overrideRevisionsBefore },
+      },
+      TestServerCallContext.Default);
+    Assert.False(staleFact.Activated);
+
+    var currentFact = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest
+      {
+        CameraId = cameraId,
+        StreamName = stream,
+        Until = future,
+        ExpectedOverrideRevisions = { [stream] = (ulong)overrideRevisionAfter },
+      },
+      TestServerCallContext.Default);
+    Assert.True(currentFact.Activated);
   }
 
   [Fact]
@@ -1218,10 +1321,13 @@ public class CameraConfigEventsPostgresTests
       new ActivateAlarmOverrideRequest
       {
         CameraId = cameraId,
-        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(1)),
       },
       TestServerCallContext.Default);
     Assert.True(started.Activated);
+    // Move the lease into the past without going through a past-dated activation, which the
+    // runtime now refuses so an expired fact cannot install a lease.
+    await ForceExpiredOverrideAsync(fixture, cameraId);
     fixture.ClearEvents();
 
     var firstSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
@@ -1249,10 +1355,11 @@ public class CameraConfigEventsPostgresTests
       new ActivateAlarmOverrideRequest
       {
         CameraId = cameraId,
-        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(1)),
       },
       TestServerCallContext.Default);
     Assert.True(restarted.Activated);
+    await ForceExpiredOverrideAsync(fixture, cameraId);
     var thirdSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     var newerPending = Assert.Single(thirdSweep.Pending, row => row.CameraId == cameraId);
     Assert.True(newerPending.Generation > firstPending.Generation);
@@ -1307,10 +1414,11 @@ public class CameraConfigEventsPostgresTests
       new ActivateAlarmOverrideRequest
       {
         CameraId = cameraId,
-        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(-1)),
+        Until = Timestamp.FromDateTime(DateTime.UtcNow.AddMinutes(1)),
       },
       TestServerCallContext.Default);
     Assert.True(thirdActivation.Activated);
+    await ForceExpiredOverrideAsync(fixture, cameraId);
     var fourthSweep = await fixture.Cfg.ExpireAlarmOverrides(new Empty(), TestServerCallContext.Default);
     var thirdPending = Assert.Single(fourthSweep.Pending, row => row.CameraId == cameraId);
     Assert.True(thirdPending.Generation > newerPending.Generation);
