@@ -379,3 +379,40 @@
   `object_ids` при сохранении — отдельная задача); сквозной link-тест с реальным источником
   реакций (помимо юнит-теста источника и существующих link-тестов FS-потока) не добавлен;
   приёмка §3 (ночь/DST/перезапуски, ONVIF/BACnet без Site до клипов) остаётся открытой.
+
+**2027-01-02, приёмка §3 (частично; автоматические проверки).**
+- Панель/BACnet: `PanelPollerTests` дополнен проверкой отсутствия перехода после перезапуска
+  (повтор снимка NORM не даёт события) и тестом
+  `NormAlarmNormAcrossConnectionsKeepsOneStableCondition`: `NORM` → `FIRE_ALARM` → три
+  неудачных чтения (один OFFLINE-снимок) → после reconnect снова `FIRE_ALARM` не даёт второго
+  перехода → ещё обрыв → `NORM` после reconnect даёт один переход `NORM`, повтор `NORM` молчит.
+  Существующие `FireAlarmTests`, `FirePanelTranslatorTests` (недоступная панель, восстановление
+  без зоны, снятие по `NORM`), `DeviceSnapshotGateTests`, `SensorAlarmTests` прогнаны — 49/49.
+- ONVIF: новый `OnvifEventPayloadTests` — моментальный импульс без boolean в `Data` считается
+  активным, явный `false` — clearing edge, битый/пустой XML — импульс, `SourceKey` из `Source`;
+  `AlarmEpisodeTrackerTests` дополнен импульсом: после истечения timeout следующий импульс
+  открывает новый эпизод с новым UUID и ключом. Набор `DeviceIoStateServiceTests` +
+  `AlarmEpisodeTrackerTests` + `OnvifEventPayloadTests` — 46/46.
+- Node без Site: `LocalRuleHandlerPostgresTests` дополнен
+  `LocalAlarmAndActionStayDurableWithoutAnActiveSiteSession` — без активной сессии Site
+  локальная тревога, история и действие на назначенной камере (`RetainEvent` с `timeout`/временем
+  факта) сохраняются, а строки outbox идут в `outbound_unassigned`, не в `outbound_change`; и
+  `ARedeliveredFactAfterReconnectRunsOneEpisodeAndOneAction` — повторная доставка того же
+  `delivery_key` после перезапуска обработчика даёт `Duplicate` и один эпизод/одно действие.
+  Проверено 7/7. Живая, истёкшая (условие снято → `returned`) и подтверждённая тревоги
+  различимы: `OutboundJournalIngressPostgresTests.AFreshLiveAlarmIsActiveThenReturnedAndAcknowledgedDistinctly`
+  (14/14).
+- Неподдерживаемая локальная подписка не сохраняется молча как работающая офлайн:
+  `EventSubscriptionStoragePostgresTests.SavedSubscriptionsCarryAnExplicitScopeAndUnsupportedOnesStaySiteOnly`
+  — локальные sensor/panel получают `local node:...`, relay/analytics/cross-node/неподдерживаемый
+  `kinds` — `site_only` с причиной, legacy — `legacy_deployment`, после переноса камеры метка
+  пересчитывается (6/6 вместе с availability); в `NodeConfigArtifactPostgresTests` добавлен
+  инвариант: множество `local` для узла совпадает с скомпилированным `local_reactions` (7/7
+  точечно с storage/availability).
+- Остаётся для полного закрытия приёмки §3: живая проверка на стенде без Site с реальным клипом
+  (ONVIF/вход/панель → локальная тревога → читаемый клип на назначенной камере, возврат к штатной
+  записи по таймауту, интервал между срабатываниями). Компоненты этой цепочки покрыты
+  (`LocalRuleHandler` → `RetainEvent`, `AlarmRecordingJobPostgresTests`/политика записи
+  `video_srv` → режим потока, cooldown и возврат тревоги в `LocalRuleHandlerPostgresTests`),
+  но реальная запись и чтение клипа требуют стенда. Первая половина приёмки §1 (ночь/DST и т.д.)
+  в этот шаг не входила.
