@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\VmsIntegration.Contracts\VmsIntegration.Contracts.csproj" />
+    <ProjectReference Include="..\..\core\VmsJournal\VmsJournal.csproj" />
     <ProjectReference Include="..\..\core\VmsLog\VmsLog.csproj" />
   </ItemGroup>
 

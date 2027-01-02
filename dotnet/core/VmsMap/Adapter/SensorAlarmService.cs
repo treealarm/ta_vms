@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using VmsMap.Clients;
 using VmsMap.Db;
 using VmsMap.Domain;
+using VmsJournal;
 using VmsMap.Domain.Arming;
 
 namespace VmsMap.Adapter
@@ -31,7 +32,7 @@ namespace VmsMap.Adapter
   public sealed class SensorAlarmService
   {
     /// <summary>What the raise records as its trigger when arming found the condition already true.</summary>
-    public const string ArmedWithActiveCondition = "armed_with_active_condition";
+    public const string ArmedWithActiveCondition = SensorConditionRule.ArmedWithActiveCondition;
 
     public const string SensorOpen = DeviceEventTranslator.SensorOpen;
     public const string SensorClosed = DeviceEventTranslator.SensorClosed;
@@ -83,48 +84,35 @@ namespace VmsMap.Adapter
 
       var dedupKey = DedupKey(DeviceObjectId.CameraSource, cameraId, partKind, token);
       var settings = await _settings.GetAsync(Utils.ConvertGuidToObjectId(objectId), ct);
+      var open = await OpenAlarmAsync(objectId, dedupKey, ct);
+      var openState = open is null
+        ? OpenSensorAlarm.None
+        : open.condition_active && open.status != AlarmStatus.Returned
+          ? OpenSensorAlarm.Active
+          : OpenSensorAlarm.Inactive;
 
-      var alarmEnabled = settings.AlarmEnabled && settings.TriggerOn is not null;
-      var triggers = alarmEnabled
-        && contact is not null
-        && string.Equals(contact, settings.TriggerOn, StringComparison.Ordinal);
+      // Arming is VmsMap's answer and costs a walk: ask it only when the trigger is live and the
+      // alarm is not already standing.
+      var needsArming = openState != OpenSensorAlarm.Active
+        && SensorConditionRule.Triggers(contact, settings.AlarmEnabled, settings.TriggerOn);
+      var armed = needsArming
+        && (await _arming.ResolveAsync(Utils.ConvertGuidToObjectId(objectId), ct))?.Armed == true;
 
-      if (!triggers)
+      switch (SensorConditionRule.Decide(
+                contact, settings.AlarmEnabled, settings.TriggerOn, armed, openState))
       {
-        // The condition is not live — either the contact is at rest, the input's alarm is off, or
-        // its polarity is unknown. Nothing to do unless an alarm is open, which the next snapshot
-        // or event would otherwise keep alive. The check comes first so a snapshot that changes
-        // nothing does not take the map's global locks: at a hundred thousand cameras, a sweep
-        // that did would serialise the whole deployment against itself.
-        var open = await OpenAlarmAsync(objectId, dedupKey, ct);
-        if (open is null)
+        case SensorAlarmMove.Clear:
+          await _alarms.NormalAsync(objectId, dedupKey, ct);
           return;
 
-        // A condition whose polarity is unknown must not clear an alarm either: the device has not
-        // said which contact means "touched", so the last known truth stands.
-        if (contact is null && alarmEnabled)
+        case SensorAlarmMove.Raise:
+          await _alarms.RaiseAsync(new RaiseAlarmSpec(
+            ObjectId: objectId,
+            Source: AlarmSource.Sensor,
+            DedupKey: dedupKey,
+            Trigger: trigger ?? contact), ct);
           return;
-
-        await _alarms.NormalAsync(objectId, dedupKey, ct);
-        return;
       }
-
-      // The condition is live. An alarm that is already live needs nothing; a returned one has to
-      // come back, and a missing one has to be raised if the input is on guard.
-      var current = await OpenAlarmAsync(objectId, dedupKey, ct);
-      if (current is { condition_active: true, status: not AlarmStatus.Returned })
-        return;
-
-      var armed = (await _arming.ResolveAsync(Utils.ConvertGuidToObjectId(objectId), ct))?.Armed
-        ?? false;
-      if (!armed)
-        return;
-
-      await _alarms.RaiseAsync(new RaiseAlarmSpec(
-        ObjectId: objectId,
-        Source: AlarmSource.Sensor,
-        DedupKey: dedupKey,
-        Trigger: trigger ?? contact), ct);
     }
 
     /// <summary>The open alarm for one part's condition, if there is one.</summary>
