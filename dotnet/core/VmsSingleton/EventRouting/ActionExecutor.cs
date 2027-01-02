@@ -72,9 +72,14 @@ public sealed class ActionExecutor(IMapGateway map, INodeActions nodes)
       var eventId = Routing.ExpandTemplate(
         template ?? Routing.DefaultRetentionEventId, subscription.Id, trigger.ObjectId, cameraId);
 
+      // The hold starts at the original event, not at the router's receipt time: after a
+      // reconnect an older fact must not open a fresh hold window (plan 47e §3.3). The delivery
+      // key repeats across retries of the same run action and target so VmsFs keeps one episode.
+      var deliveryKey = $"{subscription.Id}:{trigger.Id}:{subscription.Version}:{action.Position}:{cameraId}";
       await nodes.RetainRecordingAsync(
         cameraId,
-        new RetainRecordingCommand(eventId, timeout, raiseAlarm, DateTime.UtcNow),
+        new RetainRecordingCommand(
+          eventId, timeout, raiseAlarm, trigger.OccurredAt, deliveryKey),
         ct);
     }
   }

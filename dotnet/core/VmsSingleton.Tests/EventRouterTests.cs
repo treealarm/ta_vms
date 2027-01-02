@@ -26,12 +26,35 @@ public class EventRouterTests
     Assert.Equal(RouteResult.Ack, await router.HandleAsync(Guid.Parse(RoutingTestData.TriggerId), default));
     Assert.Equal(RouteResult.Ack, await router.HandleAsync(Guid.Parse(RoutingTestData.TriggerId), default));
 
-    Assert.Single(nodes.Retained);
+    var retained = Assert.Single(nodes.Retained);
+    // The hold starts at the journal event's own time, and the delivery key names this run's
+    // action and target so a retry of the same action is the same delivery (plan 47e §3.3).
+    Assert.Equal(map.Event!.OccurredAt, retained.Command.AlarmStartTs);
+    Assert.Equal(
+      $"{RoutingTestData.SubscriptionId}:{RoutingTestData.TriggerId}:1:0:{RoutingTestData.CameraA}",
+      retained.Command.DeliveryKey);
 
     var run = await runs.GetAsync(
       RoutingTestData.SubscriptionId, RoutingTestData.TriggerId, default);
     Assert.Equal(EventRun.Completed, run!.Status);
     Assert.Equal(1, run.NextPosition);
+  }
+
+  [Fact]
+  public void TheJournalEventsOwnTimestampBecomesTheFactTime()
+  {
+    var occurredAt = new DateTime(2026, 1, 2, 8, 30, 45, DateTimeKind.Utc);
+    var evt = new Vms.Map.Event
+    {
+      Id = RoutingTestData.TriggerId,
+      ObjectId = "00000000-0000-0000-0000-0000000000e5",
+      EventName = "sensor",
+      Timestamp = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(occurredAt),
+    };
+
+    var facts = MapGateway.ToFacts(evt);
+
+    Assert.Equal(occurredAt, facts.OccurredAt);
   }
 
   [Fact]

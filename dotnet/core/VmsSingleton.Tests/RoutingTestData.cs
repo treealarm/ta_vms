@@ -18,7 +18,8 @@ internal static class RoutingTestData
     string objectId = "00000000-0000-0000-0000-0000000000e5",
     string eventName = "sensor",
     string param0 = "closed",
-    Dictionary<string, string>? props = null)
+    Dictionary<string, string>? props = null,
+    DateTime? occurredAt = null)
   {
     var values = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -34,7 +35,9 @@ internal static class RoutingTestData
         values[key] = value;
     }
 
-    return new EventFacts(id ?? TriggerId, objectId, eventName, param0, string.Empty, values);
+    return new EventFacts(
+      id ?? TriggerId, objectId, eventName, param0, string.Empty, values,
+      occurredAt ?? new DateTime(2026, 1, 2, 9, 0, 0, DateTimeKind.Utc));
   }
 
   public static SubscriptionSnapshot Subscription(

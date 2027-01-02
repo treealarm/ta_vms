@@ -32,6 +32,7 @@ public sealed class NodeActions(
         DateTime.SpecifyKind(command.AlarmStartTs, DateTimeKind.Utc)),
       TimeoutSeconds = (uint)command.TimeoutSeconds,
       RaiseAlarm = command.RaiseAlarm,
+      DeliveryKey = command.DeliveryKey,
     };
     Vms.Fs.OperationStatus response;
     if (fsLink is not null)

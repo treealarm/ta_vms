@@ -91,7 +91,8 @@ public sealed record EventFacts(
   string EventName,
   string Param0,
   string Param1,
-  IReadOnlyDictionary<string, string> Props)
+  IReadOnlyDictionary<string, string> Props,
+  DateTime OccurredAt)
 {
   public string? Prop(string name) => Props.TryGetValue(name, out var value) ? value : null;
 }
@@ -131,7 +132,8 @@ public sealed record RetainRecordingCommand(
   string EventId,
   int TimeoutSeconds,
   bool RaiseAlarm,
-  DateTime AlarmStartTs);
+  DateTime AlarmStartTs,
+  string DeliveryKey);
 
 public sealed record EmitEventCommand(
   Guid Id,
