@@ -1446,7 +1446,7 @@ export type EventSubscriptionDto = {
   id?: string
   name?: string
   enabled?: boolean
-  /** A name from the map's journal dictionary: sensor, relay, analytics, alarm_* or alarm. */
+  /** A name from the map's journal dictionary: sensor, relay, analytics, device_state, alarm_* or alarm. */
   eventName?: string
   /** JSON selector: {"object_ids":[],"camera_ids":[],"kinds":[],"tokens":[],"props":{}}. */
   sourceFilter?: string
@@ -1455,6 +1455,10 @@ export type EventSubscriptionDto = {
   cooldownMs?: number
   version?: number
   actions?: SubscriptionActionDto[]
+  /** Where the subscription runs: "local" (on a Node) or "site_only" (plan 47e §3.3). */
+  executionScope?: string
+  /** Why: node:<server_id>, any_node, or a site-only reason code such as cross_node. */
+  executionDetail?: string
 }
 
 export type FloatRangeDto = { min: number; max: number }
