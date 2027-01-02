@@ -449,6 +449,77 @@ public sealed class OutboundJournalIngressPostgresTests
   }
 
   [Fact]
+  public async Task AFreshLiveAlarmIsActiveThenReturnedAndAcknowledgedDistinctly()
+  {
+    await using var w = await OpenAsync();
+    if (w is null) return;
+    await InstallBarrierAsync(w, LiveSession, true);
+
+    var objectId = Guid.NewGuid();
+    var cameraId = Guid.NewGuid().ToString("D");
+    await using (var cmd = w.DataSource.CreateCommand(
+      "INSERT INTO objects (id, parent_id, name) VALUES ($1, NULL, 'sensor');"))
+    {
+      cmd.Parameters.AddWithValue(objectId);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    ReactionFactSnapshot Alarm(string key, string state) => new(
+      Kind: "alarm.fact",
+      DeliveryKey: key,
+      SourceKind: "camera",
+      SourceId: cameraId,
+      PartKind: "digital_input",
+      PartToken: "input1",
+      Contact: "closed",
+      Active: state == "started",
+      Transition: state,
+      OccurredAt: DateTime.UtcNow,
+      ParametersJson: "{}",
+      Scope: "local",
+      AlarmKey: $"sensor:camera:{cameraId}/digital_input/input1",
+      AlarmKind: "sensor",
+      State: state,
+      ObjectId: objectId.ToString("D"),
+      CameraId: cameraId);
+
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 1, Guid.NewGuid(), Alarm("alarm-live", "started"))), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND status = 'active' AND condition_active = true;",
+      objectId));
+
+    // The condition ends while the operator has not acknowledged: the row is returned, not live.
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 2, Guid.NewGuid(), Alarm("alarm-ended", "ended"))), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND status = 'returned' AND condition_active = false;",
+      objectId));
+
+    // The condition comes back: the returned row is live again, not a second alarm.
+    await w.Ingress.DeliverBatch(Batch(w, LiveSession,
+      ReactionEntry(w, 3, Guid.NewGuid(), Alarm("alarm-live-again", "started"))), TestContext());
+    Assert.Equal(1, await w.Projections.ProcessPendingAsync(CancellationToken.None));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND status = 'active' AND condition_active = true;",
+      objectId));
+
+    // Once acknowledged it is neither live nor returned; the operator's mark is its own state.
+    await using (var ack = w.DataSource.CreateCommand(
+      "UPDATE alarms SET status = 'acknowledged', acknowledged_at = now(), acknowledged_by = 'operator-1' WHERE object_id = $1;"))
+    {
+      ack.Parameters.AddWithValue(objectId);
+      await ack.ExecuteNonQueryAsync();
+    }
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1 AND status = 'acknowledged' AND acknowledged_by = 'operator-1';",
+      objectId));
+    Assert.Equal(1L, await ScalarAsync(w.DataSource,
+      "SELECT count(*) FROM alarms WHERE object_id = $1;", objectId));
+  }
+
+  [Fact]
   public async Task AReplayedAlarmEndDoesNotOverwriteTheOperatorsAcknowledgement()
   {
     await using var w = await OpenAsync();

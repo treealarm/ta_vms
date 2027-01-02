@@ -567,6 +567,21 @@ public sealed class NodeConfigArtifactPostgresTests
     Assert.Equal(
       new[] { localSensor.ToString("D"), localPanel.ToString("D") }.OrderBy(x => x),
       compiled.OrderBy(x => x));
+
+    // What the admin GUI shows as local for this node is exactly what the artifact carries: an
+    // unsupported local subscription is marked site_only with a reason, never left silently
+    // "local" while the compiler skips it.
+    var storage = new EventSubscriptionStorage(
+      db.Factory, DeploymentProfile.FromRole("site", null));
+    var markedLocal = (await storage.ListAsync(CancellationToken.None))
+      .Where(s => string.Equals(s.ExecutionScope, EventSubscriptionAvailability.Local,
+                    StringComparison.Ordinal) &&
+                  (string.Equals(s.ExecutionDetail, "any_node", StringComparison.Ordinal) ||
+                   string.Equals(s.ExecutionDetail, $"node:{nodeA}", StringComparison.Ordinal)))
+      .Select(s => s.Id)
+      .OrderBy(x => x)
+      .ToList();
+    Assert.Equal(markedLocal, compiled.OrderBy(x => x).Select(x => x!).ToList());
   }
 
   [PostgresFact]

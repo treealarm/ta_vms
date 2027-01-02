@@ -303,8 +303,59 @@ public class PanelPollerTests
     // of the poller whose first snapshot is the same NORM (no initial NORM event).
     await poller.SweepAsync(panel, default);
     Assert.Equal(2, publisher.Events.Count);
-    var restarted = Poller(catalog, client, new CapturingPublisher());
+    var restartedPublisher = new CapturingPublisher();
+    var restarted = Poller(catalog, client, restartedPublisher);
     await restarted.SweepAsync(panel, default);
+    Assert.Empty(restartedPublisher.Events);
+    Assert.Single(restartedPublisher.Snapshots);
+  }
+
+  [Fact]
+  public async Task NormAlarmNormAcrossConnectionsKeepsOneStableCondition()
+  {
+    var catalog = PanelFixtures.Catalog();
+    var device = PanelFixtures.Device();
+    catalog.Apply([device]);
+    var panel = PanelFixtures.Panel(device);
+    var publisher = new CapturingPublisher();
+    var client = new FakePanelClient();
+    var poller = Poller(catalog, client, publisher);
+
+    PanelReading Zone(string state, bool present = true) =>
+      new(PanelFixtures.PanelName,
+        [new ZoneReading(ZoneToken, ZoneName, state, present)]);
+    async Task OutageAsync()
+    {
+      client.Read = _ => throw new IOException("panel unreachable");
+      for (var attempt = 1; attempt <= PanelPoller.FailureThreshold; attempt++)
+        await poller.SweepAsync(panel, default);
+    }
+
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.Norm));
+    await poller.SweepAsync(panel, default);
+    Assert.Empty(publisher.Events);
+
+    // The panel alarms, the connection drops, and it reports the alarm again on reconnect: the
+    // stable previous condition survived the outage, so no second transition is emitted.
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.FireAlarm));
+    await poller.SweepAsync(panel, default);
+    await OutageAsync();
+    Assert.False(publisher.Snapshots.Last().Reachable);
+    Assert.Equal(FireStates.FireAlarm, Assert.Single(publisher.Events).State);
+
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.FireAlarm));
+    await poller.SweepAsync(panel, default);
+    Assert.Single(publisher.Events);
+    Assert.True(publisher.Snapshots.Last().Reachable);
+
+    // Another outage and the NORM after reconnect clear the alarm once; a repeated NORM is quiet.
+    await OutageAsync();
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.Norm));
+    await poller.SweepAsync(panel, default);
+    Assert.Equal(2, publisher.Events.Count);
+    Assert.Equal(FireStates.Norm, publisher.Events.Last().State);
+    await poller.SweepAsync(panel, default);
+    Assert.Equal(2, publisher.Events.Count);
   }
 
   [Fact]

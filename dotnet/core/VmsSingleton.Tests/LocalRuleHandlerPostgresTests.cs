@@ -93,8 +93,10 @@ public class LocalRuleHandlerPostgresTests
 
   private sealed class FakeSourceContext : IReactionsSourceContextProvider
   {
+    public ReactionsSourceContext? Value { get; set; } = Source;
+
     public Task<ReactionsSourceContext?> GetAsync(CancellationToken ct) =>
-      Task.FromResult<ReactionsSourceContext?>(Source);
+      Task.FromResult(Value);
   }
 
   private sealed class TempDatabase : IAsyncDisposable
@@ -259,7 +261,7 @@ public class LocalRuleHandlerPostgresTests
     MutableClock Clock);
 
   private static async Task<Harness?> CreateHarnessAsync(
-    LocalRuleContext context, bool armed = true)
+    LocalRuleContext context, bool armed = true, bool connected = true)
   {
     var db = await TempDatabase.CreateAsync();
     if (db is null)
@@ -271,8 +273,9 @@ public class LocalRuleHandlerPostgresTests
     arming.States[InputObjectId] = InputState(armed);
     var fakeContext = new FakeContext { Value = context };
     var retain = new RecordingRetain();
+    var sourceContext = new FakeSourceContext { Value = connected ? Source : null };
     var handler = new LocalRuleHandler(
-      ruleStore, arming, fakeContext, retain, new FakeSourceContext(),
+      ruleStore, arming, fakeContext, retain, sourceContext,
       NullLogger<LocalRuleHandler>.Instance, clock);
     return new Harness(db, store, ruleStore, arming, fakeContext, retain, handler, clock);
   }
@@ -478,5 +481,70 @@ public class LocalRuleHandlerPostgresTests
     Assert.True(call.RaiseAlarm);
     Assert.Equal("1", await h.Db.ScalarAsync(
       "SELECT count(*)::text FROM reaction_history WHERE kind = 'reaction.action' AND scope = 'local';"));
+  }
+
+  [Fact]
+  public async Task LocalAlarmAndActionStayDurableWithoutAnActiveSiteSession()
+  {
+    var h = await CreateHarnessAsync(SensorContext(SensorReaction()), connected: false);
+    if (h is null)
+      return;
+
+    await h.Store.AcceptFactAsync(
+      Fact("fact-1", 1, contact: SensorContacts.Closed), null, CancellationToken.None);
+    await h.Handler.ProcessOnceAsync(CancellationToken.None);
+
+    // Without a connected Site the alarm, history and local action are still recorded and the
+    // retained clip call still goes to the assigned camera; only the outbox rows stay unassigned.
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_alarm WHERE active = true AND alarm_kind = 'sensor';"));
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_history WHERE kind = 'alarm.started';"));
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_history WHERE kind = 'reaction.action' AND scope = 'local';"));
+    var call = Assert.Single(h.Retain.Calls);
+    Assert.Equal(CameraId, call.CameraId);
+    Assert.Equal((uint)TimeoutSeconds, call.TimeoutSeconds);
+    Assert.Equal(Start.AddSeconds(1), call.AlarmStartTs.ToDateTime());
+    Assert.Equal(0, await h.Db.CountAsync(
+      "SELECT count(*) FROM outbound_change WHERE producer = 'vmsreactions';"));
+    Assert.True(await h.Db.CountAsync(
+      "SELECT count(*) FROM outbound_unassigned WHERE producer = 'vmsreactions';") >= 3);
+  }
+
+  [Fact]
+  public async Task ARedeliveredFactAfterReconnectRunsOneEpisodeAndOneAction()
+  {
+    var h = await CreateHarnessAsync(SensorContext(SensorReaction()));
+    if (h is null)
+      return;
+
+    await h.Store.AcceptFactAsync(
+      Fact("fact-1", 1, contact: SensorContacts.Closed), Source, CancellationToken.None);
+    await h.Handler.ProcessOnceAsync(CancellationToken.None);
+    Assert.Single(h.Retain.Calls);
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_alarm WHERE active = true;"));
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_history WHERE kind = 'alarm.started';"));
+    Assert.Equal(1, await h.Db.CountAsync("SELECT count(*) FROM reaction_action;"));
+
+    // The source lost the acknowledgement and retries the same delivery key after a restart:
+    // the journal keeps the fact once and neither a second episode nor a second action runs.
+    var restarted = new ReactionsStore(h.Db.Source, h.Clock);
+    var duplicate = await restarted.AcceptFactAsync(
+      Fact("fact-1", 1, contact: SensorContacts.Closed), Source, CancellationToken.None);
+    Assert.True(duplicate.Duplicate);
+    var restartedHandler = new LocalRuleHandler(
+      new LocalRuleStore(h.Db.Source, h.Clock), h.Arming, h.Context, h.Retain,
+      new FakeSourceContext(), NullLogger<LocalRuleHandler>.Instance, h.Clock);
+    await restartedHandler.ProcessOnceAsync(CancellationToken.None);
+
+    Assert.Single(h.Retain.Calls);
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_alarm WHERE active = true;"));
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_history WHERE kind = 'alarm.started';"));
+    Assert.Equal(1, await h.Db.CountAsync("SELECT count(*) FROM reaction_action;"));
   }
 }

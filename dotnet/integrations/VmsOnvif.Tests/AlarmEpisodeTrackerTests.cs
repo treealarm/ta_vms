@@ -52,6 +52,25 @@ public class AlarmEpisodeTrackerTests
     Assert.NotEqual(first.EpisodeUuid, second.EpisodeUuid);
     Assert.NotEqual(first.DeliveryKey, second.DeliveryKey);
   }
+
+  [Fact]
+  public void AMomentaryImpulseStartsAnEpisodeAndTheNextImpulseAfterExpiryStartsANewOne()
+  {
+    var payload = VmsOnvif.Onvif.OnvifEventPayload.Parse(
+      "<tt:Message xmlns:tt=\"http://www.onvif.org/ver10/schema\"><tt:Data /></tt:Message>");
+    Assert.True(payload.Active);
+
+    var tracker = new AlarmEpisodeTracker();
+    var first = tracker.Evaluate(ConditionKey, Timeout, Start);
+    Assert.True(first.IsNewEpisode);
+
+    // No clearing edge came; an impulse after the timeout is a new episode and a new effect.
+    var later = tracker.Evaluate(ConditionKey, Timeout, Start + Timeout + TimeSpan.FromSeconds(1));
+    Assert.True(later.Send);
+    Assert.True(later.IsNewEpisode);
+    Assert.NotEqual(first.EpisodeUuid, later.EpisodeUuid);
+    Assert.NotEqual(first.DeliveryKey, later.DeliveryKey);
+  }
 }
 
 public class OnvifDeliveryTests
