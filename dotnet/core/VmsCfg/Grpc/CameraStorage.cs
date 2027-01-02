@@ -839,6 +839,24 @@ public class CameraStorage(
     return rows.Select(x => (x.CameraId, x.StreamName)).ToList();
   }
 
+  /// <summary>
+  /// Alarm leases still in force at <paramref name="utcNow"/>. A restarting Node's schedule
+  /// runtime re-announces these so the media server and VmsFs reapply the override before the
+  /// periodic loop starts.
+  /// </summary>
+  public async Task<List<(string CameraId, string StreamName, DateTime Until)>> ListActiveAlarmOverrideStreamsAsync(
+    DateTime utcNow, CancellationToken ct)
+  {
+    await using var db = await dbFactory.CreateDbContextAsync(ct);
+    var rows = await db.CameraStreams
+      .Where(cs => cs.AlarmOverrideUntil != null && cs.AlarmOverrideUntil > utcNow)
+      .Select(cs => new { cs.CameraId, cs.StreamName, cs.AlarmOverrideUntil })
+      .ToListAsync(ct);
+    return rows
+      .Select(x => (x.CameraId, x.StreamName, DateTime.SpecifyKind(x.AlarmOverrideUntil!.Value, DateTimeKind.Utc)))
+      .ToList();
+  }
+
   public async Task<(bool Removed, IReadOnlyList<string> AffectedCameraIds)> RemoveRecordingProfileAsync(
     string id, CancellationToken ct)
   {

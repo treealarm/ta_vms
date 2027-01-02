@@ -224,6 +224,54 @@ public sealed class RetainEventIdempotencyPostgresTests
   }
 
   [PostgresFact]
+  public async Task ANewFactAfterAClockRollbackNeverShortensTheEpisodeDeadline()
+  {
+    await using var context = await CreateStorageAsync();
+    var storage = context.Storage;
+    var source = context.Source;
+    var cameraId = Guid.NewGuid().ToString();
+    var eventId = "rollback-" + Guid.NewGuid().ToString("N");
+    var start = DateTime.UtcNow;
+
+    var first = await storage.RetainEventAsync(new RetainEventRequest
+    {
+      EventId = eventId,
+      CameraId = cameraId,
+      AlarmStartTs = Timestamp.FromDateTime(start),
+      TimeoutSeconds = TimeoutSeconds,
+      DeliveryKey = "rollback-a-" + Guid.NewGuid().ToString("N"),
+    }, default);
+    var endAfterFirst = await AlarmEndAsync(source, first.EventUuid);
+
+    // The wall clock steps backwards; a new fact reports an earlier start and a shorter window.
+    var earlier = await storage.RetainEventAsync(new RetainEventRequest
+    {
+      EventId = eventId,
+      CameraId = cameraId,
+      AlarmStartTs = Timestamp.FromDateTime(start.AddHours(-1)),
+      TimeoutSeconds = 10,
+      DeliveryKey = "rollback-b-" + Guid.NewGuid().ToString("N"),
+    }, default);
+
+    Assert.True(earlier.Applied);
+    Assert.Equal(first.EventUuid, earlier.EventUuid);
+    Assert.Equal(endAfterFirst, await AlarmEndAsync(source, first.EventUuid));
+
+    // Only a genuinely newer fact with a later deadline extends it.
+    var later = await storage.RetainEventAsync(new RetainEventRequest
+    {
+      EventId = eventId,
+      CameraId = cameraId,
+      AlarmStartTs = Timestamp.FromDateTime(start.AddMinutes(2)),
+      TimeoutSeconds = TimeoutSeconds,
+      DeliveryKey = "rollback-c-" + Guid.NewGuid().ToString("N"),
+    }, default);
+    Assert.True(later.Applied);
+    Assert.Equal(first.EventUuid, later.EventUuid);
+    Assert.True(await AlarmEndAsync(source, first.EventUuid) > endAfterFirst);
+  }
+
+  [PostgresFact]
   public async Task ARepeatOutsideTheDeliveryWindowIsRejectedAsStale()
   {
     await using var context = await CreateStorageAsync();

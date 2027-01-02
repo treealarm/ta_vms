@@ -64,6 +64,9 @@ service CfgService {
   // driving a loop. The per-stream RPCs above stay: external systems still need pin-point control.
   rpc SetCameraContinuousRecording(SetCameraContinuousRecordingRequest) returns (SetCameraContinuousRecordingResponse);
   rpc ActivateAlarmOverride(ActivateAlarmOverrideRequest) returns (ActivateAlarmOverrideResponse);
+  // Active alarm recording leases in this VmsCfg's database. A Node's schedule runtime reads
+  // them at startup and re-announces the runtime change before its background loops begin.
+  rpc GetActiveAlarmOverrides(google.protobuf.Empty) returns (ActiveAlarmOverridesResponse);
   // For the schedule ticker in VmsSingleton. All schedule evaluation stays here, where the schema
   // and the evaluator live: the ticker only detects transitions and announces them, so it needs no
   // copy of the rules and no second cache.
@@ -586,6 +589,16 @@ message RecordingScheduleStateResponse {
 
 message NotifyCameraRuntimeChangedRequest {
   repeated string camera_ids = 1;
+}
+
+message ActiveAlarmOverride {
+  string camera_id = 1;
+  optional string stream_name = 2;
+  google.protobuf.Timestamp until = 3;
+}
+
+message ActiveAlarmOverridesResponse {
+  repeated ActiveAlarmOverride overrides = 1;
 }
 
 message ExpiredAlarmOverride {

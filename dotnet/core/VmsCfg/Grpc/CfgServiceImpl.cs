@@ -829,6 +829,27 @@ namespace VmsCfg
       return new ActivateAlarmOverrideResponse { Activated = outcome.Started };
     }
 
+    public override async Task<ActiveAlarmOverridesResponse> GetActiveAlarmOverrides(
+      Empty request,
+      ServerCallContext context)
+    {
+      var response = new ActiveAlarmOverridesResponse();
+      var utcNow = DateTime.UtcNow;
+      foreach (var (cameraId, streamName, until) in
+               await storage.ListActiveAlarmOverrideStreamsAsync(utcNow, context.CancellationToken))
+      {
+        var entry = new ActiveAlarmOverride
+        {
+          CameraId = cameraId,
+          Until = Timestamp.FromDateTime(until),
+        };
+        if (!string.IsNullOrWhiteSpace(streamName))
+          entry.StreamName = streamName;
+        response.Overrides.Add(entry);
+      }
+      return response;
+    }
+
     public override async Task<ListMediaMtxServersResponse> ListMediaMtxServers(
       ListMediaMtxServersRequest request,
       ServerCallContext context)

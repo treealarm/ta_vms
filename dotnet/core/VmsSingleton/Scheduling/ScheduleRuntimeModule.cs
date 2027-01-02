@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using VmsLog;
 
 namespace VmsSingleton.Scheduling;
 
@@ -24,6 +25,10 @@ public static class ScheduleRuntimeModule
     services.AddHostedService(sp => sp.GetRequiredService<ScheduleChangeSignal>());
     services.AddHostedService<RecordingScheduleService>();
     services.AddHostedService<AlarmOverrideExpiryService>();
+    services.AddSingleton(sp => new ClockSyncMonitor(
+      sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<ClockSyncMonitor>>(),
+      sp.GetService<EntityStatePublisher>()));
+    services.AddHostedService(sp => sp.GetRequiredService<ClockSyncMonitor>());
     return services;
   }
 }

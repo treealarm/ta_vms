@@ -122,3 +122,30 @@
   камере, возврат к штатной записи и соблюдение интервала между срабатываниями. После reconnect один эпизод и один
   эффект действия; живые, истёкшие и подтверждённые тревоги различимы. Неподдерживаемая
   локальная подписка не сохраняется молча как работающая офлайн.
+
+## Прогресс и результаты
+
+**2027-01-02, ветка `autonomous-nodes/47e-node-local-schedules-and-alarms`, §1 пункты 1–2.**
+- Таймер расписаний, истечение alarm override и сигнал смены расписаний вынесены в модуль
+  `VmsSingleton.Scheduling` (`ScheduleRuntimeModule`): в Node-режиме `VmsSingleton` они
+  запускаются один раз на узел против локального `VmsCfg`, в legacy-контуре остаются один раз на
+  магазин, а в профиле manifest Site не регистрируются вовсе (`EnabledForRole`). Узловой
+  `NodeProfileWriteGuard` допускает `ExpireAlarmOverrides`, `AcknowledgeAlarmOverrideExpiry`,
+  `NotifyCameraRuntimeChanged`; системные purge/sweep и PTZ tracking магазина в Node-режиме не
+  запускаются. Проверено: `VmsSingleton.Tests` (`ScheduleRuntimeModuleTests` и существующие
+  `RecordingScheduleServiceTests`/`AlarmOverrideExpiryServiceTests`) — 9/9; `VmsCfg.Tests`
+  `NodeProfileWriteGuardTests` — 5/5 (+1 Postgres skip без DSN).
+- До старта циклов добавлено восстановление активных `alarm_override_until` из локального
+  `ta_cfg` через новый RPC `GetActiveAlarmOverrides` и немедленная первая сверка истечений;
+  ожидаемые pending-подтверждения повторяются как раньше. При скачке часов (сравнение UTC с
+  монотонным временем) оба цикла пересчитывают состояние; потолок ожидания 60 с сохранён.
+  `ClockSyncMonitor` помечает отсутствие внешней NTP-синхронизации в лог и debug entity state,
+  не дожидаясь её и не обращаясь к Site.
+- Семантика пересечения расписания, override и `recordable` закреплена тестами до переноса
+  расчёта: `CameraConfigEventsPostgresTests.GetDevicePinsScheduleAndAlarmOverridePrecedence`
+  (GetDevice + `GetActiveAlarmOverrides`, PostgreSQL) и новый C++-тест
+  `video_srv/tests/recording_policy_test.cpp` + `scripts/tests/cpp-recording-policy-test.sh`
+  (применение `recording_policy_for_stream`). Откат часов и повтор доставки в `RetainEvent`
+  проверены `RetainEventIdempotencyPostgresTests.ANewFactAfterAClockRollbackNeverShortensTheEpisodeDeadline`
+  (новый факт не сокращает срок; продлевает только более поздний); коллизии имён сегментов уже
+  разводятся суффиксом в `segment_writer::open_new_segment`, порядок журнала — по 47g.

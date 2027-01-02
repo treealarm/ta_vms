@@ -34,6 +34,22 @@ public class AlarmOverrideExpiryServiceTests
     Assert.Equal(Generation, cfg.Acknowledgements[^1]);
   }
 
+  [Fact]
+  public async Task ActiveOverridesAreRestoredBeforeTheLoopAndARestartReAnnouncesThem()
+  {
+    var cfg = new FakeCfg();
+    cfg.Active.Add(Camera);
+    cfg.Sweeps.Enqueue(Response(pending: []));
+    var service = new AlarmOverrideExpiryService(
+      cfg, NullLogger<AlarmOverrideExpiryService>.Instance);
+
+    await service.RestoreActiveAsync(default);
+    await service.TickAsync(default);
+
+    Assert.Equal([Camera], Assert.Single(cfg.Notifications));
+    Assert.Empty(cfg.Acknowledgements);
+  }
+
   private const ulong Generation = 7;
 
   private static ExpireAlarmOverridesResponse Response(string[] pending)
@@ -53,12 +69,29 @@ public class AlarmOverrideExpiryServiceTests
   private sealed class FakeCfg : CfgService.CfgServiceClient
   {
     public Queue<ExpireAlarmOverridesResponse> Sweeps { get; } = new();
+    public List<string> Active { get; } = [];
     public List<IReadOnlyList<string>> Notifications { get; } = [];
     public List<ulong> Acknowledgements { get; } = [];
 
     public override AsyncUnaryCall<ExpireAlarmOverridesResponse> ExpireAlarmOverridesAsync(
       Empty request, CallOptions options) =>
       Unary(Sweeps.Dequeue());
+
+    public override AsyncUnaryCall<ActiveAlarmOverridesResponse> GetActiveAlarmOverridesAsync(
+      Empty request, CallOptions options)
+    {
+      var response = new ActiveAlarmOverridesResponse();
+      foreach (var cameraId in Active)
+      {
+        response.Overrides.Add(new ActiveAlarmOverride
+        {
+          CameraId = cameraId,
+          Until = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(
+            DateTime.UtcNow.AddMinutes(1)),
+        });
+      }
+      return Unary(response);
+    }
 
     public override AsyncUnaryCall<OperationStatus> NotifyCameraRuntimeChangedAsync(
       NotifyCameraRuntimeChangedRequest request, CallOptions options)

@@ -163,10 +163,17 @@ public class CameraConfigEventsPostgresTests
 
     var settings = new VmsCfgBusSettings(PubSubName, StateStoreName);
     var siteProfile = DeploymentProfile.FromRole("site", null);
-    var storage = new CameraStorage(
-      source, factory, null!, null!, NullLogger<CameraStorage>.Instance, siteProfile);
-    var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
+    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
+    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PUBSUB_NAME")))
+      Environment.SetEnvironmentVariable("PUBSUB_NAME", PubSubName);
+    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")))
+      Environment.SetEnvironmentVariable("DAPR_STATE_STORE_NAME", StateStoreName);
     var scheduleDb = new ScheduleDb(factory);
+    var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
+    var streamStats = new StreamStatsCache(dapr, NullLogger<StreamStatsCache>.Instance);
+    var storage = new CameraStorage(
+      source, factory, scheduleCache, streamStats, NullLogger<CameraStorage>.Instance, siteProfile);
+    var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
     var storageDb = new StorageDb(factory);
     var integrations = new IntegrationRegistry(source, factory, NullLogger<IntegrationRegistry>.Instance);
     await integrations.EnsureBuiltinAsync(default);
@@ -189,12 +196,8 @@ public class CameraConfigEventsPostgresTests
       new NoPurgeNotifier(),
       NullLogger<DeviceLifecycleService>.Instance,
       siteProfile);
-    var dapr = new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build();
-    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PUBSUB_NAME")))
-      Environment.SetEnvironmentVariable("PUBSUB_NAME", PubSubName);
     var storageService = new StorageServiceImpl(
       storageDb, cameraConfig, dapr, NullLogger<StorageServiceImpl>.Instance);
-    var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
 
     var cfg = new CfgServiceImpl(
       storage,
@@ -248,6 +251,14 @@ public class CameraConfigEventsPostgresTests
     var cameraId = NewCameraId();
     await CameraFixtures.InsertCameraAsync(fixture.Source, cameraId, serverId);
     return cameraId;
+  }
+
+  private static async Task<CameraSetup> GetCameraSetupAsync(Fixture fixture, string cameraId)
+  {
+    var response = await fixture.Cfg.GetDevice(
+      new GetDeviceRequest { Id = cameraId }, TestServerCallContext.Default);
+    Assert.True(response.Found);
+    return response.Device.Camera;
   }
 
   private static async Task AddStreamAsync(
@@ -655,6 +666,115 @@ public class CameraConfigEventsPostgresTests
     Assert.False(extended.Activated);
     Assert.Empty(fixture.DeviceNotifier.Published);
     Assert.Empty(fixture.RuntimeNotifier.Published);
+  }
+
+  [Fact]
+  public async Task GetDevicePinsScheduleAndAlarmOverridePrecedence()
+  {
+    var f = await OpenAsync();
+    if (f is null)
+      return;
+    await using var fixture = f;
+
+    var presetId = Guid.NewGuid();
+    var createdPreset = await fixture.Cfg.UpsertRecordingProfile(
+      UserProfile(id: presetId.ToString(), name: "prealarm-" + Guid.NewGuid().ToString("N")[..8],
+        mode: RecordingMode.RecordingPrealarm, segmentSeconds: 15, isOverridePreset: true),
+      TestServerCallContext.Default);
+    Assert.True(createdPreset.Success);
+
+    var cameraId = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, cameraId);
+
+    var scheduleId = Guid.NewGuid().ToString();
+    var schedule = new RecordingSchedule
+    {
+      Id = scheduleId,
+      Name = "active-" + Guid.NewGuid().ToString("N")[..8],
+      Timezone = ScheduleTimezone,
+    };
+    schedule.Windows.Add(new ScheduleWindow
+    {
+      Kind = ScheduleWindowKind.ScheduleWindowDate,
+      Date = DateOnly.FromDateTime(DateTime.UtcNow).ToString("yyyy-MM-dd"),
+      StartSecond = 0,
+      EndSecond = 86400,
+    });
+    Assert.True((await fixture.Cfg.UpsertRecordingSchedule(schedule, TestServerCallContext.Default)).Success);
+    Assert.True((await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
+    {
+      CameraId = cameraId,
+      ScheduleIds = { scheduleId },
+    }, TestServerCallContext.Default)).Success);
+
+    // An open window wins over every profile and override; the unused base stream reports neither.
+    var device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.True(device.ScheduleActive);
+    var stream = Assert.Single(device.Streams);
+    Assert.Null(stream.RecordingProfile);
+    Assert.Null(stream.OverrideProfile);
+    Assert.True(stream.Recordable);
+
+    // A manual override is still reported beside an open window.
+    Assert.True((await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+      ProfileId = presetId.ToString(),
+    }, TestServerCallContext.Default)).Success);
+    device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.True(device.ScheduleActive);
+    Assert.Equal(RecordingMode.RecordingPrealarm, Assert.Single(device.Streams).OverrideProfile?.Mode);
+
+    // The alarm lease never displaces a manual override.
+    var until = DateTime.UtcNow.AddMinutes(5);
+    var blocked = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = cameraId, Until = Timestamp.FromDateTime(until) },
+      TestServerCallContext.Default);
+    Assert.False(blocked.Activated);
+    Assert.DoesNotContain(
+      (await fixture.Cfg.GetActiveAlarmOverrides(new Empty(), TestServerCallContext.Default)).Overrides,
+      o => o.CameraId == cameraId);
+
+    // With the manual override cleared (base off) the alarm lease starts and is reported as the
+    // built-in continuous override for legacy consumers.
+    Assert.True((await fixture.Cfg.ClearStreamOverride(new ClearStreamOverrideRequest
+    {
+      CameraId = cameraId,
+      StreamName = StreamName,
+    }, TestServerCallContext.Default)).Success);
+    var started = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = cameraId, Until = Timestamp.FromDateTime(until) },
+      TestServerCallContext.Default);
+    Assert.True(started.Activated);
+    device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.True(device.ScheduleActive);
+    Assert.Equal(RecordingMode.RecordingContinuous, Assert.Single(device.Streams).OverrideProfile?.Mode);
+    var active = await fixture.Cfg.GetActiveAlarmOverrides(new Empty(), TestServerCallContext.Default);
+    var lease = Assert.Single(active.Overrides, o => o.CameraId == cameraId);
+    Assert.Equal(cameraId, lease.CameraId);
+    Assert.Equal(StreamName, lease.StreamName);
+    Assert.True((lease.Until.ToDateTime() - until).Duration() < TimeSpan.FromMilliseconds(1));
+
+    // Closing the window leaves the alarm lease in force.
+    Assert.True((await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
+    {
+      CameraId = cameraId,
+    }, TestServerCallContext.Default)).Success);
+    device = await GetCameraSetupAsync(fixture, cameraId);
+    Assert.False(device.ScheduleActive);
+    Assert.Equal(RecordingMode.RecordingContinuous, Assert.Single(device.Streams).OverrideProfile?.Mode);
+
+    // recordable=false is excluded ahead of the alarm lease.
+    var unrecordableCamera = await CreateCameraAsync(fixture);
+    await AddStreamAsync(fixture, unrecordableCamera, recordable: false);
+    var ignored = await fixture.Cfg.ActivateAlarmOverride(
+      new ActivateAlarmOverrideRequest { CameraId = unrecordableCamera, Until = Timestamp.FromDateTime(until) },
+      TestServerCallContext.Default);
+    Assert.False(ignored.Activated);
+    device = await GetCameraSetupAsync(fixture, unrecordableCamera);
+    Assert.False(Assert.Single(device.Streams).Recordable);
+    Assert.Null(Assert.Single(device.Streams).OverrideProfile);
   }
 
   [Fact]
