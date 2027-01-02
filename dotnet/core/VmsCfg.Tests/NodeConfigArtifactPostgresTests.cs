@@ -585,6 +585,45 @@ public sealed class NodeConfigArtifactPostgresTests
   }
 
   [PostgresFact]
+  public async Task MapSliceInputsIncludeDevicesOfIntegrationInstancesPlacedOnTheNode()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var node = "node-placed-device";
+    var (publicKey, privateKey) = NewRsaKey();
+    await db.AddNodeAsync(node);
+    await db.AddMembershipAsync(node, "membership-placed-device", publicKey);
+    await db.AddAdapterStackAsync("bacnet", node, """{"poll_interval_seconds":5}""",
+      "vmsbacnet-1", "Fire panel");
+    var deviceId = (string)(await db.ScalarAsync(
+      "SELECT id::text FROM device WHERE instance_app_id = 'vmsbacnet-1';"))!;
+    var payload = MapSliceCodec.Serialize(new MapSliceDocument { ServerId = node });
+    var seenInputs = new List<IReadOnlyList<MapInputVersion>>();
+    var source = new FakeMapSource
+    {
+      Payload = payload,
+      OnGet = (serverId, inputs, ct) =>
+      {
+        seenInputs.Add(inputs);
+        return Task.FromResult(Descriptor(serverId, 1, inputs, payload));
+      },
+    };
+    var service = new NodeConfigArtifactService(
+      db.Factory, db.Source, NullLogger<NodeConfigArtifactService>.Instance, source,
+      new MapSliceStagingBudget());
+
+    var descriptor = await service.PrepareAsync(node, CancellationToken.None);
+    var json = await DecryptAndParseJsonAsync(service, descriptor, privateKey);
+
+    var deviceInput = Assert.Single(seenInputs, inputs =>
+      inputs.Any(v => v.Name == $"device:{deviceId}"));
+    Assert.Equal("1", deviceInput.Single(v => v.Name == $"device:{deviceId}").Version);
+    var device = Assert.Single(json.GetProperty("devices").EnumerateArray(),
+      d => d.GetProperty("id").GetString() == deviceId);
+    Assert.Equal("vmsbacnet-1", device.GetProperty("instance_app_id").GetString());
+  }
+
+  [PostgresFact]
   public async Task Map_slice_retries_when_ta_cfg_inputs_change_during_the_network_read()
   {
     PostgresFactAttribute.RequireDsn();
