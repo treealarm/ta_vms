@@ -55,7 +55,7 @@
 
 ## 2. Охрана и долговечный вход
 
-- [ ] `VmsMap` через `EffectiveArmingResolver`, `NodeArmingService` и правила `ArmingBypassSweep`
+- [x] `VmsMap` через `EffectiveArmingResolver`, `NodeArmingService` и правила `ArmingBypassSweep`
   рассчитывает для среза 47d начальный effective armed и последовательность изменений при всех
   известных `bypass_until`, в том числе у предков, с учётом `restore_mode`. Не пересылать дерево.
   Node применяет наступившие границы до приёма событий и затем по таймеру; хранит последнюю
@@ -90,7 +90,7 @@
   `contact`, `active`. Не переносить это в Actors. У BACnet `PanelPoller` даёт только снимки:
   до свёртки сравнить **каждый** принятый снимок с устойчивым предыдущим, применить различия
   `FireAlarmService` (alarm/prealarm/fault, неизвестная и исчезнувшая зона, норма).
-- [ ] На Site компилировать в срез 47d только разрешённые локальные реакции: переходы своих
+- [x] На Site компилировать в срез 47d только разрешённые локальные реакции: переходы своих
   входов и панели → `retain_recording` на камерах этого же Node. Вычисленные условия охраны и
   полярности выдаёт `VmsMap`, подписки и цели — `VmsCfg`. Общую чистую логику вынести из
   `SensorAlarmService`, `FirePanelTranslator`, `SubscriptionMatcher` и `ActionExecutor`, не
@@ -98,7 +98,7 @@
   постановке с уже активным контактом переоценить; пожарный latch снимает панель. Хранить факт
   начала/окончания даже без назначенной камеры. На Site передать историю и текущее состояние,
   не перезаписывать поздним переходом живой контакт и подтверждение оператора.
-- [ ] В GUI подписки показать область исполнения. Поддержать локальную подписку только если
+- [x] В GUI подписки показать область исполнения. Поддержать локальную подписку только если
   все её действия и условия вычислимы здесь; смешанную разделяет администратор. Кросс-узловые,
   требующие карты, реле и скрипты остаются Site-only, с явной пометкой доступности. При смене
   назначения перепроверять. На Node сохранять cooldown, causation и ключ `(trigger_id,
@@ -325,3 +325,57 @@
   `(trigger, subscription, revision, position, target)`. Проверено: `EventRouterTests` 14/14.
   Остальное по §3.3 (область исполнения в GUI, локальные подписки, cooldown/causation на Node,
   replay без физических действий) и весь §3.2 не начаты.
+
+**2027-01-02, §3.2 и §3.3 (и закрытие §2.1).**
+- Общая чистая логика вынесена в `VmsJournal`: `SensorConditionRule` (`SensorAlarmMove`,
+  `SensorContacts`), `FirePanelRule`/`FirePanelStates` (пороги alarm/prealarm/fault, latch до
+  `NORM`, неизвестное состояние не снимает), `RetainActionRule` (`timeout`, `raise_alarm`,
+  `event_id`, `delivery_key`), общий разбор `SubscriptionJson` и шаблоны `SubscriptionTemplates`.
+  Ими пользуются `SensorAlarmService`, `FirePanelTranslator`, `FireAlarmService`, `VmsBacnet`,
+  `ActionExecutor` и локальный обработчик Node; правила не дублируются.
+- Срез 47d несёт части устройств (`MapSliceDevicePart`) и вычисленные правила охраны входов
+  (`alarm_enabled`, `trigger_on`); `LocalReactionCompiler` компилирует в артефакт Node только
+  `retain_recording` по переходам собственных цифровых входов и зон пожарной панели на свои
+  камеры. Контракт/валидация/материализация: `node_map_part`, `node_local_reaction_state`,
+  RPC `GetNodeLocalReactions`/`GetNodeMapParts`; лишние подписки остаются Site-only.
+- Локальный обработчик Node (`LocalRuleHandler`, `LocalRuleStore`, миграция
+  `0002_local_rules_execution.sql`) записывает тревоги и историю даже без назначенной камеры,
+  не снимает тревогу при неизвестном контакте, переоценивает активный контакт при смене
+  постановки/ревизии плана, снимает пожарный latch только по `NORM`, хранит cooldown, causation и
+  ключ `(trigger_id, subscription_id, revision, action_position, target)` до вызова `VmsFs` и
+  повторяет неудавшийся вызов с тем же `delivery_key`. В исходящий факт действия записаны
+  `scope`, `subscription_id` и `rule_version`.
+- На Site проекция `reaction.fact` всегда пишет `reaction_history`; текущее состояние
+  (`reaction_condition`), тревоги и журнальные события меняются только для свежего факта живой
+  сессии 47g (`source_session_number == delivery_session_number` и сессия активна). Поздний
+  переход по последовательности не перезаписывает живой контакт, повтор не перетирает
+  подтверждение оператора; replay и неопределённая свежесть — только история. Свежий факт
+  устройства порождает журнальное событие `sensor`/`relay`/`device_state` с исходным временем
+  события и детерминированным id (по `delivery_key`), свежий `alarm.fact` поднимает/снимает
+  тревогу через `AlarmStore`. Поток `vmsreactions` подключён к транспорту 47g:
+  `ReactionsOutboundJournalSource` в VmsSingleton Node обслуживает `ListStreams`/`PullBatch`/
+  `AckOutboundChanges`/барьер по своей БД, `NodeOutboundJournalLink` ведёт оба источника
+  (VmsFs и реакции), шлюз Site принимает производителя `vmsreactions`; история и тревоги
+  доходят до проекции.
+- §3.3: `EventSubscriptionAvailability` ставит метку `local`/`site_only` с причиной
+  (`non_local_action`, `cross_node`, `requires_map`, `camera_unassigned`, `requires_analytics`,
+  `not_locally_matchable`, `legacy_deployment`, ...) и пересчитывает её при каждом чтении по
+  текущему назначению камер; в legacy-контуре всё Site-only. В GUI подписки показаны Chip
+  области исполнения и причина (переводы на пяти локалях), `device_state` добавлен в словарь
+  событий; в Site-профиле `EventRouter` не повторяет подписки со `scope=local`.
+- Проверено: `VmsCfg.Tests` — 34/34 точечно (`EventSubscriptionAvailabilityTests` 4/4,
+  `EventSubscriptionRulesTests`, `EventSubscriptionStoragePostgresTests`,
+  `NodeConfigArtifactPostgresTests` c `LocalReactionCompiler`); `VmsMap.Tests` —
+  `OutboundJournalIngressPostgresTests` 13/13 (включая свежее журнальное событие и его
+  отсутствие на replay, пожарную зону `device_state`, сохранение подтверждения оператора);
+  `VmsSingleton.Tests` — `EventRouterTests` + `LocalRuleHandlerPostgresTests` 20/20 (включая
+  персистентность causation/scope/rule_version и пропуск локальной подписки на Site),
+  `ReactionsOutboundJournalSourcePostgresTests` + `OutboundJournalLinkTests` 7/7; клиент —
+  `tsc -b` без ошибок, `localeParity`/`translateKey`: 20/21 (единственный провал —
+  существующая нехватка 10 ключей `mediaMtx.*` в `zh`).
+- Остатки/ограничения: доступность подписки проверяет форму условия и назначение камер, а
+  существование `object_ids`/субъектов охраны в срезе — компилятор (при неверном `object_id`
+  локальная подписка не попадёт в артефакт и на Site не выполнится; проверка существования
+  `object_ids` при сохранении — отдельная задача); сквозной link-тест с реальным источником
+  реакций (помимо юнит-теста источника и существующих link-тестов FS-потока) не добавлен;
+  приёмка §3 (ночь/DST/перезапуски, ONVIF/BACnet без Site до клипов) остаётся открытой.

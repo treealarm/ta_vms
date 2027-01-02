@@ -1324,15 +1324,33 @@ A Node's local rule handler (`VmsSingleton` in Node mode) owns its own database,
 `POSTGRES_REACTIONS_DB` (migration `0000_init.sql` under `VmsSingleton/Grpc/migrations`), in the
 same PostgreSQL as the Node's other databases; it never opens the map database. `AcceptFact`
 atomically records the ingress fact, the condition state, its transition, an evaluation job and a
-47g outbox row (`reaction.fact`, routed to the Site's map owner as history only). `AcceptRetention`
+47g outbox row (`reaction.fact`, routed to the Site's map owner, where history and current state
+are projected). `AcceptRetention`
 does the same for an operation an adapter is about to send: `VmsOnvif` records the proposed
 `RetainEvent` with a stable `delivery_key` (one per start and one per renewal), the episode UUID,
 `LastSentAt` and the decision before sending, retries the same request on a lost/retryable
 response, and completes the job with the outcome. Every write is idempotent by `delivery_key`; a
 database failure answers `Unavailable` so the source retries the same key, and events are
 processed in arrival order per camera so a clearing edge is never overtaken by a parallel start.
-`VmsMap` projects `reaction.fact` as history (`recorded_history`) and derives no second retention
-from the mirror. Device facts enter that journal before the bus: on a Node the integration SDK's
+`VmsMap` projects `reaction.fact` into `reaction_history` always, and updates the current
+condition (`reaction_condition`), alarm rows and journal events only for a fresh live-session fact
+(`source_session_number == delivery_session_number` and the 47g session still live). A late
+transition by sequence never overwrites a live contact, and a repeat leaves an operator's
+acknowledgement in place; historical replay and an undefined freshness write history only and run
+no physical reaction. A fresh device fact becomes a journal event (`sensor`, `relay` or
+`device_state`) carrying its original event time and a deterministic id from the delivery key; a
+fresh `alarm.fact` raises or clears the alarm through `AlarmStore`, and the projection derives no
+second retention from the mirror. The `vmsreactions` outbox reaches the Site over 47g: the Node's
+`VmsSingleton` serves it in-process to `NodeOutboundJournalLink` from the reactions database
+(`ReactionsOutboundJournalSource`, same barrier/pull/ack semantics as the FS source) and the Site
+gateway accepts the `vmsreactions` producer. VmsCfg marks each subscription's execution scope:
+`local` only when the event, conditions and every action are computable on a Node and its targets
+stay on that same node (`node:<server_id>` or `any_node`), otherwise `site_only` with an explicit
+reason (relay/map action, cross-node, map-bound selector, unassigned camera, analytics
+confidence, or the legacy layout); the mark is recomputed from current camera assignments. In the
+manifest Site profile `EventRouter` skips `local` subscriptions because the Node's rule handler
+already executed and recorded their actions; the admin GUI shows the scope and reason. Device
+facts enter that journal before the bus: on a Node the integration SDK's
 publisher commits every `device-event` and every snapshot part through `AcceptFact` before
 publishing, and `VmsOnvif` assigns the epoch and per-part sequence before recording a transition,
 recording it before it marks the transition published or hands it to its bounded queue. The
