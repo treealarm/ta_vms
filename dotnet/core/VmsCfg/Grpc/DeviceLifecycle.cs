@@ -86,7 +86,8 @@ public sealed class DeviceLifecycleService(
       ct);
 
     var response = new ListDevicesResponse { NextPageToken = page.NextPageToken };
-    response.Devices.AddRange(page.Rows.Select(row => ToSummary(row.Device, row.ContainerId)));
+    response.Devices.AddRange(page.Rows.Select(row =>
+      ToSummary(row.Device, row.ContainerId, row.RuntimeVersion)));
     return response;
   }
 
@@ -100,6 +101,12 @@ public sealed class DeviceLifecycleService(
     var handler = Handler(kind.Descriptor);
     var containerId = await ContainerIdAsync(row, ct);
     var device = await handler.LoadAsync(row, kind.Descriptor, containerId, ct);
+    if (device.Summary is not null
+        && string.Equals(row.Kind, DeviceKinds.Camera, StringComparison.Ordinal))
+    {
+      device.Summary.RuntimeVersion =
+        await storage.GetCameraRuntimeVersionAsync(row.Id, ct);
+    }
     return new GetDeviceResponse { Found = true, Device = device };
   }
 
@@ -800,7 +807,8 @@ public sealed class DeviceLifecycleService(
     return await CameraServerAsync(db, row.Id, ct);
   }
 
-  internal static DeviceSummary ToSummary(DbDevice row, string containerId) => new()
+  internal static DeviceSummary ToSummary(
+    DbDevice row, string containerId, ulong runtimeVersion = 0) => new()
   {
     Id = row.Id,
     Kind = row.Kind,
@@ -812,6 +820,7 @@ public sealed class DeviceLifecycleService(
     CreatedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc)),
     ContainerId = containerId,
     InstanceAppId = row.InstanceAppId ?? string.Empty,
+    RuntimeVersion = runtimeVersion,
   };
 
   private static RpcException InvalidArgument(string message) =>

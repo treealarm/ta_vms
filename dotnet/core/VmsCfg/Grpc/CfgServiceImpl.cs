@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dapr.Client;
 using Google.Protobuf.WellKnownTypes;
@@ -40,7 +42,8 @@ namespace VmsCfg
     NodeDevicePurgeService? nodeDevicePurges = null,
     NodeBackupService? nodeBackup = null,
     NodeLocalApplyCaller? localApplyCaller = null,
-    LiveSessionStorage? liveSessions = null) : CfgService.CfgServiceBase
+    LiveSessionStorage? liveSessions = null,
+    NodeStateStorage? nodeState = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -58,6 +61,7 @@ namespace VmsCfg
     private readonly NodeBackupService? _nodeBackup = nodeBackup;
     private readonly NodeLocalApplyCaller? _localApplyCaller = localApplyCaller;
     private readonly LiveSessionStorage? _liveSessions = liveSessions;
+    private readonly NodeStateStorage? _nodeState = nodeState;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -182,6 +186,9 @@ namespace VmsCfg
 
       try
       {
+        // The decision version read after this event must be newer than the one applied before
+        // it; schedule boundaries do not touch camera_stream rows, so bump the counter here.
+        await storage.BumpRuntimeCountersAsync(cameraIds, ct);
         return await runtimeConfigNotifier.NotifyCamerasAsync(cameraIds, ct);
       }
       catch (Exception ex)
@@ -329,12 +336,47 @@ namespace VmsCfg
           node.ConfigStatus = report.Status;
           node.ConfigDetail = report.Detail;
           node.ConfigAppliedGeneration = report.AppliedGeneration;
+          if (report.AppliedAt is { } appliedAt)
+            node.ConfigAppliedAt = Timestamp.FromDateTime(
+              DateTime.SpecifyKind(appliedAt, DateTimeKind.Utc));
           foreach (var consumer in report.Consumers)
             node.ConfigConsumers.Add(ToProto(consumer));
         }
+        var runtime = _nodeState is null
+          ? null
+          : await _nodeState.ReadLatestProjectionByKindAsync(
+            VmsJournal.StateKinds.RuntimeDecision, record.ServerId, context.CancellationToken);
+        if (runtime is not null && runtime.Payload.Length > 0)
+          FillRuntimeObservation(node, runtime.Payload);
         response.Nodes.Add(node);
       }
       return response;
+    }
+
+    private static void FillRuntimeObservation(DeploymentNode node, byte[] payload)
+    {
+      try
+      {
+        using var document = JsonDocument.Parse(payload);
+        var root = document.RootElement;
+        if (root.TryGetProperty("activation_reason", out var reason)
+            && reason.ValueKind == JsonValueKind.String)
+          node.RuntimeActivationReason = reason.GetString() ?? string.Empty;
+        if (root.TryGetProperty("effective_mode", out var mode)
+            && mode.ValueKind == JsonValueKind.String)
+          node.RuntimeEffectiveMode = mode.GetString() ?? string.Empty;
+        if (root.TryGetProperty("activated_at", out var activated)
+            && activated.ValueKind == JsonValueKind.String
+            && DateTimeOffset.TryParse(
+              activated.GetString(), CultureInfo.InvariantCulture,
+              DateTimeStyles.RoundtripKind, out var at))
+        {
+          node.RuntimeActivatedAt = Timestamp.FromDateTime(at.UtcDateTime);
+        }
+      }
+      catch (JsonException)
+      {
+      }
     }
 
     public override async Task<EnrollNodeResponse> EnrollNode(EnrollNodeRequest request, ServerCallContext context)
@@ -1951,7 +1993,7 @@ namespace VmsCfg
         .ToList();
       var response = await _nodeReports.ReportAsync(
         request.ServerId, request.Status, request.Detail, request.AppliedGeneration, consumers,
-        context.CancellationToken);
+        context.CancellationToken, request.AppliedAt?.ToDateTime());
       if (response.Success && _cameraMoves is not null && request.AssignmentStops.Count > 0)
       {
         var stops = request.AssignmentStops.Select(s => new CameraAssignmentStopReport(

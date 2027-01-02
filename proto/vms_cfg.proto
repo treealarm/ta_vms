@@ -373,6 +373,15 @@ message RecordingSchedule {
   repeated ScheduleWindow windows = 5;
 }
 
+// Monotonic version of a stream's local recording decision (plan 47e §1). The executor accepts a
+// decision only when it is newer than the one already applied, so a delayed command or an older
+// reconcile result can never overwrite a newer one, including after a restart.
+message RecordingDecisionVersion {
+  uint64 assignment_revision = 1;
+  uint64 generation          = 2;
+  uint64 runtime_counter     = 3;
+}
+
 message CameraStream {
   string stream_name                       = 1;
   string profile_token                     = 2;
@@ -399,6 +408,12 @@ message CameraStream {
   // changes (including an explicit clear), never on a repeat or an unrelated stream edit; a
   // local runtime clears its alarm lease only when it applies a newer revision.
   uint64 override_revision                 = 12;
+  // Effective recording decision computed by this VmsCfg: recordable=false is off, an open
+  // schedule window is continuous, then the override profile (including the local alarm lease),
+  // then the base profile. Consumers apply this decision instead of recomputing the precedence.
+  RecordingMode effective_recording_mode   = 13;
+  uint32 effective_segment_seconds         = 14;
+  RecordingDecisionVersion recording_decision_version = 15;
 }
 
 // Observed parameters of a running stream. A snapshot of the last known state, not configuration
@@ -874,6 +889,12 @@ message DeploymentNode {
   uint64 config_authority_generation = 12;
   uint64 config_applied_generation = 13;
   repeated NodeConfigConsumerStatus config_consumers = 14;
+  // Time the Node activated its applied configuration copy, and the latest local runtime
+  // decision observed upward (time, activation reason, effective mode). Observation only.
+  google.protobuf.Timestamp config_applied_at = 15;
+  google.protobuf.Timestamp runtime_activated_at = 16;
+  string runtime_activation_reason = 17;
+  string runtime_effective_mode = 18;
 }
 
 message SetNodeMediaMtxServerRequest {
@@ -1931,6 +1952,11 @@ message DeviceSummary {
   string instance_app_id = 10;
   // Camera assignment revision (0 for non-camera or no value).
   uint64 assignment_revision = 11;
+  // Highest runtime counter across the camera's streams; changes on every runtime decision
+  // change (schedule boundary, alarm lease, manual override). Resync compares it separately from
+  // config_revision so a missed camera-runtime-changed event is caught without re-reading every
+  // camera (plan 47e §1).
+  uint64 runtime_version = 12;
 }
 
 message Device {
@@ -2222,6 +2248,7 @@ message ReportNodeConfigStatusRequest {
   repeated NodeConfigConsumerStatus consumers = 5;
   repeated CameraAssignmentStopState assignment_stops = 6;
   repeated DevicePurgeBarrierState device_purges = 7;
+  google.protobuf.Timestamp applied_at = 8;
 }
 
 message NodeConfigCommandAdmissionRequest {

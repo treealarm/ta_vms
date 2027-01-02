@@ -166,6 +166,20 @@ function NodeDetail({ node, onRemoved }: { node: DeploymentNodeDto; onRemoved: (
           {row(t('deployment.configState'), node.configStatus || '—')}
           {row(t('deployment.configLag'), configLag)}
           {row(
+            t('deployment.configAppliedAt'),
+            node.configAppliedAt ? new Date(node.configAppliedAt).toLocaleString() : '—',
+          )}
+          {row(
+            t('deployment.runtimeActivation'),
+            node.runtimeActivatedAt
+              ? t('deployment.runtimeActivationValue', {
+                time: new Date(node.runtimeActivatedAt).toLocaleString(),
+                reason: node.runtimeActivationReason || '—',
+                mode: node.runtimeEffectiveMode || '—',
+              })
+              : t('deployment.runtimeActivationNone'),
+          )}
+          {row(
             t('deployment.executionErrors'),
             executionErrors.length === 0 ? t('deployment.executionErrorsNone') : '',
           )}

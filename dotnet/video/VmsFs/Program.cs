@@ -194,7 +194,9 @@ builder.Services.AddSingleton(sp => new VmsFsNodeConfigReconcile(
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<DaprPublishSubscribeClient>(),
   sp.GetRequiredService<VmsFsNodeConfigReconcile>(),
-  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>()));
+  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>(),
+  sp.GetRequiredService<DaprClient>(),
+  Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")));
 builder.Services.AddHostedService(sp => new CameraStorageSubscriber(
   sp.GetRequiredService<DaprPublishSubscribeClient>(),
   sp.GetRequiredService<VmsFsNodeConfigReconcile>(),

@@ -616,6 +616,7 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Detail).HasColumnName("detail");
       e.Property(x => x.AppliedGeneration).HasColumnName("applied_generation");
       e.Property(x => x.ObservedAt).HasColumnName("observed_at");
+      e.Property(x => x.AppliedAt).HasColumnName("applied_at");
     });
 
     modelBuilder.Entity<DbNodeConfigReportConsumer>(e =>
@@ -1023,6 +1024,7 @@ public sealed class DbNodeConfigReport
   public string Detail { get; set; } = string.Empty;
   public long AppliedGeneration { get; set; }
   public DateTime ObservedAt { get; set; } = DateTime.UtcNow;
+  public DateTime? AppliedAt { get; set; }
 }
 
 public sealed class DbNodeBackupSettings

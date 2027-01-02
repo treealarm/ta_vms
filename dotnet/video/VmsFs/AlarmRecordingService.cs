@@ -187,39 +187,31 @@ public sealed class AlarmRecordingService(
   }
 
   /// <summary>
-  /// Computes the stream's current recording decision from the configuration VmsCfg just
-  /// returned: recordable=false off, open window continuous, override profile, base profile.
+  /// Builds the executor command from the effective recording decision and its version computed
+  /// by the local VmsCfg. The executor applies it only when the version is newer than the one it
+  /// already holds, so a delayed old decision never overwrites a newer one.
   /// </summary>
   internal static CameraState BuildState(
     Vms.Cfg.CameraSetup setup, Vms.Cfg.CameraStream stream, ulong requiredGeneration)
   {
-    var recordable = !stream.HasRecordable || stream.Recordable;
-    var overrideMode = stream.OverrideProfile is not null
-      ? RecordingModeProto.FromProto(stream.OverrideProfile.Mode)
-      : (RecordingModeKind?)null;
-    var baseMode = stream.RecordingProfile is not null
-      ? RecordingModeProto.FromProto(stream.RecordingProfile.Mode)
-      : (RecordingModeKind?)null;
-    var mode = RecordingRules.Effective(setup.ScheduleActive, recordable, overrideMode, baseMode);
-    var profile = stream.OverrideProfile is not null ? stream.OverrideProfile : stream.RecordingProfile;
-
     // WebRtc deliberately left unset: alarm overrides only change the recording policy, and
     // setting it would stop a MediaMTX push started on demand (live view, analytics).
     var state = new CameraState
     {
       CameraId = setup.CameraId,
       StreamName = stream.StreamName,
-      RecordingMode = mode switch
-      {
-        RecordingModeKind.Continuous => RecordingMode.RecordingContinuous,
-        RecordingModeKind.Prealarm => RecordingMode.RecordingPrealarm,
-        _ => RecordingMode.RecordingOff,
-      },
+      RecordingMode = stream.EffectiveRecordingMode,
       AssignmentRevision = setup.AssignmentRevision,
       RequiredGeneration = requiredGeneration,
+      DecisionVersion = new RecordingDecisionVersion
+      {
+        AssignmentRevision = stream.RecordingDecisionVersion?.AssignmentRevision ?? setup.AssignmentRevision,
+        Generation = stream.RecordingDecisionVersion?.Generation ?? 0,
+        RuntimeCounter = stream.RecordingDecisionVersion?.RuntimeCounter ?? 0,
+      },
     };
-    if (mode == RecordingModeKind.Prealarm)
-      state.SegmentSeconds = profile is { SegmentSeconds: > 0 } ? profile.SegmentSeconds : 5;
+    if (stream.EffectiveRecordingMode == RecordingMode.RecordingPrealarm)
+      state.SegmentSeconds = stream.EffectiveSegmentSeconds > 0 ? stream.EffectiveSegmentSeconds : 5;
     return state;
   }
 

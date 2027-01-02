@@ -215,6 +215,8 @@ message NodeConfigExecutionState {
   repeated LinkCameraAssignmentStopState assignment_stops = 5;
   repeated LinkDevicePurgeBarrierState device_purges = 6;
   NodeBackupExecutionState node_backup = 7;
+  // When the Node activated its current applied configuration copy (plan 47e §1 Node card).
+  google.protobuf.Timestamp applied_at = 8;
 }
 
 message NodeBackupExecutionState {

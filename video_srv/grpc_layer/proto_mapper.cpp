@@ -26,29 +26,12 @@ recording_policy_spec proto_mapper::recording_policy_for_media(
 }
 
 recording_policy_spec proto_mapper::recording_policy_for_stream(
-  const vms::cfg::CameraStream& stream,
-  bool schedule_active)
+  const vms::cfg::CameraStream& stream)
 {
-  // A stream that is not available for recording never records, ahead of everything else —
-  // including the schedule window below. Its profile stays configured, so restoring the flag
-  // resumes recording with the profile already chosen. `recordable` is optional in the proto and
-  // unset means true, so a producer that forgot it cannot silently empty the archive.
-  if (stream.has_recordable() && !stream.recordable())
-    return recording_policy_for_media(vms::cfg::RECORDING_OFF, 0);
-
-  // An open recording schedule window wins over everything else, including a manual or alarm
-  // override: while the window lasts the stream records continuously.
-  if (schedule_active)
-    return recording_policy_for_media(vms::cfg::RECORDING_CONTINUOUS, 0);
-
-  // Use override profile if present, otherwise fall back to the base profile.
-  const bool has_override = stream.has_override_profile();
-  if (!has_override && !stream.has_recording_profile())
-    return recording_policy_for_media(vms::cfg::RECORDING_OFF, 0);
-
-  const auto& profile = has_override ? stream.override_profile() : stream.recording_profile();
-  const uint32_t seg = profile.segment_seconds() > 0 ? profile.segment_seconds() : 5;
-  return recording_policy_for_media(profile.mode(), seg);
+  // The effective mode and segment length are computed by the local VmsCfg; this only maps the
+  // announced decision to the executor's policy shape.
+  return recording_policy_for_media(
+    stream.effective_recording_mode(), stream.effective_segment_seconds());
 }
 
 std::string proto_mapper::resolve_stream_path(

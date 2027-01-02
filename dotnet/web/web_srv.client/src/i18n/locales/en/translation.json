@@ -1896,7 +1896,11 @@
       "targetPathHelper": "Absolute path on the node; it must be verified by the node before the schedule can be enabled.",
       "bundlePath": "Last bundle: {{path}}",
       "observedAt": "Reported at"
-    }
+    },
+    "configAppliedAt": "Configuration applied",
+    "runtimeActivation": "Runtime activation",
+    "runtimeActivationNone": "no runtime decision observed yet",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "Integrations",

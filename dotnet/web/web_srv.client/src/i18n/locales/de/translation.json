@@ -1896,7 +1896,11 @@
       "targetPathHelper": "Absoluter Pfad auf dem Knoten; das Ziel muss vom Knoten geprüft sein, bevor der Zeitplan aktiviert werden kann.",
       "bundlePath": "Letztes Paket: {{path}}",
       "observedAt": "Gemeldet am"
-    }
+    },
+    "configAppliedAt": "Konfiguration angewandt",
+    "runtimeActivation": "Laufzeitaktivierung",
+    "runtimeActivationNone": "noch keine Laufzeitentscheidung beobachtet",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "Integrationen",

@@ -41,6 +41,19 @@ public sealed class DeviceRegistryStorage(
   }
 
   /// <summary>The row in any status, for a mutation that decides eligibility under the lock.</summary>
+  /// <summary>Highest runtime counter across the camera's streams (plan 47e §1).</summary>
+  public async Task<ulong> GetCameraRuntimeVersionAsync(string cameraId, CancellationToken ct)
+  {
+    if (!Guid.TryParse(cameraId, out _))
+      return 0;
+    await using var command = dataSource.CreateCommand("""
+      SELECT COALESCE(max(runtime_counter), 0) FROM camera_stream WHERE camera_id = @camera::uuid;
+      """);
+    command.Parameters.AddWithValue("camera", cameraId);
+    var value = await command.ExecuteScalarAsync(ct);
+    return value is null ? 0 : (ulong)Math.Max(0, Convert.ToInt64(value));
+  }
+
   public async Task<DbDevice?> GetAnyAsync(string id, CancellationToken ct)
   {
     if (!Guid.TryParse(id, out _))
@@ -117,7 +130,9 @@ public sealed class DeviceRegistryStorage(
 
     var sql = new StringBuilder("""
       SELECT id, kind, integration, name, enabled, generation, config_revision, created_at,
-             instance_app_id
+             instance_app_id,
+             COALESCE((SELECT max(cs.runtime_counter) FROM camera_stream cs
+                       WHERE cs.camera_id = device.id), 0) AS runtime_version
       FROM device
       WHERE status = 'active'
         AND NOT EXISTS (
@@ -202,12 +217,12 @@ public sealed class DeviceRegistryStorage(
     command.CommandText = sql.ToString();
     command.Parameters.AddWithValue("size", size + 1);
 
-    var rows = new List<DbDevice>(size + 1);
+    var rows = new List<(DbDevice Device, ulong RuntimeVersion)>(size + 1);
     await using (var reader = await command.ExecuteReaderAsync(ct))
     {
       while (await reader.ReadAsync(ct))
       {
-        rows.Add(new DbDevice
+        rows.Add((new DbDevice
         {
           Id = reader.GetGuid(0).ToString(),
           Kind = reader.GetString(1),
@@ -218,7 +233,7 @@ public sealed class DeviceRegistryStorage(
           ConfigRevision = reader.GetInt64(6),
           CreatedAt = reader.GetDateTime(7),
           InstanceAppId = reader.IsDBNull(8) ? null : reader.GetString(8),
-        });
+        }, (ulong)Math.Max(0, reader.GetInt64(9))));
       }
     }
 
@@ -226,14 +241,15 @@ public sealed class DeviceRegistryStorage(
     if (hasMore)
       rows.RemoveAt(rows.Count - 1);
 
-    var containers = await ContainerIdsAsync(rows, ct);
+    var devicesOnly = rows.Select(r => r.Device).ToList();
+    var containers = await ContainerIdsAsync(devicesOnly, ct);
     var devices = rows
       .Select(row => new DeviceListRow(
-        row, containers.GetValueOrDefault(row.Id, string.Empty)))
+        row.Device, containers.GetValueOrDefault(row.Device.Id, string.Empty), row.RuntimeVersion))
       .ToList();
 
     var nextToken = hasMore && rows.Count > 0
-      ? EncodeToken(rows[^1], byId)
+      ? EncodeToken(rows[^1].Device, byId)
       : string.Empty;
 
     return new DeviceListPage(devices, nextToken);
@@ -385,7 +401,7 @@ public sealed class DeviceRegistryStorage(
   }
 }
 
-public sealed record DeviceListRow(DbDevice Device, string ContainerId);
+public sealed record DeviceListRow(DbDevice Device, string ContainerId, ulong RuntimeVersion = 0);
 
 public sealed record DeviceListPage(IReadOnlyList<DeviceListRow> Rows, string NextPageToken);
 

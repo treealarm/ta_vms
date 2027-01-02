@@ -320,6 +320,12 @@ export type DeploymentNodeDto = {
   configAuthorityGeneration: number
   configAppliedGeneration: number
   configConsumers: DeploymentNodeConsumerDto[]
+  /** When the Node activated its applied configuration copy. */
+  configAppliedAt?: string | null
+  /** Latest local runtime decision observed upward: time, activation reason and effective mode. */
+  runtimeActivatedAt?: string | null
+  runtimeActivationReason?: string
+  runtimeEffectiveMode?: string
 }
 
 export type DeploymentNodeConsumerDto = {

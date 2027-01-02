@@ -116,13 +116,26 @@ grpc::Status camera_control_service::SetCameraState(
     response->set_message(error);
     return grpc::Status::OK;
   }
-  const auto policy = proto_mapper::recording_policy_for_media(
-    request->recording_mode(),
-    proto_mapper::prealarm_segment_seconds(*request));
+  // Live and recording are separate controls: a live-only command carries web_rtc without a
+  // recording_mode; a recording decision arrives with the local decision version (plan 47e §1).
+  std::optional<recording_policy_spec> policy;
+  std::optional<recording_decision_version> version;
+  if (request->has_recording_mode())
+  {
+    policy = proto_mapper::recording_policy_for_media(
+      request->recording_mode(),
+      proto_mapper::prealarm_segment_seconds(*request));
+    version = recording_decision_version{
+      .assignment_revision = request->decision_version().assignment_revision(),
+      .generation = request->decision_version().generation(),
+      .runtime_counter = request->decision_version().runtime_counter(),
+    };
+  }
   const bool success = m_manager.set_camera_state(
     request->camera_id(),
     request->stream_name(),
     policy,
+    version,
     request->has_web_rtc() ? std::optional<bool>(request->web_rtc()) : std::nullopt,
     request->assignment_revision(),
     error);

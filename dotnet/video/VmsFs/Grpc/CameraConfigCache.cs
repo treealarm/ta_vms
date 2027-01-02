@@ -243,11 +243,9 @@ public sealed class CameraConfigCache
   {
     if (setup.Streams.Count == 0)
     {
-      var mode = RecordingModeProto.ToProto(RecordingRules.Effective(
-        setup.ScheduleActive,
-        recordable: true,
-        overrideMode: null,
-        baseMode: null));
+      var mode = setup.ScheduleActive
+        ? RecordingMode.RecordingContinuous
+        : RecordingMode.RecordingOff;
       return new CameraPolicySnapshot(
         [new CameraStreamPolicy("", 0, 0, mode)],
         CameraPolicyState.Active,
@@ -257,11 +255,9 @@ public sealed class CameraConfigCache
     var streams = setup.Streams.Select(stream =>
     {
       var profile = stream.OverrideProfile ?? stream.RecordingProfile;
-      var mode = RecordingModeProto.ToProto(RecordingRules.Effective(
-        setup.ScheduleActive,
-        !stream.HasRecordable || stream.Recordable,
-        stream.OverrideProfile is null ? null : RecordingModeProto.FromProto(stream.OverrideProfile.Mode),
-        stream.RecordingProfile is null ? null : RecordingModeProto.FromProto(stream.RecordingProfile.Mode)));
+      // The effective decision is computed by VmsCfg (recordable -> schedule -> override -> base);
+      // VmsFs only snapshots that answer for offline retention/cleanup.
+      var mode = stream.EffectiveRecordingMode;
       return new CameraStreamPolicy(
         stream.StreamName,
         profile != null ? (int)profile.PreRecordSeconds : 0,

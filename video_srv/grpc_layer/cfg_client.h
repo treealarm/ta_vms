@@ -23,6 +23,7 @@ struct camera_entry
   std::string container_id;
   std::uint64_t config_revision = 0;
   std::uint64_t assignment_revision = 0;
+  std::uint64_t runtime_version = 0;
   // Set by get_camera: false when VmsCfg answered that the device does not exist. list_cameras
   // only ever returns found entries.
   bool found = false;
@@ -36,6 +37,7 @@ struct camera_summary
   std::string container_id;
   std::uint64_t config_revision = 0;
   std::uint64_t assignment_revision = 0;
+  std::uint64_t runtime_version = 0;
 };
 
 // The result of a full camera listing. GetDevice failures on individual cameras leave their ids

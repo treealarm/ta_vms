@@ -1928,7 +1928,11 @@
       "targetPathHelper": "Абсолютный путь на узле; цель должна быть проверена узлом до включения расписания.",
       "bundlePath": "Последний комплект: {{path}}",
       "observedAt": "Отчёт получен"
-    }
+    },
+    "configAppliedAt": "Конфигурация применена",
+    "runtimeActivation": "Активация исполнения",
+    "runtimeActivationNone": "решение исполнения ещё не наблюдалось",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "Интеграции",

@@ -54,7 +54,14 @@ builder.Services.AddSingleton(sp => new MediaServerStatusReader(
 builder.Services.AddSingleton<OutboundStateSourceService>();
 builder.Services.AddSingleton<OutboundStateIngressService>();
 if (deploymentProfile.NodeProfile)
-  builder.Services.AddHostedService<NodeStateCollector>();
+  builder.Services.AddHostedService(sp => new NodeStateCollector(
+  sp.GetRequiredService<NodeStateStorage>(),
+  sp.GetRequiredService<NpgsqlDataSource>(),
+  sp.GetRequiredService<Dapr.Client.DaprClient>(),
+  sp.GetRequiredService<DeploymentProfile>(),
+  sp.GetRequiredService<TimeProvider>(),
+  sp.GetRequiredService<ILogger<NodeStateCollector>>(),
+  sp.GetService<ScheduleCache>()));
 builder.Services.AddSingleton<CameraStorage>();
 builder.Services.AddSingleton<NodeRegistry>();
 builder.Services.AddSingleton<IMaintenanceStatePublisher, DaprMaintenanceStatePublisher>();

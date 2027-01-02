@@ -1870,7 +1870,11 @@
       "targetPathHelper": "节点上的绝对路径；启用计划前必须由节点验证该目标。",
       "bundlePath": "最近的备份包：{{path}}",
       "observedAt": "上报时间"
-    }
+    },
+    "configAppliedAt": "配置已应用",
+    "runtimeActivation": "运行时激活",
+    "runtimeActivationNone": "尚未观察到运行时决策",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "集成",

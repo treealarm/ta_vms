@@ -57,6 +57,9 @@ public class LiveController(
                                               : $"Media server error: {ex.Status.Detail}"
   };
 
+  // Live-only control: saving a camera setup pushes the WebRTC flag, never a recording mode.
+  // Recording is decided by the local VmsCfg (plan 47e §1) and applied through its own decision
+  // version, so the web server cannot overwrite an open schedule window or an alarm lease.
   private static IReadOnlyList<CameraState> ToControlStates(
     CameraSetupDto request, ulong requiredGeneration)
   {
@@ -76,27 +79,14 @@ public class LiveController(
     var states = new List<CameraState>(streams.Count);
     foreach (var stream in streams)
     {
-      var profile = stream.OverrideProfile ?? stream.RecordingProfile;
-      var recordingMode = RecordingModeProto.ToProto(RecordingRules.Effective(
-        request.ScheduleActive,
-        stream.Recordable,
-        stream.OverrideProfile is null ? null : RecordingRules.Parse(stream.OverrideProfile.Mode),
-        stream.RecordingProfile is null ? null : RecordingRules.Parse(stream.RecordingProfile.Mode)));
-
-      var state = new CameraState
+      states.Add(new CameraState
       {
         CameraId      = request.CameraId,
         StreamName    = stream.StreamName,
         WebRtc        = stream.WebRtc,
-        RecordingMode = recordingMode,
         AssignmentRevision = request.AssignmentRevision,
         RequiredGeneration = requiredGeneration,
-      };
-
-      if (recordingMode == RecordingMode.RecordingPrealarm && profile != null)
-        state.SegmentSeconds = profile.SegmentSeconds > 0 ? profile.SegmentSeconds : 5u;
-
-      states.Add(state);
+      });
     }
     return states;
   }
@@ -368,9 +358,9 @@ public class LiveController(
         $"LiveController: GetNodeConfigGeneration failed for server '{targetServerId}': {ex.Status.Detail}");
     }
 
-    // Push recording state + WebRTC flag directly to video_srv (best-effort fast path).
-    // Config (rtsp_url, push URL, credentials) is not sent here — config_subscriber handles
-    // that via pub/sub. Only state (recording policy + web_rtc) is set here for immediacy.
+    // Push only the live (WebRTC) flag to video_srv (best-effort fast path). Config (rtsp_url,
+    // push URL, credentials) is not sent here — config_subscriber handles that via pub/sub, and
+    // the recording decision is computed by local VmsCfg and applied with its decision version.
     Vms.Control.OperationStatus lastResponse = new() { Success = true, Message = "ok" };
     try
     {

@@ -49,7 +49,9 @@ bool camera_manager::configure_camera(
     for (const auto& s : streams)
     {
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
+      const auto decision = accept_decision(
+        camera_id, s.stream_name, s.decision_version, s.policy);
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, decision.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to add stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -89,12 +91,14 @@ bool camera_manager::configure_camera(
   for (const auto& s : streams)
   {
     auto* stream = device->get_stream(s.stream_name);
+    const auto decision = accept_decision(
+      camera_id, s.stream_name, s.decision_version, s.policy);
 
     if (!stream)
     {
       // New stream on an existing device.
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, decision.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to add stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -127,7 +131,7 @@ bool camera_manager::configure_camera(
       std::string dummy;
       device->remove_stream(s.stream_name, dummy);
       std::string stream_error;
-      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, s.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
+      if (!device->add_stream(s.stream_name, s.profile_token, s.rtsp_url, user, pass, decision.policy, s.web_rtc, stream_error, s.webrtc, assignment_revision))
       {
         logger::instance().error(std::format(
           "Failed to restart stream '{}' for camera '{}': {}", s.stream_name, camera_id, stream_error));
@@ -162,12 +166,13 @@ bool camera_manager::configure_camera(
           s.webrtc.transcode_hevc));
     }
 
-    // Recording policy — hot-update, no reconnect needed.
+    // Recording policy — hot-update, no reconnect needed. The version guard keeps an older
+    // config result from overwriting a newer decision after a restart (plan 47e §1).
     // WebRTC lifecycle (start/stop) is managed exclusively by LiveController via
     // set_camera_state / ensure_web_rtc. Do NOT touch WebRTC here: VmsCfg does not
     // persist the WebRTC-enabled flag, so managing it from config reload would kill
     // live video on every config change.
-    stream->apply_recording_policy(s.policy);
+    stream->apply_recording_policy(decision.policy);
   }
 
   if (any_failed) { error = "one or more streams failed to start"; return false; }
@@ -202,7 +207,9 @@ bool camera_manager::add_camera(
     it = m_cameras.emplace(camera_id, std::make_shared<cam_device>(camera_id)).first;
   }
 
-  return it->second->add_stream("", "", rtsp_url, user, pass, policy, web_rtc, error);
+  const auto decision = accept_decision(
+    camera_id, std::string{}, recording_decision_version{}, policy);
+  return it->second->add_stream("", "", rtsp_url, user, pass, decision.policy, web_rtc, error);
 }
 bool camera_manager::stop_recording(const std::string& camera_id, std::string& error)
 {
@@ -266,7 +273,8 @@ std::optional<camera_manager::camera_info> camera_manager::get_camera_state(
 bool camera_manager::set_camera_state(
   const std::string& camera_id,
   const std::string& stream_name,
-  const recording_policy_spec& policy,
+  const std::optional<recording_policy_spec>& policy,
+  const std::optional<recording_decision_version>& decision_version,
   std::optional<bool> web_rtc,
   std::uint64_t assignment_revision,
   std::string& error)
@@ -299,9 +307,24 @@ bool camera_manager::set_camera_state(
     return false;
   }
 
-  stream->apply_recording_policy(policy);
-
   bool ok = true;
+  if (policy.has_value())
+  {
+    const auto decision = accept_decision(
+      camera_id, stream_name, decision_version.value_or(recording_decision_version{}), *policy);
+    if (decision.version == decision_version.value_or(recording_decision_version{})
+        && decision.policy == *policy)
+    {
+      stream->apply_recording_policy(decision.policy);
+    }
+    else if (decision.policy != *policy)
+    {
+      logger::instance().warning(std::format(
+        "Camera '{}' stream '{}' ignored stale recording decision (incoming mode={}, applied mode={})",
+        camera_id, stream_name, recording_policy_mode_name(policy->mode),
+        recording_policy_mode_name(decision.policy.mode)));
+    }
+  }
   if (web_rtc.has_value())
   {
     stream->set_web_rtc_enabled(*web_rtc);
@@ -312,10 +335,34 @@ bool camera_manager::set_camera_state(
   if (ok)
     logger::instance().info(std::format(
       "Camera '{}' stream '{}' state updated: recording={}, web_rtc={}",
-      camera_id, stream_name, recording_policy_mode_name(policy.mode),
+      camera_id, stream_name,
+      policy.has_value() ? recording_policy_mode_name(stream->get_recording_policy_mode()) : "unchanged",
       web_rtc.has_value() ? (*web_rtc ? "true" : "false") : "unchanged"));
 
   return ok;
+}
+
+camera_manager::stream_decision camera_manager::accept_decision(
+  const std::string& camera_id,
+  const std::string& stream_name,
+  const recording_decision_version& version,
+  const recording_policy_spec& policy)
+{
+  const std::string key = camera_id + '\x1f' + stream_name;
+  const auto it = m_decisions.find(key);
+  if (it == m_decisions.end())
+  {
+    m_decisions.emplace(key, stream_decision{version, policy});
+    return stream_decision{version, policy};
+  }
+  if (recording_decision_accepted(
+        it->second.version, it->second.policy, version, policy))
+  {
+    it->second = stream_decision{version, policy};
+    return it->second;
+  }
+  // Older or same-version (conflicting) results never overwrite the stored decision.
+  return it->second;
 }
 
 bool camera_manager::remove_camera(const std::string& camera_id)

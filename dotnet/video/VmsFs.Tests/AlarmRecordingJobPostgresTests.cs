@@ -39,6 +39,7 @@ public sealed class AlarmRecordingJobPostgresTests
     public DateTime? AlarmUntil { get; set; }
     public RecordingMode? ManualOverrideMode { get; set; }
     public uint ManualOverrideSegment { get; set; } = 15;
+    public ulong RuntimeCounter { get; set; }
   }
 
   private sealed class FakeCfg : CfgService.CfgServiceClient
@@ -63,6 +64,7 @@ public sealed class AlarmRecordingJobPostgresTests
             stream.OverrideRevision++;
           stream.AlarmUntil = null;
           stream.ManualOverrideMode = null;
+          stream.RuntimeCounter++;
         }
       }
     }
@@ -91,6 +93,17 @@ public sealed class AlarmRecordingJobPostgresTests
             Recordable = stream.Recordable,
             OverrideRevision = stream.OverrideRevision,
           };
+          var effectiveMode = !stream.Recordable
+            ? RecordingMode.RecordingOff
+            : stream.ManualOverrideMode ?? (stream.AlarmUntil is not null
+              ? RecordingMode.RecordingContinuous
+              : RecordingMode.RecordingOff);
+          var effectiveSegment = effectiveMode switch
+          {
+            RecordingMode.RecordingContinuous => 60u,
+            RecordingMode.RecordingPrealarm => stream.ManualOverrideSegment,
+            _ => 0u,
+          };
           if (stream.ManualOverrideMode is { } manual)
           {
             proto.OverrideProfile = new RecordingProfile
@@ -113,6 +126,14 @@ public sealed class AlarmRecordingJobPostgresTests
               SegmentSeconds = 60,
             };
           }
+          proto.EffectiveRecordingMode = effectiveMode;
+          proto.EffectiveSegmentSeconds = effectiveSegment;
+          proto.RecordingDecisionVersion = new RecordingDecisionVersion
+          {
+            AssignmentRevision = CurrentAssignmentRevision,
+            Generation = 1,
+            RuntimeCounter = stream.RuntimeCounter,
+          };
           setup.Streams.Add(proto);
         }
 
@@ -165,11 +186,13 @@ public sealed class AlarmRecordingJobPostgresTests
             if (stream.AlarmUntil is null)
             {
               stream.AlarmUntil = until;
+              stream.RuntimeCounter++;
               started = true;
             }
             else if (until > stream.AlarmUntil)
             {
               stream.AlarmUntil = until;
+              stream.RuntimeCounter++;
             }
           }
         }

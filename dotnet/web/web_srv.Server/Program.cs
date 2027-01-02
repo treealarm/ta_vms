@@ -98,7 +98,6 @@ builder.Services.AddSingleton<MonitorManager>();
 builder.Services.AddSingleton<ArchiveOwnershipCache>();
 builder.Services.AddSingleton<IHlsArchiveService, HlsArchiveService>();
 builder.Services.AddSingleton<IArchiveTsStreamer, ArchiveTsStreamer>();
-builder.Services.AddSingleton<StreamStateService>();
 
 builder.Services.AddHttpClient(WhepProxyService.MediaMtxHttpClientName, c =>
 {

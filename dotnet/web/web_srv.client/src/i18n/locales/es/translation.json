@@ -1912,7 +1912,11 @@
       "targetPathHelper": "Ruta absoluta en el nodo; debe estar verificada por el nodo antes de activar la programación.",
       "bundlePath": "Último paquete: {{path}}",
       "observedAt": "Informado el"
-    }
+    },
+    "configAppliedAt": "Configuración aplicada",
+    "runtimeActivation": "Activación en ejecución",
+    "runtimeActivationNone": "aún no se ha observado ninguna decisión de ejecución",
+    "runtimeActivationValue": "{{time}} — {{reason}} ({{mode}})"
   },
   "integrations": {
     "title": "Integraciones",

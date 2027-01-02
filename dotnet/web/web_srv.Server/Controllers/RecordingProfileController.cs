@@ -12,8 +12,7 @@ namespace web_srv;
 [Route("api/recording-profiles")]
 [Authorize(Policy = AuthPolicies.AdminOnly)]
 public class RecordingProfileController(
-  CfgService.CfgServiceClient _cfgClient,
-  StreamStateService _streamState) : ControllerBase
+  CfgService.CfgServiceClient _cfgClient) : ControllerBase
 {
   private static readonly TimeSpan CfgCallTimeout = TimeSpan.FromSeconds(5);
 
@@ -58,9 +57,6 @@ public class RecordingProfileController(
       ProfileId  = dto.ProfileId,
     }, CfgOptions(ct));
 
-    if (response.Success)
-      await _streamState.PushStreamStateAsync(dto.CameraId, dto.StreamName, ct);
-
     return Ok(new ApiResponse(response.Success, response.Message));
   }
 
@@ -76,9 +72,6 @@ public class RecordingProfileController(
       StreamName = dto.StreamName,
       ProfileId  = dto.ProfileId,
     }, CfgOptions(ct));
-
-    if (response.Success)
-      await _streamState.PushStreamStateAsync(dto.CameraId, dto.StreamName, ct);
 
     return Ok(new ApiResponse(response.Success, response.Message));
   }
@@ -100,10 +93,6 @@ public class RecordingProfileController(
       On       = dto.On,
     }, CfgOptions(ct));
 
-    if (response.Success)
-      foreach (var streamName in response.ChangedStreams)
-        await _streamState.PushStreamStateAsync(dto.CameraId, streamName, ct);
-
     return Ok(new ApiResponse(response.Success, response.Message));
   }
 
@@ -118,9 +107,6 @@ public class RecordingProfileController(
       CameraId   = cameraId,
       StreamName = streamName,
     }, CfgOptions(ct));
-
-    if (response.Success)
-      await _streamState.PushStreamStateAsync(cameraId, streamName, ct);
 
     return Ok(new ApiResponse(response.Success, response.Message));
   }

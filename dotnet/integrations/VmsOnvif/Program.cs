@@ -232,7 +232,9 @@ builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<OnvifEventSubscriptionService>(),
   sp.GetRequiredService<DeviceIoStateService>(),
   ownServerId,
-  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>()));
+  sp.GetRequiredService<ILogger<CameraConfigSubscriber>>(),
+  sp.GetRequiredService<DaprClient>(),
+  Environment.GetEnvironmentVariable("DAPR_STATE_STORE_NAME")));
 
 var grpcPort = RequirePort("ONVIF_SRV_PORT");
 

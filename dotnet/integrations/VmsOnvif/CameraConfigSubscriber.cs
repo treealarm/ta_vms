@@ -1,3 +1,4 @@
+using Dapr.Client;
 using Dapr.Messaging.PublishSubscribe;
 using System.Text.Json;
 using VmsLog;
@@ -13,10 +14,16 @@ public sealed class CameraConfigSubscriber(
   OnvifEventSubscriptionService subscriptionService,
   DeviceIoStateService deviceIoState,
   string ownServerId,
-  ILogger<CameraConfigSubscriber> logger) : IHostedService, IDisposable
+  ILogger<CameraConfigSubscriber> logger,
+  DaprClient? daprClient = null,
+  string? stateStoreName = null) : IHostedService, IDisposable
 {
   private const string DeviceConfigChangedTopic = "device-config-changed";
+  private const string CameraRuntimeChangedTopic = "camera-runtime-changed";
   private const string CameraStateChangedTopic  = "camera-state-changed";
+  // Separate runtime recovery key (plan 47e §1); never device-config-version.
+  private const string RuntimeVersionKey = "camera-runtime-version";
+  private static readonly TimeSpan RuntimeVersionProbeInterval = TimeSpan.FromSeconds(5);
   private static readonly string PubSubName =
     Environment.GetEnvironmentVariable("PUBSUB_NAME")
       ?? throw new InvalidOperationException("Required environment variable 'PUBSUB_NAME' is not set");
@@ -33,9 +40,15 @@ public sealed class CameraConfigSubscriber(
     var options = new DaprSubscriptionOptions(
       new MessageHandlingPolicy(TimeSpan.FromSeconds(10), TopicResponseAction.Retry));
     _ = StreamingSubscriptions.KeepAsync(pubSubClient, PubSubName, options,
-      [new(DeviceConfigChangedTopic, HandleConfigChangedAsync), new(CameraStateChangedTopic, HandleStateChangedAsync)],
+      [
+        new(DeviceConfigChangedTopic, HandleConfigChangedAsync),
+        new(CameraRuntimeChangedTopic, HandleRuntimeChangedAsync),
+        new(CameraStateChangedTopic, HandleStateChangedAsync),
+      ],
       logger, _cts.Token);
     _ = FallbackInvalidateLoopAsync(_cts.Token);
+    if (daprClient is not null && !string.IsNullOrWhiteSpace(stateStoreName))
+      _ = RuntimeVersionProbeLoopAsync(daprClient, stateStoreName, _cts.Token);
     return Task.CompletedTask;
   }
 
@@ -114,6 +127,87 @@ public sealed class CameraConfigSubscriber(
     {
       return TopicResponseAction.Retry;
     }
+  }
+
+  private sealed record CameraRuntimeChanged(string? ServerId, IReadOnlyList<string>? CameraIds);
+
+  // camera-runtime-changed is a separate path from device-config-changed: a schedule boundary or
+  // alarm lease changes effective runtime state without changing declarative config, and every
+  // cache holding runtime observations (armed state included) must drop what it remembered.
+  private Task<TopicResponseAction> HandleRuntimeChangedAsync(TopicMessage message, CancellationToken _)
+  {
+    try
+    {
+      var evt = JsonSerializer.Deserialize<CameraRuntimeChanged>(message.Data.Span, JsonOptions);
+      if (evt is null)
+        return Task.FromResult(TopicResponseAction.Drop);
+
+      if (!string.IsNullOrEmpty(evt.ServerId)
+          && !string.Equals(evt.ServerId, ownServerId, StringComparison.OrdinalIgnoreCase))
+        return Task.FromResult(TopicResponseAction.Success);
+
+      if (evt.CameraIds is not { Count: > 0 })
+      {
+        connCache.InvalidateAll();
+        filterCache.InvalidateAll();
+        armedCache.InvalidateAll();
+        metadataGate.InvalidateAll();
+        subscriptionService.NotifyAllCamerasChanged();
+        return Task.FromResult(TopicResponseAction.Success);
+      }
+
+      foreach (var cameraId in evt.CameraIds)
+      {
+        connCache.Invalidate(cameraId);
+        filterCache.Invalidate(cameraId);
+        armedCache.Invalidate(cameraId);
+        metadataGate.Invalidate(cameraId);
+      }
+      logger.LogDebug("ONVIF runtime caches invalidated for {Count} camera(s)", evt.CameraIds.Count);
+      return Task.FromResult(TopicResponseAction.Success);
+    }
+    catch
+    {
+      return Task.FromResult(TopicResponseAction.Retry);
+    }
+  }
+
+  private async Task RuntimeVersionProbeLoopAsync(
+    DaprClient daprClient, string stateStoreName, CancellationToken ct)
+  {
+    string? lastSeen = null;
+    var hasBaseline = false;
+    try
+    {
+      while (!ct.IsCancellationRequested)
+      {
+        try
+        {
+          var version = await daprClient.GetStateAsync<string>(
+            stateStoreName, RuntimeVersionKey, cancellationToken: ct);
+          if (hasBaseline && !string.Equals(version, lastSeen, StringComparison.Ordinal))
+          {
+            connCache.InvalidateAll();
+            filterCache.InvalidateAll();
+            armedCache.InvalidateAll();
+            metadataGate.InvalidateAll();
+            logger.LogDebug("Runtime version moved; ONVIF caches invalidated");
+          }
+          lastSeen = version;
+          hasBaseline = true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+          return;
+        }
+        catch (Exception ex)
+        {
+          logger.LogDebug(ex, "Reading {Key} failed; retrying", RuntimeVersionKey);
+        }
+        await Task.Delay(RuntimeVersionProbeInterval, ct);
+      }
+    }
+    catch (OperationCanceledException) { }
   }
 
   private Task<TopicResponseAction> HandleStateChangedAsync(TopicMessage message, CancellationToken _)

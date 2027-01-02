@@ -17,11 +17,12 @@ public static class StateKinds
   public const string DeviceGpu = "device.gpu";
   public const string DeviceModels = "device.models";
   public const string DeviceServices = "device.services";
+  public const string RuntimeDecision = "runtime.decision";
 
   public static readonly IReadOnlyList<string> All =
   [
     MediaServerHeartbeat, StreamStats, RecorderState, StorageSpace, QueueState,
-    DeviceGpu, DeviceModels, DeviceServices,
+    DeviceGpu, DeviceModels, DeviceServices, RuntimeDecision,
   ];
 
   public static bool IsKnown(string? kind) =>
@@ -52,6 +53,9 @@ public static class StateKeys
 
   public static string Device(string kind, string deviceId) =>
     $"{RequireSegment(kind, nameof(kind))}:{RequireSegment(deviceId, nameof(deviceId))}";
+
+  public static string RuntimeDecision(string cameraId, string streamName) =>
+    $"runtime:{RequireSegment(cameraId, nameof(cameraId))}/{RequireSegment(streamName, nameof(streamName))}";
 
   private static string RequireSegment(string value, string name)
   {

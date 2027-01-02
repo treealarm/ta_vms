@@ -117,7 +117,10 @@ message Credentials {
 
 message CameraState {
   string camera_id              = 1;
-  vms.cfg.RecordingMode recording_mode = 2;
+  // Unset means the caller controls only the live path (web_rtc) and leaves the recording
+  // decision untouched. Recording mode is computed by the local VmsCfg and arrives together with
+  // its decision_version.
+  optional vms.cfg.RecordingMode recording_mode = 2;
   // When unset, the runtime WebRTC/MediaMTX push state is left untouched — recording-only
   // callers (alarm override, profile changes) must not clobber a push started on demand
   // (live view, analytics). Only LiveController sets this deliberately.
@@ -131,6 +134,9 @@ message CameraState {
   // its media-server consumer confirmed that generation (or the current applied generation when
   // this is 0).
   uint64 required_generation    = 9;
+  // Version of the local recording decision carried by recording_mode. The executor ignores a
+  // decision older than the one already applied for this stream.
+  vms.cfg.RecordingDecisionVersion decision_version = 10;
 }
 
 

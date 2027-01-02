@@ -148,9 +148,10 @@ int main(int argc, char** argv)
 
   camera_manager manager;
   cfg_client c_client;
+  state_store_client state_client;
   camera_control_service service(manager, c_client);
   config_subscriber cfg_sub(manager, c_client,
-    std::getenv("PUBSUB_NAME") ? std::getenv("PUBSUB_NAME") : "orderpubsub");
+    std::getenv("PUBSUB_NAME") ? std::getenv("PUBSUB_NAME") : "orderpubsub", &state_client);
 
   grpc::ServerBuilder builder;
   builder.AddListeningPort(server_address, grpc::InsecureServerCredentials());
@@ -166,7 +167,6 @@ int main(int argc, char** argv)
 
   logger::instance().info(std::format("gRPC server is listening on  {}", server_address));
 
-  state_store_client state_client;
   std::thread heartbeat_thread([&]() {
     while (!g_stop_requested) {
       state_client.save_heartbeat();

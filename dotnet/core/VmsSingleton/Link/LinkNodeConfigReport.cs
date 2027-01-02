@@ -60,6 +60,7 @@ public sealed record NodeConfigExecutionReport(
 {
   public IReadOnlyList<LinkDevicePurgeBarrier> DevicePurges { get; init; } = [];
   public NodeBackupExecutionReport? NodeBackup { get; init; }
+  public DateTime? AppliedAt { get; init; }
 
   public NodeConfigExecutionState ToProto()
   {
@@ -69,6 +70,9 @@ public sealed record NodeConfigExecutionReport(
       Detail = Detail,
       AppliedGeneration = AppliedGeneration,
     };
+    if (AppliedAt is { } appliedAt)
+      state.AppliedAt = Timestamp.FromDateTime(
+        DateTime.SpecifyKind(appliedAt, DateTimeKind.Utc));
     foreach (var consumer in Consumers)
     {
       state.Consumers.Add(new NodeConfigConsumerState
@@ -243,6 +247,7 @@ public sealed class CfgLinkNodeConfigReportSource(CfgService.CfgServiceClient cf
               e.ExecutorId, e.Error, e.UpdatedAt?.ToDateTime())).ToList()))
           .ToList(),
         NodeBackup = backup,
+        AppliedAt = state.AppliedAt?.ToDateTime(),
       };
   }
 }
@@ -266,6 +271,9 @@ public sealed class CfgLinkNodeConfigReportSink(CfgService.CfgServiceClient cfgC
       Detail = report.Detail,
       AppliedGeneration = report.AppliedGeneration,
     };
+    if (report.AppliedAt is { } appliedAt)
+      request.AppliedAt = Timestamp.FromDateTime(
+        DateTime.SpecifyKind(appliedAt, DateTimeKind.Utc));
     foreach (var consumer in report.Consumers)
     {
       request.Consumers.Add(new NodeConfigConsumerStatus

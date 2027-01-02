@@ -129,6 +129,7 @@ bool cfg_client::list_cameras(camera_list& result)
         .container_id = summary.container_id(),
         .config_revision = summary.config_revision(),
         .assignment_revision = device_response.device().camera().assignment_revision(),
+        .runtime_version = summary.runtime_version(),
         .found = true,
       });
     }
@@ -181,6 +182,7 @@ bool cfg_client::list_camera_summaries(std::vector<camera_summary>& result)
         .container_id = summary.container_id(),
         .config_revision = summary.config_revision(),
         .assignment_revision = summary.assignment_revision(),
+        .runtime_version = summary.runtime_version(),
       });
     }
 
@@ -224,6 +226,7 @@ bool cfg_client::get_camera(const std::string& camera_id, camera_entry& entry, s
     .container_id = device.summary().container_id(),
     .config_revision = device.summary().config_revision(),
     .assignment_revision = device.camera().assignment_revision(),
+    .runtime_version = device.summary().runtime_version(),
     .found = true,
   };
   return true;

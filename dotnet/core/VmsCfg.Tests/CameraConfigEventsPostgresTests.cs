@@ -96,6 +96,8 @@ public class CameraConfigEventsPostgresTests
   {
     public List<CameraRuntimeChanged> Published { get; } = [];
     public int Attempts { get; private set; }
+    public int VersionWrites { get; private set; }
+    public bool FailVersion { get; set; }
     public bool FailPublish { get; set; }
 
     public RecordingRuntimeConfigNotifier(ScheduleDb scheduleDb, VmsCfgBusSettings settings)
@@ -107,6 +109,15 @@ public class CameraConfigEventsPostgresTests
     {
       Published.Clear();
       Attempts = 0;
+      VersionWrites = 0;
+    }
+
+    protected override Task WriteVersionAsync(CancellationToken ct)
+    {
+      if (FailVersion)
+        throw new InvalidOperationException("state store down");
+      VersionWrites++;
+      return Task.CompletedTask;
     }
 
     protected override Task PublishEventAsync(CameraRuntimeChanged payload, CancellationToken ct)
@@ -171,8 +182,10 @@ public class CameraConfigEventsPostgresTests
     var scheduleDb = new ScheduleDb(factory);
     var scheduleCache = new ScheduleCache(scheduleDb, dapr, NullLogger<ScheduleCache>.Instance);
     var streamStats = new StreamStatsCache(dapr, NullLogger<StreamStatsCache>.Instance);
+    var generations = new NodeConfigGenerationStorage(factory, siteProfile);
     var storage = new CameraStorage(
-      source, factory, scheduleCache, streamStats, NullLogger<CameraStorage>.Instance, siteProfile);
+      source, factory, scheduleCache, streamStats, NullLogger<CameraStorage>.Instance, siteProfile,
+      generations);
     var nodes = new NodeRegistry(factory, storage, NullLogger<NodeRegistry>.Instance);
     var storageDb = new StorageDb(factory);
     var integrations = new IntegrationRegistry(source, factory, NullLogger<IntegrationRegistry>.Instance);
@@ -734,6 +747,11 @@ public class CameraConfigEventsPostgresTests
     Assert.Null(stream.RecordingProfile);
     Assert.Null(stream.OverrideProfile);
     Assert.True(stream.Recordable);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.EffectiveRecordingMode);
+    Assert.Equal(60u, stream.EffectiveSegmentSeconds);
+    Assert.Equal(device.AssignmentRevision, stream.RecordingDecisionVersion.AssignmentRevision);
+    Assert.True(stream.RecordingDecisionVersion.Generation > 0);
+    var scheduleActiveVersion = stream.RecordingDecisionVersion.Clone();
 
     // A manual override is still reported beside an open window.
     Assert.True((await fixture.Cfg.SetStreamOverride(new SetStreamOverrideRequest
@@ -744,7 +762,12 @@ public class CameraConfigEventsPostgresTests
     }, TestServerCallContext.Default)).Success);
     device = await GetCameraSetupAsync(fixture, cameraId);
     Assert.True(device.ScheduleActive);
-    Assert.Equal(RecordingMode.RecordingPrealarm, Assert.Single(device.Streams).OverrideProfile?.Mode);
+    stream = Assert.Single(device.Streams);
+    Assert.Equal(RecordingMode.RecordingPrealarm, stream.OverrideProfile?.Mode);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.EffectiveRecordingMode);
+    Assert.True(stream.RecordingDecisionVersion.RuntimeCounter
+      > scheduleActiveVersion.RuntimeCounter);
+    var afterManualOverride = stream.RecordingDecisionVersion.Clone();
 
     // The alarm lease never displaces a manual override.
     var until = DateTime.UtcNow.AddMinutes(5);
@@ -769,21 +792,31 @@ public class CameraConfigEventsPostgresTests
     Assert.True(started.Activated);
     device = await GetCameraSetupAsync(fixture, cameraId);
     Assert.True(device.ScheduleActive);
-    Assert.Equal(RecordingMode.RecordingContinuous, Assert.Single(device.Streams).OverrideProfile?.Mode);
+    stream = Assert.Single(device.Streams);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.OverrideProfile?.Mode);
+    Assert.True(stream.RecordingDecisionVersion.RuntimeCounter
+      > afterManualOverride.RuntimeCounter);
+    var afterAlarmLease = stream.RecordingDecisionVersion.Clone();
     var active = await fixture.Cfg.GetActiveAlarmOverrides(new Empty(), TestServerCallContext.Default);
     var lease = Assert.Single(active.Overrides, o => o.CameraId == cameraId);
     Assert.Equal(cameraId, lease.CameraId);
     Assert.Equal(StreamName, lease.StreamName);
     Assert.True((lease.Until.ToDateTime() - until).Duration() < TimeSpan.FromMilliseconds(1));
 
-    // Closing the window leaves the alarm lease in force.
+    // Closing the window leaves the alarm lease in force. Removing the assignment announces a
+    // runtime change, which advances the decision version before consumers re-read it.
     Assert.True((await fixture.Cfg.SetCameraSchedules(new SetCameraSchedulesRequest
     {
       CameraId = cameraId,
     }, TestServerCallContext.Default)).Success);
     device = await GetCameraSetupAsync(fixture, cameraId);
     Assert.False(device.ScheduleActive);
-    Assert.Equal(RecordingMode.RecordingContinuous, Assert.Single(device.Streams).OverrideProfile?.Mode);
+    stream = Assert.Single(device.Streams);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.OverrideProfile?.Mode);
+    Assert.Equal(RecordingMode.RecordingContinuous, stream.EffectiveRecordingMode);
+    Assert.Equal(60u, stream.EffectiveSegmentSeconds);
+    Assert.True(stream.RecordingDecisionVersion.RuntimeCounter
+      > afterAlarmLease.RuntimeCounter);
 
     // recordable=false is excluded ahead of the alarm lease.
     var unrecordableCamera = await CreateCameraAsync(fixture);
@@ -793,8 +826,11 @@ public class CameraConfigEventsPostgresTests
       TestServerCallContext.Default);
     Assert.False(ignored.Activated);
     device = await GetCameraSetupAsync(fixture, unrecordableCamera);
-    Assert.False(Assert.Single(device.Streams).Recordable);
-    Assert.Null(Assert.Single(device.Streams).OverrideProfile);
+    stream = Assert.Single(device.Streams);
+    Assert.False(stream.Recordable);
+    Assert.Null(stream.OverrideProfile);
+    Assert.Equal(RecordingMode.RecordingOff, stream.EffectiveRecordingMode);
+    Assert.Equal(0u, stream.EffectiveSegmentSeconds);
   }
 
   [Fact]
@@ -898,6 +934,7 @@ public class CameraConfigEventsPostgresTests
     Assert.True(ok.Success);
     Assert.Empty(fixture.DeviceNotifier.Published);
     Assert.Equal(2, fixture.RuntimeNotifier.Published.Count);
+    Assert.Equal(1, fixture.RuntimeNotifier.VersionWrites);
     Assert.Contains(fixture.RuntimeNotifier.Published, p => p.ServerId == ServerA && p.CameraIds.SequenceEqual([cameraA]));
     Assert.Contains(fixture.RuntimeNotifier.Published, p => p.ServerId == ServerB && p.CameraIds.SequenceEqual([cameraB]));
 

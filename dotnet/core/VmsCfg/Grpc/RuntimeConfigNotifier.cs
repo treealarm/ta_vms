@@ -19,6 +19,10 @@ public class RuntimeConfigNotifier(
 {
   private const string Topic = "camera-runtime-changed";
 
+  // Separate from device-config-version: runtime changes (schedule boundaries, alarm leases,
+  // manual overrides) have their own missed-event recovery key (plan 47e §1).
+  public const string VersionKey = "camera-runtime-version";
+
   // Spelled out: DaprClient serializes with web defaults (camelCase), the subscribers read
   // snake_case, and the mismatch deserializes to an empty record in silence.
   public sealed record CameraRuntimeChanged(
@@ -36,6 +40,17 @@ public class RuntimeConfigNotifier(
 
     try
     {
+      // The version moves even if the publish below fails, so subscribers polling the key notice
+      // a missed runtime change and reconcile by decision version.
+      try
+      {
+        await WriteVersionAsync(ct);
+      }
+      catch (Exception ex)
+      {
+        logger.LogWarning(ex, "Writing {VersionKey} failed", VersionKey);
+      }
+
       var servers = await scheduleDb.ListCameraServersAsync(cameraIds, ct);
 
       // Grouped by node: one boundary that flips every camera in the system costs one message per
@@ -69,6 +84,10 @@ public class RuntimeConfigNotifier(
       return false;
     }
   }
+
+  protected virtual Task WriteVersionAsync(CancellationToken ct) =>
+    daprClient.SaveStateAsync(
+      settings.StateStoreName, VersionKey, Guid.NewGuid().ToString("N"), cancellationToken: ct);
 
   protected virtual Task PublishEventAsync(CameraRuntimeChanged payload, CancellationToken ct) =>
     daprClient.PublishEventAsync(settings.PubSubName, Topic, payload, ct);

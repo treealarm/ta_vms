@@ -189,6 +189,23 @@ void state_store_client::save_recorder_states(
   }
 }
 
+std::optional<std::string> state_store_client::get_state(const std::string& key)
+{
+  dapr::proto::runtime::v1::GetStateRequest request;
+  request.set_store_name(m_store_name);
+  request.set_key(key);
+  dapr::proto::runtime::v1::GetStateResponse response;
+  grpc::ClientContext context;
+  dapr_auth::add_api_token(context);
+  context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  const grpc::Status status = m_stub->GetState(&context, request, &response);
+  if (!status.ok())
+    return std::nullopt;
+  if (response.data().empty())
+    return std::string{};
+  return response.data();
+}
+
 void state_store_client::save_heartbeat()
 {
   dapr::proto::runtime::v1::SaveStateRequest request;

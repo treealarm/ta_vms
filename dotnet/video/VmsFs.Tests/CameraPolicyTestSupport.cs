@@ -68,6 +68,13 @@ internal static class TestCameras
         PreRecordSeconds = (uint)preRecordSeconds,
         PostRecordSeconds = (uint)postRecordSeconds,
       },
+      EffectiveRecordingMode = mode,
+      EffectiveSegmentSeconds = mode switch
+      {
+        RecordingMode.RecordingContinuous => 60u,
+        RecordingMode.RecordingPrealarm => 5u,
+        _ => 0u,
+      },
     };
 }
 

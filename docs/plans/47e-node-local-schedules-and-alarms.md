@@ -6,7 +6,7 @@
 
 ## 1. Таймеры и единственная точка применения
 
-- [ ] Переиспользовать `VmsCfg.ScheduleCache`,
+- [x] Переиспользовать `VmsCfg.ScheduleCache`,
   [RecordingScheduleEvaluator](../../dotnet/core/VmsCfg/Grpc/RecordingScheduleEvaluator.cs),
   `GetRecordingScheduleState`, `ActivateAlarmOverride`, `ExpireAlarmOverrides` и подтверждение
   поколения уведомлений. Вынести `RecordingScheduleService`, `ScheduleChangeSignal` и
@@ -14,14 +14,14 @@
   на Node в выделенном узловом режиме того же `VmsSingleton`. Это единственный экземпляр
   в локальном контуре, не реплика магазинного агрегатора. В Site-режиме выключить эти hosted
   services; в Node-режиме не запускать системные sweep, purge и PTZ tracking магазина.
-- [ ] До старта потоков пересчитать окна по UTC, IANA timezone и lead-in, восстановить активные
+- [x] До старта потоков пересчитать окна по UTC, IANA timezone и lead-in, восстановить активные
   `alarm_override_until` из локального `ta_cfg`, снять истёкшие с CAS и повторить pending.
   Повторять при смене снимка, скачке времени и по ближайшей границе, с существующим потолком
   ожидания 60 с. NTP не зависит от Site; отсутствие внешней синхронизации помечать, не ждать её.
   Не менять смысл пересечения расписания и override: зафиксировать тестами текущую выдачу
   `GetDevice` и применение `video_srv` перед переносом. При откате часов не переиспользовать
   имя существующего сегмента, срок продлевать только новым фактом, порядок — по журналу 47g.
-- [ ] Исправить окно сбоя в [FsServiceImpl.RetainEvent](../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs):
+- [x] Исправить окно сбоя в [FsServiceImpl.RetainEvent](../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs):
   сейчас `TryActivateAsync` запускается после записи без ожидания, дубль с `Applied=false` не
   повторит активацию. В транзакции `ClipStorage.RetainEventAsync` записать локальное задание
   `(event_uuid, revision, stream, until)` вместе с эпизодом, сохранённым pre/post и outbox 47g.
@@ -39,7 +39,7 @@
   что `video_srv` получил режим. Перечитать решение для каждого потока и довести его до исполнителя;
   не закрывать задание по одному лишь возврату из `TryActivateAsync`. Повторить тест с ручным
   снятием между попытками: запоздалый обработчик не включает запись по старому решению.
-- [ ] Не рассылать continuous всей камере по успеху одного потока. Режим вычисляет локальный
+- [x] Не рассылать continuous всей камере по успеху одного потока. Режим вычисляет локальный
   `VmsCfg`: `recordable=false` исключает запись, активное окно перекрывает профили, вне окна
   сохранить семантику `CameraStorage.ActivateAlarmOverrideAsync` (не вытеснять ручной override,
   учитывать базовый режим и продление). При новой ручной операции применять правило 47d.
@@ -48,7 +48,7 @@
   и записью. В `proto/vms_control.proto` и `video_srv/camera_manager.cpp` оградить **и**
   `SetCameraState`, **и** reconcile одной версией локального решения на поток (назначение,
   поколение, счётчик runtime). Старый результат не перетирает новый после перезапуска.
-- [ ] Локальный `camera-runtime-changed` и сверка runtime по версии при пропуске — отдельный
+- [x] Локальный `camera-runtime-changed` и сверка runtime по версии при пропуске — отдельный
   путь от `device-config-changed` и `device-config-version`. Проверить сброс кэшей `VmsFs`,
   `video_srv` и `CameraArmedCache`. Состояние наверх только как наблюдение, не команда применить
   его обратно. Показывать время, причину активации и отставание от назначения в карточке Node.
@@ -174,3 +174,40 @@
   ожидающую), `RetainEventIdempotencyPostgresTests` 4/4, `CameraConfigCacheTests`,
   `CameraPolicyPostgresTests`; `VmsCfg.Tests` — `CameraConfigEventsPostgresTests` 18/18, включая
   `AlarmActivationRejectsStaleFactRevisionsAndExpiredDeadlines`.
+
+**2027-01-02, §1 пункты 4–5.**
+- Решение о записи считает локальный `VmsCfg`: `CameraStream` получил `effective_recording_mode`,
+  `effective_segment_seconds` и `recording_decision_version` (`assignment_revision`, `generation`,
+  `runtime_counter`); `GetDevice`/`ListDevices` отдают его, `video_srv` только переводит в политику
+  исполнителя (`proto_mapper::recording_policy_for_stream`), VmsFs — снимок политики и ожидание
+  записи. `runtime_counter` хранится в `camera_stream` (миграция `0001_recording_runtime_counter.sql`
+  с триггером на изменение профиля/override/lease/recordable/disabled) и растёт также при
+  `NotifyCameraRuntimeChanged`. `recordable=false` → off, открытое окно → continuous, ручной
+  override не вытесняется alarm-lease, базовый профиль и продление сохранены; ручная команда на
+  слайсе по-прежнему снимает lease при новой `override_revision` (правило 47d).
+- Разделены live и запись: `CameraState.recording_mode` стал `optional`, live-вызовы
+  `LiveController.SetCameraState` несут только `web_rtc`, `StreamStateService` удалён (запись
+  идёт от локального `VmsCfg`). `video_srv` хранит последнее решение и версию на поток; и
+  `SetCameraState`, и reconcile из конфигурации (`configure_camera`) отклоняют результат старше
+  или равной версии с другой политикой, поэтому запоздалая команда/результат не перетирает новое
+  и после перезапуска. C++-тест `recording_policy_test` дополнен порядком версий и принятием
+  решений; `node_write_gate_test` и policy-тесты VmsFs обновлены.
+- Магазинное `camera-runtime-changed` получило отдельный ключ восстановления
+  `camera-runtime-version` (не `device-config-version`), его пишет `RuntimeConfigNotifier` и
+  локальная инвалидация 47d. `VmsFs` и `VmsOnvif` опрашивают ключ и сбрасывают кэши (включая
+  `CameraArmedCache`); `VmsOnvif` подписан на `camera-runtime-changed`. `video_srv` сверяет
+  runtime по `DeviceSummary.runtime_version` в resync (отдельно от `config_revision`) и по ключу
+  в периодическом цикле, перечитывая только изменившиеся камеры.
+- Состояние наверх идёт наблюдением: Node публикует `runtime.decision` (режим, причина
+  активации, время изменения, ревизия назначения, поколение, счётчик) через заменяемое состояние
+  47g; Site показывает в карточке Node время применения конфигурации (`config_applied_at`,
+  миграция `0002_node_config_report_applied_at.sql`, передаётся отчётом link) и последнюю
+  локальную активацию исполнения (время, причина, режим) рядом с отставанием от назначения.
+  Обратно это состояние не применяется как команда.
+- Проверено: `VmsCfg.Tests` — `CameraConfigEventsPostgresTests` 19/19 (включая effective/версии
+  и запись `camera-runtime-version`), `NodeProfileWriteGuardTests` 5/5, `NodeConfigApplyPostgresTests`
+  + `NodeStateSyncPostgresTests` + `NodeConfigArtifactPostgresTests` 51/51; `VmsFs.Tests` 167/167;
+  `VmsSingleton.Tests` 229/229; `web_srv.Tests` 220/220; `video_srv` собран, `cpp-recording-policy-test.sh`
+  и `cpp-node-write-gate-test.sh` зелёные; клиент собирается (`npm run build`). `npm test` клиента:
+  450/451, единственный провал — уже существовавшая на `master` нехватка 10 ключей `mediaMtx.*` в
+  `zh/translation.json`, к этой ветке не относится.
