@@ -24,6 +24,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The schedule ticker asks VmsCfg for the resolved state; its tests compile the same
+         RecordingScheduleEvaluator source against the local proto types so night, DST and
+         clock-change semantics are exercised without referencing the whole VmsCfg service. -->
+    <Compile Include="..\VmsCfg\Grpc\RecordingScheduleEvaluator.cs"
+             Link="Scheduling\RecordingScheduleEvaluator.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The migrator reads Grpc/migrations from the content root; link the service's SQL into
          the test output like VmsFs.Tests does. -->
     <Content Include="..\VmsSingleton\Grpc\migrations\*.sql"

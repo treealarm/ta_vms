@@ -19,7 +19,7 @@ public class SensorAlarmTests
 {
   private sealed record Services(
     VmsMapDbContext Db, MapDb Map, AlarmStore Alarms, SensorAlarmService Sensor,
-    TestCameraState Arming, string CameraId, string Token);
+    TestCameraState Arming, string CameraId, string Token, string DatabaseName);
 
   private const string Token = "1";
 
@@ -27,17 +27,22 @@ public class SensorAlarmTests
   private const string TriggerClosed = "closed";
   private const string TriggerOpen = "open";
 
-  private static Services Create(DBDeviceObjectSettings? settings = null, bool armed = false)
+  private static Services Create(
+    DBDeviceObjectSettings? settings = null,
+    bool armed = false,
+    string? databaseName = null,
+    TestCameraState? existingArming = null)
   {
+    var name = databaseName ?? Guid.NewGuid().ToString("N");
     var options = new DbContextOptionsBuilder<VmsMapDbContext>()
-      .UseInMemoryDatabase(Guid.NewGuid().ToString("N"))
+      .UseInMemoryDatabase(name)
       .Options;
 
     var db = new VmsMapDbContext(options);
     var map = new MapDb(db);
     var stateService = new StateService(db);
     var states = new StatesUpdateService(stateService, map, db);
-    var arming = new TestCameraState(armed);
+    var arming = existingArming ?? new TestCameraState(armed);
     var store = TestWiring.ObjectSettings(db);
     var alarms = TestWiring.Alarms(db, map, states, arming);
     if (settings is not null)
@@ -52,8 +57,12 @@ public class SensorAlarmTests
       // the zone in this path too.
       new SensorAlarmService(db, store, TestWiring.Arming(db, arming, store), alarms, map,
         NullLogger<SensorAlarmService>.Instance),
-      arming, TestCameras.One, Token);
+      arming, TestCameras.One, Token, name);
   }
+
+  // A restarted VmsMap: fresh contexts and services over the same persisted store and arming.
+  private static Services Restart(Services s) =>
+    Create(databaseName: s.DatabaseName, existingArming: s.Arming);
 
   private static async Task<Guid> DeviceAsync(Services s)
   {
@@ -396,6 +405,76 @@ public class SensorAlarmTests
     await s.Sensor.ReconcileSpaceAsync(space, default);
 
     Assert.Null(await Open(s.Db));
+  }
+
+  [Fact]
+  public async Task AMissedTransitionIsRepairedByTheSnapshotAfterARestart()
+  {
+    var s = Create(AlarmOn(TestCameras.One), armed: true);
+    var input = await DeviceAsync(s);
+
+    // The closed transition was lost: no alarm exists, but the stored contact says closed.
+    await StoreContactAsync(s, input, SensorAlarmService.SensorClosed);
+    Assert.Null(await Open(s.Db));
+
+    // VmsMap restarts and its first snapshot reconciles the stored contact.
+    var restarted = Restart(s);
+    await restarted.Sensor.ReconcileCameraAsync(restarted.CameraId, default);
+
+    var alarm = await Open(restarted.Db);
+    Assert.NotNull(alarm);
+    Assert.Equal(AlarmStatus.Active, alarm!.status);
+    var raisedEvents = await restarted.Db.Events.CountAsync(e => e.event_name == AlarmStore.RaisedEvent);
+    Assert.Equal(1, raisedEvents);
+
+    // Another restart with the same snapshot keeps the one alarm and adds no event.
+    var again = Restart(restarted);
+    await again.Sensor.ReconcileCameraAsync(again.CameraId, default);
+
+    Assert.Equal(1, await again.Db.Events.CountAsync(e => e.event_name == AlarmStore.RaisedEvent));
+    Assert.Single(await again.Db.Alarms.Where(a => a.status != AlarmStatus.Closed).ToListAsync());
+  }
+
+  [Fact]
+  public async Task ASnapshotChangeRetunesTheTriggerAndReturnsTheAlarmThatNoLongerHolds()
+  {
+    var s = Create(AlarmOn(TestCameras.One, TriggerClosed), armed: true);
+    var input = await DeviceAsync(s);
+    await StoreContactAsync(s, input, SensorAlarmService.SensorClosed);
+    await s.Sensor.ReconcileAsync(input, s.CameraId, DeviceObjectId.DigitalInputPart, Token, TriggerClosed);
+    Assert.Equal(AlarmStatus.Active, (await Open(s.Db))!.status);
+
+    // The operator reverses the rule: an open contact is the alarm now. The stored closed contact
+    // no longer matches, so the reconcile after the settings change returns the alarm.
+    await TestWiring.ObjectSettings(s.Db).SetAsync(
+      input.ToString(), ArmMode.Inherit, TriggerOpen, true, default);
+    await s.Sensor.ReconcileCameraAsync(s.CameraId, default);
+    Assert.Equal(AlarmStatus.Returned, (await Open(s.Db))!.status);
+
+    // A restart keeps the new snapshot, and the contact reaching the new trigger raises again.
+    var restarted = Restart(s);
+    await restarted.Sensor.ReconcileAsync(
+      input, restarted.CameraId, DeviceObjectId.DigitalInputPart, Token, TriggerOpen);
+
+    Assert.Equal(AlarmStatus.Active, (await Open(restarted.Db))!.status);
+    Assert.Single(await restarted.Db.Alarms.ToListAsync());
+  }
+
+  [Fact]
+  public async Task AnUnknownContactDoesNotClearALiveAlarmAcrossARestart()
+  {
+    var s = Create(AlarmOn(TestCameras.One), armed: true);
+    var input = await DeviceAsync(s);
+    await s.Sensor.ReconcileAsync(input, s.CameraId, DeviceObjectId.DigitalInputPart, Token, TriggerClosed);
+    Assert.Equal(AlarmStatus.Active, (await Open(s.Db))!.status);
+
+    // A snapshot cannot tell the polarity: the live alarm stays standing.
+    var restarted = Restart(s);
+    await restarted.Sensor.ReconcileAsync(
+      input, restarted.CameraId, DeviceObjectId.DigitalInputPart, Token, contact: null);
+
+    Assert.Equal(AlarmStatus.Active, (await Open(restarted.Db))!.status);
+    Assert.Single(await restarted.Db.Events.Where(e => e.event_name == AlarmStore.RaisedEvent).ToListAsync());
   }
 
   [Fact]

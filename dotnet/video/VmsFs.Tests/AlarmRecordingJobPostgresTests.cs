@@ -37,6 +37,8 @@ public sealed class AlarmRecordingJobPostgresTests
     public bool Recordable { get; set; } = true;
     public ulong OverrideRevision { get; set; } = 1;
     public DateTime? AlarmUntil { get; set; }
+    public RecordingMode BaseMode { get; set; } = RecordingMode.RecordingOff;
+    public uint BaseSegment { get; set; } = 5;
     public RecordingMode? ManualOverrideMode { get; set; }
     public uint ManualOverrideSegment { get; set; } = 15;
     public ulong RuntimeCounter { get; set; }
@@ -97,11 +99,13 @@ public sealed class AlarmRecordingJobPostgresTests
             ? RecordingMode.RecordingOff
             : stream.ManualOverrideMode ?? (stream.AlarmUntil is not null
               ? RecordingMode.RecordingContinuous
-              : RecordingMode.RecordingOff);
+              : stream.BaseMode);
           var effectiveSegment = effectiveMode switch
           {
             RecordingMode.RecordingContinuous => 60u,
-            RecordingMode.RecordingPrealarm => stream.ManualOverrideSegment,
+            RecordingMode.RecordingPrealarm => stream.ManualOverrideMode == RecordingMode.RecordingPrealarm
+              ? stream.ManualOverrideSegment
+              : stream.BaseSegment,
             _ => 0u,
           };
           if (stream.ManualOverrideMode is { } manual)
@@ -181,7 +185,10 @@ public sealed class AlarmRecordingJobPostgresTests
               continue;
             if (!stream.Recordable)
               continue;
-            if (stream.ManualOverrideMode is not null && stream.AlarmUntil is null)
+            var eligible = stream.AlarmUntil is not null
+              || (stream.ManualOverrideMode is null
+                  && stream.BaseMode == RecordingMode.RecordingOff);
+            if (!eligible)
               continue;
             if (stream.AlarmUntil is null)
             {
@@ -464,6 +471,50 @@ public sealed class AlarmRecordingJobPostgresTests
     var streams = fixture.Cfg.Streams;
     Assert.NotNull(streams[0].AlarmUntil);
     Assert.Null(streams[1].AlarmUntil);
+  }
+
+  [PostgresFact]
+  public async Task OneCameraAppliesTheAlarmDecisionPerStreamLeavingManualPrealarmAndContinuousAlone()
+  {
+    await using var fixture = await CreateAsync([true, true, true, true]);
+    const string manualStream = "sub1";
+    const string prealarmStream = "sub2";
+    const string continuousStream = "sub3";
+    var off = fixture.Cfg.Streams.Single(stream => stream.StreamName == StreamMain);
+    var manual = fixture.Cfg.Streams.Single(stream => stream.StreamName == manualStream);
+    manual.BaseMode = RecordingMode.RecordingOff;
+    manual.ManualOverrideMode = RecordingMode.RecordingPrealarm;
+    manual.ManualOverrideSegment = 15;
+    var prealarm = fixture.Cfg.Streams.Single(stream => stream.StreamName == prealarmStream);
+    prealarm.BaseMode = RecordingMode.RecordingPrealarm;
+    prealarm.BaseSegment = 20;
+    var continuous = fixture.Cfg.Streams.Single(stream => stream.StreamName == continuousStream);
+    continuous.BaseMode = RecordingMode.RecordingContinuous;
+    var eventId = "four-streams-" + Guid.NewGuid().ToString("N");
+    var deliveryKey = "four-streams-key-" + Guid.NewGuid().ToString("N");
+
+    var result = await fixture.Fs.RetainEvent(
+      RetainRequest(fixture.CameraId, eventId, deliveryKey),
+      new TestServerCallContext());
+    Assert.Equal(FsOperationStatus.Types.Status.Success, result.Status);
+    Assert.True(Guid.TryParse(result.EventUuid, out var eventUuid));
+    Assert.Equal("done:applied", await JobStatusAsync(fixture, eventUuid));
+
+    // Only the off stream is under the alarm lease.
+    Assert.NotNull(off.AlarmUntil);
+    Assert.Null(manual.AlarmUntil);
+    Assert.Null(prealarm.AlarmUntil);
+    Assert.Null(continuous.AlarmUntil);
+
+    var delivered = fixture.Media.Calls.ToDictionary(call => call.StreamName, StringComparer.Ordinal);
+    Assert.Equal(4, delivered.Count);
+    Assert.Equal(RecordingMode.RecordingContinuous, delivered[StreamMain].RecordingMode);
+    Assert.Equal(RecordingMode.RecordingPrealarm, delivered[manualStream].RecordingMode);
+    Assert.Equal((uint)15, delivered[manualStream].SegmentSeconds);
+    Assert.Equal(RecordingMode.RecordingPrealarm, delivered[prealarmStream].RecordingMode);
+    Assert.Equal((uint)20, delivered[prealarmStream].SegmentSeconds);
+    Assert.Equal(RecordingMode.RecordingContinuous, delivered[continuousStream].RecordingMode);
+    Assert.Equal(0u, delivered[continuousStream].SegmentSeconds);
   }
 
   [PostgresFact]
