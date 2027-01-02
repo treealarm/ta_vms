@@ -77,6 +77,8 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbNodeArmingSubject> NodeArmingSubjects { get; set; }
   public DbSet<DbNodeArmingTransition> NodeArmingTransitions { get; set; }
   public DbSet<DbNodeArmingExecution> NodeArmingExecutions { get; set; }
+  public DbSet<DbNodeMapPart> NodeMapParts { get; set; }
+  public DbSet<DbNodeLocalReactionState> NodeLocalReactionStates { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -708,6 +710,28 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.Bypassed).HasColumnName("bypassed");
       e.Property(x => x.BypassUntil).HasColumnName("bypass_until");
       e.Property(x => x.PlanRevision).HasColumnName("plan_revision");
+      e.Property(x => x.AlarmEnabled).HasColumnName("alarm_enabled");
+      e.Property(x => x.TriggerOn).HasColumnName("trigger_on");
+    });
+
+    modelBuilder.Entity<DbNodeMapPart>(e =>
+    {
+      e.ToTable("node_map_part");
+      e.HasKey(x => x.ObjectId);
+      e.Property(x => x.ObjectId).HasColumnName("object_id");
+      e.Property(x => x.SourceKind).HasColumnName("source_kind");
+      e.Property(x => x.SourceId).HasColumnName("source_id");
+      e.Property(x => x.PartKind).HasColumnName("part_kind");
+      e.Property(x => x.PartToken).HasColumnName("part_token");
+    });
+
+    modelBuilder.Entity<DbNodeLocalReactionState>(e =>
+    {
+      e.ToTable("node_local_reaction_state");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Reactions).HasColumnName("reactions").HasColumnType("jsonb");
+      e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
     });
 
     modelBuilder.Entity<DbNodeArmingTransition>(e =>
@@ -1153,6 +1177,24 @@ public sealed class DbNodeArmingSubject
   public bool Bypassed { get; set; }
   public DateTime? BypassUntil { get; set; }
   public long PlanRevision { get; set; }
+  public bool AlarmEnabled { get; set; }
+  public string? TriggerOn { get; set; }
+}
+
+public sealed class DbNodeMapPart
+{
+  public string ObjectId { get; set; } = string.Empty;
+  public string SourceKind { get; set; } = string.Empty;
+  public string SourceId { get; set; } = string.Empty;
+  public string PartKind { get; set; } = string.Empty;
+  public string PartToken { get; set; } = string.Empty;
+}
+
+public sealed class DbNodeLocalReactionState
+{
+  public int Id { get; set; } = 1;
+  public string Reactions { get; set; } = "[]";
+  public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class DbNodeArmingTransition

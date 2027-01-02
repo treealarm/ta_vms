@@ -152,6 +152,13 @@ public class NodeExecutableSlicePostgresTests
     var inputId = (await nodes.EnsureAsync(
       DeviceObjectId.CameraSource, CameraId, DeviceObjectId.DigitalInputPart, InputToken,
       CancellationToken.None))!;
+    db.DeviceObjectSettings.Add(new DBDeviceObjectSettings
+    {
+      object_id = Guid.Parse(inputId),
+      arm_mode = ArmMode.Inherit,
+      trigger_on = SensorContacts.Closed,
+      alarm_enabled = true,
+    });
     var replica = new BaseMarkerDTO
     {
       id = Guid.NewGuid().ToString(),
@@ -191,6 +198,10 @@ public class NodeExecutableSlicePostgresTests
     Assert.Equal(inputId, input.ObjectId);
     Assert.False(input.Armed);
     Assert.Equal(floor.id, input.SourceObjectId);
+    Assert.True(input.AlarmEnabled);
+    Assert.Equal(SensorContacts.Closed, input.TriggerOn);
+    Assert.Contains(document.Parts, p => p.ObjectId == inputId && p.PartKind == DeviceObjectId.DigitalInputPart);
+    Assert.Contains(document.Parts, p => p.ObjectId == camera.ObjectId && p.PartKind == DeviceObjectId.DevicePart);
 
     var transition = Assert.Single(document.Arming.Transitions, t => t.ObjectId == camera.ObjectId);
     Assert.Equal(Deadline, transition.At);

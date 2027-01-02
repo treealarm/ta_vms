@@ -17,7 +17,9 @@ public sealed record NodeArmingState(
   string SourceObjectId,
   bool Bypassed,
   DateTime? BypassUntil,
-  DateTime? LastExecutedBoundary);
+  DateTime? LastExecutedBoundary,
+  bool AlarmEnabled,
+  string? TriggerOn);
 
 /// <summary>One boundary reported as actually executed by the local VmsCfg.</summary>
 public sealed record NodeArmingAppliedBoundary(
@@ -219,7 +221,9 @@ public sealed class NodeArmingRuntime : BackgroundService
         subject.SourceObjectId,
         subject.Bypassed,
         subject.BypassUntil is not null ? Utc(subject.BypassUntil.ToDateTime()) : null,
-        subject.LastExecutedBoundary is not null ? Utc(subject.LastExecutedBoundary.ToDateTime()) : null);
+        subject.LastExecutedBoundary is not null ? Utc(subject.LastExecutedBoundary.ToDateTime()) : null,
+        subject.AlarmEnabled,
+        string.IsNullOrEmpty(subject.TriggerOn) ? null : subject.TriggerOn);
     }
     var pending = response.Transitions
       .Where(t => !t.Executed)
@@ -249,7 +253,9 @@ public sealed class NodeArmingRuntime : BackgroundService
       boundary.SourceObjectId,
       boundary.Bypassed,
       null,
-      Utc(boundary.At.ToDateTime()));
+      Utc(boundary.At.ToDateTime()),
+      _subjects.TryGetValue(boundary.ObjectId, out var existing) && existing.AlarmEnabled,
+      _subjects.TryGetValue(boundary.ObjectId, out var existingForTrigger) ? existingForTrigger.TriggerOn : null);
   }
 
   private void ObserveClock(DateTime nowUtc)

@@ -141,6 +141,11 @@ service CfgService {
   rpc GetNodeArmingPlan(GetNodeArmingPlanRequest) returns (NodeArmingPlanResponse);
   rpc ApplyDueNodeArmingBoundaries(ApplyDueNodeArmingBoundariesRequest)
       returns (ApplyDueNodeArmingBoundariesResponse);
+  // Plan 47e §3.2: the Node's compiled local reactions and the map's computed part identities
+  // from its applied slice. The Node's reactions handler evaluates its subscriptions from these
+  // without ever receiving the map tree.
+  rpc GetNodeLocalReactions(GetNodeLocalReactionsRequest) returns (GetNodeLocalReactionsResponse);
+  rpc GetNodeMapParts(GetNodeMapPartsRequest) returns (GetNodeMapPartsResponse);
 
   // What the operator says about a camera's digital inputs and relays: the display name of a
   // configured part. The part's arming and alarm rule are logical object settings in VmsMap.
@@ -640,6 +645,8 @@ message NodeArmingSubject {
   bool bypassed = 10;
   optional google.protobuf.Timestamp bypass_until = 11;
   optional google.protobuf.Timestamp last_executed_boundary = 12;
+  bool alarm_enabled = 13;
+  string trigger_on = 14;
 }
 
 message NodeArmingTransition {
@@ -691,6 +698,28 @@ message ApplyDueNodeArmingBoundariesResponse {
   // replaced the old one and the caller must reload before driving it.
   uint64 revision = 2;
   repeated NodeArmingBoundaryApplied boundaries = 3;
+}
+
+message GetNodeLocalReactionsRequest {
+}
+
+message GetNodeLocalReactionsResponse {
+  string reactions_json = 1;
+}
+
+message GetNodeMapPartsRequest {
+}
+
+message NodeMapPart {
+  string object_id = 1;
+  string source_kind = 2;
+  string source_id = 3;
+  string part_kind = 4;
+  string part_token = 5;
+}
+
+message GetNodeMapPartsResponse {
+  repeated NodeMapPart parts = 1;
 }
 
 message ExpiredAlarmOverride {

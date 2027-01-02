@@ -149,6 +149,8 @@ builder.Services.AddHostedService<VmsCfg.Demo.DemoInstallService>();
 builder.Services.AddSingleton(sp => new NodeArmingPlanService(
   sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
   sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton(sp => new NodeRuleContextService(
+  sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>()));
 builder.Services.AddSingleton<CfgServiceImpl>();
 builder.Services.AddSingleton<StorageServiceImpl>();
 

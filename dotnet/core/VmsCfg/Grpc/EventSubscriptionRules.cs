@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vms.Cfg;
+using VmsJournal;
 
 namespace VmsCfg;
 
@@ -173,15 +174,7 @@ public static class EventSubscriptionRules
   /// <summary>Expands an action's template with the run's own identifiers.</summary>
   public static string ExpandTemplate(
     string? template, string subscriptionId, string sourceObjectId, string? cameraId) =>
-    template is null
-      ? string.Empty
-      : Placeholder.Replace(template, match => match.Groups[1].Value switch
-      {
-        "subscription_id" => subscriptionId,
-        "source_object_id" => sourceObjectId,
-        "camera_id" => cameraId ?? string.Empty,
-        _ => match.Value,
-      });
+    VmsJournal.SubscriptionTemplates.Expand(template, subscriptionId, sourceObjectId, cameraId);
 
   private static string? CheckAction(
     SubscriptionAction action, HashSet<string> allowed, SortedSet<string> cameras)

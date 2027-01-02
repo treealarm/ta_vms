@@ -15,6 +15,22 @@ public sealed record MapSliceDocument
   public int SchemaVersion { get; init; } = CurrentSchemaVersion;
   public string ServerId { get; init; } = string.Empty;
   public MapSliceArmingPlan Arming { get; init; } = new();
+  /// <summary>
+  /// The identity of every device part the map holds for this node's devices: the local rule
+  /// handler resolves subscription selectors and journal-like facts to map object ids without
+  /// ever receiving the map tree.
+  /// </summary>
+  public IReadOnlyList<MapSliceDevicePart> Parts { get; init; } = [];
+}
+
+/// <summary>One map node standing for a device part, as a computed identity only.</summary>
+public sealed record MapSliceDevicePart
+{
+  public string ObjectId { get; init; } = string.Empty;
+  public string SourceKind { get; init; } = string.Empty;
+  public string SourceId { get; init; } = string.Empty;
+  public string PartKind { get; init; } = string.Empty;
+  public string PartToken { get; init; } = string.Empty;
 }
 
 public sealed record MapSliceArmingPlan
@@ -36,6 +52,9 @@ public sealed record MapSliceArmingSubject
   public string SourceObjectId { get; init; } = string.Empty;
   public bool Bypassed { get; init; }
   public DateTime? BypassUntil { get; init; }
+  /// <summary>The input's alarm rule computed by the map: whether its condition raises and which contact is the trigger.</summary>
+  public bool AlarmEnabled { get; init; }
+  public string? TriggerOn { get; init; }
 }
 
 public sealed record MapSliceArmingTransition
@@ -96,6 +115,15 @@ public static class MapSliceCodec
     if (string.IsNullOrWhiteSpace(document.ServerId))
       throw new InvalidDataException("map slice server_id is missing");
 
+    var parts = new Dictionary<string, MapSliceDevicePart>(StringComparer.Ordinal);
+    foreach (var part in document.Parts)
+    {
+      ValidateIdentity(part.ObjectId, part.SourceKind, part.SourceId, part.PartKind);
+      if (!parts.TryAdd(part.ObjectId, part))
+        throw new InvalidDataException(
+          $"map slice lists device part '{part.ObjectId}' more than once");
+    }
+
     var subjects = new Dictionary<string, MapSliceArmingSubject>(StringComparer.Ordinal);
     foreach (var subject in document.Arming.Subjects)
     {
@@ -105,6 +133,16 @@ public static class MapSliceCodec
           $"map slice lists arming subject '{subject.ObjectId}' more than once");
       ValidateState(subject.Mode, subject.Source);
       ValidateUtc(subject.BypassUntil, "subject bypass_until");
+      if (subject.TriggerOn is not (null or "" or "open" or "closed"))
+        throw new InvalidDataException(
+          $"map slice subject '{subject.ObjectId}' has unknown trigger_on '{subject.TriggerOn}'");
+      if (parts.TryGetValue(subject.ObjectId, out var part) &&
+          (!string.Equals(part.SourceKind, subject.SourceKind, StringComparison.Ordinal) ||
+           !string.Equals(part.SourceId, subject.SourceId, StringComparison.Ordinal) ||
+           !string.Equals(part.PartKind, subject.PartKind, StringComparison.Ordinal) ||
+           !string.Equals(part.PartToken, subject.PartToken, StringComparison.Ordinal)))
+        throw new InvalidDataException(
+          $"map slice subject '{subject.ObjectId}' disagrees with its device part identity");
     }
 
     foreach (var transition in document.Arming.Transitions)
@@ -162,6 +200,9 @@ public static class MapSliceCodec
 
   private static MapSliceDocument Normalize(MapSliceDocument document) => document with
   {
+    Parts = document.Parts
+      .OrderBy(p => p.ObjectId, StringComparer.Ordinal)
+      .ToList(),
     Arming = document.Arming with
     {
       Subjects = document.Arming.Subjects
@@ -169,6 +210,7 @@ public static class MapSliceCodec
         .Select(s => s with
         {
           BypassUntil = NormalizeUtc(s.BypassUntil),
+          TriggerOn = string.IsNullOrWhiteSpace(s.TriggerOn) ? null : s.TriggerOn,
         })
         .ToList(),
       Transitions = document.Arming.Transitions

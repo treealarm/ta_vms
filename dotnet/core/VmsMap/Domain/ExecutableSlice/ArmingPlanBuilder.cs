@@ -12,7 +12,9 @@ public sealed record ArmingPlanSubjectRow(
   string PartToken,
   string Mode,
   DateTime? BypassUntil,
-  string? RestoreMode);
+  string? RestoreMode,
+  bool AlarmEnabled = false,
+  string? TriggerOn = null);
 
 /// <summary>One container on the walk from a device's reference replica up to the root, nearest
 /// first. A null <see cref="Armed"/> means the container carries no arming row and follows its
@@ -88,6 +90,8 @@ public static class ArmingPlanBuilder
         SourceObjectId = initial.SourceObjectId,
         Bypassed = initial.Bypassed,
         BypassUntil = CurrentDeadline(initial, device),
+        AlarmEnabled = subject.AlarmEnabled,
+        TriggerOn = string.IsNullOrWhiteSpace(subject.TriggerOn) ? null : subject.TriggerOn,
       });
 
       var events = new List<(DateTime At, string ObjectId, bool IsDevice)>();

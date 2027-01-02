@@ -105,9 +105,29 @@ public static class NodeArmingPlanStore
         Bypassed = subject.Bypassed,
         BypassUntil = subject.BypassUntil,
         PlanRevision = revision,
+        AlarmEnabled = subject.AlarmEnabled,
+        TriggerOn = string.IsNullOrWhiteSpace(subject.TriggerOn) ? null : subject.TriggerOn,
       });
     }
     await db.SaveChangesAsync(ct);
+
+    var existingParts = await db.NodeMapParts.ToListAsync(ct);
+    db.NodeMapParts.RemoveRange(existingParts);
+    await db.SaveChangesAsync(ct);
+    db.ChangeTracker.Clear();
+    foreach (var part in document.Parts)
+    {
+      db.NodeMapParts.Add(new DbNodeMapPart
+      {
+        ObjectId = part.ObjectId,
+        SourceKind = part.SourceKind,
+        SourceId = part.SourceId,
+        PartKind = part.PartKind,
+        PartToken = part.PartToken ?? string.Empty,
+      });
+    }
+    await db.SaveChangesAsync(ct);
+    db.ChangeTracker.Clear();
 
     foreach (var transition in document.Arming.Transitions)
     {

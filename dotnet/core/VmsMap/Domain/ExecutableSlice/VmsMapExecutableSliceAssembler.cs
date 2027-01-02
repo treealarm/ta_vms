@@ -39,8 +39,8 @@ public sealed class VmsMapExecutableSliceAssembler(
       .OrderBy(id => id, StringComparer.Ordinal)
       .ToList();
 
-    var plan = sourceIds.Count == 0
-      ? new MapSliceArmingPlan()
+    var (plan, parts) = sourceIds.Count == 0
+      ? (new MapSliceArmingPlan(), new List<MapSliceDevicePart>())
       : await BuildArmingPlanAsync(sourceIds, ct);
 
     var document = new MapSliceDocument
@@ -48,6 +48,7 @@ public sealed class VmsMapExecutableSliceAssembler(
       SchemaVersion = MapSliceDocument.CurrentSchemaVersion,
       ServerId = serverId,
       Arming = plan,
+      Parts = parts,
     };
     MapSliceCodec.Validate(document);
     var payload = MapSliceCodec.Serialize(document);
@@ -55,19 +56,33 @@ public sealed class VmsMapExecutableSliceAssembler(
     return new NodeExecutableSliceAssembly(revision, confirmed, payload);
   }
 
-  private async Task<MapSliceArmingPlan> BuildArmingPlanAsync(
-    IReadOnlyList<string> sourceIds, CancellationToken ct)
+  private async Task<(MapSliceArmingPlan Plan, IReadOnlyList<MapSliceDevicePart> Parts)>
+    BuildArmingPlanAsync(IReadOnlyList<string> sourceIds, CancellationToken ct)
   {
-    var nodes = await db.DeviceNodes.AsNoTracking()
-      .Where(n => sourceIds.Contains(n.source_id) &&
-                  (n.part_kind == DeviceObjectId.DevicePart ||
-                   n.part_kind == DeviceObjectId.DigitalInputPart))
+    var allNodes = await db.DeviceNodes.AsNoTracking()
+      .Where(n => sourceIds.Contains(n.source_id))
       .OrderBy(n => n.source_id)
       .ThenBy(n => n.part_kind)
       .ThenBy(n => n.part_token)
       .ToListAsync(ct);
+    if (allNodes.Count == 0)
+      return (new MapSliceArmingPlan(), []);
+
+    var parts = allNodes.Select(n => new MapSliceDevicePart
+    {
+      ObjectId = Utils.ConvertGuidToObjectId(n.object_id),
+      SourceKind = n.source_kind,
+      SourceId = n.source_id,
+      PartKind = n.part_kind,
+      PartToken = n.part_token ?? string.Empty,
+    }).ToList();
+
+    var nodes = allNodes
+      .Where(n => n.part_kind == DeviceObjectId.DevicePart ||
+                  n.part_kind == DeviceObjectId.DigitalInputPart)
+      .ToList();
     if (nodes.Count == 0)
-      return new MapSliceArmingPlan();
+      return (new MapSliceArmingPlan(), parts);
 
     var subjectGuids = nodes.Select(n => n.object_id).Distinct().ToList();
     var settings = await db.DeviceObjectSettings.AsNoTracking()
@@ -86,7 +101,9 @@ public sealed class VmsMapExecutableSliceAssembler(
         PartToken: node.part_token ?? string.Empty,
         Mode: row?.arm_mode ?? ArmMode.Inherit,
         BypassUntil: row?.bypass_until,
-        RestoreMode: row?.restore_mode);
+        RestoreMode: row?.restore_mode,
+        AlarmEnabled: row?.alarm_enabled ?? false,
+        TriggerOn: row?.trigger_on);
     }).ToList();
 
     var chains = await LoadSpaceChainsAsync(sourceIds, ct);
@@ -95,7 +112,7 @@ public sealed class VmsMapExecutableSliceAssembler(
       id => id,
       id => states.TryGetValue(id, out var state) && state.Armed,
       StringComparer.Ordinal);
-    return ExecutableSlice.ArmingPlanBuilder.Build(subjectRows, chains, flags);
+    return (ExecutableSlice.ArmingPlanBuilder.Build(subjectRows, chains, flags), parts);
   }
 
   /// <summary>

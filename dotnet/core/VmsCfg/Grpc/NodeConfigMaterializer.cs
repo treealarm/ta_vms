@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using VmsJournal;
 
 namespace VmsCfg;
 
@@ -24,6 +25,7 @@ internal static class NodeConfigMaterializer
     await SyncSharedAsync(db, content, serverId, tracker, ct);
     await SyncDevicesAsync(db, content, tracker, ct);
     await SyncBackupSettingsAsync(db, content, tracker, ct);
+    await SyncLocalReactionsAsync(db, content, tracker, ct);
     await SyncCamerasAsync(db, content, serverId, tracker, ct);
     if (content.MapSlice is { } mapSlice)
     {
@@ -74,6 +76,24 @@ internal static class NodeConfigMaterializer
       row.TargetDetail = string.Empty;
       row.TargetCheckedAt = null;
     }
+    await SaveAndTrackAsync(db, tracker, ct);
+  }
+
+  private static async Task SyncLocalReactionsAsync(
+    VmsCfgDbContext db, NodeConfigArtifactContent content,
+    NodeConfigInvalidationTracker tracker, CancellationToken ct)
+  {
+    var json = LocalReactionsCodec.Serialize(content.LocalReactions ?? []);
+    var row = await db.NodeLocalReactionStates.SingleOrDefaultAsync(s => s.Id == 1, ct);
+    if (row is null)
+    {
+      row = new DbNodeLocalReactionState { Id = 1 };
+      db.NodeLocalReactionStates.Add(row);
+    }
+    if (string.Equals(row.Reactions, json, StringComparison.Ordinal))
+      return;
+    row.Reactions = json;
+    row.UpdatedAt = DateTime.UtcNow;
     await SaveAndTrackAsync(db, tracker, ct);
   }
 

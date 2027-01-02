@@ -128,6 +128,8 @@ public class NodeArmingPlanPostgresTests
         Armed = false,
         Mode = "inherit",
         Source = "none",
+        AlarmEnabled = true,
+        TriggerOn = SensorContacts.Closed,
       });
     }
     var transitions = new List<MapSliceArmingTransition>();
@@ -148,9 +150,32 @@ public class NodeArmingPlanPostgresTests
         ReasonObjectIds = transitionReasons is null ? [CameraObjectId] : [.. transitionReasons],
       });
     }
+    var parts = new List<MapSliceDevicePart>
+    {
+      new()
+      {
+        ObjectId = CameraObjectId,
+        SourceKind = "camera",
+        SourceId = CameraId,
+        PartKind = "device",
+        PartToken = string.Empty,
+      },
+    };
+    if (includeInput)
+    {
+      parts.Add(new MapSliceDevicePart
+      {
+        ObjectId = InputObjectId,
+        SourceKind = "camera",
+        SourceId = CameraId,
+        PartKind = "digital_input",
+        PartToken = InputToken,
+      });
+    }
     return new MapSliceDocument
     {
       ServerId = ServerId,
+      Parts = parts,
       Arming = new MapSliceArmingPlan { Subjects = subjects, Transitions = transitions },
     };
   }
@@ -419,5 +444,105 @@ public class NodeArmingPlanPostgresTests
       Assert.Equal(CameraObjectId, boundary.ObjectId);
     }
     Assert.True(await CameraArmedAsync(db));
+  }
+
+  [PostgresFact]
+  public async Task MaterializerStoresComputedInputRulesPartsAndLocalReactions()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var deadline = new DateTime(2026, 1, 2, 8, 0, 0, DateTimeKind.Utc);
+    var slice = Slice(4, Document(cameraArmed: true, transitionAt: null));
+    var subscriptionId = Guid.NewGuid().ToString("D");
+    var reaction = new LocalReaction
+    {
+      SubscriptionId = subscriptionId,
+      Name = "local-sensor",
+      Version = 2,
+      EventName = LocalReactionEvents.Sensor,
+      ArmedCondition = "armed",
+      Selector = new LocalReactionSelector
+      {
+        CameraIds = [CameraId],
+      },
+      Actions =
+      [
+        new LocalReactionAction
+        {
+          Position = 0,
+          Kind = "retain_recording",
+          Parameters = System.Text.Json.JsonDocument.Parse(
+            "{\"cameras\":[\"" + CameraId + "\"],\"timeout_seconds\":30}").RootElement.Clone(),
+        },
+      ],
+      Scope = LocalReactionScopes.Local,
+    };
+    var content = new NodeConfigArtifactContent
+    {
+      SchemaVersion = 1,
+      AuthorityId = "authority",
+      MembershipId = "membership",
+      ServerId = ServerId,
+      Generation = 5,
+      Node = new NodeConfigNode
+      {
+        ServerId = ServerId,
+        FsId = "fs",
+        OnvifId = "onvif",
+        LoggerId = "logger",
+      },
+      Devices =
+      [
+        new NodeConfigDevice
+        {
+          Id = CameraId,
+          Kind = "camera",
+          Integration = "onvif",
+          Name = "camera",
+          Enabled = true,
+          Generation = Guid.NewGuid(),
+          ConfigRevision = 1,
+        },
+      ],
+      Cameras =
+      [
+        new NodeConfigCamera
+        {
+          CameraId = CameraId,
+          ServerId = ServerId,
+          AssignmentRevision = 1,
+          Name = "camera",
+          Armed = true,
+        },
+      ],
+      MapSlice = slice,
+      LocalReactions = [reaction],
+    };
+
+    await using (var ctx = await db.Factory.CreateDbContextAsync())
+    await using (var tx = await ctx.Database.BeginTransactionAsync())
+    {
+      await NodeConfigMaterializer.MaterializeAsync(
+        ctx, content, ServerId, deadline.AddMinutes(-1), CancellationToken.None);
+      await tx.CommitAsync();
+    }
+
+    await using (var ctx = await db.Factory.CreateDbContextAsync())
+    {
+      var input = await ctx.NodeArmingSubjects.SingleAsync(s => s.ObjectId == InputObjectId);
+      Assert.True(input.AlarmEnabled);
+      Assert.Equal(SensorContacts.Closed, input.TriggerOn);
+      Assert.Equal(2, await ctx.NodeMapParts.CountAsync());
+    }
+
+    var context = new NodeRuleContextService(db.Factory);
+    var json = await context.GetLocalReactionsJsonAsync(CancellationToken.None);
+    var compiled = Assert.Single(LocalReactionsCodec.Deserialize(json));
+    Assert.Equal(subscriptionId, compiled.SubscriptionId);
+    Assert.Equal(2, compiled.Version);
+    Assert.Equal("armed", compiled.ArmedCondition);
+    var parts = await context.GetMapPartsAsync(CancellationToken.None);
+    Assert.Contains(parts, p => p.ObjectId == InputObjectId && p.PartKind == "digital_input");
+    Assert.Contains(parts, p => p.ObjectId == CameraObjectId && p.PartKind == "device");
   }
 }

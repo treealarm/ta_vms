@@ -2,6 +2,7 @@ using System.Text.Json;
 using Dapr.Messaging.PublishSubscribe;
 using Dapr.Messaging.PublishSubscribe.Extensions;
 using Vms.Cfg;
+using VmsJournal;
 using VmsLog;
 
 namespace VmsSingleton.EventRouting;
@@ -185,7 +186,7 @@ public sealed class SubscriptionCache : ISubscriptionSource, IHostedService, IDi
         Version: subscription.Version,
         Actions: subscription.Actions
           .OrderBy(x => x.Position)
-          .Select(x => new ActionSpec(x.Position, x.Kind, ParseJson(x.Params, "{}")))
+          .Select(x => new ActionSpec(x.Position, x.Kind, SubscriptionJson.ParseObject(x.Params)))
           .ToList());
     }
     catch (JsonException ex)
@@ -200,49 +201,13 @@ public sealed class SubscriptionCache : ISubscriptionSource, IHostedService, IDi
 
   private static EventSelector ParseSelector(string? json)
   {
-    using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
-    var root = document.RootElement;
-
-    var props = new Dictionary<string, string>(StringComparer.Ordinal);
-    double? minConfidence = null;
-
-    if (root.TryGetProperty("props", out var propObject))
-    {
-      foreach (var property in propObject.EnumerateObject())
-      {
-        if (property.Name == "min_confidence" && property.Value.TryGetDouble(out var minimum))
-        {
-          minConfidence = minimum;
-          continue;
-        }
-
-        props[property.Name] = property.Value.ValueKind == JsonValueKind.String
-          ? property.Value.GetString()!
-          : property.Value.GetRawText();
-      }
-    }
-
+    var selector = SubscriptionJson.ParseSelector(json);
     return new EventSelector(
-      Strings(root, "object_ids"),
-      Strings(root, "camera_ids"),
-      Strings(root, "kinds"),
-      Strings(root, "tokens"),
-      props,
-      minConfidence);
-  }
-
-  private static List<string> Strings(JsonElement root, string name) =>
-    root.TryGetProperty(name, out var array) && array.ValueKind == JsonValueKind.Array
-      ? array.EnumerateArray()
-          .Where(x => x.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(x.GetString()))
-          .Select(x => x.GetString()!)
-          .ToList()
-      : [];
-
-  private static JsonElement ParseJson(string? json, string fallback)
-  {
-    using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? fallback : json);
-    // The document is disposed with the using; the action keeps the bytes.
-    return document.RootElement.Clone();
+      selector.ObjectIds,
+      selector.CameraIds,
+      selector.Kinds,
+      selector.Tokens,
+      selector.Props,
+      selector.MinConfidence);
   }
 }

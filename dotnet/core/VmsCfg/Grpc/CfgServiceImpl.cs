@@ -44,7 +44,8 @@ namespace VmsCfg
     NodeLocalApplyCaller? localApplyCaller = null,
     LiveSessionStorage? liveSessions = null,
     NodeStateStorage? nodeState = null,
-    NodeArmingPlanService? armingPlan = null) : CfgService.CfgServiceBase
+    NodeArmingPlanService? armingPlan = null,
+    NodeRuleContextService? ruleContext = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -64,6 +65,7 @@ namespace VmsCfg
     private readonly LiveSessionStorage? _liveSessions = liveSessions;
     private readonly NodeStateStorage? _nodeState = nodeState;
     private readonly NodeArmingPlanService? _armingPlan = armingPlan;
+    private readonly NodeRuleContextService? _ruleContext = ruleContext;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -1392,6 +1394,35 @@ namespace VmsCfg
         throw new RpcException(new Status(
           StatusCode.FailedPrecondition, "the arming plan is not available in this process"));
       return await _armingPlan.GetPlanAsync(request.ServerId, context.CancellationToken);
+    }
+
+    public override async Task<GetNodeLocalReactionsResponse> GetNodeLocalReactions(
+      GetNodeLocalReactionsRequest request, ServerCallContext context)
+    {
+      if (_ruleContext is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the rule context is not available in this process"));
+      var json = await _ruleContext.GetLocalReactionsJsonAsync(context.CancellationToken);
+      return new GetNodeLocalReactionsResponse { ReactionsJson = json };
+    }
+
+    public override async Task<GetNodeMapPartsResponse> GetNodeMapParts(
+      GetNodeMapPartsRequest request, ServerCallContext context)
+    {
+      if (_ruleContext is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the rule context is not available in this process"));
+      var parts = await _ruleContext.GetMapPartsAsync(context.CancellationToken);
+      var response = new GetNodeMapPartsResponse();
+      response.Parts.AddRange(parts.Select(p => new NodeMapPart
+      {
+        ObjectId = p.ObjectId,
+        SourceKind = p.SourceKind,
+        SourceId = p.SourceId,
+        PartKind = p.PartKind,
+        PartToken = p.PartToken,
+      }));
+      return response;
     }
 
     public override async Task<ApplyDueNodeArmingBoundariesResponse> ApplyDueNodeArmingBoundaries(

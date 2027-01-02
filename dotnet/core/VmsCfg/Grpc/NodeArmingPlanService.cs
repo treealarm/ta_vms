@@ -50,6 +50,8 @@ public sealed class NodeArmingPlanService(
         Source = subject.Source,
         SourceObjectId = subject.SourceObjectId,
         Bypassed = subject.Bypassed,
+        AlarmEnabled = subject.AlarmEnabled,
+        TriggerOn = subject.TriggerOn ?? string.Empty,
       };
       if (subject.BypassUntil is { } until)
         message.BypassUntil = Timestamp.FromDateTime(Utc(until));

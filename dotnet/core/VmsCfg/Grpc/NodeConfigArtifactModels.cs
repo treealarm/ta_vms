@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using VmsJournal;
 
 namespace VmsCfg;
 
@@ -30,6 +31,8 @@ public sealed record NodeConfigArtifactContent
   /// The immutable executable map slice reference and bytes, or null when no map source is
   /// configured (before plan 47e connects the real VmsMap assembly).
   [JsonPropertyName("map_slice")] public NodeConfigMapSlice? MapSlice { get; init; }
+  /// Local reactions compiled from subscriptions this Node can evaluate on its own (plan 47e §3.2).
+  [JsonPropertyName("local_reactions")] public IReadOnlyList<LocalReaction> LocalReactions { get; init; } = [];
   // Active move barriers: the old Node must stop these cameras at the named revision and keep
   // them hidden until the operation switches or is cancelled by a newer declaration.
   [JsonPropertyName("assignment_stops")] public IReadOnlyList<NodeConfigAssignmentStop> AssignmentStops { get; init; } = [];
