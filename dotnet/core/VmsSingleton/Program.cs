@@ -10,6 +10,7 @@ using VmsSingleton;
 using VmsSingleton.EventRouting;
 using VmsSingleton.Link;
 using VmsSingleton.Live;
+using VmsSingleton.Scheduling;
 using VmsSingleton.Services;
 using VmsJournal;
 using LinkOptions = VmsSingleton.Link.LinkOptions;
@@ -42,6 +43,10 @@ if (isNode)
   // purge. It owns its local service set, its own local backup schedule (driven against its local
   // VmsCfg, never waiting for Site) and, when configured, NodeLink.
   builder.Services.AddSingleton<IServiceInvokerFactory>(_ => new DaprServiceInvokerFactory());
+  // The Node evaluates its own recording schedules and lets alarm-override leases expire
+  // against its local VmsCfg; this single instance is the timer for this contour (plan 47e §1).
+  builder.Services.AddDaprPubSubClient();
+  builder.Services.AddRecordingScheduleRuntime();
   // The Node's own local VmsCfg is the durable owner of its membership record, accepted
   // session-number maximum, applied slice, backup settings/status and write admission.
   var nodeCfgAppId = Require("DAPR_CFG_APP_ID");
@@ -173,10 +178,9 @@ else
 
   // The schedule ticker: one window boundary must produce one announcement, which is exactly the
   // guarantee this service exists to give. Evaluation stays in VmsCfg — see RecordingScheduleService.
-  builder.Services.AddSingleton<ScheduleChangeSignal>();
-  builder.Services.AddHostedService(sp => sp.GetRequiredService<ScheduleChangeSignal>());
-  builder.Services.AddHostedService<RecordingScheduleService>();
-  builder.Services.AddHostedService<AlarmOverrideExpiryService>();
+  // A manifest Site owns the declaration only; each Node runs its own copy of this runtime.
+  if (ScheduleRuntimeModule.EnabledForRole(role))
+    builder.Services.AddRecordingScheduleRuntime();
 
   // Scheduled Site backup: VmsSingleton owns the durable period claim and status through VmsCfg;
   // the actual export is a local installer task with backup rights (no DSNs reach this service).

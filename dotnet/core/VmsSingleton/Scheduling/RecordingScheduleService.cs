@@ -2,7 +2,7 @@ using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Vms.Cfg;
 
-namespace VmsSingleton;
+namespace VmsSingleton.Scheduling;
 
 /// Watches recording-schedule window boundaries and notifies downstream services when a camera's
 /// effective recording state flips.

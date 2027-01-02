@@ -14,6 +14,9 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
   private static readonly HashSet<string> RuntimeWrites = new(StringComparer.Ordinal)
   {
     "ActivateAlarmOverride",
+    "ExpireAlarmOverrides",
+    "AcknowledgeAlarmOverrideExpiry",
+    "NotifyCameraRuntimeChanged",
     "RecordLinkSession",
     "MarkLinkSessionLive",
     "ClearLinkSessionLive",

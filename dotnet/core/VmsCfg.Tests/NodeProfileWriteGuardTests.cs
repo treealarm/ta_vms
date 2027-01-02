@@ -23,6 +23,10 @@ public sealed class NodeProfileWriteGuardTests
   private const string GetCameraStorages = "/vms.cfg.StorageService/GetCameraStorages";
   private const string ResolveIntegrationRoute = "/vms.cfg.CfgService/ResolveIntegrationRoute";
   private const string ActivateAlarmOverride = "/vms.cfg.CfgService/ActivateAlarmOverride";
+  private const string ExpireAlarmOverrides = "/vms.cfg.CfgService/ExpireAlarmOverrides";
+  private const string AcknowledgeAlarmOverrideExpiry =
+    "/vms.cfg.CfgService/AcknowledgeAlarmOverrideExpiry";
+  private const string NotifyCameraRuntimeChanged = "/vms.cfg.CfgService/NotifyCameraRuntimeChanged";
   private const string RecordLinkSession = "/vms.cfg.CfgService/RecordLinkSession";
   private const string RegisterIntegration = "/vms.cfg.CfgService/RegisterIntegration";
   private const string Heartbeat = "/vms.cfg.CfgService/Heartbeat";
@@ -52,7 +56,9 @@ public sealed class NodeProfileWriteGuardTests
     var allowed = new[]
     {
       ListDevices, GetDevice, GetCamState, ListStorages, GetCameraStorages,
-      ResolveIntegrationRoute, ActivateAlarmOverride, RecordLinkSession, RegisterIntegration,
+      ResolveIntegrationRoute, ActivateAlarmOverride, ExpireAlarmOverrides,
+      AcknowledgeAlarmOverrideExpiry, NotifyCameraRuntimeChanged,
+      RecordLinkSession, RegisterIntegration,
       Heartbeat, ReportNodeConfigConsumer, GetNodeConfigApplyState, GetNodeConfigCommandAdmission,
       ReportCameraAssignmentStop, ListCameraAssignmentStops,
       ReportCameraAssignmentTailDrained, ListCameraAssignmentTails,

@@ -1,7 +1,7 @@
 using Google.Protobuf.WellKnownTypes;
 using Vms.Cfg;
 
-namespace VmsSingleton;
+namespace VmsSingleton.Scheduling;
 
 /// Clears alarm recording overrides whose window has elapsed and tells the owning video_srv to
 /// re-read its config.

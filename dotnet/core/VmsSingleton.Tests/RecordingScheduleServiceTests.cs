@@ -2,6 +2,7 @@ using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Vms.Cfg;
+using VmsSingleton.Scheduling;
 
 namespace VmsSingleton.Tests;
 
