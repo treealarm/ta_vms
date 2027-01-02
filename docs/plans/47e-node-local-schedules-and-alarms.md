@@ -540,3 +540,42 @@
   610) и те же совпадения SHA-256. Приёмка §1 закрыта. Остаётся по приёмке §3: подтверждение
   тревоги через веб-API и неподдерживаемая локальная подписка через живой GUI (покрыты
   Postgres-тестами, но не живым UI).
+
+**2027-01-02, живые проверки приёмки §3 через веб-API и GUI (закрытие §3).**
+- Стенд `../plan47e-live` поднят целиком с Site (`web_vms`, Keycloak `tavms-ta1`, VmsMap,
+  VmsSingleton, VmsCfg) и Node `ta2`, OnvifSim Maryland. Образ `treealarm/web_vms:latest` был
+  собран до коммитов §3.3 и не отдавал `executionScope`/`executionDetail`; пересобран из текущей
+  ветки (старый сохранён тегом `treealarm/web_vms:before-47e-live`), после чего API и GUI
+  показывают область исполнения. Вход в GUI — `admin` с паролем realm из
+  `secrets/keycloak-realm-admin.password`.
+- Подтверждение тревоги через веб-API (`POST /api/map/alarms`, `GET /api/map/alarms/{id}`,
+  `POST /api/map/alarms/{id}/acknowledge`). Замыкание входа `loop` через OnvifSim дало живую
+  `sensor`-тревогу на `Door`: статус `active`, `conditionActive=true`, `ackRequiresComment=true`;
+  подтверждение без комментария отклонено `409` («the condition is active and the node is armed;
+  a comment is required»), с комментарием — `200`, статус `acknowledged`, `acknowledgedBy=admin`,
+  `ackComment` сохранён, условие осталось активным. После размыкания входа тревога закрылась:
+  `closed`, `closeReason=returned_to_normal`, `closedBy=admin`. Второй цикл (после cooldown 15 с:
+  замыкание → размыкание без подтверждения) дал отдельную тревогу со статусом `returned` и
+  `clearedAt`; retention-тревоги в закрытой ветке — `closed` с
+  `auto_returned_to_normal`. Активная, истёкшая (снятое условие) и подтверждённая тревоги
+  различимы по статусу, полям подтверждения и закрытия.
+- Неподдерживаемая локальная подписка через живой GUI. Через веб-API сохранена подписка
+  `Door relay action` (`sensor` по закрытию входа → действие `set_relay` на лампу): API вернул
+  `executionScope=site_only`, `executionDetail=non_local_action`. В браузере (Playwright,
+  `/admin/event-routing`) список показывает `Door relay action · Site only` рядом с
+  `Door alarm · Local · node vms` и `Panel fire alarm · Local · node vms`; в карточке —
+  `Execution scope: Site only — An action can only run on the Site`. После применения артефакта
+  Node `node_local_reaction_state` по-прежнему содержит только две поддерживаемые локальные
+  подписки и не содержит `Door relay action`.
+- Живая проверка нашла дефект: сохранение/удаление подписки не увеличивало декларативную
+  генерацию узлов, поэтому артефакт Node с скомпилированными `local_reactions` не обновлялся, а
+  Site пропускает `local`-подписки — новая локальная подписка не исполнялась бы нигде до другой
+  смены конфигурации. Добавлена миграция `0005_event_subscription_generation.sql` (триггеры на
+  `event_subscriptions` и `subscription_actions` поднимают генерацию всех узлов
+  `media_server_node` в той же транзакции) и тест
+  `NodeConfigGenerationPostgresTests.EventSubscriptionWritesBumpEveryNodeThroughTheLocalReactionArtifact`.
+  Проверено: `NodeConfigGenerationPostgresTests` 6/6 и `NodeConfigArtifactPostgresTests` 12/12 на
+  PostgreSQL (`ta_cfg_test_47e_ack`); на стенде после пересборки и перезапуска `VmsCfg` сохранение
+  подписки подняло генерацию 32→35, Node применил артефакт 35, набор локальных правил остался
+  прежним (две поддерживаемые подписки).
+- Приёмка §3 закрыта полностью. Стенд остановлен; dev-инфраструктура оставлена.

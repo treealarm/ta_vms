@@ -249,6 +249,53 @@ public sealed class NodeConfigGenerationPostgresTests
   }
 
   [Fact]
+  public async Task EventSubscriptionWritesBumpEveryNodeThroughTheLocalReactionArtifact()
+  {
+    if (Dsn is null) return;
+    await using var db = await Database.OpenAsync();
+    var nodeA = Unique("node-a");
+    var nodeB = Unique("node-b");
+    await db.AddCameraAsync(nodeA);
+    await db.AddCameraAsync(nodeB);
+    await db.ExecAsync("""
+      INSERT INTO media_server_node (server_id, fs_id, onvif_id, logger_id, name)
+      VALUES ($1, $1 || '-fs', $1 || '-onvif', $1 || '-logger', $1),
+             ($2, $2 || '-fs', $2 || '-onvif', $2 || '-logger', $2);
+      """, nodeA, nodeB);
+    var subscription = Guid.NewGuid().ToString();
+
+    var beforeA = await db.GenerationAsync(nodeA);
+    var beforeB = await db.GenerationAsync(nodeB);
+    await db.ExecAsync("""
+      INSERT INTO event_subscriptions
+        (id, name, enabled, event_name, source_filter, armed_condition, cooldown_ms)
+      VALUES ($1::uuid, 'door alarm', true, 'sensor', '{}'::jsonb, 'any', 0);
+      """, subscription);
+    Assert.True(await db.GenerationAsync(nodeA) > beforeA);
+    Assert.True(await db.GenerationAsync(nodeB) > beforeB);
+
+    var afterInsertA = await db.GenerationAsync(nodeA);
+    var afterInsertB = await db.GenerationAsync(nodeB);
+    await db.ExecAsync("""
+      INSERT INTO subscription_actions (subscription_id, position, kind, params)
+      VALUES ($1::uuid, 0, 'retain_recording', '{}'::jsonb);
+      """, subscription);
+    Assert.True(await db.GenerationAsync(nodeA) > afterInsertA);
+    Assert.True(await db.GenerationAsync(nodeB) > afterInsertB);
+
+    var afterActionA = await db.GenerationAsync(nodeA);
+    await db.ExecAsync(
+      "UPDATE event_subscriptions SET enabled = false WHERE id = $1::uuid;", subscription);
+    Assert.True(await db.GenerationAsync(nodeA) > afterActionA);
+
+    var beforeDeleteA = await db.GenerationAsync(nodeA);
+    var beforeDeleteB = await db.GenerationAsync(nodeB);
+    await db.ExecAsync("DELETE FROM event_subscriptions WHERE id = $1::uuid;", subscription);
+    Assert.True(await db.GenerationAsync(nodeA) > beforeDeleteA);
+    Assert.True(await db.GenerationAsync(nodeB) > beforeDeleteB);
+  }
+
+  [Fact]
   public async Task TheConfiguredGenerationReaderMatchesTheTransactionallyBumpedValue()
   {
     if (Dsn is null) return;
