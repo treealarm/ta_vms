@@ -19,15 +19,22 @@ internal sealed class FakePanelClient : IBacnetPanelClient
 internal sealed class CapturingPublisher : IDeviceStatePublisher
 {
   public List<DeviceSnapshotReport> Snapshots { get; } = [];
+  public List<DeviceEventReport> Events { get; } = [];
+  public List<string> Order { get; } = [];
 
   public Task PublishSnapshotAsync(DeviceSnapshotReport snapshot, CancellationToken ct)
   {
     Snapshots.Add(snapshot);
+    Order.Add("snapshot");
     return Task.CompletedTask;
   }
 
-  public Task PublishEventAsync(DeviceEventReport evt, CancellationToken ct) =>
-    Task.CompletedTask;
+  public Task PublishEventAsync(DeviceEventReport evt, CancellationToken ct)
+  {
+    Events.Add(evt);
+    Order.Add("event");
+    return Task.CompletedTask;
+  }
 }
 
 internal static class PanelFixtures

@@ -39,8 +39,16 @@ public class PanelPollerTests
       return Task.CompletedTask;
     }
 
-    public Task PublishEventAsync(DeviceEventReport evt, CancellationToken ct) =>
-      Task.CompletedTask;
+    public Task PublishEventAsync(DeviceEventReport evt, CancellationToken ct)
+    {
+      if (Fail)
+      {
+        FailedAttempts++;
+        throw new IOException("the broker is away");
+      }
+
+      return Task.CompletedTask;
+    }
   }
 
   [Fact]
@@ -241,5 +249,93 @@ public class PanelPollerTests
     await poller.SweepAllAsync(default);
 
     Assert.Null(poller.LastError);
+  }
+
+  [Fact]
+  public async Task SnapshotDifferencesEmitFireTransitionsAndUnknownOrVanishedZonesChangeNothing()
+  {
+    var catalog = PanelFixtures.Catalog();
+    var device = PanelFixtures.Device();
+    catalog.Apply([device]);
+    var panel = PanelFixtures.Panel(device);
+    var publisher = new CapturingPublisher();
+    var client = new FakePanelClient();
+    var poller = Poller(catalog, client, publisher);
+
+    PanelReading Zone(string? state, bool present = true) =>
+      new(PanelFixtures.PanelName,
+        [new ZoneReading(ZoneToken, ZoneName, state, present)]);
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.Norm));
+    await poller.SweepAsync(panel, default);
+    Assert.Empty(publisher.Events);
+
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.FireAlarm));
+    await poller.SweepAsync(panel, default);
+
+    // The transition comes before the snapshot it was derived from.
+    Assert.Equal(["snapshot", "event", "snapshot"], publisher.Order);
+    var alarm = Assert.Single(publisher.Events);
+    Assert.Equal(PanelProtocol.Kind, alarm.Kind);
+    Assert.Equal(panel.DeviceId, alarm.DeviceId);
+    Assert.Equal(PanelProtocol.ZonePart, alarm.PartKind);
+    Assert.Equal(ZoneToken, alarm.Token);
+    Assert.Equal(FireStates.FireAlarm, alarm.State);
+
+    // An unknown state and a vanished zone (or a zone reported as not present) are not NORM:
+    // neither emits a transition and the stable previous condition stays FIRE_ALARM.
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone("supervisory"));
+    await poller.SweepAsync(panel, default);
+    client.Read = _ => Task.FromResult<PanelReading?>(new PanelReading(
+      PanelFixtures.PanelName, []));
+    await poller.SweepAsync(panel, default);
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.Norm, present: false));
+    await poller.SweepAsync(panel, default);
+    Assert.Single(publisher.Events);
+
+    // The panel's NORM is the clear: one transition from the last stable condition.
+    client.Read = _ => Task.FromResult<PanelReading?>(Zone(FireStates.Norm));
+    await poller.SweepAsync(panel, default);
+    var normal = publisher.Events.Last();
+    Assert.Equal(FireStates.Norm, normal.State);
+    Assert.Equal(2, publisher.Events.Count);
+
+    // A repeated snapshot of the same condition is not a transition, including after a restart
+    // of the poller whose first snapshot is the same NORM (no initial NORM event).
+    await poller.SweepAsync(panel, default);
+    Assert.Equal(2, publisher.Events.Count);
+    var restarted = Poller(catalog, client, new CapturingPublisher());
+    await restarted.SweepAsync(panel, default);
+  }
+
+  [Fact]
+  public async Task AFailedTransitionDeliveryKeepsTheStablePreviousForTheNextSweep()
+  {
+    var catalog = PanelFixtures.Catalog();
+    var device = PanelFixtures.Device();
+    catalog.Apply([device]);
+    var panel = PanelFixtures.Panel(device);
+    var publisher = new FlakyPublisher();
+    var client = new FakePanelClient
+    {
+      Read = _ => Task.FromResult<PanelReading?>(new PanelReading(
+        PanelFixtures.PanelName,
+        [new ZoneReading(ZoneToken, ZoneName, FireStates.Norm, Present: true)])),
+    };
+    var poller = Poller(catalog, client, publisher);
+    await poller.SweepAsync(panel, default);
+    Assert.Single(publisher.Snapshots);
+
+    client.Read = _ => Task.FromResult<PanelReading?>(new PanelReading(
+      PanelFixtures.PanelName,
+      [new ZoneReading(ZoneToken, ZoneName, FireStates.FireAlarm, Present: true)]));
+    publisher.Fail = true;
+    await poller.SweepAsync(panel, default);
+    Assert.Equal(1, publisher.FailedAttempts);
+    Assert.Single(publisher.Snapshots);
+
+    publisher.Fail = false;
+    await poller.SweepAsync(panel, default);
+    Assert.Equal(2, publisher.Snapshots.Count);
+    Assert.Equal(FireStates.FireAlarm, publisher.Snapshots[1].Parts.Single().State);
   }
 }

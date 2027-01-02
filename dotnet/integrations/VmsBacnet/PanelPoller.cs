@@ -27,6 +27,7 @@ public sealed class PanelPoller : BackgroundService
   private readonly ILogger<PanelPoller> _logger;
 
   private readonly Dictionary<(string DeviceId, string Generation, ulong Revision), int> _failures = [];
+  private readonly PanelZoneTransitions _zoneTransitions = new();
 
   // The keys whose unreachable transition reached the map. A key is forgotten by a successful
   // read (the next series may report again) and by the prune (the panel is gone).
@@ -116,7 +117,28 @@ public sealed class PanelPoller : BackgroundService
       return;
     }
 
-    await DeliverAsync(panel, Report(panel, reading, reachable: true), ct);
+    var report = Report(panel, reading, reachable: true);
+    // Plan 47e §3.1: BACnet gives only snapshots. Compare each accepted snapshot with the stable
+    // previous conditions and emit the fire transitions before the snapshot itself, so a consumer
+    // that folds the snapshot never has to guess them and never records one twice. A transition
+    // whose delivery failed keeps the previous stable state and is repeated next cycle.
+    var plan = _zoneTransitions.Plan(key, reading.Zones);
+    foreach (var transition in plan.Transitions)
+    {
+      var evt = new DeviceEventReport(
+        Kind: PanelProtocol.Kind,
+        DeviceId: panel.DeviceId,
+        PartKind: PanelProtocol.ZonePart,
+        Token: transition.Token,
+        State: transition.To,
+        ObservedAt: report.ObservedAt,
+        Generation: panel.Generation,
+        ConfigRevision: panel.ConfigRevision);
+      if (!await DeliverEventAsync(panel, evt, ct))
+        return;
+    }
+    _zoneTransitions.Commit(key, plan.Stable);
+    await DeliverAsync(panel, report, ct);
   }
 
   private async Task RecordReadFailureAsync(
@@ -162,11 +184,33 @@ public sealed class PanelPoller : BackgroundService
     }
   }
 
+  private async Task<bool> DeliverEventAsync(
+    PanelConfig panel, DeviceEventReport evt, CancellationToken ct)
+  {
+    try
+    {
+      await _publisher.PublishEventAsync(evt, ct);
+      return true;
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      throw;
+    }
+    catch (Exception ex)
+    {
+      _logger.LogError(ex,
+        "Could not deliver the zone transition of BACnet panel {Panel} ({DeviceId}); it is repeated next cycle",
+        panel.Name, panel.DeviceId);
+      return false;
+    }
+  }
+
   private void Prune(IReadOnlyList<PanelConfig> panels)
   {
     var current = panels
       .Select(panel => (panel.DeviceId, panel.Generation, panel.ConfigRevision))
       .ToHashSet();
+    _zoneTransitions.Prune(current);
 
     foreach (var key in _failures.Keys.Where(key => !current.Contains(key)).ToList())
       _failures.Remove(key);
