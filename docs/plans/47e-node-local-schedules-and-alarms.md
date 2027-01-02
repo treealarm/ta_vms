@@ -263,3 +263,9 @@
   `VmsOnvif` требует `DAPR_SINGLETON_APP_ID`; legacy-контур сохраняет прямой путь. Проверено:
   `VmsOnvif.Tests` — `AlarmEpisodeTrackerTests` и `OnvifDeliveryTests` 6/6, весь набор 90/90;
   `VmsJournal.Tests` 7/7, `VmsMap.Tests` 706/706 (без PostgreSQL).
+- Проблемы/остатки §2: (1) доставка потока `vmsreactions` в `NodeOutboundJournalLink` ещё не
+  подключена — строки outbox пишутся атомарно, но источник для транспорта появится с §3; (2) в
+  Windows-раннере `TaVmsHost` блок `POSTGRES_REACTIONS_*` для распределённого Node
+  (`Distributed.NodeDatabaseBlock`, `Infrastructure.DatabaseNames`) не добавлен; Linux-план,
+  сервисные env и золотые фикстуры обновлены; (3) пересчёт активных контактов при смене effective
+  armed относится к локальному обработчику правил §3.
