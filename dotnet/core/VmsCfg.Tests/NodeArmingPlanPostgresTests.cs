@@ -96,7 +96,10 @@ public class NodeArmingPlanPostgresTests
   }
 
   private static MapSliceDocument Document(
-    bool cameraArmed, DateTime? transitionAt, bool transitionArmed = false, bool includeInput = true)
+    bool cameraArmed, DateTime? transitionAt, bool transitionArmed = false, bool includeInput = true,
+    string? cameraSource = null, string? cameraSourceObjectId = null,
+    IReadOnlyList<string>? transitionReasons = null, string? transitionSource = null,
+    string? transitionSourceObjectId = null)
   {
     var subjects = new List<MapSliceArmingSubject>
     {
@@ -109,7 +112,8 @@ public class NodeArmingPlanPostgresTests
         PartToken = string.Empty,
         Armed = cameraArmed,
         Mode = cameraArmed ? "armed" : "disarmed",
-        Source = "explicit",
+        Source = cameraSource ?? "explicit",
+        SourceObjectId = cameraSourceObjectId ?? string.Empty,
       },
     };
     if (includeInput)
@@ -139,8 +143,9 @@ public class NodeArmingPlanPostgresTests
         At = at,
         Armed = transitionArmed,
         Mode = transitionArmed ? "armed" : "disarmed",
-        Source = "explicit",
-        ReasonObjectIds = [CameraObjectId],
+        Source = transitionSource ?? "explicit",
+        SourceObjectId = transitionSourceObjectId ?? string.Empty,
+        ReasonObjectIds = transitionReasons is null ? [CameraObjectId] : [.. transitionReasons],
       });
     }
     return new MapSliceDocument
@@ -150,6 +155,11 @@ public class NodeArmingPlanPostgresTests
     };
   }
 
+  private sealed class FixedClock(DateTime utcNow) : TimeProvider
+  {
+    public override DateTimeOffset GetUtcNow() => new(utcNow, TimeSpan.Zero);
+  }
+
   private static async Task<bool> CameraArmedAsync(TempDatabase db)
   {
     await using var ctx = await db.Factory.CreateDbContextAsync();
@@ -157,13 +167,8 @@ public class NodeArmingPlanPostgresTests
       .AnyAsync(s => s.CameraId == CameraId && s.Armed);
   }
 
-  [PostgresFact]
-  public async Task ADueBoundaryIsAppliedOnceAndStaysAppliedAfterRestartAndClockRollback()
+  private static async Task SeedCameraAsync(TempDatabase db)
   {
-    PostgresFactAttribute.RequireDsn();
-    await using var db = await TempDatabase.CreateAsync();
-    var deadline = new DateTime(2026, 1, 2, 8, 0, 0, DateTimeKind.Utc);
-    var slice = Slice(1, Document(cameraArmed: false, transitionAt: deadline, transitionArmed: true));
     foreach (var sql in new[]
              {
                "INSERT INTO device (id, kind, integration, name, enabled, generation, config_revision) VALUES ($1::uuid, 'camera', 'onvif', 'camera', true, gen_random_uuid(), 1);",
@@ -176,6 +181,16 @@ public class NodeArmingPlanPostgresTests
         seed.Parameters.AddWithValue(ServerId);
       await seed.ExecuteNonQueryAsync();
     }
+  }
+
+  [PostgresFact]
+  public async Task ADueBoundaryIsAppliedOnceAndStaysAppliedAfterRestartAndClockRollback()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    var deadline = new DateTime(2026, 1, 2, 8, 0, 0, DateTimeKind.Utc);
+    var slice = Slice(1, Document(cameraArmed: false, transitionAt: deadline, transitionArmed: true));
+    await SeedCameraAsync(db);
 
     await using (var ctx = await db.Factory.CreateDbContextAsync())
     await using (var tx = await ctx.Database.BeginTransactionAsync())
@@ -264,6 +279,72 @@ public class NodeArmingPlanPostgresTests
         NodeArmingPlanStore.SyncAsync(
           ctx, older, ServerId, deadline, tracker: null, CancellationToken.None));
     }
+  }
+
+  /// <summary>
+  /// Plan 47e §2.1: a parent space's bypass deadline is carried in the slice as a boundary of the
+  /// child device. The Node materialized it while connected; it then restarts (cold start) after
+  /// the deadline has passed with no Site reachable. The local plan service applies the ancestor's
+  /// boundary on its own clock and the camera ends up armed with the ancestor as its source.
+  /// </summary>
+  [PostgresFact]
+  public async Task ColdStartWithoutSiteAppliesAnExpiredAncestorBypassBoundary()
+  {
+    PostgresFactAttribute.RequireDsn();
+    await using var db = await TempDatabase.CreateAsync();
+    await SeedCameraAsync(db);
+    const string floorObjectId = "floor";
+    const string buildingObjectId = "building";
+    var deadline = new DateTime(2026, 1, 2, 8, 0, 0, DateTimeKind.Utc);
+    var slice = Slice(1, Document(
+      cameraArmed: false,
+      transitionAt: deadline,
+      transitionArmed: true,
+      cameraSource: "space",
+      cameraSourceObjectId: floorObjectId,
+      transitionReasons: [floorObjectId],
+      transitionSource: "space",
+      transitionSourceObjectId: buildingObjectId));
+
+    // Materialized while the Node still had its slice: the parent's exclusion is in effect.
+    await using (var ctx = await db.Factory.CreateDbContextAsync())
+    await using (var tx = await ctx.Database.BeginTransactionAsync())
+    {
+      await NodeArmingPlanStore.SyncAsync(
+        ctx, slice, ServerId, deadline.AddMinutes(-1), tracker: null, CancellationToken.None);
+      await tx.CommitAsync();
+    }
+    Assert.False(await CameraArmedAsync(db));
+
+    // Cold start after the deadline: a fresh local service with only the local ta_cfg and the
+    // wall clock. Nothing here talks to Site.
+    var restarted = new NodeArmingPlanService(
+      db.Factory, new FixedClock(deadline.AddMinutes(1)));
+    var plan = await restarted.GetPlanAsync(ServerId, CancellationToken.None);
+    var camera = Assert.Single(plan.Subjects, s => s.ObjectId == CameraObjectId);
+    Assert.False(camera.Armed);
+    var pending = Assert.Single(plan.Transitions);
+    Assert.False(pending.Executed);
+    Assert.Equal([floorObjectId], pending.ReasonObjectIds);
+    Assert.Equal(buildingObjectId, pending.SourceObjectId);
+
+    // The first local evaluation drives the boundary on its own.
+    var applied = await restarted.ApplyDueAsync(plan.Revision, CancellationToken.None);
+    Assert.True(applied.Applied);
+    var boundary = Assert.Single(applied.Boundaries);
+    Assert.Equal(CameraObjectId, boundary.ObjectId);
+    Assert.True(boundary.Armed);
+    Assert.Equal(floorObjectId, Assert.Single(boundary.ReasonObjectIds));
+    Assert.Equal(buildingObjectId, boundary.SourceObjectId);
+    Assert.True(await CameraArmedAsync(db));
+
+    var after = await restarted.GetPlanAsync(ServerId, CancellationToken.None);
+    var armed = Assert.Single(after.Subjects, s => s.ObjectId == CameraObjectId);
+    Assert.True(armed.Armed);
+    Assert.Equal(buildingObjectId, armed.SourceObjectId);
+    Assert.Equal(Timestamp.FromDateTime(deadline), armed.LastExecutedBoundary);
+    Assert.True(Assert.Single(after.Transitions).Executed);
+    Assert.Empty((await restarted.ApplyDueAsync(plan.Revision, CancellationToken.None)).Boundaries);
   }
 
   [PostgresFact]
