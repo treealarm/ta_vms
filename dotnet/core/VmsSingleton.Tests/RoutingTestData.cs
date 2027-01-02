@@ -47,7 +47,8 @@ internal static class RoutingTestData
     int cooldownMs = 0,
     int version = 1,
     IReadOnlyList<ActionSpec>? actions = null,
-    string? id = null) =>
+    string? id = null,
+    string scope = "") =>
     new(
       Id: id ?? SubscriptionId,
       Name: "test subscription",
@@ -56,7 +57,8 @@ internal static class RoutingTestData
       ArmedCondition: armedCondition,
       CooldownMs: cooldownMs,
       Version: version,
-      Actions: actions ?? [RetainAction(CameraA)]);
+      Actions: actions ?? [RetainAction(CameraA)],
+      Scope: scope);
 
   public static ActionSpec RetainAction(string camera, int position = 0, string? eventId = null)
   {

@@ -187,7 +187,8 @@ public sealed class SubscriptionCache : ISubscriptionSource, IHostedService, IDi
         Actions: subscription.Actions
           .OrderBy(x => x.Position)
           .Select(x => new ActionSpec(x.Position, x.Kind, SubscriptionJson.ParseObject(x.Params)))
-          .ToList());
+          .ToList(),
+        Scope: subscription.ExecutionScope);
     }
     catch (JsonException ex)
     {

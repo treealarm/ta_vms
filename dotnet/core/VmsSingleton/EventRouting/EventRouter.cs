@@ -1,3 +1,5 @@
+using VmsJournal;
+
 namespace VmsSingleton.EventRouting;
 
 /// <summary>What the message handler should tell the bus.</summary>
@@ -31,7 +33,8 @@ public sealed class EventRouter(
   ActionExecutor actions,
   IRunStore runs,
   IRoutingDiagnostics diagnostics,
-  ILogger<EventRouter> logger)
+  ILogger<EventRouter> logger,
+  bool skipLocalSubscriptions = false)
 {
   public async Task<RouteResult> HandleAsync(Guid eventId, CancellationToken ct)
   {
@@ -56,6 +59,12 @@ public sealed class EventRouter(
 
     foreach (var subscription in configured)
     {
+      // On an autonomous deployment a local subscription runs in the Node's own rule handler and
+      // its actions are already recorded there (plan 47e §3.3): the Site must not repeat them.
+      if (skipLocalSubscriptions &&
+          string.Equals(subscription.Scope, LocalReactionScopes.Local, StringComparison.Ordinal))
+        continue;
+
       if (!SubscriptionMatcher.Selects(subscription, trigger))
         continue;
 

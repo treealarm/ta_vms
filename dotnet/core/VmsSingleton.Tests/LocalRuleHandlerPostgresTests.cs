@@ -396,8 +396,11 @@ public class LocalRuleHandlerPostgresTests
       first.EventId);
     Assert.Equal(Start.AddSeconds(1), first.AlarmStartTs.ToDateTime());
     Assert.Equal(1, await h.Db.CountAsync(
-      "SELECT count(*) FROM reaction_action WHERE trigger_id = $1 AND subscription_id = $2 AND revision = $3 AND action_position = 0 AND target = $4;",
+      "SELECT count(*) FROM reaction_action WHERE trigger_id = $1 AND subscription_id = $2 AND revision = $3 AND action_position = 0 AND target = $4 AND causation_id = 'fact-1' AND scope = 'local';",
       ReactionsStore.FactUuid("fact-1").ToString("D"), SubscriptionId, RuleVersion, CameraId));
+    Assert.Equal(1, await h.Db.CountAsync(
+      "SELECT count(*) FROM reaction_history WHERE kind = 'reaction.action' AND scope = 'local' AND subscription_id = $1 AND rule_version = $2;",
+      SubscriptionId, RuleVersion));
 
     // The retry reuses the persisted row and the same delivery key.
     await h.Handler.ProcessOnceAsync(CancellationToken.None);

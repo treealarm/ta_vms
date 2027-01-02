@@ -60,7 +60,8 @@ public sealed class NodeOutboundJournalLink(
   IServiceInvokerFactory invokers,
   ILocalServiceResolver localServices,
   TimeProvider time,
-  ILogger<NodeOutboundJournalLink> logger)
+  ILogger<NodeOutboundJournalLink> logger,
+  IOutboundJournalSource? reactionsSource = null)
 {
   public async Task RunAsync(
     LinkControl.LinkControlClient siteClient,
@@ -80,15 +81,38 @@ public sealed class NodeOutboundJournalLink(
       return;
     }
 
-    var source = new ProtoJournal.OutboundJournalSource.OutboundJournalSourceClient(
-      invokers.Get(fsAppId));
+    var fsSource = new GrpcOutboundJournalSource(
+      new ProtoJournal.OutboundJournalSource.OutboundJournalSourceClient(invokers.Get(fsAppId)),
+      fsAppId);
+    var candidates = new List<IOutboundJournalSource> { fsSource };
+    if (reactionsSource is not null)
+      candidates.Add(reactionsSource);
+
     using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct, session.Token);
     var token = sessionCts.Token;
 
     // The producer barrier must be confirmed before any batch is pulled; a stale session can
-    // never pull or acknowledge afterwards.
-    if (!await InstallProducerBarrierAsync(
-          source, self, fsAppId, session, allowed: true, token))
+    // never pull or acknowledge afterwards. The FS source is required; the reactions source is
+    // served by this process and failing its barrier must not stop clip outbox delivery.
+    var sources = new List<IOutboundJournalSource>();
+    foreach (var source in candidates)
+    {
+      if (await InstallProducerBarrierAsync(source, self, session, allowed: true, token))
+      {
+        sources.Add(source);
+      }
+      else if (ReferenceEquals(source, fsSource))
+      {
+        return;
+      }
+      else
+      {
+        logger.LogWarning(
+          "Outbound journal: producer barrier for '{Producer}' on '{ServerId}' was not installed; its streams stay local",
+          source.Producer, self.ServerId);
+      }
+    }
+    if (sources.Count == 0)
       return;
 
     try
@@ -98,23 +122,38 @@ public sealed class NodeOutboundJournalLink(
       var attempt = 0;
       while (!token.IsCancellationRequested && session.IsOpen)
       {
-        ProtoJournal.ListOutboundStreamsResponse listed;
-        try
+        var listed = new List<(IOutboundJournalSource Source, ProtoJournal.JournalStream Stream)>();
+        var anyListed = false;
+        foreach (var source in sources)
         {
-          listed = await source.ListStreamsAsync(
-            new ProtoJournal.ListOutboundStreamsRequest { MembershipId = self.MembershipId },
-            deadline: LinkCallHelper.ComputeDeadline((DateTime?)null, options, time),
-            cancellationToken: token);
-          attempt = 0;
+          try
+          {
+            var response = await source.ListStreamsAsync(
+              new ProtoJournal.ListOutboundStreamsRequest { MembershipId = self.MembershipId },
+              deadline: LinkCallHelper.ComputeDeadline((DateTime?)null, options, time),
+              token);
+            anyListed = true;
+            foreach (var stream in response.Streams)
+              listed.Add((source, stream));
+          }
+          catch (OperationCanceledException) when (token.IsCancellationRequested)
+          {
+            anyListed = false;
+            break;
+          }
+          catch (Exception ex)
+          {
+            logger.LogWarning(ex,
+              "Outbound journal: listing streams of '{Producer}' on '{ServerId}' failed",
+              source.Producer, self.ServerId);
+          }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
+        if (token.IsCancellationRequested)
           break;
-        }
-        catch (Exception ex)
+        if (!anyListed)
         {
           attempt++;
-          logger.LogWarning(ex,
+          logger.LogWarning(
             "Outbound journal: listing streams on '{ServerId}' failed", self.ServerId);
           try
           {
@@ -128,8 +167,9 @@ public sealed class NodeOutboundJournalLink(
           }
           continue;
         }
+        attempt = 0;
 
-        foreach (var stream in listed.Streams)
+        foreach (var (source, stream) in listed)
         {
           var key = $"{stream.MembershipId}\n{stream.Producer}\n{stream.Receiver}\n{stream.Partition}";
           if (streams.ContainsKey(key))
@@ -153,14 +193,17 @@ public sealed class NodeOutboundJournalLink(
     }
     finally
     {
-      await InstallProducerBarrierAsync(
-        source, self, fsAppId, session, allowed: false, CancellationToken.None);
+      foreach (var source in sources)
+      {
+        await InstallProducerBarrierAsync(
+          source, self, session, allowed: false, CancellationToken.None);
+      }
     }
   }
 
   private async Task<bool> InstallProducerBarrierAsync(
-    ProtoJournal.OutboundJournalSource.OutboundJournalSourceClient source,
-    LinkMember self, string fsAppId, LinkSession session, bool allowed, CancellationToken ct)
+    IOutboundJournalSource source,
+    LinkMember self, LinkSession session, bool allowed, CancellationToken ct)
   {
     var attempt = 0;
     while (!ct.IsCancellationRequested)
@@ -171,14 +214,14 @@ public sealed class NodeOutboundJournalLink(
           new ProtoJournal.InstallJournalBarrierRequest
           {
             MembershipId = self.MembershipId,
-            Producer = fsAppId,
+            Producer = source.Producer,
             SessionNumber = session.SessionNumber,
             Allowed = allowed,
           },
           deadline: allowed
             ? LinkCallHelper.ComputeDeadline((DateTime?)null, options, time)
             : time.GetUtcNow().UtcDateTime + TimeSpan.FromSeconds(2),
-          cancellationToken: ct);
+          ct);
         if (result.Success)
           return true;
         if (result.Detail.Contains("older", StringComparison.OrdinalIgnoreCase))
@@ -217,7 +260,7 @@ public sealed class NodeOutboundJournalLink(
 
   private async Task RunStreamAsync(
     LinkControl.LinkControlClient siteClient,
-    ProtoJournal.OutboundJournalSource.OutboundJournalSourceClient source,
+    IOutboundJournalSource source,
     LinkMember self, string authorityId, LinkSession session, ProtoJournal.JournalStream stream,
     string fsAppId, SemaphoreSlim deliveryGate, CancellationToken ct)
   {
@@ -273,8 +316,7 @@ public sealed class NodeOutboundJournalLink(
             AckSeq = checkpoint,
             Reconcile = true,
           },
-          deadline: LinkCallHelper.ComputeDeadline((DateTime?)null, options, time),
-          cancellationToken: ct);
+          LinkCallHelper.ComputeDeadline((DateTime?)null, options, time), ct);
         if (!reconciled.Success)
         {
           if (reconciled.RecoveryRequired ||
@@ -307,8 +349,7 @@ public sealed class NodeOutboundJournalLink(
               MaxFacts = JournalLimits.MaxBatchFacts,
               MaxBytes = JournalLimits.MaxBatchBytes,
             },
-            deadline: LinkCallHelper.ComputeDeadline((DateTime?)null, options, time),
-            cancellationToken: ct);
+            LinkCallHelper.ComputeDeadline((DateTime?)null, options, time), ct);
           if (pull.Entries.Count == 0)
             break;
 
@@ -341,8 +382,7 @@ public sealed class NodeOutboundJournalLink(
               DeliverySessionNumber = session.SessionNumber,
               AckSeq = ack.AckSeq,
             },
-            deadline: LinkCallHelper.ComputeDeadline((DateTime?)null, options, time),
-            cancellationToken: ct);
+            LinkCallHelper.ComputeDeadline((DateTime?)null, options, time), ct);
           if (!acked.Success)
           {
             if (acked.RecoveryRequired ||

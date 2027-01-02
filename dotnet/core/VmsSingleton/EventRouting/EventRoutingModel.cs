@@ -114,7 +114,8 @@ public sealed record SubscriptionSnapshot(
   string ArmedCondition,
   int CooldownMs,
   int Version,
-  IReadOnlyList<ActionSpec> Actions);
+  IReadOnlyList<ActionSpec> Actions,
+  string Scope = "");
 
 /// <summary>What a journal event asks the node's own services to do.</summary>
 public sealed record RetainRecordingCommand(

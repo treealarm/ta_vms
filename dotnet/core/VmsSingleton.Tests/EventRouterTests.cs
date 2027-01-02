@@ -41,6 +41,30 @@ public class EventRouterTests
   }
 
   [Fact]
+  public async Task TheSiteDoesNotRepeatASubscriptionExecutedLocally()
+  {
+    var localId = "00000000-0000-0000-0000-0000000000c4";
+    var local = RoutingTestData.Subscription(id: localId, scope: VmsJournal.LocalReactionScopes.Local);
+    var siteOnly = RoutingTestData.Subscription(
+      id: "00000000-0000-0000-0000-0000000000c5", scope: VmsJournal.LocalReactionScopes.SiteOnly);
+    var map = new FakeMapGateway();
+    var nodes = new FakeNodeActions();
+    var runs = new FakeRunStore();
+    var router = new EventRouter(
+      new FakeSubscriptions(local, siteOnly), map, new ActionExecutor(map, nodes), runs,
+      new FakeDiagnostics(), NullLogger<EventRouter>.Instance, skipLocalSubscriptions: true);
+
+    var eventId = Guid.Parse(RoutingTestData.TriggerId);
+    Assert.Equal(RouteResult.Ack, await router.HandleAsync(eventId, default));
+
+    // Only the Site-only subscription ran; the local one belongs to the Node's rule handler.
+    Assert.Single(nodes.Retained);
+    Assert.Null(await runs.GetAsync(localId, RoutingTestData.TriggerId, default));
+    Assert.Equal(EventRun.Completed,
+      (await runs.GetAsync(siteOnly.Id, RoutingTestData.TriggerId, default))!.Status);
+  }
+
+  [Fact]
   public void TheJournalEventsOwnTimestampBecomesTheFactTime()
   {
     var occurredAt = new DateTime(2026, 1, 2, 8, 30, 45, DateTimeKind.Utc);

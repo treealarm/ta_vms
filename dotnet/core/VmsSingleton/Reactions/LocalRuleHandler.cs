@@ -436,7 +436,8 @@ public sealed class LocalRuleHandler : BackgroundService
     Actions: reaction.Actions
       .OrderBy(a => a.Position)
       .Select(a => new ActionSpec(a.Position, a.Kind, a.Parameters))
-      .ToList());
+      .ToList(),
+    Scope: reaction.Scope);
 
   private static EventFacts? BuildEventFacts(
     ConditionTransitionJob job, LocalRuleContext context, string objectId, DateTime occurredAt)

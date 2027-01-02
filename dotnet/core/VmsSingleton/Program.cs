@@ -81,6 +81,8 @@ if (isNode)
   builder.Services.AddSingleton(sp => new LocalRuleStore(
     sp.GetRequiredService<NpgsqlDataSource>(),
     sp.GetRequiredService<TimeProvider>()));
+  builder.Services.AddSingleton<IOutboundJournalSource>(sp =>
+    new ReactionsOutboundJournalSource(sp.GetRequiredService<NpgsqlDataSource>()));
   builder.Services.AddSingleton<IReactionsSourceContextProvider>(sp =>
     new CfgReactionsSourceContextProvider(sp.GetRequiredService<CfgService.CfgServiceClient>()));
   builder.Services.AddSingleton<ILocalRuleContextProvider>(sp =>
@@ -213,7 +215,14 @@ else
   builder.Services.AddHostedService(sp => sp.GetRequiredService<SubscriptionCache>());
 
   builder.Services.AddSingleton<ActionExecutor>();
-  builder.Services.AddSingleton<EventRouter>();
+  builder.Services.AddSingleton(sp => new EventRouter(
+    sp.GetRequiredService<ISubscriptionSource>(),
+    sp.GetRequiredService<IMapGateway>(),
+    sp.GetRequiredService<ActionExecutor>(),
+    sp.GetRequiredService<IRunStore>(),
+    sp.GetRequiredService<IRoutingDiagnostics>(),
+    sp.GetRequiredService<ILogger<EventRouter>>(),
+    skipLocalSubscriptions: role == LinkOptions.RoleSite));
   builder.Services.AddHostedService<EventRouterSubscriber>();
 
   // The schedule ticker: one window boundary must produce one announcement, which is exactly the

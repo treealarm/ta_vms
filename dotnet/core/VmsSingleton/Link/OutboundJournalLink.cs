@@ -41,8 +41,13 @@ public sealed class SiteOutboundJournalGateway(
         !string.Equals(batch.Stream.TargetParent, call.Document.AuthorityId, StringComparison.Ordinal))
       throw new RpcException(new Status(
         StatusCode.PermissionDenied, "batch target parent does not match this Site"));
+    // A member's outbox has two local producers: its VmsFs (clips) and its reactions handler
+    // (alarm history, plan 47e §3.3). The membership is already bound to the authenticated call;
+    // only these known producers of this member may deliver under it.
     if (!call.Member.Services.TryGetValue(LinkRoutes.ServiceKindFs, out var fsAppId) ||
-        !string.Equals(batch.Stream.Producer, fsAppId, StringComparison.OrdinalIgnoreCase))
+        !(string.Equals(batch.Stream.Producer, fsAppId, StringComparison.OrdinalIgnoreCase) ||
+          string.Equals(batch.Stream.Producer, VmsSingleton.Reactions.ReactionsOutbox.Producer,
+            StringComparison.OrdinalIgnoreCase)))
       throw new RpcException(new Status(
         StatusCode.PermissionDenied, "batch producer does not match the member's linked service"));
     if (!receiverAppIds.TryGetValue(batch.Stream.Receiver, out var receiverAppId) ||
