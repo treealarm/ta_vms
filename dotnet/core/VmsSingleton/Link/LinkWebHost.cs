@@ -92,10 +92,15 @@ public static class LinkWebHost
       });
   }
 
-  private static bool IsAllowedLocalPath(PathString path, bool isNode)
+  internal static bool IsAllowedLocalPath(PathString path, bool isNode)
   {
     var value = path.Value ?? string.Empty;
     if (value.StartsWith("/vms.singleton.SingletonService/", StringComparison.Ordinal))
+      return true;
+    // The Node's local ONVIF adapter records transitions and retention operations in the ingress
+    // journal through this sidecar call before publishing or calling VmsFs (plan 47e §2.3, §3.1).
+    if (isNode && value.StartsWith(
+          "/" + Vms.Reactions.ReactionsService.Descriptor.FullName + "/", StringComparison.Ordinal))
       return true;
     return !isNode && LinkRoutes.IsAllowed(value);
   }
