@@ -189,6 +189,7 @@ public sealed record NodeConfigExecutionReport(
             backup.LastRunAt?.ToDateTime(), backup.LastBundlePath, backup.LastError,
             backup.ObservedAt?.ToDateTime() ?? DateTime.UtcNow, backup.Ready)
           : null,
+        AppliedAt = state.AppliedAt?.ToDateTime(),
       };
 }
 
