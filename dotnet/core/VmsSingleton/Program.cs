@@ -2,6 +2,8 @@ using Dapr.Client;
 using Dapr.Messaging.PublishSubscribe;
 using Dapr.Messaging.PublishSubscribe.Extensions;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Npgsql;
+using VmsDb;
 using Vms.Analytics;
 using Vms.Cfg;
 using Vms.Map;
@@ -63,6 +65,22 @@ if (isNode)
   var nodeCfgAppId = Require("DAPR_CFG_APP_ID");
   builder.Services.AddSingleton(_ =>
     new CfgService.CfgServiceClient(DaprInvocation.CreateInvoker(nodeCfgAppId)));
+  // The local rule handler's durable ingress journal and accepted operations live in the Node's
+  // own reactions database (plan 47e §2), never in the map database.
+  var reactionsDatabase = ReactionsDatabaseConnection.Resolve(Environment.GetEnvironmentVariable);
+  Console.Error.WriteLine($"VmsSingleton: reactions using {reactionsDatabase.Describe()}");
+  builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(reactionsDatabase.ConnectionString));
+  builder.Services.AddSingleton(sp => new VmsDbMigrator(
+    sp.GetRequiredService<NpgsqlDataSource>(),
+    "VmsSingleton",
+    builder.Environment.ContentRootPath,
+    "hashtext('ta_vms_reactions_migrations')"));
+  builder.Services.AddSingleton(sp => new ReactionsStore(
+    sp.GetRequiredService<NpgsqlDataSource>(),
+    sp.GetRequiredService<TimeProvider>()));
+  builder.Services.AddSingleton<IReactionsSourceContextProvider>(sp =>
+    new CfgReactionsSourceContextProvider(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+  builder.Services.AddSingleton<ReactionsGrpcService>();
   builder.Services.AddSingleton<INodeBackupTaskRunner, ProcessBackupTaskRunner>();
   builder.Services.AddHostedService<NodeBackupScheduler>();
   if (linkOptions is not null && linkMaterial is not null)
@@ -273,6 +291,8 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 
 var app = builder.Build();
+if (isNode)
+  await app.Services.GetRequiredService<VmsDbMigrator>().MigrateAsync();
 if (linkOptions is not null)
 {
   LinkWebHost.ValidateStartup(app.Services, linkOptions);
@@ -284,6 +304,8 @@ else
 }
 
 app.MapGrpcService<SingletonServiceImpl>();
+if (isNode)
+  app.MapGrpcService<ReactionsGrpcService>();
 if (linkOptions is not null)
 {
   if (isNode)

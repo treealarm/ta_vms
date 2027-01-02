@@ -36,6 +36,8 @@
          a second CfgServiceClient type that DI could not hand to either side. -->
     <Protobuf Include="..\..\..\proto\vms_fs.proto" GrpcServices="Client" />
     <Protobuf Include="..\..\..\proto\vms_analytics.proto" GrpcServices="Client" />
+    <!-- Plan 47e §2.3: the Node's local reactions ingress journal for accepted ONVIF operations. -->
+    <Protobuf Include="..\..\..\proto\vms_reactions.proto" GrpcServices="Client" />
   </ItemGroup>
 
 </Project>

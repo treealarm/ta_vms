@@ -1305,3 +1305,31 @@ and gates late events; `VmsAnalytics` writes `device_history_tombstone` before d
 delayed detections until a new watch starts. Archive segments, the FS index and retention remain
 with the current recording policy (plans 37/49) — the purge deletes map and analytics history only.
 The trash UI lists the waiting owners and offers the carrier disposition for retired nodes.
+
+Local arming plan and reactions ingress (plan 47e §2). The map slice a Node receives contains only
+the computed arming plan — the initial effective `armed` of each armable part and the ordered
+boundaries at which an own or ancestor `bypass_until` changes it under its `restore_mode` — never
+the map tree. The local `VmsCfg` materializes it into `node_arming_plan_state`,
+`node_arming_subject`, `node_arming_transition` and `node_arming_execution` (migration
+`0003_node_arming_plan.sql`): due boundaries are applied in the apply transaction and later
+through `ApplyDueNodeArmingBoundaries`, and the per-subject execution watermark lives in `ta_cfg`,
+so a restart or a clock rollback never restores an expired exclusion. `VmsSingleton` on the Node
+(`NodeArmingRuntime`) drives the boundaries on a timer and before the local reactions handler
+accepts a fact; every applied boundary updates `camera_states.armed` and announces the ordinary
+`camera-state-changed` / `camera-runtime-changed` signals so caches and watches reload. The last
+executed boundary per subject is published upward as the replaceable `arming.execution` state
+observation; Site never writes the mode back from it.
+
+A Node's local rule handler (`VmsSingleton` in Node mode) owns its own database,
+`POSTGRES_REACTIONS_DB` (migration `0000_init.sql` under `VmsSingleton/Grpc/migrations`), in the
+same PostgreSQL as the Node's other databases; it never opens the map database. `AcceptFact`
+atomically records the ingress fact, the condition state, its transition, an evaluation job and a
+47g outbox row (`reaction.fact`, routed to the Site's map owner as history only). `AcceptRetention`
+does the same for an operation an adapter is about to send: `VmsOnvif` records the proposed
+`RetainEvent` with a stable `delivery_key` (one per start and one per renewal), the episode UUID,
+`LastSentAt` and the decision before sending, retries the same request on a lost/retryable
+response, and completes the job with the outcome. Every write is idempotent by `delivery_key`; a
+database failure answers `Unavailable` so the source retries the same key, and events are
+processed in arrival order per camera so a clearing edge is never overtaken by a parallel start.
+`VmsMap` projects `reaction.fact` as history (`recorded_history`) and derives no second retention
+from the mirror.

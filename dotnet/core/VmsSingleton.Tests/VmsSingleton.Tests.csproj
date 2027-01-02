@@ -23,4 +23,12 @@
     <ProjectReference Include="..\VmsSingleton\VmsSingleton.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The migrator reads Grpc/migrations from the content root; link the service's SQL into
+         the test output like VmsFs.Tests does. -->
+    <Content Include="..\VmsSingleton\Grpc\migrations\*.sql"
+             Link="Grpc\migrations\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

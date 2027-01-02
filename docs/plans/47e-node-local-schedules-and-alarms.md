@@ -63,11 +63,11 @@
   заменяет план переходов. Пересчитать кэши, watches и активные контакты, передать факт исполнения
   на Site без обратной записи режима. Проверить `ArmingBypassSweepTests`, `ArmingBypassRacePostgresTests`
   и холодный старт после истечения родительского bypass в отсутствие Site.
-- [ ] Журнал входа и действий — у локального обработчика правил `VmsSingleton` Node, отдельная
+- [x] Журнал входа и действий — у локального обработчика правил `VmsSingleton` Node, отдельная
   `POSTGRES_REACTIONS_DB` в том же PostgreSQL, не у транспорта. Он атомарно принимает факт,
   состояние условия, переход, задание и outbox 47g. Нет доступа к БД карты. При сбое возвратить
   ошибку источнику и повторить с тем же ключом; до фиксации возможна потеря физического импульса.
-- [ ] Для ONVIF сохранить фильтр, effective armed, `AlarmEpisodeTracker` и прямой локальный
+- [x] Для ONVIF сохранить фильтр, effective armed, `AlarmEpisodeTracker` и прямой локальный
   `RetainEvent`. До отправки сохранять принятую операцию с постоянным `delivery_key`, временем
   и параметрами в журнале входа. У `AlarmEpisodeTracker` сохранять UUID,
   `LastSentAt` и решение вместе с заданием, упорядочить start/clear по условию до параллельных
@@ -211,3 +211,55 @@
   и `cpp-node-write-gate-test.sh` зелёные; клиент собирается (`npm run build`). `npm test` клиента:
   450/451, единственный провал — уже существовавшая на `master` нехватка 10 ключей `mediaMtx.*` в
   `zh/translation.json`, к этой ветке не относится.
+
+**2027-01-02, §2.**
+- §2.1 (частично; самый пункт ещё не отмечен): `VmsMapExecutableSliceAssembler` подключён в
+  `VmsMap` и собирает для среза 47d `MapSliceDocument` из `VmsJournal.MapSliceContracts` —
+  начальное effective armed по каждому `device`/`digital_input` и все границы `bypass_until`, в
+  том числе у предков, с учётом `restore_mode` (`ArmingPlanBuilder`; правила совпадают с
+  `EffectiveArmingResolver`/`NodeArmingService.ExpireBypassAsync`/`ArmingBypassSweep`, дерево не
+  передаётся). На Node локальный `VmsCfg` материализует план (миграция
+  `0003_node_arming_plan.sql`, `NodeArmingPlanStore`), применяет наступившие границы в транзакции
+  apply и по RPC `ApplyDueNodeArmingBoundaries`, хранит водяной знак исполнения по субъекту в
+  `node_arming_execution` (перезапуск и откат часов не восстанавливают истёкшее исключение) и
+  возвращает план через `GetNodeArmingPlan`. `NodeArmingRuntime` в `VmsSingleton` Node применяет
+  границы по таймеру и перед приёмом факта/операции (через `ReactionsGrpcService`), новая ревизия
+  заменяет набор переходов, последняя исполненная граница публикуется наверх наблюдением
+  `arming.execution`. Каждое применение обновляет `camera_states.armed` и шлёт
+  `camera-state-changed`/`camera-runtime-changed`, поэтому кэши `VmsOnvif`/`VmsFs`/`video_srv` и
+  watches `VmsAnalytics` пересчитываются. Проверено: `VmsMap.Tests` — `ArmingPlanTests` 6/6 и
+  `NodeExecutableSlicePostgresTests` 3/3 на PostgreSQL (`ta_map_test_47e`), `ArmingBypassSweepTests`
+  и `ArmingBypassRacePostgresTests` зелёные; `VmsCfg.Tests` — `NodeArmingPlanPostgresTests` 2/2
+  (граница применяется один раз, после перезапуска и отката часов не повторяется, новая ревизия
+  заменяет план, старая отклоняется, сигнал `node-arming-plan-changed`), `NodeProfileWriteGuardTests`
+  и `CameraConfigEventsPostgresTests` зелёные; `VmsSingleton.Tests` — `NodeArmingRuntimeTests` 2/2.
+  Осталось для отметки пункта: пересчёт активных контактов при смене effective armed по
+  скомпилированным локальным правилам (входит в §3, локальный обработчик правил) и отдельный
+  тест холодного старта после истечения родительского `bypass_until`.
+- §2.2: у `VmsSingleton` Node появилась собственная БД `POSTGRES_REACTIONS_DB` (миграция
+  `VmsSingleton/Grpc/migrations/0000_init.sql`: `ingress_fact`, `condition_state`,
+  `reaction_transition`, `reaction_job`, `ingress_operation` и таблицы outbox 47g
+  `outbound_stream`/`outbound_change`/`outbound_barrier`/`outbound_unassigned`) и gRPC
+  `ReactionsService` (`AcceptFact`, `AcceptRetentionOperation`, `CompleteOperation`). `ReactionsStore`
+  одной транзакцией принимает факт/операцию, обновляет состояние условия с проверкой
+  `(epoch, seq)`, пишет переход, задание и строку outbox 47g (`reaction.fact`, маршрутизируется в
+  `VmsMap`; на Site проецируется как `recorded_history`, без второго удержания); повтор по
+  ключу идемпотентен, ошибка БД возвращается источнику как `Unavailable`. Добавлены
+  `POSTGRES_REACTIONS_DB=ta_reactions` в `.env` и `../ta_install` (ветка
+  `autonomous-nodes/47e-node-local-schedules-and-alarms`: план Node, каталог сервисов и контракт
+  окружения `vmssingleton`, золотые фикстуры пересобраны), в `../ta_install` также убрано
+  подавление `DAPR_MAP_APP_ID` у `vmscfg` — реальная сборка среза работает. Проверено:
+  `VmsSingleton.Tests` — `ReactionsStorePostgresTests` 4/4 на PostgreSQL; `TaVmsHost.Tests` 230/230
+  (5 skip). Отдельной доставки потока `vmsreactions` в `NodeOutboundJournalLink` ещё нет — строки
+  outbox пишутся атомарно, подключение источника к транспорту остаётся на §3, когда у истории
+  появится получатель-проекция.
+- §2.3: `OnvifEventSubscriptionService` больше не запускает `Task.Run` на каждое событие, а
+  обрабатывает события камеры последовательно через per-camera очередь (start/clear не обгоняют
+  друг друга). `AlarmEpisodeTracker.Decision` несёт UUID эпизода, `LastSentAt` и собственный
+  `delivery_key` (отдельный для старта и каждого продления). До `RetainEvent` операция
+  сохраняется RPC `AcceptRetentionOperation` в журнале входа вместе с заданием; при ошибке
+  журнала `RetainEvent` не отправляется, при потере/retryable-ответе повторяется тот же запрос с
+  тем же `delivery_key`, результат фиксируется `CompleteOperation`. В Node-режиме
+  `VmsOnvif` требует `DAPR_SINGLETON_APP_ID`; legacy-контур сохраняет прямой путь. Проверено:
+  `VmsOnvif.Tests` — `AlarmEpisodeTrackerTests` и `OnvifDeliveryTests` 6/6, весь набор 90/90;
+  `VmsJournal.Tests` 7/7, `VmsMap.Tests` 706/706 (без PostgreSQL).

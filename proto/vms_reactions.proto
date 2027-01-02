@@ -1,0 +1,81 @@
+syntax = "proto3";
+package vms.reactions;
+
+import "google/protobuf/timestamp.proto";
+
+// Local rule handler on a Node (plan 47e §2): durable ingress journal and accepted actions in
+// POSTGRES_REACTIONS_DB. Sources call it before acting; a failure returns an error so the source
+// retries the same delivery key. Site is never on this path.
+service ReactionsService {
+  // Accepts one device fact atomically with its condition state, transition, evaluation job and
+  // the 47g outbox row. Idempotent by delivery_key.
+  rpc AcceptFact(AcceptFactRequest) returns (AcceptFactResponse);
+  // Accepts one ONVIF retention operation before VmsOnvif sends RetainEvent, persisting the
+  // episode UUID, LastSentAt and decision together with the job and outbox (plan 47e §2.3).
+  rpc AcceptRetentionOperation(AcceptRetentionOperationRequest)
+      returns (AcceptRetentionOperationResponse);
+  // Records the outcome reported by the executor of an accepted operation.
+  rpc CompleteOperation(CompleteOperationRequest) returns (OperationStatus);
+}
+
+message OperationStatus {
+  bool success = 1;
+  string message = 2;
+}
+
+message AcceptFactRequest {
+  string delivery_key = 1;
+  string source_kind = 2;
+  string source_id = 3;
+  string part_kind = 4;
+  string part_token = 5;
+  optional string contact = 6;
+  optional bool active = 7;
+  bool initialized = 8;
+  bool polarity_known = 9;
+  string previous = 10;
+  google.protobuf.Timestamp observed_at = 11;
+  string epoch = 12;
+  int64 seq = 13;
+  string generation = 14;
+  int64 config_revision = 15;
+  // Producer-specific parameters (for example the BACnet zone state); stored verbatim in JSON.
+  bytes parameters_json = 16;
+}
+
+message AcceptFactResponse {
+  bool accepted = 1;
+  bool duplicate = 2;
+  // none | started | ended | changed | stale
+  string transition = 3;
+  repeated string job_ids = 4;
+}
+
+message AcceptRetentionOperationRequest {
+  string delivery_key = 1;
+  string camera_id = 2;
+  string event_id = 3;
+  google.protobuf.Timestamp alarm_start_ts = 4;
+  uint32 timeout_seconds = 5;
+  string filter_text = 6;
+  string topic = 7;
+  string source_key = 8;
+  string episode_uuid = 9;
+  google.protobuf.Timestamp last_sent_at = 10;
+  // start | renew
+  string decision = 11;
+  bytes parameters_json = 12;
+}
+
+message AcceptRetentionOperationResponse {
+  bool accepted = 1;
+  bool duplicate = 2;
+  string job_id = 3;
+}
+
+message CompleteOperationRequest {
+  string delivery_key = 1;
+  // done | failed
+  string outcome = 2;
+  string detail = 3;
+}

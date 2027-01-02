@@ -88,7 +88,7 @@ builder.Services.AddSingleton(sp => new LiveSessionStorage(
 // section. When present, VmsMap answers both the descriptor and the parts and the periodic
 // refresh service catches missed map revision signals.
 var mapAppId = Environment.GetEnvironmentVariable("DAPR_MAP_APP_ID");
-IMapExecutableSliceSource? mapSliceSource = string.IsNullOrWhiteSpace(mapAppId)
+IMapExecutableSliceSource? mapSliceSource = deploymentProfile.NodeProfile || string.IsNullOrWhiteSpace(mapAppId)
   ? null
   : new GrpcMapExecutableSliceSource(
       new Vms.Map.MapService.MapServiceClient(VmsLog.DaprInvocation.CreateInvoker(mapAppId!)));

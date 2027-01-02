@@ -364,6 +364,15 @@ public sealed class OutboundProjectionService(
         await db.SaveChangesAsync(ct);
         return "tombstoned";
       }
+      case JournalFactKinds.ReactionFact:
+      {
+        // History and observations from a Node's local reactions handler. Site keeps the accepted
+        // record and never derives a second retention or repeats a physical action from it.
+        var snapshot = JournalSnapshots.DeserializeReaction(row.payload);
+        if (string.IsNullOrWhiteSpace(snapshot.DeliveryKey))
+          throw new OutboundProjectionSchemaException("reaction fact snapshot has no delivery_key");
+        return "recorded_history";
+      }
       default:
         throw new OutboundProjectionSchemaException($"unknown fact kind '{fact.FactKind}'");
     }

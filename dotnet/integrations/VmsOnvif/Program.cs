@@ -124,6 +124,27 @@ builder.Services.AddHostedService(sp => new DeviceIoDiscoveryService(
   sp.GetRequiredService<DeviceIdentityCache>()));
 builder.Services.AddSingleton<AlarmEpisodeTracker>();
 builder.Services.AddSingleton<OnvifFilterCache>();
+// Plan 47e §2.3: on a Node every accepted ONVIF retention operation is persisted in the Node's
+// ingress journal before RetainEvent is sent. The legacy single-contour run keeps the direct path.
+var nodeRole = string.Equals(
+  Environment.GetEnvironmentVariable("TAVMS_ROLE"), "node", StringComparison.OrdinalIgnoreCase);
+if (nodeRole)
+{
+  var singletonAppId = Environment.GetEnvironmentVariable("DAPR_SINGLETON_APP_ID");
+  if (string.IsNullOrWhiteSpace(singletonAppId))
+    throw new InvalidOperationException(
+      "Required environment variable 'DAPR_SINGLETON_APP_ID' is not set: a Node's ONVIF adapter " +
+      "records accepted operations in its local VmsSingleton reactions journal");
+  builder.Services.AddSingleton<IOnvifOperationJournal>(sp =>
+    new DaprOnvifOperationJournal(
+      new Vms.Reactions.ReactionsService.ReactionsServiceClient(
+        DaprInvocation.CreateInvoker(singletonAppId!.Trim())),
+      sp.GetRequiredService<ILogger<DaprOnvifOperationJournal>>()));
+}
+else
+{
+  builder.Services.AddSingleton<IOnvifOperationJournal, NullOnvifOperationJournal>();
+}
 builder.Services.AddSingleton<CameraArmedCache>();
 builder.Services.AddSingleton<OnvifMetadataGateCache>();
 builder.Services.AddSingleton<ObservedTopicsStore>();
@@ -221,7 +242,8 @@ builder.Services.AddSingleton(sp => new OnvifEventSubscriptionService(
   sp.GetRequiredService<IOnvifLogger>(),
   sp.GetRequiredService<ILogger<OnvifEventSubscriptionService>>(),
   sp.GetRequiredService<NodeCameraAssignmentStopReporter>(),
-  sp.GetRequiredService<NodeDevicePurgeStopReporter>()));
+  sp.GetRequiredService<NodeDevicePurgeStopReporter>(),
+  sp.GetRequiredService<IOnvifOperationJournal>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OnvifEventSubscriptionService>());
 builder.Services.AddHostedService(sp => new CameraConfigSubscriber(
   sp.GetRequiredService<Dapr.Messaging.PublishSubscribe.DaprPublishSubscribeClient>(),
