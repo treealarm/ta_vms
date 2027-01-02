@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Dapr.Client;
 using OnvifLib;
@@ -46,13 +45,6 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
       FullMode = BoundedChannelFullMode.DropWrite,
     });
 
-  private readonly ConcurrentDictionary<(string Camera, DeviceIoKind Kind, string Token), Sequence>
-    _sequences = new();
-
-  // One per process. A restart is a new epoch, which is how the map tells "the sequence went back"
-  // from "the process that produced it is gone".
-  private readonly string _epoch = Guid.NewGuid().ToString();
-
   private readonly CancellationTokenSource _cts = new();
 
   public DeviceEventPublisher(
@@ -72,7 +64,7 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
   }
 
   /// <summary>The epoch every message of this process carries.</summary>
-  public string Epoch => _epoch;
+  public string Epoch => _state.Epoch;
 
   public Task PublishAsync(DeviceSnapshotPayload snapshot)
   {
@@ -103,10 +95,10 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
     {
       await foreach (var evt in _events.Reader.ReadAllAsync(ct))
       {
-        var key = (evt.CameraId, evt.Kind, evt.Token);
-        var sequence = _sequences.GetOrAdd(key, _ => new Sequence());
         var identity = _identities.Get(evt.CameraId);
 
+        // The state service assigned the epoch and per-part seq before recording the transition
+        // (plan 47e §3.1); the bus payload repeats that same fact key.
         var payload = new DeviceEventPayload(
           SourceKind: "camera",
           SourceId: evt.CameraId,
@@ -118,8 +110,8 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
           PolarityKnown: evt.PolarityKnown,
           Initialized: evt.Initialized,
           ObservedAt: evt.ObservedAt,
-          Epoch: _epoch,
-          Seq: sequence.Next(),
+          Epoch: evt.Epoch,
+          Seq: evt.Seq,
           Generation: identity?.Generation,
           ConfigRevision: identity?.ConfigRevision ?? 0);
 
@@ -158,7 +150,7 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
             snapshot.SourceId,
             snapshot.Reachable,
             snapshot.ObservedAt,
-            _epoch,
+            _state.Epoch,
             snapshot.Device,
             snapshot.Parts,
             snapshot.Generation,
@@ -221,11 +213,4 @@ public sealed class DeviceEventPublisher : IHostedService, IDeviceSnapshotPublis
     long Seq,
     string? Generation,
     ulong ConfigRevision);
-
-  private sealed class Sequence
-  {
-    private long _value;
-
-    public long Next() => Interlocked.Increment(ref _value);
-  }
 }

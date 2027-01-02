@@ -25,8 +25,27 @@ public static class ServiceCollectionExtensions
     services.TryAddSingleton(_ => new DaprClientBuilder().Build());
     services.TryAddSingleton(sp => new DaprPublishSubscribeClientBuilder(
       sp.GetRequiredService<IConfiguration>()).Build());
-    services.TryAddSingleton<IEventPublisher>(sp =>
-      new DaprEventPublisher(sp.GetRequiredService<DaprClient>()));
+    // A Node commits every device fact to its local ingress journal before the bus call (plan
+    // 47e §3.1). The legacy contour keeps Dapr's client as the publisher, unchanged.
+    if (string.Equals(
+          Environment.GetEnvironmentVariable("TAVMS_ROLE"), "node", StringComparison.OrdinalIgnoreCase))
+    {
+      var singletonAppId = Environment.GetEnvironmentVariable("DAPR_SINGLETON_APP_ID");
+      if (string.IsNullOrWhiteSpace(singletonAppId))
+        throw new InvalidOperationException(
+          "Required environment variable 'DAPR_SINGLETON_APP_ID' is not set: a Node's integration " +
+          "records device facts in its local VmsSingleton reactions journal");
+      services.TryAddSingleton<IEventPublisher>(sp => new NodeIngressEventPublisher(
+        new DaprDeviceIngressJournal(new Vms.Reactions.ReactionsService.ReactionsServiceClient(
+          DaprInvocation.CreateInvoker(singletonAppId!.Trim()))),
+        new DaprEventPublisher(sp.GetRequiredService<DaprClient>()),
+        sp.GetRequiredService<ILogger<NodeIngressEventPublisher>>()));
+    }
+    else
+    {
+      services.TryAddSingleton<IEventPublisher>(sp =>
+        new DaprEventPublisher(sp.GetRequiredService<DaprClient>()));
+    }
     services.AddSingleton(sp => new DeviceStatePublisher(
       sp.GetRequiredService<IEventPublisher>(),
       sp.GetRequiredService<VmsIntegrationOptions>(),

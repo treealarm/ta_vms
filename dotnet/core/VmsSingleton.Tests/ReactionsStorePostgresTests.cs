@@ -98,21 +98,25 @@ public class ReactionsStorePostgresTests
   }
 
   private static AcceptFactRequest Fact(
-    string key, string? contact, bool? active, long seq, string epoch = "epoch-a")
+    string key, string? contact, bool? active, long seq, string epoch = "epoch-a",
+    long snapshotRevision = 0, string? state = null, string sourceKind = "camera",
+    string partKind = "digital_input")
   {
     var request = new AcceptFactRequest
     {
       DeliveryKey = key,
-      SourceKind = "camera",
+      SourceKind = sourceKind,
       SourceId = CameraId,
-      PartKind = "digital_input",
+      PartKind = partKind,
       PartToken = InputToken,
-      Initialized = false,
+      Initialized = snapshotRevision > 0,
       PolarityKnown = true,
       ObservedAt = Timestamp.FromDateTime(
-        new DateTime(2026, 1, 2, 9, 0, 0, DateTimeKind.Utc).AddSeconds(seq)),
+        new DateTime(2026, 1, 2, 9, 0, 0, DateTimeKind.Utc).AddSeconds(seq == 0 ? snapshotRevision : seq)),
       Epoch = epoch,
       Seq = seq,
+      SnapshotRevision = snapshotRevision,
+      State = state ?? string.Empty,
       ParametersJson = ByteString.CopyFromUtf8("{}"),
     };
     if (contact is not null)
@@ -266,5 +270,106 @@ public class ReactionsStorePostgresTests
     Assert.Equal(1, await db.CountAsync(
       "SELECT count(*) FROM reaction_job WHERE job_id = $1::uuid AND status = 'done';",
       started.JobId));
+  }
+
+  [Fact]
+  public async Task ANewEpochRetiresTheOldOneAndLateFactsFromItAreStale()
+  {
+    await using var db = await TempDatabase.CreateAsync();
+    if (db is null) return;
+    var now = new DateTime(2026, 1, 2, 9, 0, 0, DateTimeKind.Utc);
+    var store = new ReactionsStore(db.Source, new FixedClock(now));
+
+    var started = await store.AcceptFactAsync(
+      Fact("fact-1", "closed", true, 5, epoch: "epoch-a"), Context, default);
+    Assert.Equal("started", started.Transition);
+
+    // A different process's epoch is accepted as a new epoch without ordering the two UUIDs.
+    var ended = await store.AcceptFactAsync(
+      Fact("fact-2", "open", false, 1, epoch: "epoch-b"), Context, default);
+    Assert.Equal("ended", ended.Transition);
+    Assert.Equal(1, await db.CountAsync(
+      "SELECT count(*) FROM condition_state WHERE last_epoch = 'epoch-b' AND last_seq = 1 " +
+      "AND retired_epochs = ARRAY['epoch-a']::text[] AND epoch_changed_at IS NOT NULL;"));
+    Assert.Equal(1, await db.CountAsync(
+      "SELECT count(*) FROM ingress_fact WHERE delivery_key = 'fact-1';"));
+
+    // A late fact from the retired epoch cannot overwrite the newer epoch's state.
+    var late = await store.AcceptFactAsync(
+      Fact("fact-3", "closed", true, 6, epoch: "epoch-a"), Context, default);
+    Assert.Equal("stale", late.Transition);
+    Assert.Empty(late.JobIds);
+    Assert.Equal(1, await db.CountAsync(
+      "SELECT count(*) FROM condition_state WHERE contact = 'open' AND active = false AND last_epoch = 'epoch-b';"));
+    Assert.Equal(1, await db.CountAsync(
+      "SELECT count(*) FROM ingress_fact WHERE delivery_key = 'fact-3' AND epoch = 'epoch-a';"));
+
+    // A repeated seq inside the current epoch is stale too.
+    var repeated = await store.AcceptFactAsync(
+      Fact("fact-4", "closed", true, 1, epoch: "epoch-b"), Context, default);
+    Assert.Equal("stale", repeated.Transition);
+  }
+
+  [Fact]
+  public async Task ASnapshotHasItsOwnRevisionAndNeverDuplicatesARecordedTransition()
+  {
+    await using var db = await TempDatabase.CreateAsync();
+    if (db is null) return;
+    var now = new DateTime(2026, 1, 2, 9, 0, 0, DateTimeKind.Utc);
+    var store = new ReactionsStore(db.Source, new FixedClock(now));
+
+    var started = await store.AcceptFactAsync(
+      Fact("fact-1", "closed", true, 1), Context, default);
+    Assert.Equal("started", started.Transition);
+
+    // A snapshot carrying the same condition is the state the event already recorded: no second
+    // transition, and its revision is stored apart from the event seq.
+    var same = await store.AcceptFactAsync(
+      Fact("snap-1", "closed", true, 0, snapshotRevision: 100), Context, default);
+    Assert.Equal("none", same.Transition);
+    Assert.Empty(same.JobIds);
+    Assert.Equal(1, await db.CountAsync(
+      "SELECT count(*) FROM condition_state WHERE last_snapshot_revision = 100 AND last_seq = 1;"));
+
+    var ended = await store.AcceptFactAsync(
+      Fact("fact-2", "open", false, 2), Context, default);
+    Assert.Equal("ended", ended.Transition);
+    var afterEvent = await store.AcceptFactAsync(
+      Fact("snap-2", "open", false, 0, snapshotRevision: 200), Context, default);
+    Assert.Equal("none", afterEvent.Transition);
+
+    // An older snapshot revision than the last one is stale, whatever its delivery key.
+    var older = await store.AcceptFactAsync(
+      Fact("snap-3", "closed", true, 0, snapshotRevision: 150), Context, default);
+    Assert.Equal("stale", older.Transition);
+
+    // Event sequences continue untouched by the snapshot revisions.
+    var changed = await store.AcceptFactAsync(
+      Fact("fact-3", null, null, 3), Context, default);
+    Assert.Equal("none", changed.Transition);
+  }
+
+  [Fact]
+  public async Task AGenericStateCodeChangeIsATransitionAndUnknownValuesStayInTheJournal()
+  {
+    await using var db = await TempDatabase.CreateAsync();
+    if (db is null) return;
+    var now = new DateTime(2026, 1, 2, 9, 0, 0, DateTimeKind.Utc);
+    var store = new ReactionsStore(db.Source, new FixedClock(now));
+
+    var fire = await store.AcceptFactAsync(
+      Fact("fire-1", null, null, 1, state: "FIRE_ALARM", sourceKind: "fire_panel", partKind: "zone"),
+      Context, default);
+    Assert.Equal("changed", fire.Transition);
+    Assert.Single(fire.JobIds);
+    Assert.Equal(1, await db.CountAsync(
+      "SELECT count(*) FROM reaction_transition WHERE from_state IS NULL AND to_state = 'FIRE_ALARM';"));
+
+    var norm = await store.AcceptFactAsync(
+      Fact("fire-2", null, null, 2, state: "NORM", sourceKind: "fire_panel", partKind: "zone"),
+      Context, default);
+    Assert.Equal("changed", norm.Transition);
+    Assert.Equal(1, await db.CountAsync(
+      "SELECT count(*) FROM condition_state WHERE state = 'NORM';"));
   }
 }

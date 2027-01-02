@@ -15,14 +15,104 @@ public class DeviceIoStateServiceTests
 {
   private const string CameraId = "cam1";
 
+  // Plan 47e §3.1: the transition is recorded before it is marked as published and before the
+  // publisher's bounded queue can drop it; a failed record leaves it pending and the retry repeats
+  // the same fact key.
+  [Fact]
+  public async Task ATransitionIsRecordedBeforeItIsAnnouncedAndRetriedWithTheSameKey()
+  {
+    var factory = new FakeFactory();
+    var recorder = new FakeRecorder { Succeed = false };
+    await using var service = Service(factory, transitions: recorder);
+    var events = Capture(service);
+    await Report(service, DeviceIoKind.DigitalInput, [Input("input1", "open")]);
+
+    factory.Created[0].Report(State(DeviceIoKind.DigitalInput, "input1", true, "Changed"));
+    await WaitForDebounceAsync();
+
+    Assert.Empty(events);
+    var attempted = Assert.Single(recorder.Seen);
+    Assert.Equal("closed", attempted.Contact);
+    Assert.True(attempted.PolarityKnown);
+    Assert.False(attempted.Initialized);
+    Assert.Null(attempted.Previous);
+    Assert.NotEmpty(attempted.Epoch);
+    Assert.Equal(1, attempted.Seq);
+    var key = DaprDeviceTransitionRecorder.DeliveryKey(attempted);
+
+    recorder.Succeed = true;
+    await service.RetryPendingAsync(CancellationToken.None);
+
+    var announced = Assert.Single(events);
+    Assert.Equal(key, DaprDeviceTransitionRecorder.DeliveryKey(announced));
+    Assert.Equal(attempted.Seq, announced.Seq);
+
+    // The state is published now: a report of the same value is not a new transition.
+    factory.Created[0].Report(State(DeviceIoKind.DigitalInput, "input1", true, "Changed"));
+    await WaitForDebounceAsync();
+    Assert.Single(events);
+    Assert.Equal(2, recorder.Seen.Count);
+  }
+
+  [Fact]
+  public async Task AnInitializedStateCarriesItsEpochSequencePolarityPreviousContactAndActive()
+  {
+    var factory = new FakeFactory
+    {
+      Preloaded = State(DeviceIoKind.DigitalInput, "input1", true, "Initialized"),
+    };
+    var recorder = new FakeRecorder();
+    await using var service = Service(factory, transitions: recorder);
+    await Report(service, DeviceIoKind.DigitalInput, [Input("input1", "open")]);
+
+    var input = Assert.Single(recorder.Seen);
+    Assert.True(input.Initialized);
+    Assert.Equal("closed", input.Contact);
+    Assert.Null(input.Active);
+    Assert.Equal(1, input.Seq);
+    Assert.Equal(service.Epoch, input.Epoch);
+
+    factory.Created[0].Report(State(DeviceIoKind.DigitalInput, "input1", false, "Changed"));
+    await WaitForDebounceAsync();
+
+    var changed = recorder.Seen.Last();
+    Assert.False(changed.Initialized);
+    Assert.Equal("open", changed.Contact);
+    Assert.Equal("closed", changed.Previous);
+    Assert.Equal(2, changed.Seq);
+    Assert.Equal(input.Epoch, changed.Epoch);
+  }
+
+  private sealed class FakeRecorder : IDeviceTransitionRecorder
+  {
+    private readonly object _gate = new();
+    private readonly List<DeviceEvent> _seen = [];
+
+    public bool Succeed { get; set; } = true;
+
+    public IReadOnlyList<DeviceEvent> Seen
+    {
+      get { lock (_gate) return _seen.ToArray(); }
+    }
+
+    public bool TryRecord(DeviceEvent evt)
+    {
+      lock (_gate) _seen.Add(evt);
+      return Succeed;
+    }
+  }
+
   private static DeviceIoStateService Service(
     FakeFactory factory,
     FakeConnections? connections = null,
     FakeCommander? commander = null,
-    FakeTime? time = null) =>
+    FakeTime? time = null,
+    IDeviceTransitionRecorder? transitions = null,
+    DeviceEventSequencer? sequencer = null) =>
     new(connections ?? new FakeConnections(), factory,
         commander ?? new FakeCommander(), time ?? new FakeTime(),
-        NullLogger<DeviceIoStateService>.Instance);
+        NullLogger<DeviceIoStateService>.Instance,
+        sequencer, transitions ?? new NullDeviceTransitionRecorder());
 
   private static DeviceDescriptor Relay(string token, string? idleState = "closed") =>
     new(token, idleState);

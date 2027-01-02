@@ -41,6 +41,11 @@ message AcceptFactRequest {
   int64 config_revision = 15;
   // Producer-specific parameters (for example the BACnet zone state); stored verbatim in JSON.
   bytes parameters_json = 16;
+  // Snapshot facts (a device's full observed state) have no per-part seq; they carry a separate
+  // monotonic revision ordered apart from event seq. 0 means an ordinary event fact.
+  int64 snapshot_revision = 17;
+  // Manifest state code observed for the part (generic device kinds); empty for contact facts.
+  string state = 18;
 }
 
 message AcceptFactResponse {

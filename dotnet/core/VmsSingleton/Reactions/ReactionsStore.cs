@@ -28,7 +28,10 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
     var sourceId = Require(request.SourceId, "source_id");
     var partKind = Require(request.PartKind, "part_kind");
     var partToken = request.PartToken ?? string.Empty;
+    if (request.SnapshotRevision < 0)
+      throw new ArgumentException("snapshot_revision must not be negative", nameof(request));
     var parameters = NormalizeJson(request.ParametersJson.ToByteArray());
+    var stateValue = string.IsNullOrEmpty(request.State) ? null : request.State;
     var now = _time.GetUtcNow().UtcDateTime;
     var observedAt = request.ObservedAt?.ToDateTime() ?? now;
 
@@ -39,8 +42,9 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
       INSERT INTO ingress_fact
         (delivery_key, source_kind, source_id, part_kind, part_token, contact, active,
          initialized, polarity_known, previous, observed_at, epoch, seq, generation,
-         config_revision, parameters, received_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
+         config_revision, parameters, received_at, snapshot_revision, state)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17,
+              $18, $19)
       ON CONFLICT (delivery_key) DO NOTHING
       RETURNING delivery_key;
       """, conn, tx))
@@ -64,6 +68,8 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
       insertFact.Parameters.AddWithValue(request.ConfigRevision);
       insertFact.Parameters.AddWithValue(parameters);
       insertFact.Parameters.AddWithValue(now);
+      insertFact.Parameters.AddWithValue(request.SnapshotRevision);
+      insertFact.Parameters.AddWithValue((object?)stateValue ?? DBNull.Value);
       var inserted = await insertFact.ExecuteScalarAsync(ct);
       if (inserted is null)
       {
@@ -92,10 +98,13 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
 
     string? oldContact = null;
     bool? oldActive = null;
+    string? oldState = null;
     string lastEpoch;
     long lastSeq;
+    long lastSnapshotRevision;
+    var retiredEpochs = new List<string>();
     await using (var lockState = new NpgsqlCommand("""
-      SELECT contact, active, last_epoch, last_seq
+      SELECT contact, active, state, last_epoch, last_seq, retired_epochs, last_snapshot_revision
       FROM condition_state
       WHERE source_kind = $1 AND source_id = $2 AND part_kind = $3 AND part_token = $4
       FOR UPDATE;
@@ -109,31 +118,57 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
       await reader.ReadAsync(ct);
       oldContact = reader.IsDBNull(0) ? null : reader.GetString(0);
       oldActive = reader.IsDBNull(1) ? null : reader.GetBoolean(1);
-      lastEpoch = reader.GetString(2);
-      lastSeq = reader.GetInt64(3);
+      oldState = reader.IsDBNull(2) ? null : reader.GetString(2);
+      lastEpoch = reader.GetString(3);
+      lastSeq = reader.GetInt64(4);
+      retiredEpochs = ((string[])reader.GetValue(5)).ToList();
+      lastSnapshotRevision = reader.GetInt64(6);
     }
 
-    var stale = string.Equals(lastEpoch, request.Epoch ?? string.Empty, StringComparison.Ordinal) &&
-                request.Seq > 0 && lastSeq > 0 && request.Seq <= lastSeq;
+    var incomingEpoch = request.Epoch ?? string.Empty;
+    var isSnapshot = request.SnapshotRevision > 0;
+    // A change of epoch is ordered by the set of epochs already left behind, never by comparing
+    // epoch UUIDs; a late message from a retired epoch is stale. Within one epoch events order by
+    // seq and snapshots by their separate revision, so a snapshot without seq never touches seq.
+    var epochChanged = !string.Equals(lastEpoch, incomingEpoch, StringComparison.Ordinal);
+    bool stale;
+    if (epochChanged)
+      stale = retiredEpochs.Contains(incomingEpoch, StringComparer.Ordinal);
+    else if (isSnapshot)
+      stale = request.Seq > 0 || request.SnapshotRevision <= lastSnapshotRevision;
+    else
+      stale = request.Seq > 0 && lastSeq > 0 && request.Seq <= lastSeq;
+
     var newContact = request.HasContact ? request.Contact : oldContact;
     var newActive = request.HasActive ? (bool?)request.Active : oldActive;
+    var newState = string.IsNullOrEmpty(request.State) ? oldState : request.State;
     string transition;
     if (stale)
       transition = "stale";
     else if (oldActive != newActive && newActive.HasValue)
       transition = newActive.Value ? "started" : "ended";
-    else if (!string.Equals(oldContact, newContact, StringComparison.Ordinal))
+    else if (!string.Equals(oldContact, newContact, StringComparison.Ordinal) ||
+             !string.Equals(oldState, newState, StringComparison.Ordinal))
       transition = "changed";
     else
       transition = "none";
 
     if (transition is not "stale")
     {
+      if (epochChanged && lastEpoch.Length > 0 && !retiredEpochs.Contains(lastEpoch, StringComparer.Ordinal))
+        retiredEpochs.Add(lastEpoch);
+      var epochChangedAt = epochChanged && lastEpoch.Length > 0 ? observedAt : (DateTime?)null;
+      if (isSnapshot)
+        lastSnapshotRevision = request.SnapshotRevision;
+      else
+        lastSeq = request.Seq;
+
       await using var updateState = new NpgsqlCommand("""
         UPDATE condition_state
-        SET contact = $5, active = $6, initialized = $7, polarity_known = $8,
-            last_delivery_key = $9, last_observed_at = $10, last_epoch = $11, last_seq = $12,
-            updated_at = $13
+        SET contact = $5, active = $6, state = $7, initialized = $8, polarity_known = $9,
+            last_delivery_key = $10, last_observed_at = $11, last_epoch = $12, last_seq = $13,
+            retired_epochs = $14, epoch_changed_at = COALESCE($15::timestamptz, epoch_changed_at),
+            last_snapshot_revision = $16, updated_at = $17
         WHERE source_kind = $1 AND source_id = $2 AND part_kind = $3 AND part_token = $4;
         """, conn, tx);
       updateState.Parameters.AddWithValue(sourceKind);
@@ -142,12 +177,16 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
       updateState.Parameters.AddWithValue(partToken);
       updateState.Parameters.AddWithValue((object?)newContact ?? DBNull.Value);
       updateState.Parameters.AddWithValue((object?)newActive ?? DBNull.Value);
+      updateState.Parameters.AddWithValue((object?)newState ?? DBNull.Value);
       updateState.Parameters.AddWithValue(request.Initialized);
       updateState.Parameters.AddWithValue(request.PolarityKnown);
       updateState.Parameters.AddWithValue(key);
       updateState.Parameters.AddWithValue(observedAt);
-      updateState.Parameters.AddWithValue(request.Epoch ?? string.Empty);
-      updateState.Parameters.AddWithValue(request.Seq);
+      updateState.Parameters.AddWithValue(epochChanged ? incomingEpoch : lastEpoch);
+      updateState.Parameters.AddWithValue(lastSeq);
+      updateState.Parameters.AddWithValue(retiredEpochs.ToArray());
+      updateState.Parameters.AddWithValue((object?)epochChangedAt ?? DBNull.Value);
+      updateState.Parameters.AddWithValue(lastSnapshotRevision);
       updateState.Parameters.AddWithValue(now);
       await updateState.ExecuteNonQueryAsync(ct);
     }
@@ -158,8 +197,9 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
       await using (var transitionCmd = new NpgsqlCommand("""
         INSERT INTO reaction_transition
           (delivery_key, source_kind, source_id, part_kind, part_token,
-           from_contact, to_contact, from_active, to_active, transition, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+           from_contact, to_contact, from_active, to_active, from_state, to_state, transition,
+           created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
         """, conn, tx))
       {
         transitionCmd.Parameters.AddWithValue(key);
@@ -171,6 +211,8 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
         transitionCmd.Parameters.AddWithValue((object?)newContact ?? DBNull.Value);
         transitionCmd.Parameters.AddWithValue((object?)oldActive ?? DBNull.Value);
         transitionCmd.Parameters.AddWithValue((object?)newActive ?? DBNull.Value);
+        transitionCmd.Parameters.AddWithValue((object?)oldState ?? DBNull.Value);
+        transitionCmd.Parameters.AddWithValue((object?)newState ?? DBNull.Value);
         transitionCmd.Parameters.AddWithValue(transition);
         transitionCmd.Parameters.AddWithValue(now);
         await transitionCmd.ExecuteNonQueryAsync(ct);
@@ -182,6 +224,8 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
         transition,
         contact = newContact,
         active = newActive,
+        state = newState,
+        snapshot = isSnapshot,
         previous = string.IsNullOrEmpty(request.Previous) ? null : request.Previous,
         observed_at = observedAt.ToString("O"),
       });
