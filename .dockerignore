@@ -1,4 +1,8 @@
 # -------------------
+# Version control and local runtime state live outside any image.
+.git/
+data/
+
 # Temporary / system files
 # -------------------
 *.log
@@ -41,8 +45,9 @@ roitrc/ta_roienc/build-*/
 # -------------------
 # Node / frontend
 # -------------------
-web_srv.client/node_modules/
-web_srv.client/dist/
+dotnet/web/web_srv.client/node_modules/
+dotnet/web/web_srv.client/dist/
+**/node_modules/
 
 # -------------------
 # Data / runtime files
