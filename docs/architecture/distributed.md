@@ -1101,6 +1101,32 @@ transport-shaped Dapr statuses (`Unavailable`, `DeadlineExceeded`, `Unknown`, `I
 `Aborted`) and the Node's `NOT_FOUND` as retryable and returns cleanly when the host stops, so
 an unavailable Site does not terminate an adapter.
 
+Local runtime decisions on a Node (plan 47e §1): the Node's own VmsSingleton hosts the
+single schedule ticker, alarm-override expiry sweep and `ClockSyncMonitor` against its local
+VmsCfg (a manifest Site runs none; the legacy shared contour keeps one copy for the store).
+At startup the sweep restores active `alarm_override_until` leases through
+`GetActiveAlarmOverrides` and expires overdue rows with the existing compare-and-swap and
+durable pending generations. `VmsCfg` computes each stream's effective recording decision
+(`recordable=false` → off, open schedule window → continuous, then the override profile
+including the local alarm lease, then the base profile; a manual override is never displaced)
+and a monotonic `recording_decision_version` of `(assignment_revision, generation,
+runtime_counter)` stored on `camera_stream`; `video_srv` applies the announced decision and
+accepts both `SetCameraState` and config reconcile only when the version is newer (or the same
+policy), so a delayed old result cannot overwrite a newer one even after a restart. Live and
+recording control are separate: `CameraState.recording_mode` is optional and the web server
+sends only `web_rtc`. `RetainEvent` writes a durable local `alarm_recording_jobs` row in the
+same transaction as the episode and its outbox fact, capturing the fact-time assignment and
+manual-override revisions; the handler raises the lease with those revision checks, re-reads
+the current per-stream decision and completes the job only after the media server acknowledged
+every target stream, with a background retry from `ta_fs`. `camera-runtime-changed` has its own
+recovery key `camera-runtime-version` separate from `device-config-version`; `VmsFs`, `VmsOnvif`
+(invalidating `CameraArmedCache` and the other ONVIF caches) and `video_srv` poll it, and
+`video_srv`'s resync compares the per-camera `DeviceSummary.runtime_version` separately from
+`config_revision`. Local decisions travel upward only as replaceable-state observations of kind
+`runtime.decision` (effective mode, activation reason, change time, assignment revision,
+generation, runtime counter), shown on the Node card together with the applied configuration
+time, never applied back as commands.
+
 Each contour reads its own VmsCfg: the manifest materializer binds every service's
 `DAPR_CFG_APP_ID` to the `vmscfg` service planned inside that instance, never to a shared legacy
 value, so a Node's services resolve the Node's local VmsCfg through its contour's Dapr resolver.
