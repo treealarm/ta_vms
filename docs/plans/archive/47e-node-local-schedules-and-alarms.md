@@ -1,13 +1,22 @@
 # 47e — Локальные расписания, тревоги и реакции оборудования
 
-[Контракт 47](47-autonomous-nodes.md) · **Зависимости:** 47g. Автор runtime записи — Node
+**Закрыт 2027-01-02.** Ветка `autonomous-nodes/47e-node-local-schedules-and-alarms` влита
+в `master` (`ta_vms` merge `49cf5223`, `../ta_install` merge `a2ffb78`); все пункты §1–§3 и
+«Приёмка» отмечены после автоматических проверок на PostgreSQL и живых прогонов на
+Compose-стенде: четыре потока одной камеры с реальными клипами, ONVIF/вход/пожарная панель без
+Site до читаемого клипа, reconnect и доставка истории, подтверждение тревоги через веб-API и
+область исполнения подписки в живом GUI. План перенесён в архив отдельным коммитом после
+слияния; остаточные ограничения перечислены в конце журнала. Ветка и `master` запушены в origin.
+
+
+[Контракт 47](../47-autonomous-nodes.md) · **Зависимости:** 47g. Автор runtime записи — Node
 и при наличии связи, и при её потере. Site не запускает второй таймер. Аналитический источник
 подключает 47f; права, журнал карты, подтверждение и закрытие оператором остаются на Site.
 
 ## 1. Таймеры и единственная точка применения
 
 - [x] Переиспользовать `VmsCfg.ScheduleCache`,
-  [RecordingScheduleEvaluator](../../dotnet/core/VmsCfg/Grpc/RecordingScheduleEvaluator.cs),
+  [RecordingScheduleEvaluator](../../../dotnet/core/VmsCfg/Grpc/RecordingScheduleEvaluator.cs),
   `GetRecordingScheduleState`, `ActivateAlarmOverride`, `ExpireAlarmOverrides` и подтверждение
   поколения уведомлений. Вынести `RecordingScheduleService`, `ScheduleChangeSignal` и
   `AlarmOverrideExpiryService` из площадочного `VmsSingleton` в общий модуль, запускать по одному
@@ -21,7 +30,7 @@
   Не менять смысл пересечения расписания и override: зафиксировать тестами текущую выдачу
   `GetDevice` и применение `video_srv` перед переносом. При откате часов не переиспользовать
   имя существующего сегмента, срок продлевать только новым фактом, порядок — по журналу 47g.
-- [x] Исправить окно сбоя в [FsServiceImpl.RetainEvent](../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs):
+- [x] Исправить окно сбоя в [FsServiceImpl.RetainEvent](../../../dotnet/video/VmsFs/Grpc/FsServiceImpl.cs):
   сейчас `TryActivateAsync` запускается после записи без ожидания, дубль с `Applied=false` не
   повторит активацию. В транзакции `ClipStorage.RetainEventAsync` записать локальное задание
   `(event_uuid, revision, stream, until)` вместе с эпизодом, сохранённым pre/post и outbox 47g.
@@ -34,7 +43,7 @@
   на исполнителе. Снятие не отменяет более новое продление. Не изменять WebRTC и декларацию.
 
   Проверка повтора: оборвать ответ **после** commit `ActivateAlarmOverride` и до `SetCameraState`.
-  Сейчас [AlarmRecordingService](../../dotnet/video/VmsFs/AlarmRecordingService.cs) вызывает push
+  Сейчас [AlarmRecordingService](../../../dotnet/video/VmsFs/AlarmRecordingService.cs) вызывает push
   только при `Activated` и перехватывает ошибки. При повторе отсутствие изменения срока не доказывает,
   что `video_srv` получил режим. Перечитать решение для каждого потока и довести его до исполнителя;
   не закрывать задание по одному лишь возврату из `TryActivateAsync`. Повторить тест с ручным
