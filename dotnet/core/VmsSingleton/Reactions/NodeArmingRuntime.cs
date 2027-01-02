@@ -43,7 +43,14 @@ public sealed record NodeArmingAppliedBoundary(
 /// previous transition set; the executed watermark lives in ta_cfg and survives restarts, so a
 /// clock rollback never restores an expired exclusion.
 /// </summary>
-public sealed class NodeArmingRuntime : BackgroundService
+public interface INodeArmingStateSource
+{
+  ulong Revision { get; }
+  Task<IReadOnlyDictionary<string, NodeArmingState>> GetStatesAsync(CancellationToken ct);
+  event Action<IReadOnlyList<NodeArmingAppliedBoundary>>? BoundariesApplied;
+}
+
+public sealed class NodeArmingRuntime : BackgroundService, INodeArmingStateSource
 {
   public const string PlanChangedTopic = "node-arming-plan-changed";
 
@@ -79,6 +86,9 @@ public sealed class NodeArmingRuntime : BackgroundService
 
   public ulong Revision => _revision;
 
+  /// <summary>Raised after boundaries were applied, so local rules can re-evaluate active contacts.</summary>
+  public event Action<IReadOnlyList<NodeArmingAppliedBoundary>>? BoundariesApplied;
+
   /// <summary>A newer plan revision was announced; reload before the next evaluation.</summary>
   public void NotifyPlanChanged()
   {
@@ -100,14 +110,18 @@ public sealed class NodeArmingRuntime : BackgroundService
   public async Task<IReadOnlyList<NodeArmingAppliedBoundary>> EnsureDueAsync(CancellationToken ct)
   {
     await _gate.WaitAsync(ct);
+    IReadOnlyList<NodeArmingAppliedBoundary> applied;
     try
     {
-      return await EnsureDueLockedAsync(ct);
+      applied = await EnsureDueLockedAsync(ct);
     }
     finally
     {
       _gate.Release();
     }
+    if (applied.Count > 0)
+      BoundariesApplied?.Invoke(applied);
+    return applied;
   }
 
   /// <summary>The current effective state of every subject after due boundaries are applied.</summary>

@@ -75,7 +75,15 @@ public sealed record ReactionFactSnapshot(
   bool? Active,
   string Transition,
   DateTime OccurredAt,
-  string ParametersJson);
+  string ParametersJson,
+  string Scope = "local",
+  string? SubscriptionId = null,
+  int RuleVersion = 0,
+  string? AlarmKey = null,
+  string? AlarmKind = null,
+  string? State = null,
+  string? ObjectId = null,
+  string? CameraId = null);
 
 public static class JournalSnapshots
 {

@@ -78,8 +78,19 @@ if (isNode)
   builder.Services.AddSingleton(sp => new ReactionsStore(
     sp.GetRequiredService<NpgsqlDataSource>(),
     sp.GetRequiredService<TimeProvider>()));
+  builder.Services.AddSingleton(sp => new LocalRuleStore(
+    sp.GetRequiredService<NpgsqlDataSource>(),
+    sp.GetRequiredService<TimeProvider>()));
   builder.Services.AddSingleton<IReactionsSourceContextProvider>(sp =>
     new CfgReactionsSourceContextProvider(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+  builder.Services.AddSingleton<ILocalRuleContextProvider>(sp =>
+    new CfgLocalRuleContextProvider(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+  builder.Services.AddSingleton<ILocalRetainExecutor>(sp =>
+    new LocalFsRetainExecutor(sp.GetRequiredService<CfgService.CfgServiceClient>()));
+  builder.Services.AddSingleton<INodeArmingStateSource>(sp =>
+    sp.GetRequiredService<NodeArmingRuntime>());
+  builder.Services.AddSingleton<LocalRuleHandler>();
+  builder.Services.AddHostedService(sp => sp.GetRequiredService<LocalRuleHandler>());
   builder.Services.AddSingleton<ReactionsGrpcService>();
   builder.Services.AddSingleton<INodeBackupTaskRunner, ProcessBackupTaskRunner>();
   builder.Services.AddHostedService<NodeBackupScheduler>();

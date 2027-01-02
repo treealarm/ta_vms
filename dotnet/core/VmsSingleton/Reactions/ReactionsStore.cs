@@ -409,6 +409,9 @@ public sealed class ReactionsStore(NpgsqlDataSource dataSource, TimeProvider tim
     return await command.ExecuteNonQueryAsync(ct) > 0;
   }
 
+  /// <summary>The deterministic journal fact UUID of one reaction fact delivery key.</summary>
+  public static Guid FactUuid(string deliveryKey) => DeterministicFactUuid(deliveryKey);
+
   private static Guid DeterministicFactUuid(string deliveryKey)
   {
     var hash = MD5.HashData(Encoding.UTF8.GetBytes($"reaction.fact|{deliveryKey}"));
