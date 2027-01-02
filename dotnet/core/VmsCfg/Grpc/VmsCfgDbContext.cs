@@ -73,6 +73,10 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
   public DbSet<DbNodeBackupSettings> NodeBackupSettings { get; set; }
   public DbSet<DbNodeBackupReport> NodeBackupReports { get; set; }
   public DbSet<DbNodeWriteAdmission> NodeWriteAdmissions { get; set; }
+  public DbSet<DbNodeArmingPlanState> NodeArmingPlanStates { get; set; }
+  public DbSet<DbNodeArmingSubject> NodeArmingSubjects { get; set; }
+  public DbSet<DbNodeArmingTransition> NodeArmingTransitions { get; set; }
+  public DbSet<DbNodeArmingExecution> NodeArmingExecutions { get; set; }
 
   protected override void OnModelCreating(ModelBuilder modelBuilder)
   {
@@ -678,6 +682,64 @@ public sealed class VmsCfgDbContext(DbContextOptions<VmsCfgDbContext> options) :
       e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
     });
 
+    modelBuilder.Entity<DbNodeArmingPlanState>(e =>
+    {
+      e.ToTable("node_arming_plan_state");
+      e.HasKey(x => x.Id);
+      e.Property(x => x.Id).HasColumnName("id");
+      e.Property(x => x.Revision).HasColumnName("revision");
+      e.Property(x => x.ServerId).HasColumnName("server_id");
+      e.Property(x => x.AppliedAt).HasColumnName("applied_at");
+    });
+
+    modelBuilder.Entity<DbNodeArmingSubject>(e =>
+    {
+      e.ToTable("node_arming_subject");
+      e.HasKey(x => x.ObjectId);
+      e.Property(x => x.ObjectId).HasColumnName("object_id");
+      e.Property(x => x.SourceKind).HasColumnName("source_kind");
+      e.Property(x => x.SourceId).HasColumnName("source_id");
+      e.Property(x => x.PartKind).HasColumnName("part_kind");
+      e.Property(x => x.PartToken).HasColumnName("part_token");
+      e.Property(x => x.Armed).HasColumnName("armed");
+      e.Property(x => x.Mode).HasColumnName("mode");
+      e.Property(x => x.Source).HasColumnName("source");
+      e.Property(x => x.SourceObjectId).HasColumnName("source_object_id");
+      e.Property(x => x.Bypassed).HasColumnName("bypassed");
+      e.Property(x => x.BypassUntil).HasColumnName("bypass_until");
+      e.Property(x => x.PlanRevision).HasColumnName("plan_revision");
+    });
+
+    modelBuilder.Entity<DbNodeArmingTransition>(e =>
+    {
+      e.ToTable("node_arming_transition");
+      e.HasKey(x => new { x.ObjectId, x.At });
+      e.Property(x => x.ObjectId).HasColumnName("object_id");
+      e.Property(x => x.At).HasColumnName("at");
+      e.Property(x => x.Armed).HasColumnName("armed");
+      e.Property(x => x.Mode).HasColumnName("mode");
+      e.Property(x => x.Source).HasColumnName("source");
+      e.Property(x => x.SourceObjectId).HasColumnName("source_object_id");
+      e.Property(x => x.Bypassed).HasColumnName("bypassed");
+      e.Property(x => x.BypassUntil).HasColumnName("bypass_until");
+      e.Property(x => x.ReasonObjectIds).HasColumnName("reason_object_ids").HasColumnType("text[]");
+      e.Property(x => x.PlanRevision).HasColumnName("plan_revision");
+      e.HasOne<DbNodeArmingSubject>()
+       .WithMany()
+       .HasForeignKey(x => x.ObjectId)
+       .OnDelete(DeleteBehavior.Cascade);
+    });
+
+    modelBuilder.Entity<DbNodeArmingExecution>(e =>
+    {
+      e.ToTable("node_arming_execution");
+      e.HasKey(x => x.ObjectId);
+      e.Property(x => x.ObjectId).HasColumnName("object_id");
+      e.Property(x => x.LastExecutedAt).HasColumnName("last_executed_at");
+      e.Property(x => x.PlanRevision).HasColumnName("plan_revision");
+      e.Property(x => x.ExecutedAt).HasColumnName("executed_at");
+    });
+
 
     modelBuilder.Entity<DbCameraAssignmentInterval>(e =>
     {
@@ -1067,6 +1129,52 @@ public sealed class DbNodeWriteAdmission
   public long? ActiveGeneration { get; set; }
   public string ActiveSha256 { get; set; } = string.Empty;
   public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeArmingPlanState
+{
+  public int Id { get; set; } = 1;
+  public long Revision { get; set; }
+  public string ServerId { get; set; } = string.Empty;
+  public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DbNodeArmingSubject
+{
+  public string ObjectId { get; set; } = string.Empty;
+  public string SourceKind { get; set; } = string.Empty;
+  public string SourceId { get; set; } = string.Empty;
+  public string PartKind { get; set; } = string.Empty;
+  public string PartToken { get; set; } = string.Empty;
+  public bool Armed { get; set; }
+  public string Mode { get; set; } = "inherit";
+  public string Source { get; set; } = "none";
+  public string SourceObjectId { get; set; } = string.Empty;
+  public bool Bypassed { get; set; }
+  public DateTime? BypassUntil { get; set; }
+  public long PlanRevision { get; set; }
+}
+
+public sealed class DbNodeArmingTransition
+{
+  public string ObjectId { get; set; } = string.Empty;
+  public DateTime At { get; set; }
+  public bool Armed { get; set; }
+  public string Mode { get; set; } = "inherit";
+  public string Source { get; set; } = "none";
+  public string SourceObjectId { get; set; } = string.Empty;
+  public bool Bypassed { get; set; }
+  public DateTime? BypassUntil { get; set; }
+  public string[] ReasonObjectIds { get; set; } = [];
+  public long PlanRevision { get; set; }
+}
+
+public sealed class DbNodeArmingExecution
+{
+  public string ObjectId { get; set; } = string.Empty;
+  public DateTime LastExecutedAt { get; set; }
+  public long PlanRevision { get; set; }
+  public DateTime ExecutedAt { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class DbNodeConfigReportConsumer

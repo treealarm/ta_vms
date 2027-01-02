@@ -627,6 +627,19 @@ internal static partial class NodeConfigValidator
           $"map slice for '{serverId}' has a duplicate or empty input version name");
       RejectNul(input.Version, "map slice input version");
     }
+    try
+    {
+      var document = VmsJournal.MapSliceCodec.Deserialize(payload);
+      VmsJournal.MapSliceCodec.Validate(document);
+      if (!string.Equals(document.ServerId, serverId, StringComparison.Ordinal))
+        throw new InvalidDataException(
+          $"map slice addresses node '{document.ServerId}', not '{serverId}'");
+    }
+    catch (InvalidDataException ex)
+    {
+      throw new NodeConfigApplyRejectedException(
+        $"map slice payload is invalid: {ex.Message}", ex);
+    }
   }
 
   private static void ValidateWindow(string scheduleId, NodeConfigRecordingScheduleWindow window)

@@ -42,6 +42,9 @@ public sealed class NodeProfileWriteGuard(DeploymentProfile profile) : Intercept
     // Local apply of the verified Site slice received over the link; CfgServiceImpl further
     // requires the local VmsSingleton caller and a current membership session before commit.
     "ApplyNodeConfigArtifact",
+    // Local arming-plan runtime (plan 47e §2): the Node's VmsSingleton drives due bypass
+    // boundaries of the applied map slice through its local VmsCfg.
+    "ApplyDueNodeArmingBoundaries",
     // Local replaceable runtime state owner (plan 47g §2): local producers publish state and the
     // Node's link pulls deltas and paginated snapshots through this API.
     "PublishState",

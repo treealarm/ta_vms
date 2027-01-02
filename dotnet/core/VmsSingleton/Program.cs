@@ -10,6 +10,7 @@ using VmsSingleton;
 using VmsSingleton.EventRouting;
 using VmsSingleton.Link;
 using VmsSingleton.Live;
+using VmsSingleton.Reactions;
 using VmsSingleton.Scheduling;
 using VmsSingleton.Services;
 using VmsJournal;
@@ -47,6 +48,16 @@ if (isNode)
   // against its local VmsCfg; this single instance is the timer for this contour (plan 47e §1).
   builder.Services.AddDaprPubSubClient();
   builder.Services.AddRecordingScheduleRuntime();
+  // The local executable arming plan: the map computed the boundaries, the Node applies them on
+  // its own clock and before accepting any device fact (plan 47e §2).
+  builder.Services.AddSingleton(sp => new NodeArmingRuntime(
+    sp.GetRequiredService<CfgService.CfgServiceClient>(),
+    sp.GetRequiredService<ILogger<NodeArmingRuntime>>()));
+  builder.Services.AddHostedService(sp => sp.GetRequiredService<NodeArmingRuntime>());
+  builder.Services.AddHostedService(sp => new NodeArmingPlanSignal(
+    sp.GetRequiredService<DaprPublishSubscribeClient>(),
+    sp.GetRequiredService<NodeArmingRuntime>(),
+    sp.GetRequiredService<ILogger<NodeArmingPlanSignal>>()));
   // The Node's own local VmsCfg is the durable owner of its membership record, accepted
   // session-number maximum, applied slice, backup settings/status and write admission.
   var nodeCfgAppId = Require("DAPR_CFG_APP_ID");

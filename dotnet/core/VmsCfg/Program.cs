@@ -146,6 +146,9 @@ builder.Services.AddSingleton<VmsCfg.Demo.DemoBindings>();
 builder.Services.AddSingleton<VmsCfg.Demo.DemoInstaller>();
 // `DEMO_CONFIG` names a world whose video wall this service installs at startup; empty is none.
 builder.Services.AddHostedService<VmsCfg.Demo.DemoInstallService>();
+builder.Services.AddSingleton(sp => new NodeArmingPlanService(
+  sp.GetRequiredService<IDbContextFactory<VmsCfgDbContext>>(),
+  sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<CfgServiceImpl>();
 builder.Services.AddSingleton<StorageServiceImpl>();
 

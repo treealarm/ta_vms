@@ -134,6 +134,13 @@ service CfgService {
   // The same armed flag for a set of cameras in one call: a list of a space's sensors asks for a
   // page's worth at a time, not one round trip per camera.
   rpc GetCamStates(GetCamStatesRequest) returns (GetCamStatesResponse);
+  // Plan 47e §2: the Node's executable arming plan materialized from the applied map slice.
+  // VmsSingleton Node reads it and drives due bypass boundaries through the local VmsCfg so the
+  // effective arming changes without Site; the stored execution watermark survives restarts and
+  // clock rollbacks (an expired exclusion is never restored).
+  rpc GetNodeArmingPlan(GetNodeArmingPlanRequest) returns (NodeArmingPlanResponse);
+  rpc ApplyDueNodeArmingBoundaries(ApplyDueNodeArmingBoundariesRequest)
+      returns (ApplyDueNodeArmingBoundariesResponse);
 
   // What the operator says about a camera's digital inputs and relays: the display name of a
   // configured part. The part's arming and alarm rule are logical object settings in VmsMap.
@@ -614,6 +621,76 @@ message ActiveAlarmOverride {
 
 message ActiveAlarmOverridesResponse {
   repeated ActiveAlarmOverride overrides = 1;
+}
+
+message GetNodeArmingPlanRequest {
+  string server_id = 1;
+}
+
+message NodeArmingSubject {
+  string object_id = 1;
+  string source_kind = 2;
+  string source_id = 3;
+  string part_kind = 4;
+  string part_token = 5;
+  bool armed = 6;
+  string mode = 7;
+  string source = 8;
+  string source_object_id = 9;
+  bool bypassed = 10;
+  optional google.protobuf.Timestamp bypass_until = 11;
+  optional google.protobuf.Timestamp last_executed_boundary = 12;
+}
+
+message NodeArmingTransition {
+  string object_id = 1;
+  google.protobuf.Timestamp at = 2;
+  bool armed = 3;
+  string mode = 4;
+  string source = 5;
+  string source_object_id = 6;
+  bool bypassed = 7;
+  optional google.protobuf.Timestamp bypass_until = 8;
+  repeated string reason_object_ids = 9;
+  bool executed = 10;
+}
+
+message NodeArmingPlanResponse {
+  uint64 revision = 1;
+  string server_id = 2;
+  repeated NodeArmingSubject subjects = 3;
+  repeated NodeArmingTransition transitions = 4;
+  google.protobuf.Timestamp applied_at = 5;
+}
+
+message ApplyDueNodeArmingBoundariesRequest {
+  // The plan revision the caller is driving; a stale revision is refused so a newer applied plan
+  // replaces the old transition set without mixing them.
+  uint64 plan_revision = 1;
+}
+
+message NodeArmingBoundaryApplied {
+  string object_id = 1;
+  string source_kind = 2;
+  string source_id = 3;
+  string part_kind = 4;
+  string part_token = 5;
+  google.protobuf.Timestamp at = 6;
+  bool armed = 7;
+  string mode = 8;
+  string source = 9;
+  string source_object_id = 10;
+  bool bypassed = 11;
+  repeated string reason_object_ids = 12;
+}
+
+message ApplyDueNodeArmingBoundariesResponse {
+  // True when the caller's plan revision was still current and its due boundaries were evaluated.
+  bool applied = 1;
+  // The revision now active in the local VmsCfg; differs from the request when a newer plan
+  // replaced the old one and the caller must reload before driving it.
+  uint64 revision = 2;
+  repeated NodeArmingBoundaryApplied boundaries = 3;
 }
 
 message ExpiredAlarmOverride {

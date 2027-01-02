@@ -43,7 +43,8 @@ namespace VmsCfg
     NodeBackupService? nodeBackup = null,
     NodeLocalApplyCaller? localApplyCaller = null,
     LiveSessionStorage? liveSessions = null,
-    NodeStateStorage? nodeState = null) : CfgService.CfgServiceBase
+    NodeStateStorage? nodeState = null,
+    NodeArmingPlanService? armingPlan = null) : CfgService.CfgServiceBase
   {
     private readonly MediaServerStatusReader _statusReader =
       statusReader ?? new MediaServerStatusReader(daprClient, busSettings, logger);
@@ -62,6 +63,7 @@ namespace VmsCfg
     private readonly NodeLocalApplyCaller? _localApplyCaller = localApplyCaller;
     private readonly LiveSessionStorage? _liveSessions = liveSessions;
     private readonly NodeStateStorage? _nodeState = nodeState;
+    private readonly NodeArmingPlanService? _armingPlan = armingPlan;
     private const string CameraStateChangedTopic       = "camera-state-changed";
     // The alarm definitions have travelled on this topic since M2.4c; M2.4d makes it mean the
     // subscriptions too. A replicable VmsMap reads the shared subscriptions-version key instead of
@@ -1381,6 +1383,45 @@ namespace VmsCfg
         Armed = kv.Value,
       }));
       return response;
+    }
+
+    public override async Task<NodeArmingPlanResponse> GetNodeArmingPlan(
+      GetNodeArmingPlanRequest request, ServerCallContext context)
+    {
+      if (_armingPlan is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the arming plan is not available in this process"));
+      return await _armingPlan.GetPlanAsync(request.ServerId, context.CancellationToken);
+    }
+
+    public override async Task<ApplyDueNodeArmingBoundariesResponse> ApplyDueNodeArmingBoundaries(
+      ApplyDueNodeArmingBoundariesRequest request, ServerCallContext context)
+    {
+      if (_armingPlan is null)
+        throw new RpcException(new Status(
+          StatusCode.FailedPrecondition, "the arming plan is not available in this process"));
+      if (request.PlanRevision == 0 || request.PlanRevision > long.MaxValue)
+        throw new RpcException(new Status(StatusCode.InvalidArgument, "plan_revision is out of range"));
+      var ct = context.CancellationToken;
+      var result = await _armingPlan.ApplyDueAsync(request.PlanRevision, ct);
+      if (result.Applied && result.Boundaries.Count > 0)
+      {
+        var changedCameras = result.Boundaries
+          .Where(b => string.Equals(b.SourceKind, "camera", StringComparison.Ordinal) &&
+                      string.Equals(b.PartKind, "device", StringComparison.Ordinal))
+          .Select(b => b.SourceId)
+          .Distinct(StringComparer.Ordinal)
+          .ToList();
+        if (changedCameras.Count > 0)
+        {
+          // The caches, watches and recording policy read the camera's effective flag from here;
+          // the runtime announcement is the same path a schedule boundary takes.
+          await NotifyCameraRuntimeChangedAsync(changedCameras, ct);
+          foreach (var cameraId in changedCameras)
+            NotifyCameraStateChanged(cameraId);
+        }
+      }
+      return result;
     }
 
     // The map's derived write. It answers whether anything changed, and only a change is announced:

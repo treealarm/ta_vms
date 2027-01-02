@@ -13,7 +13,8 @@ namespace VmsCfg;
 internal static class NodeConfigMaterializer
 {
   public static async Task<NodeConfigInvalidationPlan> MaterializeAsync(
-    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId, CancellationToken ct)
+    VmsCfgDbContext db, NodeConfigArtifactContent content, string serverId,
+    DateTime? now, CancellationToken ct)
   {
     var tracker = await NodeConfigInvalidationTracker.CreateAsync(db, content, serverId, ct);
     // Purge tombstones are written first: the device disappears from this slice in the same
@@ -24,6 +25,16 @@ internal static class NodeConfigMaterializer
     await SyncDevicesAsync(db, content, tracker, ct);
     await SyncBackupSettingsAsync(db, content, tracker, ct);
     await SyncCamerasAsync(db, content, serverId, tracker, ct);
+    if (content.MapSlice is { } mapSlice)
+    {
+      // The map-owned plan replaces the previous one whole: the effective arming of its subjects
+      // is the slice's, and boundaries already due are applied in the same transaction so no
+      // event consumer sees the pre-boundary flag after the commit (plan 47e §2).
+      var planChanged = await NodeArmingPlanStore.SyncAsync(
+        db, mapSlice, serverId, now ?? DateTime.UtcNow, tracker, ct);
+      if (planChanged)
+        tracker.RecordArmingPlanChanged(mapSlice.Revision);
+    }
     await CleanupAsync(db, content, tracker, ct);
     await ClearLocalGenerationRowsAsync(db, ct);
     return tracker.Build(serverId);

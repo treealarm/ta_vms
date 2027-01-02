@@ -200,6 +200,7 @@ public sealed class NodeStateCollector(
 
     await PublishObservedServicesAsync(identity, sourceTime, ct);
     await PublishRuntimeDecisionsAsync(identity, sourceTime, ct);
+    await PublishArmingExecutionsAsync(identity, sourceTime, ct);
 
     var pressure = await ReadOutboundPressureAsync(ct);
     if (pressure is "warning" or "exhausted")
@@ -399,6 +400,75 @@ public sealed class NodeStateCollector(
     "prealarm" => "prealarm",
     _ => "off",
   };
+
+  /// <summary>
+  /// Publishes the last locally executed arming boundary per subject as an observation: the Site
+  /// sees that the Node applied its own plan without the Site ever writing the mode back (plan
+  /// 47e §2).
+  /// </summary>
+  private async Task PublishArmingExecutionsAsync(
+    LocalIdentity identity, Google.Protobuf.WellKnownTypes.Timestamp sourceTime,
+    CancellationToken ct)
+  {
+    var rows = new List<(string ObjectId, string SourceKind, string SourceId, string PartKind,
+      string PartToken, bool Armed, string Mode, string Source, string SourceObjectId,
+      bool Bypassed, DateTime LastExecutedAt, long PlanRevision, DateTime ExecutedAt)>();
+    await using (var conn = await dataSource.OpenConnectionAsync(ct))
+    await using (var cmd = new NpgsqlCommand("""
+      SELECT s.object_id, s.source_kind, s.source_id, s.part_kind, s.part_token,
+             s.armed, s.mode, s.source, s.source_object_id, s.bypassed,
+             e.last_executed_at, e.plan_revision, e.executed_at
+      FROM node_arming_execution e
+      JOIN node_arming_subject s ON s.object_id = e.object_id
+      ORDER BY e.object_id;
+      """, conn))
+    {
+      await using var reader = await cmd.ExecuteReaderAsync(ct);
+      while (await reader.ReadAsync(ct))
+      {
+        rows.Add((
+          reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+          reader.GetString(4), reader.GetBoolean(5), reader.GetString(6), reader.GetString(7),
+          reader.GetString(8), reader.GetBoolean(9),
+          DateTime.SpecifyKind(reader.GetDateTime(10), DateTimeKind.Utc),
+          reader.GetInt64(11),
+          DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc)));
+      }
+    }
+
+    foreach (var row in rows)
+    {
+      var payload = JsonSerializer.SerializeToUtf8Bytes(new
+      {
+        object_id = row.ObjectId,
+        source_kind = row.SourceKind,
+        source_id = row.SourceId,
+        part_kind = row.PartKind,
+        part_token = row.PartToken,
+        armed = row.Armed,
+        mode = row.Mode,
+        source = row.Source,
+        source_object_id = row.SourceObjectId,
+        bypassed = row.Bypassed,
+        last_executed_at = row.LastExecutedAt.ToString("O"),
+        plan_revision = row.PlanRevision,
+        executed_at = row.ExecutedAt.ToString("O"),
+      });
+      await PublishAsync(new ProtoState.PublishStateRequest
+      {
+        MembershipId = identity.MembershipId,
+        Producer = "vmscfg",
+        SourceId = identity.SourceId,
+        Kind = StateKinds.ArmingExecution,
+        StateKey = StateKeys.ArmingExecution(row.ObjectId),
+        SourceVersion = SourceVersion,
+        SourceTime = sourceTime,
+        PairServerId = identity.SourceId,
+        Payload = ByteString.CopyFrom(payload),
+        PayloadSha256 = JournalSha256.Hex(payload),
+      }, ct);
+    }
+  }
 
   private async Task PublishObservedServicesAsync(
     LocalIdentity identity, Google.Protobuf.WellKnownTypes.Timestamp sourceTime,
